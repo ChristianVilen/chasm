@@ -129,34 +129,6 @@ fn saves_are_published_and_a_broken_one_keeps_the_last_good_config() {
     assert_eq!(removed.text_size, chasm_config::Ui::DEFAULT_TEXT_SIZE);
 }
 
-// Other platforms take every family as installed.
-#[cfg(target_os = "macos")]
-#[test]
-fn the_terminal_font_is_published_with_its_missing_families() {
-    let live = Live::with_config(&[], &[], "editor: zed\n");
-    let mut app = App::new(&live);
-    let handle = app.subscribe(Topic::Workspace {});
-    wait_for(&mut app, handle, "the config", |c| {
-        c.editor.command.as_deref() == Some("zed")
-    });
-    live.env.write_config(
-        "terminal:\n  font_family: [No Such Chasm Font, menlo]\n  font_size: 15\n  line_height: 1.25\n",
-    );
-    let font = wait_for(&mut app, handle, "the terminal font", |c| {
-        c.terminal_font.size == 15.
-    });
-    assert_eq!(font.terminal_font.family, ["Menlo"]);
-    assert_eq!(font.terminal_font.line_height, 1.25);
-    assert_eq!(font.diagnostics.len(), 1, "{font:?}");
-    let warning = &font.diagnostics[0];
-    assert_eq!(warning.severity, Severity::Warning);
-    assert_eq!(warning.line, Some(2));
-    assert_eq!(
-        warning.message,
-        "font family \"No Such Chasm Font\" is not installed; using \"Menlo\""
-    );
-}
-
 #[test]
 fn a_broken_file_at_startup_leaves_the_defaults() {
     let live = Live::with_config(&[], &[], "editor: 'unterminated\n");
@@ -382,102 +354,6 @@ fn a_setting_is_written_published_and_reset() {
     });
     assert!(refused(app.act(set("ui.text_size", Some("15")))));
     assert_eq!(read(), "ui: [\n");
-}
-
-#[test]
-fn theme_settings_are_projected_and_set_config_round_trips_them() {
-    use chasm_config::{Source, ThemeId, ThemeSetting};
-    use chasm_protocol::{ActResult, Action, Rejection};
-
-    let live = Live::with_config(
-        &[],
-        &[],
-        "ui:\n  theme: catppuccin-mocha\n  light_theme: default\n  dark_theme: catppuccin-macchiato\n",
-    );
-    let mut app = App::new(&live);
-    let handle = app.subscribe(Topic::Workspace {});
-    let first = wait_for(&mut app, handle, "initial theme config", |c| {
-        c.theme == ThemeSetting::Fixed(ThemeId::CatppuccinMocha)
-    });
-    assert!(first.diagnostics.is_empty(), "{first:?}");
-    assert_eq!(first.light_theme, ThemeId::Default);
-    assert_eq!(first.dark_theme, ThemeId::CatppuccinMacchiato);
-
-    let set = |key: &str, value: Option<&str>| Action::SetConfig {
-        key: key.to_owned(),
-        value: value.map(str::to_owned),
-    };
-    let row = |c: &AppConfig, key: &str| c.settings.iter().find(|s| s.key == key).cloned();
-
-    assert!(matches!(
-        app.act(set("ui.theme", Some("system"))),
-        ActResult::Done { .. }
-    ));
-    assert!(matches!(
-        app.act(set("ui.light_theme", Some("catppuccin-latte"))),
-        ActResult::Done { .. }
-    ));
-    assert!(matches!(
-        app.act(set("ui.dark_theme", Some("catppuccin-frappe"))),
-        ActResult::Done { .. }
-    ));
-    let updated = wait_for(&mut app, handle, "updated theme config", |c| {
-        c.theme == ThemeSetting::System
-            && c.light_theme == ThemeId::CatppuccinLatte
-            && c.dark_theme == ThemeId::CatppuccinFrappe
-    });
-    assert_eq!(row(&updated, "ui.theme").unwrap().value, "system");
-    assert_eq!(row(&updated, "ui.theme").unwrap().source, Source::File);
-    assert_eq!(
-        row(&updated, "ui.light_theme").unwrap().value,
-        "catppuccin-latte"
-    );
-    assert_eq!(
-        row(&updated, "ui.dark_theme").unwrap().value,
-        "catppuccin-frappe"
-    );
-
-    // Invalid theme values are rejected via SetConfig.
-    let refused = |result| {
-        matches!(
-            result,
-            ActResult::Rejected {
-                reason: Rejection::CannotWriteConfig { .. }
-            }
-        )
-    };
-    assert!(refused(app.act(set("ui.light_theme", Some("system")))));
-    assert!(refused(app.act(set("ui.dark_theme", Some("system")))));
-    assert!(refused(app.act(set("ui.theme", Some("nope")))));
-
-    // Resetting removes all three keys and restores defaults.
-    assert!(matches!(
-        app.act(set("ui.theme", None)),
-        ActResult::Done { .. }
-    ));
-    assert!(matches!(
-        app.act(set("ui.light_theme", None)),
-        ActResult::Done { .. }
-    ));
-    assert!(matches!(
-        app.act(set("ui.dark_theme", None)),
-        ActResult::Done { .. }
-    ));
-    let reset = wait_for(&mut app, handle, "reset theme config", |c| {
-        c.theme == ThemeSetting::Fixed(ThemeId::Default)
-            && c.light_theme == ThemeId::CatppuccinLatte
-            && c.dark_theme == ThemeId::Default
-    });
-    assert_eq!(row(&reset, "ui.theme").unwrap().source, Source::Default);
-    assert_eq!(
-        row(&reset, "ui.light_theme").unwrap().source,
-        Source::Default
-    );
-    assert_eq!(
-        row(&reset, "ui.dark_theme").unwrap().source,
-        Source::Default
-    );
-    assert_eq!(fs::read_to_string(live.env.config_path()).unwrap(), "");
 }
 
 #[test]

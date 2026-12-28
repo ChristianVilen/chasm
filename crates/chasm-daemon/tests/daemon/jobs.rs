@@ -351,7 +351,7 @@ fn a_subagent_at_work_is_listed_in_its_sessions_row_until_it_ends() {
     let sent = app.act(Action::Send {
         attachments: Vec::new(),
         session,
-        text: "subagent 2".into(),
+        text: "subagent 1".into(),
         mode: SendMode::Queue,
         consumes_draft_rev: None,
         from: None,

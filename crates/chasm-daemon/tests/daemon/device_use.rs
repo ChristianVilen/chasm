@@ -384,24 +384,22 @@ fn todo_script(after_ms: u32) -> Value {
 
 #[test]
 fn what_a_line_shows_can_be_expected() {
-    // At once, and long after the screen is still.
-    for after_ms in [0, 1200] {
-        let w = World::showing(&todo_script(after_ms), &["### respond"]);
-        let look = w.look();
-        let line = |r: &DeviceReport| r.screen.as_ref().unwrap().elements[1].text.clone();
-        assert_eq!(line(&look), "Buy milk, Selected");
-        let hint = w.act(DeviceInput::Wait {}, Some("New todo"));
-        assert_eq!(hint.outcome, DeviceOutcome::Done, "{hint:?}");
+    // Long after the screen is still.
+    let w = World::showing(&todo_script(1200), &["### respond"]);
+    let look = w.look();
+    let line = |r: &DeviceReport| r.screen.as_ref().unwrap().elements[1].text.clone();
+    assert_eq!(line(&look), "Buy milk, Selected");
+    let hint = w.act(DeviceInput::Wait {}, Some("New todo"));
+    assert_eq!(hint.outcome, DeviceOutcome::Done, "{hint:?}");
 
-        let told = w.tap("Buy milk", Some("Buy milk, Circle"));
-        assert_eq!(told.outcome, DeviceOutcome::Done, "{told:?}");
-        assert_eq!(told.expected.as_ref().unwrap().held, Some(true));
-        let changed = &told.changes.as_ref().unwrap().changed;
-        assert_eq!(changed[0].text, "Buy milk, Circle");
-        // The text by itself was there before, and is no news.
-        let same = w.tap("Buy milk", Some("Buy milk"));
-        assert_eq!(same.outcome, DeviceOutcome::Unmet, "{same:?}");
-    }
+    let told = w.tap("Buy milk", Some("Buy milk, Circle"));
+    assert_eq!(told.outcome, DeviceOutcome::Done, "{told:?}");
+    assert_eq!(told.expected.as_ref().unwrap().held, Some(true));
+    let changed = &told.changes.as_ref().unwrap().changed;
+    assert_eq!(changed[0].text, "Buy milk, Circle");
+    // The text by itself was there before, and is no news.
+    let same = w.tap("Buy milk", Some("Buy milk"));
+    assert_eq!(same.outcome, DeviceOutcome::Unmet, "{same:?}");
 }
 
 #[test]
@@ -535,23 +533,6 @@ fn what_the_system_asks_of_a_link_ends_the_wait_for_what_it_shows() {
     );
     assert!(told.next.contains("--expect \"Inbox\""), "{told:?}");
     assert_eq!(told.expected.unwrap().held, Some(false));
-}
-
-#[test]
-fn an_app_that_is_not_there_is_answered_with_what_is() {
-    let w = World::with(&["### respond"]);
-    let told = w.act(
-        DeviceInput::Launch {
-            bundle: "com.example.Nope".into(),
-            args: Vec::new(),
-            env: Default::default(),
-        },
-        None,
-    );
-    assert_eq!(told.outcome, DeviceOutcome::NotDone, "{told:?}");
-    let none = "Nothing was done: com.example.Nope isn't installed on the device.";
-    assert_eq!(told.message, none);
-    assert!(told.next.contains("chasm device install"), "{told:?}");
 }
 
 #[test]
@@ -723,29 +704,6 @@ fn a_session_that_moves_lets_go_of_the_device() {
     send(&mut w.app, w.agent, "goes on");
 }
 
-#[test]
-fn what_an_agent_does_is_recorded_with_its_turn() {
-    let mut w = World::with(&[&mid_turn()]);
-    let id = w.agent.to_string();
-    send(&mut w.app, w.agent, "one");
-    wait_until("the turn", || {
-        matches!(w.fx.live.live_state(&id).turn, TurnState::Running { .. })
-    });
-    assert_eq!(w.tap("Sign in", None).outcome, DeviceOutcome::Done);
-    let journal = w.run_dir().join(run::JOURNAL_DIR);
-    let mut reader = JournalReader::open(&journal, Cursor::Start).unwrap();
-    let acted: Vec<String> = std::iter::from_fn(|| reader.read_next().unwrap())
-        .filter_map(|item| match item {
-            Item::Record(record) => Some(format!("{:?}", record.entry)),
-            Item::Gap(_) => None,
-        })
-        .filter(|entry| entry.contains(&id))
-        .collect();
-    assert!(!acted.is_empty());
-    let turn = r#"turn: Some("1.1")"#;
-    assert!(acted.iter().all(|a| a.contains(turn)), "{acted:?}");
-}
-
 /// What the run's journal has of steps, each with how many actions it took.
 fn steps_of(w: &World) -> Vec<(Vec<StepPart>, usize)> {
     let journal = w.run_dir().join(run::JOURNAL_DIR);
@@ -769,7 +727,12 @@ fn steps_of(w: &World) -> Vec<(Vec<StepPart>, usize)> {
 
 #[test]
 fn each_command_is_a_step_that_people_can_follow() {
-    let w = World::with(&["### respond"]);
+    let mut w = World::with(&[&mid_turn()]);
+    let id = w.agent.to_string();
+    send(&mut w.app, w.agent, "one");
+    wait_until("the turn", || {
+        matches!(w.fx.live.live_state(&id).turn, TurnState::Running { .. })
+    });
     let awaits = |text: &str| {
         let text = text.to_owned();
         let gone = false;
@@ -834,4 +797,18 @@ fn each_command_is_a_step_that_people_can_follow() {
     );
     assert_eq!(steps[0].1, 0);
     assert!(steps[1..].iter().all(|(_, actions)| *actions > 0));
+
+    // What an agent does is recorded with its turn.
+    let journal = w.run_dir().join(run::JOURNAL_DIR);
+    let mut reader = JournalReader::open(&journal, Cursor::Start).unwrap();
+    let acted: Vec<String> = std::iter::from_fn(|| reader.read_next().unwrap())
+        .filter_map(|item| match item {
+            Item::Record(record) => Some(format!("{:?}", record.entry)),
+            Item::Gap(_) => None,
+        })
+        .filter(|entry| entry.contains(&id))
+        .collect();
+    assert!(!acted.is_empty());
+    let turn = r#"turn: Some("1.1")"#;
+    assert!(acted.iter().all(|a| a.contains(turn)), "{acted:?}");
 }

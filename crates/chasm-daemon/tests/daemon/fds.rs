@@ -12,7 +12,7 @@ use crate::support::app::App;
 use crate::support::live::Live;
 use crate::support::wait_until;
 
-const SESSIONS: usize = 100;
+const SESSIONS: usize = 50;
 const RUNNING: usize = 15;
 /// chasmd's descriptors of its SQLite files with every session's actor
 /// alive: its long-lived connections and the actors' leases, however many

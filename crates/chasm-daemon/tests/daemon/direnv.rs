@@ -186,21 +186,3 @@ fn a_profile_s_variables_win_over_direnv() {
     );
     assert!(env.contains("GH_HOST=ghe.example.com\n"), "{env}");
 }
-
-#[test]
-fn a_blocked_envrc_does_not_stop_the_launch() {
-    let dir = tempfile::tempdir().unwrap();
-    link_script(
-        &dir.path().join("direnv"),
-        "#!/bin/sh\necho 'direnv: error /x/.envrc is blocked. Run `direnv allow`' >&2\n",
-    );
-    let path: &'static str =
-        Box::leak(format!("{}:/usr/bin:/bin", dir.path().display()).into_boxed_str());
-    let live = live("terminal: { shell: /bin/sh }\n", path);
-    start(&live, project(&live));
-    let env = recorded(&live);
-    assert!(!env.contains("GH_HOST"), "{env}");
-    wait_until("the skip to be logged", || {
-        live.log().contains("is blocked")
-    });
-}

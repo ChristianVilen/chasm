@@ -68,15 +68,15 @@ fn git(dir: &Path, args: &[&str]) {
     assert!(status.success(), "git {args:?}");
 }
 
-/// A chasmd whose shells are `/bin/sh` and whose agents ignore SIGTERM and
-/// start a background task that ignores it too, writing their pids to
+/// A chasmd whose shells are `/bin/sh` and whose agents run `trap` and
+/// start a background task, which inherits it, writing their pids to
 /// `<run token>.pids` in the fake directory.
-fn live(go: &Path) -> Live {
+fn live(go: &Path, trap: &str) -> Live {
     let live = Live::with_config(&[&script(go)], &[], "terminal: { shell: /bin/sh }\n");
     let fake = live.fake.path().display();
     live.replace_claude(&format!(
         "#!/bin/sh\n\
-             trap '' TERM\n\
+             {trap}\n\
              sleep 600 &\n\
              echo $! >> '{fake}/'\"$CHASM_RUN_ID\".pids\n\
              FAKE_CLAUDE_DIR='{fake}' exec '{}' \"$@\"\n",
@@ -180,7 +180,7 @@ fn terminal_attached(live: &Live, terminal: TerminalId) -> Option<i32> {
 fn an_archived_agent_leaves_its_split_stops_and_is_restored_by_id() {
     let dir = tempfile::tempdir().unwrap();
     let go = dir.path().join("go");
-    let mut live = live(&go);
+    let mut live = live(&go, "trap '' TERM");
     let root = fs::canonicalize(live.env.home.path()).unwrap().join("repo");
     fs::create_dir(&root).unwrap();
     git(&root, &["init", "-q", "-b", "main"]);
@@ -459,7 +459,7 @@ fn an_archived_agent_leaves_its_split_stops_and_is_restored_by_id() {
 fn a_forced_archive_takes_an_agent_waiting_on_a_request_and_keeps_its_queued_prompt() {
     let dir = tempfile::tempdir().unwrap();
     let go = dir.path().join("go");
-    let live = live(&go);
+    let live = live(&go, "");
     let root = fs::canonicalize(live.env.home.path()).unwrap().join("repo");
     fs::create_dir(&root).unwrap();
     git(&root, &["init", "-q", "-b", "main"]);

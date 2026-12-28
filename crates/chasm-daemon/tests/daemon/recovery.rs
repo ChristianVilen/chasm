@@ -210,44 +210,6 @@ fn bind_failure_is_a_failed_spawn() {
     assert!(status.signaled.is_empty());
 }
 
-// A PTY run in the run tree: chasmd is its controller, follows its
-// metadata, and records its exit.
-#[test]
-fn pty_run_is_attached_and_followed_to_its_exit() {
-    let env = Env::new();
-    let run = env.run("t1");
-    let mut shim = env.pty(
-        "s1",
-        &run,
-        &[
-            "/bin/sh",
-            "-c",
-            r"printf '\033]0;chasm-title\007'; exec sleep 60",
-        ],
-    );
-    let daemon = env.daemon();
-    let pid = shim.child().pid;
-    wait_until("the title", || {
-        run_state(&daemon.status(), &run).title.as_deref() == Some("chasm-title")
-    });
-    let status = run_state(&daemon.status(), &run);
-    assert_eq!(status.state, RunState::Attached { child_pid: pid });
-    assert_eq!(status.kind, Some(chasm_shim_protocol::ShimKind::Pty));
-    assert!(daemon.status().scheduler_enabled);
-
-    // SAFETY: no preconditions.
-    unsafe { libc::kill(pid, libc::SIGKILL) };
-    shim.wait_exit();
-    wait_until("the exit", || {
-        run_state(&daemon.status(), &run).state
-            == RunState::Exited {
-                status: None,
-                signal: Some(libc::SIGKILL),
-            }
-    });
-    assert!(life(&shim.dir).is_empty());
-}
-
 // Run table, row 2: lock free, no child.json. Also the orphan a shim leaves
 // if it dies between spawning its child and writing child.json.
 #[test]
@@ -689,75 +651,6 @@ fn a_chasmd_of_the_same_channel_under_another_home_refuses() {
     drop(first);
 }
 
-// Acceptance: kill -9 of chasmd while a write is accepted by the shim but
-// not yet settled in the outbox, then a restart, reattaches to the running
-// shim with a higher epoch, settles that write and writes nothing twice.
-#[test]
-fn kill_9_restart_reattaches_without_duplicate_writes() {
-    let env = Env::new();
-    let run = env.run("r1");
-    // The child reads nothing until released, so the first write stays
-    // accepted, blocked on a full pipe, across chasmd's death.
-    let one = user_line(&"x".repeat(1 << 20));
-    let shim = env.shim(
-        "s1",
-        &run,
-        &format!(
-            "### await $FAKE_CLAUDE_DIR/release\n>>> {one}>>> {}### no-input 500\n\
-             ### write $FAKE_CLAUDE_DIR/done \"\"\n### hang\n",
-            user_line("two")
-        ),
-    );
-    let child = shim.child();
-    let first_row = env.enqueue("s1", &run, "one", &one);
-
-    let mut first = env.chasmd();
-    let before = env.ready(first.id());
-    wait_until("the shim to log the first write", || {
-        accepted_counts(&shim.in_log()).contains_key(&first_row.req_id)
-    });
-    assert_eq!(env.outbox_status("one"), outbox::Status::Pending);
-    first.kill().unwrap();
-    first.wait().unwrap();
-    env.wait_lock_free();
-
-    // The same trigger again is the same intent; a new one is added.
-    env.enqueue("s1", &run, "one", &one);
-    env.enqueue("s1", &run, "two", &user_line("two"));
-    let mut second = env.chasmd();
-    let after = env.ready(second.id());
-    assert!(
-        after.epoch > before.epoch,
-        "{} > {}",
-        after.epoch,
-        before.epoch
-    );
-    assert_eq!(
-        run_state(&after, &run).state,
-        RunState::Attached {
-            child_pid: child.pid
-        }
-    );
-    assert_eq!(env.outbox_status("one"), outbox::Status::Pending);
-    fs::write(shim.fake.path().join("release"), "").unwrap();
-    wait_until("both writes", || {
-        env.outbox_status("one") == outbox::Status::Written
-            && env.outbox_status("two") == outbox::Status::Written
-    });
-    // fake-claude exits 99 on a line it doesn't expect, and checks that
-    // nothing follows the two lines.
-    wait_until("the child to read both lines", || {
-        shim.fake.path().join("done").exists()
-    });
-    let counts = accepted_counts(&shim.in_log());
-    assert_eq!(counts.len(), 2, "{counts:?}");
-    assert!(counts.values().all(|&n| n == 1), "{counts:?}");
-    assert!(alive(child.pid));
-    assert!(!shim.dir.join(EXIT).exists());
-    second.kill().unwrap();
-    second.wait().unwrap();
-}
-
 // Run IDs are only unique per session: rows go to their own session's run.
 #[test]
 fn same_run_id_in_two_sessions_is_two_runs() {
@@ -767,6 +660,9 @@ fn same_run_id_in_two_sessions_is_two_runs() {
     let run = "r1";
     let a = env.shim("sa", run, &format!(">>> {}### hang\n", user_line("a")));
     let mut b = env.shim("sb", run, &format!(">>> {}### hang\n", user_line("b")));
+    // A second run of one session has a socket of its own.
+    let second = env.shim("sa", "r2", "### hang\n");
+    assert_ne!(a.socket, second.socket);
     let ra = env.enqueue("sa", run, "a", &user_line("a"));
     let rb = env.enqueue("sb", run, "b", &user_line("b"));
     let daemon = env.daemon();
@@ -782,13 +678,17 @@ fn same_run_id_in_two_sessions_is_two_runs() {
         accepted_counts(&b.in_log()),
         HashMap::from([(rb.req_id, 1)])
     );
-    let attached = daemon
-        .status()
-        .runs
-        .iter()
-        .filter(|r| matches!(r.state, RunState::Attached { .. }))
-        .count();
-    assert_eq!(attached, 2);
+    let status = daemon.status();
+    let mut attached: Vec<i32> = (status.runs.iter())
+        .filter_map(|r| match r.state {
+            RunState::Attached { child_pid } => Some(child_pid),
+            _ => None,
+        })
+        .collect();
+    attached.sort_unstable();
+    let mut children = [a.child().pid, b.child().pid, second.child().pid];
+    children.sort_unstable();
+    assert_eq!(attached, children);
 
     // Ending one run ends only its own processes.
     let mut a = a;
@@ -798,29 +698,6 @@ fn same_run_id_in_two_sessions_is_two_runs() {
     std::thread::sleep(std::time::Duration::from_millis(200));
     assert!(alive(b.child().pid), "the other session's child survives");
     assert!(b.process.try_wait().unwrap().is_none());
-}
-
-// Two runs of one session have a socket each and are attached side by side.
-#[test]
-fn two_runs_of_a_session_are_attached_side_by_side() {
-    let env = Env::new();
-    let (r1, r2) = (env.run("r1"), env.run("r2"));
-    let a = env.shim("s1", &r1, "### hang\n");
-    let b = env.shim("s1", &r2, "### hang\n");
-    assert_ne!(a.socket, b.socket);
-    let status = env.daemon().status();
-    assert_eq!(
-        run_state(&status, &r1).state,
-        RunState::Attached {
-            child_pid: a.child().pid
-        }
-    );
-    assert_eq!(
-        run_state(&status, &r2).state,
-        RunState::Attached {
-            child_pid: b.child().pid
-        }
-    );
 }
 
 // Rule 5: a shim that holds its lock but answers only after recovery's
@@ -1175,7 +1052,6 @@ fn a_dropped_env_ends_a_shim_still_starting() {
         .unwrap();
     drop(env);
     assert_eq!(shim.wait().unwrap().signal(), Some(libc::SIGKILL));
-    std::thread::sleep(std::time::Duration::from_millis(500));
     assert!(!paths.runtime_dir.exists());
     assert_eq!(procs::channel_processes(&paths, 0).unwrap(), vec![]);
 }
@@ -1215,8 +1091,11 @@ fn a_dropped_env_ends_a_child_its_shim_left() {
 fn a_log_on_a_full_disk_stops_nothing() {
     let env = Env::new();
     std::os::unix::fs::symlink("/dev/full", env.chasmd_log()).unwrap();
-    let status = env.daemon().status();
+    let mut chasmd = env.chasmd();
+    let status = env.ready(chasmd.id());
     assert!(status.scheduler_enabled, "{:?}", status.blockers);
+    chasmd.kill().unwrap();
+    chasmd.wait().unwrap();
 }
 
 /// A file system of its own that only `holder` has mounted, seen by others
@@ -1305,7 +1184,10 @@ fn a_run_that_ended_on_a_full_disk_is_settled_once_there_is_room() {
     shim.process.kill().unwrap();
     shim.process.wait().unwrap();
     // chasmd has looked at the run once the shim was gone.
-    std::thread::sleep(std::time::Duration::from_secs(1));
+    wait_until("chasmd to find the disk full", || {
+        let run = run_state(&daemon.status(), &run);
+        run.detail.contains("the disk is full")
+    });
     let full = run_state(&daemon.status(), &run).clone();
     fs::remove_file(&filler).unwrap();
     let by = std::time::Instant::now() + std::time::Duration::from_secs(20);

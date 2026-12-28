@@ -13,8 +13,10 @@ use chasm_model::{ActionId, RequestId, RunSeq, SessionId};
 use chasm_protocol::{
     ActResult, Action, AttentionReason, Disposition, Rejection, SessionSummary, SnoozeUntil, Topic,
 };
+use chasm_run::session_dir::EXIT;
 use support::app::App;
 use support::live::Live;
+use support::wait_until;
 
 const INIT: &str =
     r#"{"type":"control_request","request_id":"init","request":{"subtype":"initialize"}}"#;
@@ -259,7 +261,7 @@ fn snoozes_hold_their_baseline_and_deadlines_across_a_restart() {
     assert_eq!(edges, [], "no edge while snoozed");
     assert!(snoozed(&summary(&app, handle, a)));
 
-    // B, snoozed for an hour, and C, for a moment: both completed a turn.
+    // B and C, snoozed for an hour: both completed a turn.
     let b = start(&live);
     until(&mut app, "b's completed turn", |app| {
         app.summary(handle, b)
@@ -282,13 +284,12 @@ fn snoozes_hold_their_baseline_and_deadlines_across_a_restart() {
     );
     assert!(matches!(result, ActResult::Done { .. }), "{result:?}");
     let snooze_c = chasm_client::new_action_id();
-    let soon = now_ms() + 1_500;
     let (result, _) = act(
         &mut app,
         snooze_c,
         Action::Snooze {
             session: c,
-            until: SnoozeUntil::Deadline { at_ms: soon },
+            until: SnoozeUntil::Deadline { at_ms: hour },
         },
     );
     assert!(matches!(result, ActResult::Done { .. }), "{result:?}");
@@ -325,14 +326,20 @@ fn snoozes_hold_their_baseline_and_deadlines_across_a_restart() {
         }
     );
     drop(app);
+    let runs = live.env.status().expect("a status").runs;
+    let run = runs.iter().find(|r| r.session_id == d.to_string());
+    let lost = live.dir(&d.to_string(), &run.expect("d's run").run_id);
 
     // C's deadline passes while chasmd is down: awake when it starts, its
     // completion shown and not raised again. A and B hold.
     live.kill9();
     fs::write(&die, "").unwrap();
-    std::thread::sleep(Duration::from_millis(
-        u64::try_from(soon - now_ms()).unwrap_or(0) + 100,
-    ));
+    wait_until("d's run to be lost", || lost.join(EXIT).exists());
+    let passed = live.env.db().execute(
+        "UPDATE dispositions SET until_ms = ?1 WHERE session_id = ?2",
+        (now_ms() - 1, c.to_string()),
+    );
+    assert_eq!(passed, Ok(1));
     live.start();
     let (mut app, handle) = index(&live);
     // D's lost run wakes it, quietly: it arose before chasmd started.
