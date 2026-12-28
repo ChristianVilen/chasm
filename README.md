@@ -63,6 +63,8 @@ Read the full documentation at **[chasm.build](https://chasm.build)**, or point 
 - [Worktrees](https://chasm.build/worktrees/): parallel branches, PR checkouts, serialized rebase/merge, cleanup, and 30-day snapshots
 - [Terminals](https://chasm.build/terminals/): GPU terminals, nested splits, overlay popups, and persistent sessions
 - [Servers](https://chasm.build/servers/): agents on a Linux server over SSH, copying projects, files, ports, and connection problems
+- [Automations](https://chasm.build/automations/): scheduled prompts that run in a new chat or worktree and notify you when there's something to know
+- [Background watches](https://chasm.build/watches/): check issues, pages, or commands on a schedule and wake the chat's agent only on a match
 - [Profiles & history](https://chasm.build/profiles-and-history/): isolated work/personal accounts, usage meters, and session search
 - [Configuration](https://chasm.build/configuration/): `config.yaml` and `.chasm.yaml` reference
 - [Shell completion](https://chasm.build/shell-completion/): `Tab` for commands, agents, branches and worktrees in zsh, bash and fish
@@ -147,7 +149,7 @@ Chasm covers most of the day-to-day workflow of [Orca](https://github.com/stably
 | **Diffs & review** | Uncommitted/branch/commit/turn diffs, file viewer, inline comments, GitHub review comments | Uncommitted/branch/commit/turn diffs, Monaco editor, inline comments | Uncommitted/branch/turn/commit diffs, file editor, inline comments |
 | **Session tools** | Rewind (+ files), fork, `/side` chats, handoff, image markup | Rewind (+ files), fork, `/side` chats, handoff, chat ↔ CLI, image/video markup | Rewind (+ files), fork, `/side` chats, mid-thread switch, image markup |
 | **Browser preview** | Localhost split, agent control, annotations | Embedded Chromium, agent control, Design Mode/annotations, extensions | Embedded/streamed browser, agent control, picker/annotations, recordings |
-| **Orchestration** | `chasm` CLI, `/coordinator`, worker auto-reports, heartbeats | `orca` CLI, workers, automations, Slack/GitHub/Linear bots | Subagents, `t3` CLI, schedules, workflows |
+| **Orchestration** | `chasm` CLI, `/coordinator`, worker auto-reports, automations, watches, heartbeats | `orca` CLI, workers, automations, Slack/GitHub/Linear bots | Subagents, `t3` CLI, schedules, workflows |
 | **History & accounts** | SQLite search (incl. external CLIs), isolated profiles, usage meters | Cross-agent history (incl. external CLIs), account switching, usage tracking | Cross-host search, multi-account, usage tracking |
 | **Remote & mobile** | Linux servers over SSH (x86-64 and arm64) | SSH, remote server, cloud VMs, web, mobile | LAN/Tailscale, SSH, T3 Connect, web, mobile |
 

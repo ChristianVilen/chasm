@@ -12,6 +12,8 @@ Use one for a job that should go on for weeks or months:
 - "Every weekday at 8, label the new issues and tell me about crashes."
 - "Check `build-box` once a day for signs of a failing disk."
 
+Not sure whether you need an automation, a [background watch](/watches/), or a [heartbeat](/agents/#heartbeats-and-wake-ups)? See [Agents that start later](/agents/#agents-that-start-later).
+
 ## Creating an automation
 
 Ask for one in any chat, in your own words. Say what the agent should do, when, and what is worth telling you about. If the job changes code, say that too, so that each run gets [a worktree of its own](#jobs-that-change-code).
@@ -167,18 +169,6 @@ The Automations section lists those of all your machines together, with the serv
 To move an automation to another machine, choose **Edit** on its page and pick the **Machine**, then the project there, or ask an agent to move it. Machines that aren't connected can't be chosen. It also can't move while a run is going or while the last run's changes wait for you.
 
 Its earlier runs and their chats are deleted, and it starts afresh there. If the connection drops during a move, the automation stays here, paused, and you're told that it may be on the other machine too.
-
-## Automation, watch or wake-up
-
-Your agent chooses between these from what you ask for. You can also name the one you want.
-
-| You want | Use |
-| --- | --- |
-| A job that needs an agent every time and goes on for months | An automation |
-| To hear when something changes, checked every few minutes | A [background watch](/watches/). It uses an agent only when it finds something |
-| This chat to go on later, once or repeatedly, such as "check the deploy in 15 minutes" | A wake-up or a heartbeat, which the agent sets in this chat |
-
-Watches, wake-ups and heartbeats belong to a chat and stop when you archive it. An automation doesn't depend on the chat you made it in.
 
 ## What is kept
 

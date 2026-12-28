@@ -141,7 +141,7 @@ Type to find a session by title or project among everything you've archived in t
 
 #### Watches and wake-ups
 
-Archiving a session stops its [watches](/watches/), CI watches, heartbeats and wake-ups. The message with **Undo** says how many it stopped. **Archive finished sessions**, in a project's menu, leaves out sessions that have any of these running.
+Archiving a session stops its [watches](/watches/), CI watches, and [heartbeats and wake-ups](/agents/#heartbeats-and-wake-ups). The message with **Undo** says how many it stopped. **Archive finished sessions**, in a project's menu, leaves out sessions that have any of these running.
 
 Undoing the archive, or restoring the session at any time later, brings back what the archive stopped, but nothing that had ended before it:
 

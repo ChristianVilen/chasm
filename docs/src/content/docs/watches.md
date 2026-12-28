@@ -12,7 +12,7 @@ Ask your agent for a watch in plain words. Say how often to check, what you want
 - "Check this status page at 9 each weekday morning and tell me if it changes."
 - "Check this CI run every minute. If it fails, tell me and stop watching."
 
-A watch belongs to its chat and ends with it. For a job that needs an agent every time, such as a nightly fix or a morning report, or one that should go on for months, use an [automation](/automations/) instead. The two are [compared there](/automations/#automation-watch-or-wake-up).
+A watch belongs to its chat and stops if you archive it. To compare watches, [automations](/automations/), and [heartbeats](/agents/#heartbeats-and-wake-ups), see [Agents that start later](/agents/#agents-that-start-later).
 
 ## Starting a watch
 
@@ -27,7 +27,7 @@ Click **Pause** or **Stop** on the card at any time. To change what a watch chec
 
 Some watches use a model to decide what matches. Name one if you have a preference. Otherwise Chasm picks a small, cheap one that your agent offers.
 
-Checks run only while Chasm is running and your computer is awake.
+Checks run in Chasm's background daemon, so closing the window doesn't stop them. While your computer sleeps, checks pause and run once about two minutes after waking. After a restart, checks resume once you open Chasm. Watches in a chat on a [server](/servers/) keep running while your computer is asleep or offline.
 
 ## When a watch finds something
 
