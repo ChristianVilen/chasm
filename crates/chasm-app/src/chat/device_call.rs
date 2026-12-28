@@ -152,10 +152,10 @@ fn came(line: &str, within: Option<&str>) -> String {
     };
     let limit = |word: &str| within.map_or(String::new(), |time| format!(" {word} {time}"));
     match (what.strip_suffix("\" gone"), held) {
-        (Some(what), true) => format!("{what}\" is gone"),
-        (Some(what), false) => format!("{what}\" is still there{}", limit("after")),
-        (None, true) => format!("{what} appeared"),
-        (None, false) => format!("{what} didn't appear{}", limit("within")),
+        (Some(what), true) => format!("{what}\" left the screen"),
+        (Some(what), false) => format!("{what}\" is still on the screen{}", limit("after")),
+        (None, true) => format!("{what} appeared on the screen"),
+        (None, false) => format!("{what} didn't appear on the screen{}", limit("within")),
     }
 }
 
@@ -417,7 +417,7 @@ mod tests {
             (report.says, came(&line, report.waited.as_deref()))
         };
         let rice = "Expected \"Rice\": no.";
-        let missed = "\"Rice\" didn't appear within 3 s";
+        let missed = "\"Rice\" didn't appear on the screen within 3 s";
         for (says, left) in [
             ("It didn't come within 3 s.", ""),
             ("Done, but what you expected didn't come within 3 s.", ""),
@@ -432,7 +432,7 @@ mod tests {
             "It didn't come within 2.5 s.",
             "Expected \"Wait\" gone: no.",
         );
-        assert_eq!(gone.1, "\"Wait\" is still there after 2.5 s");
+        assert_eq!(gone.1, "\"Wait\" is still on the screen after 2.5 s");
         // What doesn't say what was waited for stays as it is.
         assert_eq!(
             says("[device 3] It didn't come within 3 s.\n").unwrap(),

@@ -1177,6 +1177,8 @@ fn gestures_script() -> Value {
             node(2, "Slider", "volume", "Volume", 80, 0),
             node(3, "Other", "map", "Map", 140, 0),
             node(4, "Table", "list", "", 200, 1 << 7),
+            // Its name for the app's code is what the map is called.
+            node(5, "Button", "MAP", "Chart", 750, 1),
         ];
         nodes[1]["value"] = json!(volume);
         nodes[3]["frame"]["height"] = json!(500.0);
@@ -1202,6 +1204,8 @@ fn gestures_script() -> Value {
             "loud": screen(&rows, "74%"),
             "zoomed": zoomed,
             "quiet": [node(1, "Text", "title", "Settings", 40, 0)],
+            // Nothing says "Map" there, but the tab still has it as its name.
+            "chart": [node(5, "Button", "MAP", "Chart", 750, 1)],
         },
         "rules": [
             rule(json!({"Drag": {"on": "volume", "to": "Right"}}), &[show("loud")]),
@@ -1212,6 +1216,7 @@ fn gestures_script() -> Value {
             rule(json!({"Tap": "street"}), &[show("quiet")]),
             rule(json!({"Pinch": {"on": "map", "out": true}}), &[show("zoomed")]),
             rule(json!({"DoubleTap": "map"}), &[show("zoomed")]),
+            rule(json!({"Tap": "MAP"}), &[show("chart")]),
         ],
     })
 }
@@ -1248,6 +1253,10 @@ fn a_drag_a_double_tap_and_a_pinch_say_what_they_did() {
     let moved = w.act(drag("Ada", "Ben", Some(700)), None);
     assert_eq!(moved.outcome, DeviceOutcome::Done, "{moved:?}");
     assert_eq!(moved.message, "Done.");
+    let told = moved.changes.expect("what moved").moved;
+    assert_eq!(told.len(), 1, "{told:?}");
+    assert_eq!(told[0].element.text, "Ada");
+    assert_eq!(told[0].after.as_deref(), Some("Ben"));
     // A pinch that shows nothing is as open as a tap that doesn't.
     let nothing = w.act(pinch(50), None);
     assert_eq!(nothing.outcome, DeviceOutcome::Unsure, "{nothing:?}");
@@ -1313,4 +1322,51 @@ fn a_drag_a_double_tap_and_a_pinch_say_what_they_did() {
     let gone = w.act(drag("e2", "75%", None), None);
     assert_eq!(gone.outcome, DeviceOutcome::NotDone, "{gone:?}");
     assert!(!gone.message.contains("isn't a slider"), "{gone:?}");
+}
+
+#[test]
+fn an_identifier_that_stays_is_neither_news_nor_a_text_that_is_left() {
+    let w = World::showing(&gestures_script(), &["### respond"]);
+    let _user = w.user();
+    let same = w.tap("Chart", Some("Map"));
+    assert_eq!(same.expected.unwrap().held, Some(false));
+    let w = World::showing(&gestures_script(), &["### respond"]);
+    let _user = w.user();
+    let gone = w.ask(DeviceVerb::Act {
+        input: DeviceInput::Tap {
+            on: "Chart".into(),
+            hold_ms: None,
+            twice: false,
+        },
+        expect: Some(DeviceExpect::Disappears("Map".into())),
+        limit_ms: Some(2000),
+    });
+    assert_eq!(gone.expected.unwrap().held, Some(true));
+}
+
+#[test]
+fn what_was_there_before_is_met_by_an_expectation_once_it_moved() {
+    let w = World::showing(&gestures_script(), &["### respond"]);
+    let _user = w.user();
+    let drag = |from: &str, to: &str, hold_ms| DeviceInput::Drag {
+        from: from.into(),
+        to: to.into(),
+        hold_ms,
+    };
+    let moved = w.act(drag("Ada", "Ben", Some(700)), Some("Ada"));
+    assert_eq!(moved.outcome, DeviceOutcome::Done, "{moved:?}");
+    assert_eq!(moved.expected.unwrap().held, Some(true));
+
+    let same = w.act(drag("Volume", "20%", None), None);
+    assert_eq!(same.outcome, DeviceOutcome::Done, "{same:?}");
+    // People aren't told that nothing answered it, either.
+    let mut last = None;
+    wait_until("the end of the step", || {
+        last = steps_of(&w)
+            .pop()
+            .and_then(|(parts, _)| parts.last().cloned());
+        matches!(last, Some(StepPart::Ended { .. }))
+    });
+    let (met, not_done) = (Some(true), None);
+    assert_eq!(last, Some(StepPart::Ended { met, not_done }));
 }

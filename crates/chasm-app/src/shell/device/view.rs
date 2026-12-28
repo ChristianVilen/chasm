@@ -1597,25 +1597,28 @@ fn say(say: &Say) -> Div {
         follow::Tone::Good => (style::done(), style::done()),
         follow::Tone::Bad => (style::fail(), style::fail()),
     };
-    let part = |text: &SharedString| {
-        let text = SharedString::from(text.trim().to_owned());
-        (!text.is_empty()).then(|| div().child(text))
-    };
-    let alone = say.name.is_empty() && say.end.is_empty();
+    // One text, which is cut only at its end: parts of their own would each
+    // leave a gap where they are.
+    let mut whole = String::new();
+    let mut names = Vec::new();
+    for (text, is_name) in [
+        (&say.before, false),
+        (&say.name, true),
+        (&say.after, false),
+        (&say.end, true),
+    ] {
+        let from = whole.len();
+        whole.push_str(text);
+        if is_name && whole.len() > from {
+            names.push((from..whole.len(), gpui::HighlightStyle::color(name.into())));
+        }
+    }
     div()
         .flex_1()
         .min_w_0()
-        .flex()
-        .gap(style::space::S4)
-        .overflow_hidden()
+        .truncate()
         .text_color(color)
-        .children(part(&say.before).map(|before| match alone {
-            true => before.min_w_0().truncate(),
-            false => before.flex_none(),
-        }))
-        .children(part(&say.name).map(|part| part.min_w_0().truncate().text_color(name)))
-        .children(part(&say.after).map(|after| after.flex_none()))
-        .children(part(&say.end).map(|part| part.min_w_0().truncate().text_color(name)))
+        .child(gpui::StyledText::new(whole).with_highlights(names))
 }
 
 /// The colour of what is on the device's screen while that is black, which

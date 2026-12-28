@@ -581,7 +581,7 @@ fn two_taps_are_one_double_tap() {
 fn a_pinch_zooms_a_photo_and_a_map() {
     let app = Fixture::on("photo");
     for target in ["Photo", "Sign"] {
-        for (scale, least, most) in [(2.0, 1.6, 2.4), (0.5, 0.4, 0.65)] {
+        for (scale, least, most) in [(2.0, 1.85, 2.15), (0.5, 0.45, 0.55)] {
             app.launch("photo");
             app.act(Action::Pinch(label(target), scale));
             let zoomed = app.event("zoomed")["v"].as_f64().unwrap();

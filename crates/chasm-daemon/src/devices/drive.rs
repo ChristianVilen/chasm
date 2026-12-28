@@ -22,8 +22,8 @@ use chasm_device_probe::EXACT_LINES;
 use chasm_device_protocol::journal::{Crash, Cursor, Entry, Kinds};
 use chasm_device_protocol::{
     Act, Action, ActionResult, Actor, Button, Delivered, Doing, Edge, ElementRef, Expectation,
-    Expected, Mods, Orientation, Outside, Point, Refusal, Selector, Side, Step, StepPart, Stop,
-    Target, Typed, UiTree, count_errors, counted, key_without_text,
+    Expected, Mods, Orientation, Outside, Point, Rect, Refusal, Selector, Side, Step, StepPart,
+    Stop, Target, Typed, UiTree, count_errors, counted, key_without_text,
 };
 use chasm_protocol::{
     DeviceExpect, DeviceExpected, DeviceInput, DeviceInspection, DeviceLogLine, DeviceLogs,
@@ -37,7 +37,7 @@ mod settings;
 use super::core::{Core, lock};
 use super::hold::{Barred, Holder, Permit, THEIRS, session_of};
 use super::runs::{self, Answer, NoAnswer, NotBegun, Run};
-use super::screen::{self, Found, Said, Screen, plain};
+use super::screen::{self, Found, Moves, Said, Screen, plain};
 use super::scrub::Scrub;
 use super::slim::Profile;
 
@@ -50,6 +50,9 @@ const SCROLLS: u32 = 25;
 /// Between looks for what is expected, and before the one that shows whether
 /// it stays.
 const LOOKS: Duration = Duration::from_millis(80);
+/// How long what a name stands for may go on being made anew, as while an
+/// app starts.
+const REPLACED: Duration = Duration::from_secs(5);
 /// How long a menu may take to fold back.
 const CLOSING: Duration = Duration::from_secs(2);
 /// Between looks for something new.
@@ -293,6 +296,74 @@ pub(super) fn run(core: &Arc<Core>, asked: &Asked<'_>) -> DeviceReport {
     .unwrap_or_else(unusable)
 }
 
+/// What a name, a reference or a place stands for.
+struct Aimed {
+    target: Target,
+    element: Option<ElementRef>,
+    /// Where it was when it was looked up by its name.
+    frame: Option<Rect>,
+    /// What to say of how it was found.
+    note: Option<String>,
+}
+
+impl Aimed {
+    fn at(element: ElementRef) -> Self {
+        Self {
+            target: Target::Element(element.clone()),
+            element: Some(element),
+            frame: None,
+            note: None,
+        }
+    }
+}
+
+/// What there was before an action.
+struct Start {
+    /// The elements it is aimed at.
+    aimed: Vec<ElementRef>,
+    screen: Option<UiTree>,
+    /// What may be over the first of them.
+    beside: Option<String>,
+}
+
+/// What said a text before an action that is to bring it.
+#[derive(Default)]
+struct Before {
+    said: Vec<Said>,
+    /// The screen that was on.
+    screen: Option<Screen>,
+    /// Whether something put elsewhere says it anew. What only scrolls
+    /// passes what stays in sight.
+    counts_moves: bool,
+    /// What the action drags, and all that holds it.
+    dragged: Vec<u64>,
+    /// Whether people could read it at any time.
+    was_shown: AtomicBool,
+}
+
+impl Before {
+    /// Whether nothing says the text anymore. An identifier alone is no
+    /// text to whom something else showed it.
+    fn is_gone(&self, now: &[Said]) -> bool {
+        if now.iter().any(|said| !said.hidden) {
+            self.was_shown.store(true, Ordering::Relaxed);
+        }
+        (now.iter()).all(|said| said.hidden && self.was_shown.load(Ordering::Relaxed))
+    }
+}
+
+/// Whether nothing was done as what it was aimed at isn't there anymore.
+fn is_replaced(result: &ActionResult) -> bool {
+    matches!(result.stop, Stop::Stale { .. } | Stop::NotFound)
+        && result.delivered == Delivered::Nothing
+}
+
+/// Whether `asked` is looked up on the screen: it is neither a reference nor
+/// a place.
+fn is_name(asked: &str) -> bool {
+    screen::reference(asked).is_none() && screen::point(asked).is_none()
+}
+
 struct Driver<'a> {
     core: &'a Arc<Core>,
     run: &'a Arc<Run>,
@@ -403,17 +474,20 @@ impl Driver<'_> {
     /// what is new of it, if anything is.
     fn with_screen(&self, mut report: DeviceReport) -> DeviceReport {
         if let Ok(tree) = self.tree(false) {
-            self.tell_screen(&mut report, tree, false);
+            self.tell_screen(&mut report, tree, false, Moves::Told(&[]));
         }
         report
     }
 
     /// Adds to a report what the session doesn't know of the screen: how it
     /// changed, or all of it if it is another one or `whole` is asked for.
-    fn tell_screen(&self, answer: &mut DeviceReport, tree: UiTree, whole: bool) {
+    fn tell_screen(&self, answer: &mut DeviceReport, tree: UiTree, whole: bool, moves: Moves<'_>) {
         let screen = self.brief(&tree);
         let before = self.seen(|seen| seen.screen.take());
-        match before.filter(|_| !whole).and_then(|b| screen.since(&b)) {
+        match before
+            .filter(|_| !whole)
+            .and_then(|b| screen.since(&b, moves))
+        {
             Some(changes) => answer.changes = Some(changes),
             None => answer.screen = Some(screen.show()),
         }
@@ -554,11 +628,19 @@ impl Driver<'_> {
     /// Where what is at `of` comes from, and what it is in.
     fn source(&self, of: &str) -> DeviceReport {
         let found = || -> Early<DeviceReport> {
+            let Aimed {
+                target,
+                element,
+                frame,
+                ..
+            } = self.aim(of)?;
             let tree = self.tree(false)?;
-            let (target, element) = self.aim(of)?;
+            // One made anew since is where the one that was found was.
             let node = (element.as_ref())
                 .and_then(|e| tree.nodes.iter().find(|n| n.element.id == e.id))
-                .map(|n| [n.frame.x, n.frame.y, n.frame.width, n.frame.height]);
+                .map(|n| n.frame)
+                .or(frame)
+                .map(|f| [f.x, f.y, f.width, f.height]);
             let inspection = self.inspection(&tree);
             let (at, frame) = match (target, node) {
                 (Target::Point(at), _) => ([at.x, at.y], None),
@@ -666,18 +748,14 @@ impl Driver<'_> {
     // Finding
 
     /// The element that `asked` names. Nothing is touched if there is none.
-    fn aim(&self, asked: &str) -> Early<(Target, Option<ElementRef>)> {
+    fn aim(&self, asked: &str) -> Early<Aimed> {
         self.aim_by(asked, screen::find)
     }
 
-    fn aim_by(
-        &self,
-        asked: &str,
-        find: impl Fn(&UiTree, &Screen, &str) -> Found,
-    ) -> Early<(Target, Option<ElementRef>)> {
+    fn aim_by(&self, asked: &str, find: impl Fn(&UiTree, &Screen, &str) -> Found) -> Early<Aimed> {
         if let Some(id) = screen::reference(asked) {
             return match self.seen(|seen| seen.refs.get(&id).cloned()) {
-                Some(element) => Ok((Target::Element(element.clone()), Some(element))),
+                Some(element) => Ok(Aimed::at(element)),
                 None => Err(Box::new(self.with_screen(not_done(
                     format!("No element you were shown is {}.", plain(asked, 20)),
                     "Nothing was touched. Pick from the screen as it is now",
@@ -688,7 +766,12 @@ impl Driver<'_> {
             let [w, h] = self.size();
             let inside = at.x >= 0.0 && at.y >= 0.0 && at.x < w as f32 && at.y < h as f32;
             return if inside {
-                Ok((Target::Point(at), None))
+                Ok(Aimed {
+                    target: Target::Point(at),
+                    element: None,
+                    frame: None,
+                    note: None,
+                })
             } else {
                 Err(Box::new(not_done(
                     format!("The screen is {w} by {h} points, and that is outside it."),
@@ -701,8 +784,23 @@ impl Driver<'_> {
         let brief = self.brief(&tree);
         match find(&tree, &brief, asked) {
             Found::One(at) => {
-                let element = tree.nodes[at].element.clone();
-                Ok((Target::Element(element.clone()), Some(element)))
+                let node = &tree.nodes[at];
+                let is_hidden = screen::is_hidden_name(&tree, &brief, at, asked);
+                let label = node.element.label.as_deref().unwrap_or_default();
+                // Whoever asked may have meant what the screen says.
+                let note = (is_hidden && !label.is_empty()).then(|| {
+                    let label = self.plain(label, STEP_TEXT);
+                    let asked = quoted(asked);
+                    format!(
+                        "{asked} is the app's identifier for {}, and no text on the screen.",
+                        quoted(&label)
+                    )
+                });
+                Ok(Aimed {
+                    frame: Some(node.frame),
+                    note,
+                    ..Aimed::at(node.element.clone())
+                })
             }
             Found::Maybe(near) => Err(Box::new(self.choose(asked, near))),
             Found::Nothing if self.is_behind(asked) => {
@@ -755,8 +853,20 @@ impl Driver<'_> {
             );
             return Ok([at.x - w, at.y - h, w * 2.0, h * 2.0]);
         }
-        let (_, element) = self.aim(asked)?;
-        let tree = self.tree(false)?;
+        let started = Instant::now();
+        let (element, tree) = loop {
+            let element = self.aim(asked)?.element;
+            let tree = self.tree(false)?;
+            let is_there = tree
+                .nodes
+                .iter()
+                .any(|n| Some(&n.element) == element.as_ref());
+            let over = started.elapsed() >= REPLACED || self.gone.load(Ordering::SeqCst);
+            if is_there || !is_name(asked) || over {
+                break (element, tree);
+            }
+            thread::sleep(LOOKS);
+        };
         let node = (tree.nodes.iter()).find(|n| Some(&n.element) == element.as_ref());
         if node.is_some_and(|n| n.traits.has(chasm_device_protocol::Traits::UNPLACED)) {
             return Err(Box::new(not_done(
@@ -830,9 +940,13 @@ impl Driver<'_> {
         doing: Doing,
         work: impl FnOnce() -> Early<DeviceReport>,
     ) -> Early<DeviceReport> {
+        // Where a slider is tells whether it is as asked, also if it was so
+        // before.
+        let sets =
+            matches!(&doing, Doing::Drag { to: Some(to), .. } if screen::share(to).is_some());
         self.begin(doing)?;
         let done = work().unwrap_or_else(|early| *early);
-        self.tell_step(ended(&done));
+        self.tell_step(ended(&done, sets));
         Ok(done)
     }
 
@@ -1202,35 +1316,19 @@ impl Driver<'_> {
             input,
             DeviceInput::Launch { .. } | DeviceInput::OpenUrl { .. }
         );
-        let before = match expect {
+        let mut before = match expect {
             Some(expect) if !anew && *input != (DeviceInput::Wait {}) => {
                 self.said_before(expect)?
             }
-            _ => Vec::new(),
+            _ => Before::default(),
         };
         let mut said = String::new();
-        let action = match input {
-            DeviceInput::Tap { on, hold_ms, twice } => Action::Tap {
-                target: self.aim(on)?.0,
-                hold_ms: *hold_ms,
-                twice: *twice,
-            },
-            DeviceInput::Drag { from, to, hold_ms } => self.drag_to(from, to, *hold_ms)?,
-            DeviceInput::Pinch { on, percent } => Action::Pinch {
-                target: self.aim(on)?.0,
-                scale: f64::from(*percent) / 100.0,
-            },
-            DeviceInput::Type {
-                into,
-                text,
-                append,
-                secret,
-            } => Action::Type {
-                target: Some(self.aim_by(into, screen::find_field)?.0),
-                text: text.0.as_str().into(),
-                replace: !append,
-                secret: *secret,
-            },
+        let mut hidden = Vec::new();
+        let mut action = match input {
+            DeviceInput::Tap { .. }
+            | DeviceInput::Drag { .. }
+            | DeviceInput::Pinch { .. }
+            | DeviceInput::Type { .. } => self.aimed(input, &mut hidden)?,
             DeviceInput::Press { key } => press(key)?,
             DeviceInput::Scroll { to, on, until } => {
                 if let Some(until) = until {
@@ -1305,30 +1403,7 @@ impl Driver<'_> {
             DeviceInput::Relaunch {} | DeviceInput::Wait {} => Action::Wait { after: None },
         };
         let waits = matches!(action, Action::Wait { .. });
-        let aimed: Vec<ElementRef> = match &action {
-            Action::Tap { target, .. }
-            | Action::Pinch { target, .. }
-            | Action::Type {
-                target: Some(target),
-                ..
-            } => vec![target],
-            Action::Drag { from, to, .. } => vec![from, to],
-            _ => Vec::new(),
-        }
-        .into_iter()
-        .filter_map(|target| match target {
-            Target::Element(e) => Some(e.clone()),
-            _ => None,
-        })
-        .collect();
-        let drags = matches!(input, DeviceInput::Drag { .. }).then(|| action.clone());
-        // What is there before it, as the action may change it.
-        let screen_before = match aimed.is_empty() && drags.is_none() {
-            true => None,
-            false => self.run.tree(false).ok(),
-        };
-        let beside = (aimed.first().zip(screen_before.as_ref()))
-            .and_then(|(e, tree)| screen::at_the_same_place(tree, e.id));
+        let mut start = self.start_of(&action);
         if let Ok(since) = since
             && *input != (DeviceInput::Wait {})
         {
@@ -1341,8 +1416,61 @@ impl Driver<'_> {
             Action::Drag { hold_ms, .. } | Action::Tap { hold_ms, .. } => hold_ms.unwrap_or(0),
             _ => 0,
         };
-        let until = Instant::now() + Duration::from_millis(u64::from(limit_ms) + u64::from(rests));
-        let mut result = self.perform(action, limit_ms)?;
+        let waits_for = Duration::from_millis(u64::from(limit_ms) + u64::from(rests));
+        let mut until = Instant::now() + waits_for;
+        let mut result = self.perform(action.clone(), limit_ms)?;
+        // What had the name may be there anew, as while an app starts.
+        let names = match input {
+            DeviceInput::Tap { on, .. } | DeviceInput::Pinch { on, .. } => vec![on],
+            DeviceInput::Type { into, .. } => vec![into],
+            DeviceInput::Drag { from, to, .. } => vec![from, to],
+            _ => Vec::new(),
+        };
+        let references: Vec<u64> = (names.iter())
+            .filter_map(|name| screen::reference(name))
+            .collect();
+        let anew_until = until.min(Instant::now() + REPLACED);
+        while is_replaced(&result)
+            && names.iter().any(|name| is_name(name))
+            && Instant::now() < anew_until
+            && !self.gone.load(Ordering::SeqCst)
+        {
+            thread::sleep(LOOKS);
+            // What a reference is of doesn't come back.
+            let tree = self.tree(false)?;
+            let is_there = |e: &ElementRef| tree.nodes.iter().any(|n| n.element == *e);
+            let mut referred = start.aimed.iter().filter(|e| references.contains(&e.id));
+            if !referred.all(is_there) {
+                break;
+            }
+            hidden.clear();
+            // It may be away for a moment.
+            let Ok(again) = self.aimed(input, &mut hidden) else {
+                continue;
+            };
+            // What says the text was made anew as well.
+            if let Some(Ok(now)) = expect.map(|expect| self.said_before(expect)) {
+                before = now;
+            }
+            action = again;
+            start = self.start_of(&action);
+            until = Instant::now() + waits_for;
+            result = self.perform(action.clone(), limit_ms)?;
+        }
+        let Start {
+            aimed,
+            screen: screen_before,
+            beside,
+        } = start;
+        let drags = matches!(input, DeviceInput::Drag { .. }).then_some(action);
+        let dragged = (aimed.first().zip(screen_before.as_ref())).filter(|_| drags.is_some());
+        let dragged = dragged.map_or_else(Vec::new, |(e, tree)| screen::held_by(tree, e.id));
+        let scrolls = matches!(
+            input,
+            DeviceInput::Scroll { .. } | DeviceInput::Swipe { .. }
+        );
+        before.counts_moves = !scrolls;
+        before.dragged.clone_from(&dragged);
         if let Some(expect) = expect {
             if *input != (DeviceInput::Wait {}) && result.stop.ran_its_course() {
                 self.tell_awaited(expect);
@@ -1351,9 +1479,7 @@ impl Driver<'_> {
             result = self.await_expected(expect, &before, asked, result, until)?;
         }
         let mut answer = verdict(&self.run.shown.scrub(), &result, waits, limit_ms);
-        if let (Some(first), Stop::Stale { .. } | Stop::NotFound, Delivered::Nothing) =
-            (aimed.first(), &result.stop, &result.delivered)
-        {
+        if let Some(first) = aimed.first().filter(|_| is_replaced(&result)) {
             let now = self.run.tree(true).unwrap_or_default();
             let is_there = |e: &&ElementRef| now.nodes.iter().any(|n| n.element == **e);
             let changed = aimed.iter().find(|e| !is_there(e));
@@ -1363,6 +1489,11 @@ impl Driver<'_> {
         if let Some(beside) = beside.filter(|_| result.unanswered) {
             let beside = quoted(&self.plain(&beside, 80));
             answer.message += &format!(" {beside} is at the same place and may be over it.");
+        }
+        if result.delivered != Delivered::Nothing {
+            for note in hidden {
+                answer.message += &format!(" {note}");
+            }
         }
         if !said.is_empty() {
             answer.message = match answer.message.as_str() {
@@ -1377,12 +1508,16 @@ impl Driver<'_> {
             });
         }
         if result.met == Some(false)
-            && !before.is_empty()
+            && !before.said.is_empty()
             && matches!(expect, Some(DeviceExpect::Appears(_)))
         {
             answer.message += " It was on the screen before, and nothing new says it.";
         }
-        let (mut answer, after) = self.with_changes(answer, &result, anew);
+        let moves = match scrolls {
+            true => Moves::Untold,
+            false => Moves::Told(&dragged),
+        };
+        let (mut answer, after) = self.with_changes(answer, &result, anew, moves);
         if let (Some(drag), Some(before), Some(after)) = (&drags, &screen_before, &after)
             && result.stop.ran_its_course()
         {
@@ -1415,13 +1550,85 @@ impl Driver<'_> {
         Ok(answer)
     }
 
+    /// The action for `input`, which is aimed at something on the screen.
+    /// Adds to `notes` what there is to say of how that was found.
+    fn aimed(&self, input: &DeviceInput, notes: &mut Vec<String>) -> Early<Action> {
+        let mut target = |aimed: Aimed| {
+            notes.extend(aimed.note);
+            aimed.target
+        };
+        Ok(match input {
+            DeviceInput::Tap { on, hold_ms, twice } => Action::Tap {
+                target: target(self.aim(on)?),
+                hold_ms: *hold_ms,
+                twice: *twice,
+            },
+            DeviceInput::Drag { from, to, hold_ms } => self.drag_to(from, to, *hold_ms, notes)?,
+            DeviceInput::Pinch { on, percent } => Action::Pinch {
+                target: target(self.aim(on)?),
+                scale: f64::from(*percent) / 100.0,
+            },
+            DeviceInput::Type {
+                into,
+                text,
+                append,
+                secret,
+            } => Action::Type {
+                target: Some(target(self.aim_by(into, screen::find_field)?)),
+                text: text.0.as_str().into(),
+                replace: !append,
+                secret: *secret,
+            },
+            _ => unreachable!("aimed at nothing by its name"),
+        })
+    }
+
+    /// What there is before `action`, as that may change it.
+    fn start_of(&self, action: &Action) -> Start {
+        let aimed: Vec<ElementRef> = match action {
+            Action::Tap { target, .. }
+            | Action::Pinch { target, .. }
+            | Action::Type {
+                target: Some(target),
+                ..
+            } => vec![target],
+            Action::Drag { from, to, .. } => vec![from, to],
+            _ => Vec::new(),
+        }
+        .into_iter()
+        .filter_map(|target| match target {
+            Target::Element(e) => Some(e.clone()),
+            _ => None,
+        })
+        .collect();
+        let screen = match aimed.is_empty() && !matches!(action, Action::Drag { .. }) {
+            true => None,
+            false => self.run.tree(false).ok(),
+        };
+        let beside = (aimed.first().zip(screen.as_ref()))
+            .and_then(|(e, tree)| screen::at_the_same_place(tree, e.id));
+        Start {
+            aimed,
+            screen,
+            beside,
+        }
+    }
+
     /// A finger's way from what `from` names to what `to` does.
-    fn drag_to(&self, from: &str, to: &str, hold_ms: Option<u32>) -> Early<Action> {
+    fn drag_to(
+        &self,
+        from: &str,
+        to: &str,
+        hold_ms: Option<u32>,
+        notes: &mut Vec<String>,
+    ) -> Early<Action> {
         let share = screen::share(to);
-        let (start, element) = match share {
+        let start = match share {
             Some(_) => self.aim_by(from, screen::find_slider)?,
             None => self.aim(from)?,
         };
+        notes.extend(start.note);
+        let (start, element) = (start.target, start.element);
         let drag = |to: Target, share| Action::Drag {
             from: start.clone(),
             to,
@@ -1446,7 +1653,8 @@ impl Driver<'_> {
             }
             early
         })?;
-        Ok(drag(end.0, None))
+        notes.extend(end.note);
+        Ok(drag(end.target, None))
     }
 
     /// Adds where a slider came to, or that a drag moved nothing by itself.
@@ -1509,6 +1717,10 @@ impl Driver<'_> {
         let tree = self.run.tree(true).unwrap_or_default();
         let now = tree.nodes.iter().find(|n| n.element.id == element.id);
         match now.and_then(|n| named(&n.element)) {
+            // Another in all that tells one from its like.
+            Some(now) if named(element).as_ref() == Some(&now) => {
+                format!("{was} was replaced by another of that name.")
+            }
             Some(now) => format!("{was} is now {now}."),
             None => format!("{was} is gone."),
         }
@@ -1535,11 +1747,11 @@ impl Driver<'_> {
     /// it would end at once, whether or not the action works, so only what
     /// says it anew counts ([`Self::await_expected`]). Something expected to go must
     /// be there.
-    fn said_before(&self, expect: &DeviceExpect) -> Early<Vec<Said>> {
+    fn said_before(&self, expect: &DeviceExpect) -> Early<Before> {
         let tree = self.tree(false)?;
         let (DeviceExpect::Appears(text) | DeviceExpect::Disappears(text)) = expect;
-        let before = self.saying(&tree, text);
-        if before.is_empty() && matches!(expect, DeviceExpect::Disappears(_)) {
+        let said = self.saying(&tree, text);
+        if said.is_empty() && matches!(expect, DeviceExpect::Disappears(_)) {
             let none = format!(
                 "Nothing on the screen says {}, so it can't go.",
                 quoted(text)
@@ -1547,30 +1759,37 @@ impl Driver<'_> {
             let next = "Nothing was touched. Correct the expectation or leave it out";
             return Err(Box::new(self.with_screen(not_done(none, next))));
         }
-        Ok(before)
+        Ok(Before {
+            screen: Some(self.brief(&tree)),
+            was_shown: AtomicBool::new(said.iter().any(|said| !said.hidden)),
+            said,
+            ..Before::default()
+        })
     }
 
     /// Waits after an action until the screen shows what is expected, by
-    /// something that isn't in `before`, and can be used: at once if it came
-    /// in its place ([`screen::in_place`]), else once the screen is still. Puts whether it came
-    /// into the result. No longer once iOS asks something, if `asked`:
-    /// nothing comes before that is answered.
+    /// something that isn't in `before`, or not in that place, and can be
+    /// used: at once if it came in its place ([`screen::in_place`]), else once
+    /// the screen is still. Puts whether it came into the result. No longer
+    /// once iOS asks something, if `asked`: nothing comes before that is
+    /// answered.
     ///
     /// The shim waits only for the screen to be still. What a screen says is
     /// decided here alone ([`screen::saying`]).
     fn await_expected(
         &self,
         expect: &DeviceExpect,
-        before: &[Said],
+        before: &Before,
         asked: bool,
         mut result: ActionResult,
         until: Instant,
     ) -> Early<ActionResult> {
         let holds = |tree: &UiTree| match expect {
             DeviceExpect::Appears(text) => {
-                (self.saying(tree, text).iter()).any(|said| !before.contains(said))
+                let said = self.saying(tree, text);
+                said.iter().any(self.is_new(tree, before))
             }
-            DeviceExpect::Disappears(text) => self.saying(tree, text).is_empty(),
+            DeviceExpect::Disappears(text) => before.is_gone(&self.saying(tree, text)),
         };
         let asks = |tree: &UiTree| asked && screen::system_asks(tree).is_some();
         let mut first = None;
@@ -1610,17 +1829,37 @@ impl Driver<'_> {
         Ok(result)
     }
 
+    /// Whether something in `tree` says the text anew: it didn't before, or it
+    /// was put elsewhere among its like. An identifier alone says nothing
+    /// anew where people could read the text.
+    fn is_new<'a>(&self, tree: &'a UiTree, before: &'a Before) -> impl Fn(&Said) -> bool + 'a {
+        let screens = (before.screen.as_ref())
+            .filter(|_| before.counts_moves)
+            .map(|was| (was, self.brief(tree)));
+        move |said| {
+            let has_moved = || {
+                (screens.as_ref())
+                    .is_some_and(|(was, now)| now.has_moved(was, said, &before.dragged, tree))
+            };
+            !(said.hidden && before.was_shown.load(Ordering::Relaxed))
+                && (!before.said.contains(said) || has_moved())
+        }
+    }
+
     /// Whether what is expected has come in its place on the still screen
     /// that `from` was, and is the same a moment later.
-    fn stays(&self, from: &UiTree, expect: &DeviceExpect, before: &[Said]) -> bool {
+    fn stays(&self, from: &UiTree, expect: &DeviceExpect, before: &Before) -> bool {
         let Ok(now) = self.run.tree(false) else {
             return false;
         };
         let in_place = match expect {
-            DeviceExpect::Appears(text) => (self.saying(&now, text).iter())
-                .any(|said| !before.contains(said) && screen::in_place(from, &now, said)),
+            DeviceExpect::Appears(text) => {
+                let is_new = self.is_new(&now, before);
+                (self.saying(&now, text).iter())
+                    .any(|said| is_new(said) && screen::in_place(from, &now, said))
+            }
             DeviceExpect::Disappears(text) => {
-                self.saying(&now, text).is_empty()
+                before.is_gone(&self.saying(&now, text))
                     && (self.saying(from, text).iter())
                         .all(|said| screen::in_place(&now, from, said))
             }
@@ -1678,7 +1917,7 @@ impl Driver<'_> {
             result.errors = errors.clone();
             if !result.stop.ran_its_course() {
                 let answer = verdict(&self.run.shown.scrub(), &result, false, limit_ms);
-                return Ok(self.with_changes(answer, &result, false).0);
+                return Ok(self.with_changes(answer, &result, false, Moves::Untold).0);
             }
             found = there(&self.tree(false)?);
             let came = found == Reach::Free;
@@ -1712,7 +1951,7 @@ impl Driver<'_> {
             };
             let mut answer = report(outcome, message, next);
             answer.expected = expected(came);
-            return Ok(self.with_changes(answer, &result, false).0);
+            return Ok(self.with_changes(answer, &result, false, Moves::Untold).0);
         }
         unreachable!("the last round answers")
     }
@@ -1730,6 +1969,7 @@ impl Driver<'_> {
         mut answer: DeviceReport,
         result: &ActionResult,
         anew: bool,
+        moves: Moves<'_>,
     ) -> (DeviceReport, Option<UiTree>) {
         answer.errors = (result.errors.iter())
             .take(ERRORS)
@@ -1765,7 +2005,7 @@ impl Driver<'_> {
         let puzzling = result.unanswered || answer.outcome != DeviceOutcome::Done;
         let unseen = tree.unseen.iter().map(|u| plain(&u.why, 80)).next();
         let busy = self.brief(&tree).is_busy();
-        self.tell_screen(&mut answer, tree.clone(), anew);
+        self.tell_screen(&mut answer, tree.clone(), anew, moves);
         if let Some(why) = unseen.filter(|_| puzzling && answer.screen.is_none()) {
             notes.push(format!(
                 "Part of the screen can't be read ({why}); `chasm device screenshot` shows it"
@@ -1786,11 +2026,16 @@ fn hide(scrub: &Scrub, report: &mut DeviceReport) {
         hide(&mut e.text);
         e.value.iter_mut().for_each(hide);
         e.placeholder.iter_mut().for_each(hide);
+        e.row.iter_mut().for_each(hide);
     };
     report.errors.iter_mut().for_each(hide);
     if let Some(c) = &mut report.changes {
         for list in [&mut c.added, &mut c.changed, &mut c.gone] {
             list.iter_mut().for_each(texts);
+        }
+        for m in &mut c.moved {
+            texts(&mut m.element);
+            m.after.iter_mut().for_each(hide);
         }
     }
     if let Some(s) = &mut report.screen {
@@ -1806,15 +2051,19 @@ fn hide(scrub: &Scrub, report: &mut DeviceReport) {
     }
 }
 
-/// How the step that `done` answers for came out.
-fn ended(done: &DeviceReport) -> StepPart {
+/// How the step that `done` answers for came out. One that `sets` something
+/// expects that to be so.
+fn ended(done: &DeviceReport, sets: bool) -> StepPart {
     use DeviceOutcome::*;
     let not_done = matches!(done.outcome, NotDone | NotInControl | NoDevice).then(|| {
         let first = done.message.split(". ").next().unwrap_or_default();
         first.trim_end_matches('.').to_owned()
     });
     StepPart::Ended {
-        met: done.expected.as_ref().and_then(|e| e.held),
+        met: match &done.expected {
+            Some(expected) => expected.held,
+            None => (sets && done.outcome == Done).then_some(true),
+        },
         not_done,
     }
 }

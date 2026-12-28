@@ -47,6 +47,12 @@ impl Past {
     pub fn rgb(&self) -> Option<Vec<u8>> {
         self.picture.rgb([0, 0, self.width, self.height], 1)
     }
+
+    /// Its pixels as [`Self::rgb`] gives them, where it is made `width` by
+    /// `height`.
+    pub fn rgb_scaled(&self, width: u32, height: u32) -> Option<Vec<u8>> {
+        (self.picture).rgb_scaled([self.width, self.height], [width, height])
+    }
 }
 
 /// Which picture.

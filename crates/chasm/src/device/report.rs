@@ -159,7 +159,8 @@ fn quoted(text: &str) -> String {
 }
 
 fn changes(out: &mut String, c: &DeviceChanges) {
-    let same = c.added.is_empty() && c.changed.is_empty() && c.gone.is_empty();
+    let same =
+        c.added.is_empty() && c.changed.is_empty() && c.gone.is_empty() && c.moved.is_empty();
     if same && c.keyboard.is_none() && c.more == 0 {
         *out += "The screen is as you last saw it.\n";
         return;
@@ -172,6 +173,13 @@ fn changes(out: &mut String, c: &DeviceChanges) {
     }
     if c.more > 0 {
         let _ = writeln!(out, "  {} more: `chasm device look`", c.more);
+    }
+    for m in &c.moved {
+        let place = match &m.after {
+            Some(before) => format!("now after {}", quoted(before)),
+            None => "now first".to_owned(),
+        };
+        let _ = writeln!(out, "moved: {}, {place}", element(&m.element, false));
     }
     if !c.gone.is_empty() {
         let gone: Vec<_> = (c.gone.iter())
@@ -330,7 +338,7 @@ fn logs(out: &mut String, l: &DeviceLogs) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use chasm_protocol::{DeviceAppearance, DeviceSettings};
+    use chasm_protocol::{DeviceAppearance, DeviceMoved, DeviceSettings};
 
     fn button(id: &str, text: &str) -> DeviceElement {
         DeviceElement {
@@ -376,6 +384,16 @@ mod tests {
                     ..button("e4", "Sign in")
                 }],
                 gone: vec![button("e2", "Help")],
+                moved: vec![
+                    DeviceMoved {
+                        element: button("e5", "Fir"),
+                        after: Some("Cedar".into()),
+                    },
+                    DeviceMoved {
+                        element: button("e6", "Elm"),
+                        after: None,
+                    },
+                ],
                 more_gone: 2,
                 more: 0,
                 keyboard: Some(false),
@@ -390,6 +408,8 @@ mod tests {
              Screen changes:\n\
              ~ e4 button \"Sign in\" disabled\n\
              + e9 button \"Log out\"\n\
+             moved: e5 button \"Fir\", now after \"Cedar\"\n\
+             moved: e6 button \"Elm\", now first\n\
              - \"Help\" and 2 more\n\
              The keyboard is gone.\n"
         );

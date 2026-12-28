@@ -469,6 +469,9 @@ pub struct DeviceChanges {
     pub changed: Vec<DeviceElement>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub gone: Vec<DeviceElement>,
+    /// What is in another place among its like, and otherwise as it was.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub moved: Vec<DeviceMoved>,
     /// How many more are gone.
     #[serde(default, skip_serializing_if = "is_default")]
     pub more_gone: u32,
@@ -478,6 +481,15 @@ pub struct DeviceChanges {
     /// The on-screen keyboard came or went.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub keyboard: Option<bool>,
+}
+
+/// An element that was put elsewhere.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DeviceMoved {
+    pub element: DeviceElement,
+    /// The text of what is before it now; `None` if it is the first.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub after: Option<String>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]

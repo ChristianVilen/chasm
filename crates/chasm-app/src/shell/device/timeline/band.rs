@@ -49,7 +49,7 @@ pub(in crate::shell::device) enum Room {
     /// And who the agent is.
     Whole,
     /// Looking back, a usual sentence fits beside the time and the buttons,
-    /// such as `"Medium" didn't appear after the agent waited for it` with its
+    /// such as `"Medium" didn't appear on the screen after the agent waited for it` with its
     /// 300 design pixels.
     Full,
 }

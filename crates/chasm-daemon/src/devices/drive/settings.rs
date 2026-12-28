@@ -24,6 +24,7 @@ use chasm_protocol::{
 
 use super::super::core::{Core, lock};
 use super::super::runs::Run;
+use super::super::screen::Moves;
 use super::super::sim::SimError;
 use super::super::{check_bundle, store};
 use super::by_hand::in_words;
@@ -336,7 +337,7 @@ impl Driver<'_> {
             then.message.clear();
         }
         if result.met == Some(false)
-            && !before.is_empty()
+            && !before.said.is_empty()
             && matches!(expect, DeviceExpect::Appears(_))
         {
             then.message += " It was on the screen before, and nothing new says it.";
@@ -348,7 +349,7 @@ impl Driver<'_> {
         if then.next.is_empty() {
             then.next.clone_from(&answer.next);
         }
-        let mut then = after(self.with_changes(then, &result, false).0);
+        let mut then = after(self.with_changes(then, &result, false, Moves::Told(&[])).0);
         then.message.truncate(then.message.trim_end().len());
         Ok(then)
     }

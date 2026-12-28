@@ -36,6 +36,42 @@ pub fn rgb(
     Some(rgb)
 }
 
+/// A picture of `width` by `height` pixels made `to` pixels wide and high, in
+/// [`rgb`]'s format. Each pixel is the mean of a few spread over what it
+/// stands for, so that a small picture costs little however large the whole
+/// is.
+pub fn rgb_scaled([luma, chroma]: [Plane<'_>; 2], from: [u32; 2], to: [u32; 2]) -> Option<Vec<u8>> {
+    /// How many each way.
+    const SPREAD: usize = 4;
+    let [from, to] = [from, to].map(|side| side.map(|v| v as usize));
+    let mut rgb = Vec::with_capacity(to[0] * to[1] * 3);
+    // The middles of equal parts of what the pixel stands for.
+    let spread = |along: usize, at: usize| {
+        (0..SPREAD)
+            .map(move |n| ((at * SPREAD + n) * 2 + 1) * from[along] / (to[along] * SPREAD * 2))
+    };
+    for y in 0..to[1] {
+        let mut rows = [(&[][..], &[][..]); SPREAD];
+        for (row, y) in rows.iter_mut().zip(spread(1, y)) {
+            *row = (luma.row(y)?, chroma.row(y / 2)?);
+        }
+        for x in 0..to[0] {
+            let mut sum = [0; 3];
+            for (luma, chroma) in rows {
+                for x in spread(0, x) {
+                    let at = x / 2 * 2;
+                    let of = [*luma.get(x)?, *chroma.get(at)?, *chroma.get(at + 1)?];
+                    sum = std::array::from_fn(|n| sum[n] + usize::from(of[n]));
+                }
+            }
+            let count = SPREAD * SPREAD;
+            let [y, cb, cr] = sum.map(|sum| ((sum + count / 2) / count) as u8);
+            rgb.extend(to_rgb(y, cb, cr));
+        }
+    }
+    Some(rgb)
+}
+
 /// The inverse of `convert.metal`, whose chroma is centred between 127 and
 /// 128.
 fn to_rgb(y: u8, cb: u8, cr: u8) -> [u8; 3] {
@@ -222,5 +258,49 @@ mod tests {
             }
             assert_eq!(read([0, 5, 1, 2]), None);
         }
+    }
+
+    #[test]
+    fn a_small_picture_has_the_colours_of_the_whole_where_they_are() {
+        const SIZE: [usize; 2] = [40, 60];
+        const STRIDE: usize = 48;
+        // The left half blue, the right one in stripes of black and white.
+        let color = |x: usize| match (x < 20, x % 2) {
+            (true, _) => [0, 122, 255],
+            (false, 0) => [0, 0, 0],
+            (false, _) => [255, 255, 255],
+        };
+        let (mut luma, mut chroma) = (vec![0; STRIDE * 60], vec![0; STRIDE * 30]);
+        for (y, x) in (0..SIZE[1]).flat_map(|y| (0..SIZE[0]).map(move |x| (y, x))) {
+            let [l, cb, cr] = converted(color(x));
+            luma[y * STRIDE + x] = l;
+            chroma[y / 2 * STRIDE + x / 2 * 2..][..2].copy_from_slice(&[cb, cr]);
+        }
+        let scaled = |to| {
+            let plane = |bytes| Plane {
+                bytes,
+                stride: STRIDE,
+            };
+            rgb_scaled([plane(&luma), plane(&chroma)], [40, 60], to)
+        };
+        let small = scaled([4, 6]).expect("pixels");
+        assert_eq!(small.len(), 4 * 6 * 3);
+        for (n, is) in small.as_chunks::<3>().0.iter().enumerate() {
+            let was = if n % 4 < 2 { [0, 122, 255] } else { [128; 3] };
+            let near = was
+                .iter()
+                .zip(is)
+                .all(|(a, b): (&u8, _)| a.abs_diff(*b) <= 33);
+            assert!(near, "{n} is {is:?} and was {was:?}");
+        }
+        // No smaller than it is, each pixel is its own.
+        let same = scaled([40, 60]).expect("pixels");
+        assert!(
+            same[..3]
+                .iter()
+                .zip([0, 122, 255])
+                .all(|(a, b)| a.abs_diff(b) <= 2)
+        );
+        assert!(same[21 * 3..][..3].iter().all(|v| *v >= 253));
     }
 }

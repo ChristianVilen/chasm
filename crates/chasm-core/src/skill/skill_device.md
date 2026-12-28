@@ -46,7 +46,9 @@ chasm device wait --expect-gone "Loading" --limit 60
   `tap e3 --twice`.
 - `drag "Volume" 75%` sets a slider. `drag e5 e9 --hold 700` picks up a row or
   card and puts it in the place of `e9`. Without `--hold` a list only scrolls,
-  even by a row's grip. Both ends must be on the screen.
+  even by a row's grip. Both ends must be on the screen. What changed places
+  is told as `moved: e5 row "Rice", now after "Milk"`, and `--expect "Rice"`
+  is met by it.
 - `pinch "Map" 2` zooms in to about twice the size, `0.5` out. A map tells
   little of itself: check with a screenshot.
 - `press keyboard` shows or hides the on-screen keyboard. Keys and `type`

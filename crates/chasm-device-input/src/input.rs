@@ -197,6 +197,12 @@ const PINCH_REST: Duration = Duration::from_millis(120);
 /// apart, in points: far enough for apps to take it, and not so far that they
 /// reach what is around.
 const PINCH_REACH: std::ops::RangeInclusive<f64> = 120.0..=180.0;
+/// How far each finger goes before two are taken for a pinch, in points. The
+/// scale counts from there. It is about 12 where a view scrolls and 6 where
+/// an app has a gesture of its own, which can't be told apart from outside.
+const PINCH_TAKEN: f64 = 9.0;
+/// How near the middle a finger begins at least.
+const PINCH_NEAR: f64 = 8.0;
 /// How far they stay from the edges of the screen, which are the system's.
 const PINCH_MARGIN: f64 = 24.0;
 
@@ -234,9 +240,9 @@ pub fn pinch(screen: &Screen, area: Rect, scale: f64) -> Vec<Step> {
         middle(center.y, half_height, way.1, bounds.height),
     );
     let (from, to) = if scale >= 1.0 {
-        (widest / scale, widest)
+        ((widest / scale - PINCH_TAKEN).max(PINCH_NEAR), widest)
     } else {
-        (widest, widest * scale)
+        (widest, ((widest - PINCH_TAKEN) * scale).max(PINCH_NEAR))
     };
     let steps = glide(PINCH_TIME, None, |f| {
         let reach = from + (to - from) * f;
@@ -368,12 +374,12 @@ mod tests {
     }
 
     #[test]
-    fn a_pinch_scales_the_distance_between_the_fingers() {
+    fn a_pinch_scales_the_distance_from_where_ios_takes_it() {
         let apart = |(a, b): (Point, Point)| (b.x - a.x).hypot(b.y - a.y);
-        for scale in [2.0, 0.5, 10.0, 0.1] {
+        for (scale, taken) in [(2.0, 18.0), (5.0, 18.0), (0.5, -18.0), (0.2, -18.0)] {
             let area = Rect::new(50.0, 100.0, 300.0, 300.0);
             let [from, to] = ends(&pinch(&screen(), area, scale));
-            let ratio = apart(to) / apart(from);
+            let ratio = apart(to) / (apart(from) + taken);
             assert!((ratio - scale).abs() < 1e-9, "{ratio}");
             for at in [from.0, from.1, to.0, to.1] {
                 assert!(area.contains(at), "{at:?}");

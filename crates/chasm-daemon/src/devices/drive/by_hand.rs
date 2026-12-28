@@ -58,7 +58,7 @@ impl Driver<'_> {
             Ok(()) => report(DeviceOutcome::Done, "", ""),
             Err(why) => not_done(why, ""),
         };
-        self.tell_step(ended(&done));
+        self.tell_step(ended(&done, false));
         done
     }
 

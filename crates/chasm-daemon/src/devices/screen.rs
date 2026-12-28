@@ -11,7 +11,7 @@ use chasm_device_protocol::{
     ElementRef, Node, Point, Rect, Screen as Lit, Selector, Target, Traits, UiTree, folded,
     is_invisible,
 };
-use chasm_protocol::{DeviceChanges, DeviceElement, DeviceScreen, DeviceUnseen};
+use chasm_protocol::{DeviceChanges, DeviceElement, DeviceMoved, DeviceScreen, DeviceUnseen};
 
 /// How many elements a screen lists, unless all are asked for. More than a
 /// person could see on one, as what is left out seems not to be there.
@@ -26,6 +26,9 @@ const NEAR: usize = 8;
 const TEXT: usize = 120;
 /// How much where an element is looked at by itself.
 const WHOLE_TEXT: usize = 2000;
+
+/// How many of those that changed places.
+const MOVED: usize = 8;
 
 /// The state of what something is over. That comes and goes with the
 /// keyboard, and isn't told as a change.
@@ -210,6 +213,15 @@ fn element(n: &Node, depth: u32, text: String, max: usize) -> DeviceElement {
     }
 }
 
+/// Whether to tell of what is in another place among its like.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Moves<'a> {
+    /// Something scrolled, past what stays where it is.
+    Untold,
+    /// What was dragged and all that holds it, if something was.
+    Told(&'a [u64]),
+}
+
 /// What is on a screen.
 #[derive(Clone, Debug, Default)]
 pub(super) struct Screen {
@@ -219,6 +231,8 @@ pub(super) struct Screen {
     pub elements: Vec<DeviceElement>,
     pub unseen: Vec<DeviceUnseen>,
     detailed: bool,
+    /// Headers of lists, which stay in sight as their rows scroll by.
+    headers: HashSet<String>,
     /// All that the fields hold whose text is cut where they are listed, by
     /// their names.
     held: HashMap<String, String>,
@@ -279,6 +293,7 @@ impl Screen {
             walk.brief(root, 0, "");
         }
         name_rows(&mut walk.out);
+        name_columns(&mut walk.out);
         // Its texts may be out of view, which isn't the app's fault.
         for row in walk.out.iter_mut().filter(|e| e.kind == "row") {
             let [_, y, _, h] = row.frame;
@@ -331,6 +346,10 @@ impl Screen {
                 })
                 .collect(),
             detailed,
+            headers: (tree.nodes.iter())
+                .filter(|n| is_header(n))
+                .map(name)
+                .collect(),
             held: (tree.nodes.iter())
                 .filter(|n| is_field(n) && !n.is_secure())
                 .filter_map(|n| Some((name(n), n.value.clone()?)))
@@ -367,21 +386,118 @@ impl Screen {
         }
     }
 
+    /// Whether `a` of this screen says and is what `b` of the one before did.
+    fn is_same(&self, before: &Screen, a: &DeviceElement, b: &DeviceElement) -> bool {
+        let state = |e: &DeviceElement| {
+            let state = e.state.iter().filter(|s| *s != COVERED);
+            state.cloned().collect::<Vec<_>>()
+        };
+        (&a.kind, &a.text, &a.value, &a.placeholder, state(a))
+            == (&b.kind, &b.text, &b.value, &b.placeholder, state(b))
+            && self.held.get(&a.id) == before.held.get(&b.id)
+    }
+
+    /// The elements that changed places among their like since `before`, as
+    /// a row does that is put elsewhere, each with what it comes after now.
+    /// What only scrolled along didn't. `dragged` are what was dragged and
+    /// all that holds it: of two that could have passed each other it is that
+    /// one, and it moved as well if its like stayed where they were.
+    pub fn moved(&self, before: &Screen, dragged: &[u64]) -> Vec<DeviceMoved> {
+        let groups = self.alike(before);
+        let mut moved: Vec<DeviceMoved> = groups
+            .iter()
+            .flat_map(|alike| out_of_order(alike, dragged))
+            .collect();
+        let carried = groups.iter().find_map(|alike| {
+            let one = alike.pairs.iter().find(|p| is_one_of(p.now, dragged))?;
+            let others = alike.pairs.iter().filter(|p| p.now.id != one.now.id);
+            let mut others: Vec<Pair> = others.copied().collect();
+            if others.is_empty() {
+                others = self.beside(before, one.now);
+            }
+            let by = one.way();
+            let far = |by: i32, size: i32| by.abs() > size / 2;
+            let left = far(by[0], one.now.frame[2]) || far(by[1], one.now.frame[3]);
+            // Else all of it scrolled.
+            let stayed = |p: &Pair| (0..2).any(|n| (p.way()[n] - by[n]).abs() > SLACK);
+            (left && others.iter().any(stayed)).then(|| DeviceMoved {
+                element: one.now.clone(),
+                after: alike.before(one.now, false),
+            })
+        });
+        if let Some(carried) = carried
+            && moved.is_empty()
+        {
+            moved.push(carried);
+        }
+        moved
+    }
+
+    /// Whether `said` in `tree`, which this is of, was put elsewhere since
+    /// `before`: it is, or is in, what was `dragged` or changed places with
+    /// another.
+    pub fn has_moved(&self, before: &Screen, said: &Said, dragged: &[u64], tree: &UiTree) -> bool {
+        let itself = said.within(tree);
+        let has = |moved: Vec<DeviceMoved>| moved.iter().any(|m| is_one_of(&m.element, &itself));
+        let passed = |alike: &Alike| out_of_order(alike, &itself);
+        has(self.moved(before, dragged))
+            || has(self.alike(before).iter().flat_map(passed).collect())
+    }
+
+    /// What people act on that is on both screens, with its like. What is in
+    /// another of them goes where that goes.
+    fn alike<'a>(&'a self, before: &'a Screen) -> Vec<Alike<'a>> {
+        let mut alike: Vec<Alike> = Vec::new();
+        let mut within: Option<u32> = None;
+        for now in &self.elements {
+            within = within.filter(|depth| now.depth > *depth);
+            let acting = ACTING.contains(&now.kind.as_str());
+            // A row without a name has what it holds told.
+            let unnamed = now.text.is_empty();
+            if within.is_some() || !acting || unnamed {
+                continue;
+            }
+            if self.headers.contains(&now.id) || now.is_unplaced() {
+                continue;
+            }
+            within = Some(now.depth);
+            let key = (now.kind.as_str(), now.depth);
+            let at = alike.iter().position(|a| a.key == key);
+            let at = at.unwrap_or_else(|| {
+                alike.push(Alike {
+                    key,
+                    now: Vec::new(),
+                    pairs: Vec::new(),
+                });
+                alike.len() - 1
+            });
+            alike[at].now.push(Pair { was: now, now });
+            let was = before.elements.iter().find(|b| b.id == now.id);
+            if let Some(was) = was.filter(|b| !b.is_unplaced() && b.kind == now.kind) {
+                alike[at].pairs.push(Pair { was, now });
+            }
+        }
+        alike
+    }
+
+    /// What is on both screens beside `one`, of any kind.
+    fn beside<'a>(&'a self, before: &'a Screen, one: &DeviceElement) -> Vec<Pair<'a>> {
+        let beside = |e: &&DeviceElement| e.depth == one.depth && e.id != one.id;
+        let placed = |e: &&DeviceElement| !e.is_unplaced();
+        let here = self.elements.iter().filter(beside).filter(placed);
+        here.filter_map(|now| {
+            let was = before.elements.iter().find(|b| b.id == now.id);
+            was.filter(placed).map(|was| Pair { was, now })
+        })
+        .collect()
+    }
+
     /// How it differs from `before`; `None` if it is mostly another.
-    pub fn since(&self, before: &Screen) -> Option<DeviceChanges> {
+    pub fn since(&self, before: &Screen, moves: Moves<'_>) -> Option<DeviceChanges> {
         if self.app != before.app || self.size != before.size {
             return None;
         }
-        // `a` is of this screen, and `b` of the one before.
-        let same = |a: &DeviceElement, b: &DeviceElement| {
-            let state = |e: &DeviceElement| {
-                let state = e.state.iter().filter(|s| *s != COVERED);
-                state.cloned().collect::<Vec<_>>()
-            };
-            (&a.kind, &a.text, &a.value, &a.placeholder, state(a))
-                == (&b.kind, &b.text, &b.value, &b.placeholder, state(b))
-                && self.held.get(&a.id) == before.held.get(&b.id)
-        };
+        let same = |a: &DeviceElement, b: &DeviceElement| self.is_same(before, a, b);
         let mut changes = DeviceChanges::default();
         for e in &self.elements {
             match before.elements.iter().find(|b| b.id == e.id) {
@@ -411,8 +527,214 @@ impl Screen {
             changes.more_gone = (changes.gone.len() - GONE / 2) as u32;
             changes.gone.truncate(GONE / 2);
         }
+        if let Moves::Told(dragged) = moves {
+            changes.moved = self.moved(before, dragged);
+            changes.more += changes.moved.len().saturating_sub(MOVED) as u32;
+            changes.moved.truncate(MOVED);
+        }
         changes.keyboard = (self.keyboard != before.keyboard).then_some(self.keyboard);
         Some(changes)
+    }
+}
+
+/// What people put elsewhere or act on, by [`kind`].
+const ACTING: [&str; 6] = ["row", "button", "link", "tab", "image", "switch"];
+
+/// How far apart two are that stand at the same place but for rounding.
+const SLACK: i32 = 2;
+
+/// An element then and now.
+#[derive(Clone, Copy)]
+struct Pair<'a> {
+    was: &'a DeviceElement,
+    now: &'a DeviceElement,
+}
+
+impl Pair<'_> {
+    /// How far it went to the right and down.
+    fn way(&self) -> [i32; 2] {
+        std::array::from_fn(|n| self.now.frame[n] - self.was.frame[n])
+    }
+}
+
+/// Elements of one kind that are equally deep.
+struct Alike<'a> {
+    key: (&'a str, u32),
+    /// All that are there now, each as what it was too.
+    now: Vec<Pair<'a>>,
+    /// Those that were there before.
+    pairs: Vec<Pair<'a>>,
+}
+
+impl Alike<'_> {
+    /// The text of the one that comes before `one`, in its column if they
+    /// are read `down`.
+    fn before(&self, one: &DeviceElement, down: bool) -> Option<String> {
+        let all = reading(&self.now, |pair| pair.now.frame, down);
+        let at = all.iter().position(|pair| pair.now.id == one.id)?;
+        let before = all[at.checked_sub(1)?].now;
+        let beside = (before.frame[0] - one.frame[0]).abs() <= one.frame[2] / 2;
+        (!down || beside).then(|| before.text.clone())
+    }
+}
+
+fn is_one_of(e: &DeviceElement, ids: &[u64]) -> bool {
+    reference(&e.id).is_some_and(|id| ids.contains(&id))
+}
+
+/// `all` as people read them: line by line, or `down` one column after the
+/// other.
+fn reading<'a>(all: &[Pair<'a>], at: impl Fn(&Pair) -> [i32; 4], down: bool) -> Vec<Pair<'a>> {
+    let mut all = all.to_vec();
+    // Along which they are in one line or column, and along which in order.
+    let ways = |pair: &Pair| {
+        let [x, y, w, h] = at(pair);
+        match down {
+            true => (x, w, y),
+            false => (y, h, x),
+        }
+    };
+    all.sort_by_key(|pair| ways(pair).0);
+    let mut sorted = Vec::new();
+    while let Some(first) = all.first() {
+        let (from, size, _) = ways(first);
+        // What begins in the first half of one is beside it.
+        let beside = all.partition_point(|pair| ways(pair).0 <= from + size / 2);
+        let mut line: Vec<_> = all.drain(..beside).collect();
+        line.sort_by_key(|pair| ways(pair).2);
+        sorted.extend(line);
+    }
+    sorted
+}
+
+/// Those of `all` that come elsewhere among the others than they did: as few
+/// as explain it, whether they are lines of a list or cards in columns.
+fn out_of_order(alike: &Alike, dragged: &[u64]) -> Vec<DeviceMoved> {
+    let all = &alike.pairs[..];
+    if all.len() < 2 {
+        return Vec::new();
+    }
+    let moved = |down: bool| {
+        let then = reading(all, |pair| pair.was.frame, down);
+        let now = reading(all, |pair| pair.now.frame, down);
+        let rank = |pair: &Pair| then.iter().position(|p| p.now.id == pair.now.id);
+        let ranks: Vec<_> = now.iter().filter_map(rank).collect();
+        let is_dragged = |i: &usize| is_one_of(now[*i].now, dragged);
+        let alone = (0..now.len()).find(is_dragged).filter(|out| {
+            let rest = ranks.iter().enumerate().filter(|(i, _)| i != out);
+            rest.map(|(_, rank)| rank).is_sorted() && !ranks.is_sorted()
+        });
+        let mut out = match alone {
+            Some(one) => vec![one],
+            None => besides_longest_run(&ranks),
+        };
+        if down {
+            // One can be the last of a column and the first of the next.
+            let column = |i: &usize| {
+                let Pair { was, now } = now[*i];
+                (now.frame[0] - was.frame[0]).abs() > now.frame[2] / 2
+            };
+            let others = (0..now.len()).filter(|i| !out.contains(i) && column(i));
+            let others: Vec<_> = others.collect();
+            // All of them went along where it scrolled.
+            if others.len() + out.len() < now.len() {
+                out.extend(others);
+            }
+        }
+        (out.into_iter())
+            .map(|i| DeviceMoved {
+                element: now[i].now.clone(),
+                after: alike.before(now[i].now, down),
+            })
+            .collect::<Vec<_>>()
+    };
+    let (lines, columns) = (moved(false), moved(true));
+    // A card that only changed its column may still be read in order.
+    match (lines.len(), columns.len()) {
+        (0, 1) => columns,
+        // Those in one column closed up, past cards of the next.
+        (_, 0) => columns,
+        (n, m) if m > 0 && m <= n => columns,
+        _ => lines,
+    }
+}
+
+/// The places in `ranks` that aren't part of its longest rising run.
+fn besides_longest_run(ranks: &[usize]) -> Vec<usize> {
+    // How long the longest run is that ends at each, and what is before it.
+    let mut ends: Vec<(usize, Option<usize>)> = Vec::new();
+    for (i, rank) in ranks.iter().enumerate() {
+        let before = (0..i)
+            .filter(|j| ranks[*j] < *rank)
+            .max_by_key(|j| ends[*j].0);
+        ends.push((before.map_or(1, |j| ends[j].0 + 1), before));
+    }
+    let mut at = (0..ranks.len()).max_by_key(|i| ends[*i].0);
+    let mut run = HashSet::new();
+    while let Some(i) = at {
+        run.insert(i);
+        at = ends[i].1;
+    }
+    (0..ranks.len()).filter(|i| !run.contains(i)).collect()
+}
+
+/// Has each of the things that stand side by side in columns, each under a
+/// title of its own, say which column it is in.
+fn name_columns(elements: &mut [DeviceElement]) {
+    /// The most that is between a title and what is below it.
+    const GAP: i32 = 40;
+    let near = |a: i32, b: i32| (a - b).abs() <= SLACK;
+    // Those of one kind, depth and width, by the first of them.
+    let mut kinds: Vec<Vec<usize>> = Vec::new();
+    for (i, e) in elements.iter().enumerate() {
+        if ACTING.contains(&e.kind.as_str()) && e.kind != "tab" && !e.is_unplaced() {
+            let of = kinds.iter_mut().find(|alike| {
+                let first = &elements[alike[0]];
+                (&first.kind, first.depth) == (&e.kind, e.depth) && near(first.frame[2], e.frame[2])
+            });
+            match of {
+                Some(alike) => alike.push(i),
+                None => kinds.push(vec![i]),
+            }
+        }
+    }
+    let mut named = Vec::new();
+    for alike in kinds {
+        let mut columns: Vec<(i32, Vec<usize>)> = Vec::new();
+        for i in alike {
+            let left = elements[i].frame[0];
+            match columns.iter_mut().find(|(x, _)| near(*x, left)) {
+                Some((_, column)) => column.push(i),
+                None => columns.push((left, vec![i])),
+            }
+        }
+        let mut titles = HashMap::new();
+        for (x, column) in &columns {
+            let Some(top) = column.iter().map(|i| elements[*i].frame[1]).min() else {
+                continue;
+            };
+            let width = elements[column[0]].frame[2];
+            let title = (elements.iter())
+                .filter(|e| e.kind.is_empty() && !e.text.is_empty())
+                .filter(|e| {
+                    let [ex, y, w, h] = e.frame;
+                    (0..=GAP).contains(&(top - y - h)) && ex >= x - 8 && ex + w <= x + width + 8
+                })
+                .max_by_key(|e| e.frame[2]);
+            if let Some(title) = title {
+                titles.insert(*x, title.text.clone());
+            }
+        }
+        let distinct: HashSet<&String> = titles.values().collect();
+        if columns.len() < 2 || distinct.len() < columns.len() {
+            continue;
+        }
+        for (x, column) in columns {
+            named.extend(column.into_iter().map(|i| (i, titles[&x].clone())));
+        }
+    }
+    for (i, title) in named {
+        elements[i].row.get_or_insert(title);
     }
 }
 
@@ -568,7 +890,27 @@ pub(super) struct Said {
     /// from what it was.
     texts: [Option<String>; 3],
     pub covered: bool,
+    /// Only by its identifier, which nobody sees.
+    pub hidden: bool,
     pub frame: Rect,
+}
+
+impl Said {
+    /// The IDs of it and of all that holds it in `tree`.
+    fn within(&self, tree: &UiTree) -> Vec<u64> {
+        held_by(tree, self.element.id)
+    }
+}
+
+/// The IDs of element `id` of `tree` and of all that holds it.
+pub(super) fn held_by(tree: &UiTree, id: u64) -> Vec<u64> {
+    let nodes = &tree.nodes;
+    let Some(at) = nodes.iter().position(|n| n.element.id == id) else {
+        return vec![id];
+    };
+    (std::iter::once(at).chain(above(nodes, at)))
+        .map(|i| nodes[i].element.id)
+        .collect()
 }
 
 impl PartialEq for Said {
@@ -616,6 +958,8 @@ pub(super) fn in_place(other: &UiTree, there: &UiTree, said: &Said) -> bool {
 /// All that says `text` or has it as a part, in any case: the elements of
 /// `tree` by themselves, and the lines of `screen` for what only they show,
 /// such as the texts of several elements together or an empty field's hint.
+/// Those that only have it as their identifier count if nothing else says
+/// it.
 pub(super) fn saying(tree: &UiTree, screen: &Screen, text: &str) -> Vec<Said> {
     let (says, text) = (Selector::text(text), folded(text));
     let nodes = tree.nodes.iter().filter(|n| says.matches(n));
@@ -624,6 +968,7 @@ pub(super) fn saying(tree: &UiTree, screen: &Screen, text: &str) -> Vec<Said> {
             element: n.element.clone(),
             texts: [n.value.clone(), None, None],
             covered: n.traits.has(Traits::COVERED),
+            hidden: !reads(n, &text),
             frame: n.frame,
         })
         .collect();
@@ -633,7 +978,7 @@ pub(super) fn saying(tree: &UiTree, screen: &Screen, text: &str) -> Vec<Said> {
         let at = tree.nodes.iter().position(|n| n.element.id == id);
         let mut left: Vec<usize> = at.into_iter().collect();
         while let Some(i) = left.pop() {
-            if says.matches(&tree.nodes[i]) {
+            if says.matches(&tree.nodes[i]) && reads(&tree.nodes[i], &text) {
                 return true;
             }
             left.extend(&parts[i]);
@@ -653,6 +998,7 @@ pub(super) fn saying(tree: &UiTree, screen: &Screen, text: &str) -> Vec<Said> {
             },
             texts: [Some(e.text.clone()), e.value.clone(), e.placeholder.clone()],
             covered: e.state.iter().any(|s| s == COVERED),
+            hidden: false,
             frame: Rect {
                 x,
                 y,
@@ -661,7 +1007,21 @@ pub(super) fn saying(tree: &UiTree, screen: &Screen, text: &str) -> Vec<Said> {
             },
         });
     }
+    if said.iter().any(|s| !s.hidden) {
+        said.retain(|s| !s.hidden);
+    }
     said
+}
+
+/// Whether `n` has `text`, which is folded, where people see or hear it.
+fn reads(n: &Node, text: &str) -> bool {
+    let is_empty = n.value.as_deref().is_none_or(str::is_empty);
+    let shown = [
+        n.element.label.as_deref(),
+        n.value.as_deref().filter(|_| !n.is_secure()),
+        (n.placeholder.as_deref()).filter(|_| is_field(n) && is_empty),
+    ];
+    (shown.into_iter().flatten()).any(|t| folded(t).contains(text))
 }
 
 /// What a text names on the screen.
@@ -674,9 +1034,24 @@ pub(super) enum Found {
     Nothing,
 }
 
+/// What a text is compared with.
+#[derive(Clone, Copy, PartialEq)]
+enum By {
+    /// What people see or hear of an element.
+    Text,
+    /// Its identifier, which only the app's code has.
+    Identifier,
+}
+
+/// Whether `text` names the element at `i` only by its identifier.
+pub(super) fn is_hidden_name(tree: &UiTree, screen: &Screen, i: usize, text: &str) -> bool {
+    !named(tree, screen, text, By::Text).contains(&i)
+        && named(tree, screen, text, By::Identifier).contains(&i)
+}
+
 /// The elements that say exactly `text` themselves, in any case, by their
 /// indexes.
-fn exact(tree: &UiTree, screen: &Screen, text: &str) -> Vec<usize> {
+fn exact(tree: &UiTree, screen: &Screen, text: &str, by: By) -> Vec<usize> {
     let asked = folded(text);
     if asked.is_empty() {
         return Vec::new();
@@ -686,9 +1061,11 @@ fn exact(tree: &UiTree, screen: &Screen, text: &str) -> Vec<usize> {
     let exact = |i: &usize| {
         let n = &nodes[*i];
         let is = |t: Option<&str>| t.is_some_and(|t| folded(t) == asked);
+        if by == By::Identifier {
+            return !is_keyboard(n) && is(n.element.identifier.as_deref());
+        }
         !is_keyboard(n)
             && (is(n.element.label.as_deref())
-                || is(n.element.identifier.as_deref())
                 || (is_field(n) && is(n.placeholder.as_deref()))
                 || is(listed(*i).map(|e| e.text.as_str()))
                 || (!is_field(n) && is(n.value.as_deref())))
@@ -697,7 +1074,7 @@ fn exact(tree: &UiTree, screen: &Screen, text: &str) -> Vec<usize> {
 }
 
 /// As [`exact`], each as what of it can be acted on: a card for a text in it.
-fn named(tree: &UiTree, screen: &Screen, text: &str) -> Vec<usize> {
+fn named(tree: &UiTree, screen: &Screen, text: &str, by: By) -> Vec<usize> {
     let nodes = &tree.nodes;
     // Of what is within one another, only what can be acted on.
     let holder = |i: usize| {
@@ -706,7 +1083,7 @@ fn named(tree: &UiTree, screen: &Screen, text: &str) -> Vec<usize> {
             .find(|i| acts(&nodes[*i]))
             .unwrap_or(i)
     };
-    let mut found: Vec<usize> = (exact(tree, screen, text).into_iter())
+    let mut found: Vec<usize> = (exact(tree, screen, text, by).into_iter())
         .map(holder)
         .collect();
     found.sort_unstable();
@@ -740,25 +1117,44 @@ fn field_below(tree: &UiTree, screen: &Screen, title: usize) -> Option<usize> {
 /// As [`find`], for what is to be typed into: of several that say `text` the
 /// one field, or the field that `text` is the title of.
 pub(super) fn find_field(tree: &UiTree, screen: &Screen, text: &str) -> Found {
-    let named = named(tree, screen, text);
-    let mut fields = named.iter().copied().filter(|i| is_field(&tree.nodes[*i]));
-    let field = match (fields.next(), fields.next(), &named[..]) {
-        (Some(one), None, _) => Some(one),
-        (None, _, [title]) => field_below(tree, screen, *title),
-        _ => None,
-    };
-    field.map_or_else(|| find(tree, screen, text), Found::One)
+    for by in [By::Text, By::Identifier] {
+        let named = named(tree, screen, text, by);
+        let fields = named.iter().copied().filter(|i| is_field(&tree.nodes[*i]));
+        match (&fields.collect::<Vec<_>>()[..], &named[..]) {
+            ([one], _) => return Found::One(*one),
+            ([], [title]) => {
+                if let Some(field) = field_below(tree, screen, *title) {
+                    return Found::One(field);
+                }
+            }
+            ([], _) => {}
+            // Which of them is for whoever asked to say.
+            (several, _) => return listed(tree, screen, several),
+        }
+    }
+    find(tree, screen, text)
 }
 
 /// As [`find`], for what a share of is asked for: of several that say `text`
 /// the one slider.
 pub(super) fn find_slider(tree: &UiTree, screen: &Screen, text: &str) -> Found {
-    let named = named(tree, screen, text);
-    let mut sliders = (named.iter()).filter(|i| tree.nodes[**i].kind == "Slider");
-    match (sliders.next(), sliders.next()) {
-        (Some(one), None) => Found::One(*one),
-        _ => find(tree, screen, text),
+    for by in [By::Text, By::Identifier] {
+        let named = named(tree, screen, text, by);
+        let sliders = (named.into_iter()).filter(|i| tree.nodes[*i].kind == "Slider");
+        match &sliders.collect::<Vec<_>>()[..] {
+            [one] => return Found::One(*one),
+            [] => {}
+            several => return listed(tree, screen, several),
+        }
     }
+    find(tree, screen, text)
+}
+
+/// That it may be any of those at `found`.
+fn listed(tree: &UiTree, screen: &Screen, found: &[usize]) -> Found {
+    let them = (found.iter())
+        .filter_map(|i| Some(screen.elements[screen.listed(&tree.nodes[*i])?].clone()));
+    Found::Maybe(them.take(NEAR).collect())
 }
 
 /// Of elements within one another only the outermost, but not a row around
@@ -776,7 +1172,9 @@ fn apart(nodes: &[Node], mut found: Vec<usize>) -> Vec<usize> {
 }
 
 /// Finds the element that says exactly `text`, in any case. One that can be
-/// acted on and says it itself comes before those that only hold it.
+/// acted on and says it itself comes before those that only hold it. What
+/// has it as its identifier is meant only if nothing says it, as whoever
+/// asks may not know of that.
 pub(super) fn find(tree: &UiTree, screen: &Screen, text: &str) -> Found {
     let asked = folded(text);
     if asked.is_empty() {
@@ -784,12 +1182,33 @@ pub(super) fn find(tree: &UiTree, screen: &Screen, text: &str) -> Found {
     }
     let nodes = &tree.nodes;
     let can_act = |i: &usize| acts(&nodes[*i]) && !is_header(&nodes[*i]);
-    let mut itself = exact(tree, screen, text);
+    let near = |by: By| -> Vec<DeviceElement> {
+        let part = Selector::text(text);
+        let is_near = |e: &&DeviceElement| {
+            let node = nodes.iter().find(|n| name(n) == e.id);
+            shows(e, &asked)
+                || node.is_some_and(|n| match by {
+                    By::Text => reads(n, &asked),
+                    By::Identifier => part.matches(n),
+                })
+        };
+        let near = screen.elements.iter().filter(is_near);
+        near.take(NEAR).cloned().collect()
+    };
+    let mut by = By::Text;
+    if exact(tree, screen, text, by).is_empty() {
+        let near = near(by);
+        if !near.is_empty() {
+            return Found::Maybe(near);
+        }
+        by = By::Identifier;
+    }
+    let mut itself = exact(tree, screen, text, by);
     itself.retain(can_act);
     if let [one] = apart(nodes, itself)[..] {
         return Found::One(one);
     }
-    let mut found = apart(nodes, named(tree, screen, text));
+    let mut found = apart(nodes, named(tree, screen, text, by));
     if found.len() > 1 {
         let acting: Vec<usize> = found.iter().copied().filter(can_act).collect();
         if acting.len() == 1 {
@@ -799,25 +1218,11 @@ pub(super) fn find(tree: &UiTree, screen: &Screen, text: &str) -> Found {
     match found[..] {
         [one] => return Found::One(one),
         [] => {}
-        _ => {
-            let them = (found.iter())
-                .filter_map(|i| Some(screen.elements[screen.listed(&nodes[*i])?].clone()));
-            return Found::Maybe(them.take(NEAR).collect());
-        }
+        _ => return listed(tree, screen, &found),
     }
-    let part = Selector::text(text);
-    let near: Vec<DeviceElement> = (screen.elements.iter())
-        .filter(|e| {
-            let node = nodes.iter().find(|n| name(n) == e.id);
-            shows(e, &asked) || node.is_some_and(|n| part.matches(n))
-        })
-        .take(NEAR)
-        .cloned()
-        .collect();
-    if near.is_empty() {
-        Found::Nothing
-    } else {
-        Found::Maybe(near)
+    match near(by) {
+        near if near.is_empty() => Found::Nothing,
+        near => Found::Maybe(near),
     }
 }
 
@@ -1123,7 +1528,9 @@ mod tests {
         assert!(said("", "new todo") && !said("   ", "new todo"));
         // Typing only spaces is a change.
         let before = brief(&todos("Circle", ""));
-        let changes = brief(&todos("Circle", "   ")).since(&before).unwrap();
+        let changes = brief(&todos("Circle", "   "))
+            .since(&before, Moves::Told(&[]))
+            .unwrap();
         assert_eq!(changes.changed.len(), 1);
     }
 
@@ -1134,7 +1541,9 @@ mod tests {
                     warms up, not even with the valve fully open.";
         let before = brief(&todos("Circle", long));
         let changed = |typed: &str| {
-            let changes = brief(&todos("Circle", typed)).since(&before).unwrap();
+            let changes = brief(&todos("Circle", typed))
+                .since(&before, Moves::Told(&[]))
+                .unwrap();
             let changed = changes.changed.into_iter().next();
             changed.map(|e| e.value.unwrap())
         };
@@ -1349,6 +1758,213 @@ mod tests {
         assert!(!only_scrolled(&before, &freely, &row(1), &left(320.0)));
     }
 
+    /// Elements that can be acted on, by number, text and place.
+    fn placed(kind: &str, all: &[(u64, &str, [f32; 4])]) -> Screen {
+        let nodes = all.iter().map(|(id, label, frame)| {
+            let kind = if *id < 10 { "Text" } else { kind };
+            put(node(*id, None, kind, label), "V", *frame)
+        });
+        brief(&tree(nodes.collect()))
+    }
+
+    fn moves(before: &Screen, after: &Screen, dragged: &[u64]) -> Vec<(String, String)> {
+        let moved = after.moved(before, dragged).into_iter();
+        let after = |m: DeviceMoved| (m.element.text, m.after.unwrap_or_default());
+        moved.map(after).collect()
+    }
+
+    #[test]
+    fn a_row_that_was_put_elsewhere_is_told_with_its_place() {
+        let list = |rows: &[(u64, &'static str)], top: f32| {
+            let row = |(i, (id, text)): (usize, &(u64, &'static str))| {
+                (*id, *text, [0.0, top + 40.0 * i as f32, 400.0, 40.0])
+            };
+            placed(
+                "Cell",
+                &rows.iter().enumerate().map(row).collect::<Vec<_>>(),
+            )
+        };
+        let rows = [(10, "Alder"), (11, "Birch"), (12, "Cedar"), (13, "Fir")];
+        let before = list(&rows, 100.0);
+        let told = |of: &str, after: &str| vec![(of.to_owned(), after.to_owned())];
+        let up = list(&[rows[3], rows[0], rows[1], rows[2]], 100.0);
+        assert_eq!(moves(&before, &up, &[]), told("Fir", ""));
+        let down = list(&[rows[1], rows[2], rows[0], rows[3]], 100.0);
+        assert_eq!(moves(&before, &down, &[]), told("Alder", "Cedar"));
+        // Of two neighbours it is the one that was dragged.
+        let swapped = list(&[rows[1], rows[0], rows[2], rows[3]], 100.0);
+        assert_eq!(moves(&before, &swapped, &[10]), told("Alder", "Birch"));
+        assert_eq!(moves(&before, &swapped, &[11]), told("Birch", ""));
+        // A list that scrolled has them in the same order.
+        assert_eq!(moves(&before, &list(&rows, 20.0), &[]), []);
+        assert_eq!(moves(&before, &list(&rows[1..], 100.0), &[]), []);
+    }
+
+    #[test]
+    fn an_identifier_names_nothing_that_a_text_has_as_a_part() {
+        let mut chart = node(1, None, "Button", "Chart");
+        chart.element.identifier = Some("map".into());
+        let view = node(2, None, "Button", "Map view");
+        let both = tree(vec![chart, view]);
+        let Found::Maybe(near) = find(&both, &brief(&both), "map") else {
+            panic!("it is one");
+        };
+        assert_eq!(near[0].text, "Map view");
+        assert_eq!(near.len(), 1);
+
+        // Which of two sliders is not for a title to say.
+        let slider = |id| {
+            let mut slider = node(id, None, "Slider", "");
+            slider.element.identifier = Some("volume".into());
+            slider
+        };
+        let sound = tree(vec![node(1, None, "Text", "Volume"), slider(2), slider(3)]);
+        let found = find_slider(&sound, &brief(&sound), "volume");
+        assert!(matches!(found, Found::Maybe(them) if them.len() == 2));
+    }
+
+    #[test]
+    fn what_was_dragged_moved_though_its_like_are_in_order() {
+        let row = |id, text, top| (id, text, [0.0, top, 400.0, 40.0]);
+        // From the end of one section to the start of the next.
+        let before = [
+            row(1, "Today", 100.0),
+            row(10, "Alder", 140.0),
+            row(11, "Fir", 180.0),
+            row(2, "Later", 220.0),
+            row(12, "Birch", 260.0),
+        ];
+        let mut after = before;
+        (after[3], after[2]) = (row(2, "Later", 180.0), row(11, "Fir", 220.0));
+        let told = |of: &str, after: &str| vec![(of.to_owned(), after.to_owned())];
+        let [was, now] = [before, after].map(|rows| placed("Cell", &rows));
+        assert_eq!(moves(&was, &now, &[11]), told("Fir", "Alder"));
+        // It is the only card.
+        let lone = |x| {
+            placed(
+                "Button",
+                &[row(1, "Jobs", 20.0), (10, "Fix", [x, 90.0, 90.0, 40.0])],
+            )
+        };
+        assert_eq!(moves(&lone(20.0), &lone(150.0), &[10]), told("Fix", ""));
+        assert_eq!(moves(&lone(20.0), &lone(20.0), &[10]), []);
+        // All of it went along with the finger.
+        let up = before.map(|(id, text, [x, y, w, h])| (id, text, [x, y - 60.0, w, h]));
+        assert_eq!(moves(&was, &placed("Cell", &up), &[11]), []);
+    }
+
+    #[test]
+    fn a_row_moves_with_what_is_in_it_and_comes_after_what_is_new() {
+        let list = |rows: &[(u64, &'static str)]| {
+            let mut nodes = Vec::new();
+            for (i, (id, text)) in rows.iter().enumerate() {
+                let top = 100.0 + 40.0 * i as f32;
+                let at = nodes.len() as u32;
+                nodes.push(put(
+                    node(*id, None, "Cell", text),
+                    "V",
+                    [0.0, top, 400.0, 40.0],
+                ));
+                let add = node(id + 50, Some(at), "Button", "Add");
+                nodes.push(put(add, "V", [340.0, top, 50.0, 40.0]));
+            }
+            tree(nodes)
+        };
+        let before = list(&[(10, "Alder"), (11, "Birch"), (12, "Cedar")]);
+        let after = list(&[(11, "Birch"), (13, "Milk"), (10, "Alder"), (12, "Cedar")]);
+        let [was, now] = [&before, &after].map(brief);
+        // The finger was on its button.
+        let grip = held_by(&before, 60);
+        assert_eq!(
+            moves(&was, &now, &grip),
+            [("Alder".to_owned(), "Milk".to_owned())]
+        );
+        // Either of two that changed places did.
+        let new = |text: &str| {
+            let said = saying(&after, &now, text);
+            said.iter()
+                .any(|said| now.has_moved(&was, said, &[], &after))
+        };
+        assert!(new("Alder") && new("Birch") && !new("Cedar"));
+    }
+
+    #[test]
+    fn a_card_says_its_column_and_that_it_went_to_another() {
+        let titles = |x: f32| [x + 4.0, 184.0, 95.0, 18.0];
+        let card = |x: f32, n: f32| [x, 210.0 + 89.0 * n, 103.0, 81.0];
+        let board = |fill: [f32; 4], mend: f32| {
+            placed(
+                "Button",
+                &[
+                    (1, "To do", titles(20.0)),
+                    (2, "Doing", titles(149.0)),
+                    (3, "Done", titles(279.0)),
+                    (10, "Fix", card(20.0, 0.0)),
+                    (11, "Test", card(149.0, 0.0)),
+                    (12, "Paint", card(279.0, 0.0)),
+                    (13, "Fill", fill),
+                    (14, "Mend", card(20.0, mend)),
+                ],
+            )
+        };
+        let before = board(card(20.0, 1.0), 2.0);
+        let after = board(card(149.0, 1.0), 1.0);
+        let column = |screen: &Screen, text: &str| {
+            let card = screen.elements.iter().find(|e| e.text == text);
+            card.and_then(|e| e.row.clone())
+        };
+        assert_eq!(column(&before, "Fill").as_deref(), Some("To do"));
+        assert_eq!(column(&after, "Fill").as_deref(), Some("Doing"));
+        assert_eq!(column(&after, "Paint").as_deref(), Some("Done"));
+        let told = [("Fill".to_owned(), "Test".to_owned())];
+        assert_eq!(moves(&before, &after, &[]), told);
+        // The one above it was made anew elsewhere, and it closed up.
+        let without = |mend| {
+            let all = [
+                (11, "Test", card(149.0, 0.0)),
+                (12, "Paint", card(279.0, 0.0)),
+                (14, "Mend", card(20.0, mend)),
+            ];
+            placed("Button", &all)
+        };
+        assert_eq!(moves(&without(1.0), &without(0.0), &[]), []);
+        assert_eq!(moves(&before, &after, &[13]), told);
+        // It is new there for whoever expects it, with what is in it.
+        let said = Said {
+            element: ElementRef {
+                id: 13,
+                ..ElementRef::default()
+            },
+            texts: Default::default(),
+            covered: false,
+            hidden: false,
+            frame: Rect::default(),
+        };
+        let there = tree(vec![node(13, None, "Button", "Fill")]);
+        assert!(after.has_moved(&before, &said, &[], &there));
+    }
+
+    #[test]
+    fn a_name_is_what_the_screen_says_before_what_the_code_calls_it() {
+        let mut tab = node(2, None, "Button", "Chart");
+        tab.element.identifier = Some("map".into());
+        let map = node(1, None, "Text", "Map");
+        let both = tree(vec![map, tab.clone()]);
+        let one = |tree: &UiTree, text: &str| match find(tree, &brief(tree), text) {
+            Found::One(at) => Some(tree.nodes[at].element.id),
+            _ => None,
+        };
+        assert_eq!(one(&both, "map"), Some(1));
+        assert!(!is_hidden_name(&both, &brief(&both), 0, "Map"));
+        let said = saying(&both, &brief(&both), "Map");
+        assert_eq!((said.len(), said[0].hidden), (1, false));
+        // Nothing else has the name.
+        let alone = tree(vec![tab]);
+        assert_eq!(one(&alone, "Map"), Some(2));
+        assert!(is_hidden_name(&alone, &brief(&alone), 0, "Map"));
+        assert!(saying(&alone, &brief(&alone), "Map")[0].hidden);
+    }
+
     #[test]
     fn a_share_is_of_the_slider_that_has_the_name() {
         assert_eq!(share("75%"), Some(0.75));
@@ -1368,10 +1984,17 @@ mod tests {
                 [0.0, 130.0, 300.0, 30.0],
             ),
         ];
-        let tree = UiTree {
+        let mut tree = UiTree {
             nodes,
             ..UiTree::default()
         };
+        assert!(matches!(
+            find_slider(&tree, &brief(&tree), "volume"),
+            Found::One(1)
+        ));
+        // Its title says it, and only the code has a name for it.
+        tree.nodes[1].element.label = None;
+        tree.nodes[1].element.identifier = Some("volume".into());
         assert!(matches!(
             find_slider(&tree, &brief(&tree), "volume"),
             Found::One(1)
@@ -1512,14 +2135,14 @@ mod tests {
         nodes.truncate(10);
         nodes.push(node(20, Some(0), "Text", "Saved"));
         let after = brief(&tree(nodes));
-        let changes = after.since(&before).unwrap();
+        let changes = after.since(&before, Moves::Told(&[])).unwrap();
         let ids = |list: &[DeviceElement]| list.iter().map(|e| e.id.clone()).collect::<Vec<_>>();
         assert_eq!(ids(&changes.added), ["e20"]);
         assert_eq!(ids(&changes.changed), ["e9"]);
         assert!(changes.gone.is_empty());
         assert_eq!(changes.keyboard, Some(false));
         let other = brief(&tree(vec![node(30, None, "Text", "Home")]));
-        assert_eq!(other.since(&before), None);
+        assert_eq!(other.since(&before, Moves::Told(&[])), None);
     }
 
     #[test]
@@ -1590,7 +2213,10 @@ mod tests {
         nodes[8].traits = Traits(Traits::COVERED);
         let after = brief(&tree(nodes));
         assert_eq!(after.elements.last().unwrap().state, ["covered"]);
-        assert_eq!(after.since(&before), Some(DeviceChanges::default()));
+        assert_eq!(
+            after.since(&before, Moves::Told(&[])),
+            Some(DeviceChanges::default())
+        );
     }
 
     #[test]

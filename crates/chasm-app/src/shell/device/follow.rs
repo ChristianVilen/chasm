@@ -258,7 +258,8 @@ impl Deeds {
             Entry::Aimed { action, aim } => {
                 let (id, _) = *self.parts.get(action)?;
                 let deed = self.get_mut(id)?;
-                if deed.name.is_none() {
+                // Its button is named after where that goes, or "Back".
+                if deed.name.is_none() && deed.act != Act::Back {
                     deed.name = aim.element.clone().map(Target::Element).and_then(called);
                 }
                 deed.aims.push((t, aim.clone()));
@@ -432,6 +433,16 @@ impl Deeds {
                 others.push(Shape::Rest { at, finger: 0. });
             }
             let known = deed.traces.partition_point(|trace| trace.down <= t);
+            // Stepping stops where a deed begins, and nothing goes on from
+            // there by itself: what fingers are about to do shows at once.
+            if known == 0 && back && still && deed.aim(t, back).is_some() {
+                let whole = |trace: &Trace| trace.trail(u64::MAX, 1.);
+                shapes.extend(deed.traces.iter().filter_map(whole));
+                if let (Act::DoubleTap, [_, second, ..]) = (&deed.act, &deed.traces[..]) {
+                    let at = second.path[0].1;
+                    shapes.push(Shape::Again { at, strength: 1. });
+                }
+            }
             // The finger of a pinch that moved last leaves the mark, as in
             // [`Self::rest`].
             let left = (deed.traces[..known].iter())
@@ -662,15 +673,39 @@ impl Deed {
         self.not_done.is_some() || self.result.as_ref().is_some_and(nothing)
     }
 
+    /// What it is done to, and what that goes to. Where there are both, each
+    /// is short enough for the other to be read beside it: they take about
+    /// `both` characters together.
+    fn names(&self, both: usize) -> (Option<String>, Option<String>) {
+        let name = self.name.as_deref();
+        let Act::Drag(Some(end)) = &self.act else {
+            return (name.map(short), None);
+        };
+        let Some(name) = name else {
+            return (None, Some(short(end)));
+        };
+        let [mut from, mut to] = [name, end].map(first_part);
+        if from == to {
+            [from, to] = [name, end].map(|name| name.trim());
+        }
+        let length = |text: &str| text.chars().count();
+        let room = |other: &str| both.saturating_sub(length(other)).max(both / 2);
+        let short = (cut(from, room(to)), cut(to, room(from)));
+        let (from, to) = match short.0 == short.1 && from != to {
+            // They differ further on.
+            true => (cut_start(from, both / 2), cut_start(to, both / 2)),
+            false => short,
+        };
+        (Some(from), Some(to))
+    }
+
     /// What is said while it goes on, and of how it came out.
     pub fn says(&self) -> Say {
-        let name = self.name.as_deref().map(short);
+        // What there is room for where the pane is as wide as it opens.
+        let (name, end) = self.names(28);
         // What it is done to, and what that goes to.
         let whole = |before: String, name: Option<String>, tone| {
-            let end = match &self.act {
-                Act::Drag(Some(end)) => Some(short(end)),
-                _ => None,
-            };
+            let end = end.clone();
             let after = if end.is_some() { " to " } else { "" };
             Say {
                 end: standing_out(end, tone),
@@ -685,11 +720,13 @@ impl Deed {
             && (self.ended.is_none() || self.met.is_some())
         {
             let (before, after, tone) = match (self.met, gone) {
-                (None, false) => ("Waiting for ", "", Tone::Plain),
-                (None, true) => ("Waiting for ", " to go", Tone::Plain),
+                (None, false) => ("Waiting to see ", " on the screen", Tone::Plain),
+                (None, true) => ("Waiting for ", " to leave the screen", Tone::Plain),
                 (Some(met), gone) => ("", came(met, *gone), met_tone(met)),
             };
-            return say(before, Some(short(text)), after, tone);
+            // It is a text, and no thing of the app's.
+            let text = Some(format!("“{}”", short(text)));
+            return say(before, text, after, tone);
         }
         if let (Act::Scroll(_), Some(met), Some(_)) = (&self.act, self.met, &name) {
             return say("", name, came(met, false), met_tone(met));
@@ -714,14 +751,21 @@ impl Deed {
             ROW => ROW.to_owned(),
             _ => format!("“{}”", short(name)),
         };
-        let mut name = self.name.as_deref().map(quoted);
+        // As much as there is room for beside the time and who did it, where
+        // the pane is as wide as it opens.
+        let (name, end) = self.names(16);
+        let mut name = name.as_deref().map(quoted);
         if let (Act::Wait, Some(expected)) = (&self.act, &self.expected) {
             if self.unmet() {
                 // That says what.
                 return "waited for it".into();
             }
-            let to_go = if expected.gone { " to go" } else { "" };
-            return format!("waited for {}{to_go}", quoted(&expected.text)).into();
+            let text = quoted(&expected.text);
+            return match expected.gone {
+                true => format!("waited for {text} to leave the screen"),
+                false => format!("waited to see {text} on the screen"),
+            }
+            .into();
         }
         if matches!(self.act, Act::Scroll(_)) && self.failed() {
             // It didn't come to that.
@@ -744,10 +788,7 @@ impl Deed {
                 format!("typed {what}{into}{name}").into()
             }
             _ => {
-                let end = match &self.act {
-                    Act::Drag(Some(end)) => format!(" to {}", quoted(end)),
-                    _ => String::new(),
-                };
+                let end = end.map_or(String::new(), |end| format!(" to {}", quoted(&end)));
                 format!("{tried}{words}{name}{end}").into()
             }
         }
@@ -830,7 +871,9 @@ fn say(
 
 fn standing_out(name: Option<String>, tone: Tone) -> SharedString {
     let name = name.map(|name| match tone {
-        Tone::Good | Tone::Bad if name != ROW => format!("“{name}”"),
+        Tone::Good | Tone::Bad if name != ROW && !name.starts_with('“') => {
+            format!("“{name}”")
+        }
         _ => name,
     });
     name.unwrap_or_default().into()
@@ -845,10 +888,10 @@ fn met_tone(met: bool) -> Tone {
 
 fn came(met: bool, gone: bool) -> &'static str {
     match (met, gone) {
-        (true, false) => " appeared",
-        (false, false) => " didn't appear",
-        (true, true) => " went away",
-        (false, true) => " didn't go away",
+        (true, false) => " appeared on the screen",
+        (false, false) => " didn't appear on the screen",
+        (true, true) => " left the screen",
+        (false, true) => " is still on the screen",
     }
 }
 
@@ -1041,12 +1084,33 @@ impl Act {
 
 /// `text` in one line of no more than it takes to know it.
 fn short(text: &str) -> String {
-    const MOST: usize = 60;
+    cut(text, 60)
+}
+
+/// `text` in one line of at most `most` characters.
+fn cut(text: &str, most: usize) -> String {
     let line = text.split_whitespace().collect::<Vec<_>>().join(" ");
-    match line.chars().count() > MOST {
-        true => line.chars().take(MOST - 1).chain(['…']).collect(),
+    match line.chars().count() > most {
+        true => {
+            let kept: String = line.chars().take(most - 1).collect();
+            format!("{}…", kept.trim_end())
+        }
         false => line,
     }
+}
+
+/// The end of `text` in at most `most` characters.
+fn cut_start(text: &str, most: usize) -> String {
+    let left = text.chars().count().saturating_sub(most - 1);
+    let kept: String = text.chars().skip(left).collect();
+    format!("…{}", kept.trim_start())
+}
+
+/// The first of the texts that a row or a card is called by, which is its
+/// title: `Fir` of `Fir, Schooner, 18.9 m`.
+fn first_part(name: &str) -> &str {
+    let first = name.split(", ").next().unwrap_or_default().trim();
+    if first.is_empty() { name.trim() } else { first }
 }
 
 /// What people call an element.
@@ -1159,18 +1223,21 @@ mod tests {
         assert_eq!(says(tap(), vec![]), plain("Tapping Add"));
         assert_eq!(says(tap(), vec![ended(1, None)]), plain("Tapping Add"));
         let waits = || awaits(1, "Oat milk", false);
-        assert_eq!(says(tap(), vec![waits()]), plain("Waiting for Oat milk"));
+        assert_eq!(
+            says(tap(), vec![waits()]),
+            plain("Waiting to see “Oat milk” on the screen")
+        );
         assert_eq!(
             says(tap(), vec![waits(), ended(1, Some(true))]),
-            good("“Oat milk” appeared")
+            good("“Oat milk” appeared on the screen")
         );
         assert_eq!(
             says(Doing::Wait {}, vec![waits(), ended(1, Some(false))]),
-            bad("“Oat milk” didn't appear")
+            bad("“Oat milk” didn't appear on the screen")
         );
         assert_eq!(
             says(Doing::Wait {}, vec![awaits(1, "Loading", true)]),
-            plain("Waiting for Loading to go")
+            plain("Waiting for “Loading” to leave the screen")
         );
         let not_done = StepPart::Ended {
             met: None,
@@ -1222,7 +1289,7 @@ mod tests {
         ]);
         assert!(missed.failed());
         assert_eq!(missed.did(), "tapped “Save”");
-        assert_eq!(missed.how().unwrap(), "“Saved” didn't appear");
+        assert_eq!(missed.how().unwrap(), "“Saved” didn't appear on the screen");
         let not_done = Some("Nothing matches".into());
         let undone = StepPart::Ended {
             met: None,
@@ -1258,6 +1325,114 @@ mod tests {
         ]);
         assert!(!taken.failed());
         assert_eq!(taken.how().unwrap(), "it was taken over");
+    }
+
+    #[test]
+    fn a_drag_is_told_by_both_of_its_ends() {
+        let did = |from: &str, to: &str| {
+            let (from, to) = (Some(from.into()), Some(to.into()));
+            let deeds = of(vec![(0, began(1, Doing::Drag { from, to }))]);
+            deeds.all[0].did().to_string()
+        };
+        assert_eq!(
+            did("Fir, Schooner, 18.9 m", "Alder, Sloop, 9.8 m"),
+            "dragged “Fir” to “Alder”"
+        );
+        assert_eq!(did("Lamps", "25%"), "dragged “Lamps” to “25%”");
+        // What the first part doesn't tell apart.
+        assert_eq!(did("Row, 1", "Row, 2"), "dragged “Row, 1” to “Row, 2”");
+        let alike = did("Order varnish 1", "Order varnish 2");
+        assert_eq!(alike, "dragged “…rnish 1” to “…rnish 2”");
+        let long = did("Paint the bollard by the gate", "Order varnish for Elm");
+        assert!(long.contains("“Paint") && long.contains("“Order"), "{long}");
+        assert!(long.chars().count() < 40, "{long}");
+    }
+
+    #[test]
+    fn stopped_where_a_deed_begins_all_of_its_way_shows() {
+        let touch = |phase, x| {
+            let at = Point::new(x, 100.);
+            input(
+                2,
+                InputEvent::Touch {
+                    finger: 0,
+                    phase,
+                    at,
+                    edge: None,
+                },
+            )
+        };
+        use TouchPhase::{Down, Move, Up};
+        let aimed = |second| Entry::Aimed {
+            action: 2,
+            aim: Aim {
+                element: None,
+                frame: None,
+                at: Point::new(10., 100.),
+                hold_ms: None,
+                second,
+            },
+        };
+        let note = || ActionNote::Tap {
+            target: None,
+            twice: false,
+        };
+        let drag = Doing::Drag {
+            from: Some("Fir".into()),
+            to: Some("Alder".into()),
+        };
+        let deeds = of(vec![
+            (0, began(1, drag)),
+            (5, started(2, Some(1), note())),
+            (100, aimed(None)),
+            (200, touch(Down, 10.)),
+            (300, touch(Move, 200.)),
+            (400, touch(Up, 200.)),
+            (500, ended(1, None)),
+        ]);
+        let shapes = |deeds: &Deeds, still, back| {
+            let (t, goes_on) = (0, true);
+            deeds
+                .shapes(Look {
+                    t,
+                    goes_on,
+                    back,
+                    still,
+                })
+                .0
+        };
+        let way = |shapes: Vec<Shape>| {
+            shapes.into_iter().find_map(|shape| match shape {
+                Shape::Trail { path, .. } => path.last().copied(),
+                _ => None,
+            })
+        };
+        assert_eq!(
+            way(shapes(&deeds, true, true)),
+            Some(Point::new(200., 100.))
+        );
+        // It comes by itself as it plays, and live nobody knows of it.
+        assert_eq!(way(shapes(&deeds, false, true)), None);
+        assert_eq!(way(shapes(&deeds, true, false)), None);
+
+        let twice = Doing::Tap {
+            on: Some("Elm".into()),
+            hold: false,
+            twice: true,
+        };
+        let deeds = of(vec![
+            (0, began(1, twice)),
+            (5, started(2, Some(1), note())),
+            (100, aimed(None)),
+            (200, touch(Down, 10.)),
+            (240, touch(Up, 10.)),
+            (330, touch(Down, 10.)),
+            (370, touch(Up, 10.)),
+            (500, ended(1, None)),
+        ]);
+        let again = |shape: &Shape| matches!(shape, Shape::Again { .. });
+        assert!(shapes(&deeds, true, true).iter().any(again));
+        assert!(!shapes(&deeds, false, true).iter().any(again));
     }
 
     #[test]

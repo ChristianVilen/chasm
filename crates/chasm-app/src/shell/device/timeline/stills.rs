@@ -295,10 +295,10 @@ mod work {
     }
 
     fn small(past: &Past) -> Option<Arc<RenderImage>> {
-        let whole = image::RgbImage::from_raw(past.width, past.height, past.rgb()?)?;
         let scale = SIDE as f32 / past.width.max(past.height) as f32;
         let side = |v: u32| ((v as f32 * scale.min(1.)) as u32).max(1);
-        let small = image::imageops::thumbnail(&whole, side(past.width), side(past.height));
+        let [width, height] = [past.width, past.height].map(side);
+        let small = image::RgbImage::from_raw(width, height, past.rgb_scaled(width, height)?)?;
         Some(super::super::super::drawable(&small))
     }
 }
