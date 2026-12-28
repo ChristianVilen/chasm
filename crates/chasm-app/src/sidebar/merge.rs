@@ -244,8 +244,9 @@ impl Merge {
         }
     }
 
-    /// What a card says of it: what it waits for, does or came to.
-    pub fn section(&self, now_ms: i64) -> Div {
+    /// What a card says of it: the changes of `group`, its worktree, and
+    /// what it waits for, does or came to.
+    pub fn section(&self, group: &super::model::WorktreeGroup, now_ms: i64) -> Div {
         let row = &self.row;
         let name = |text: &str, shrinks: bool| {
             div()
@@ -265,16 +266,30 @@ impl Merge {
             .child(name(&row.branch, true))
             .child(div().flex_none().text_color(style::faint()).child("into"))
             .child(name(&row.into, false));
-        let mut c = div()
-            .relative()
-            .flex()
-            .flex_col()
-            .gap(style::r(5.))
-            .ty(style::ty::LABEL)
-            .children(crate::dev_control::maybe_target(|| {
-                format!("merge-card-{}", row.branch)
-            }))
-            .child(head);
+        let mut c =
+            div()
+                .relative()
+                .flex()
+                .flex_col()
+                .gap(style::r(5.))
+                .ty(style::ty::LABEL)
+                .children(crate::dev_control::maybe_target(|| {
+                    format!("merge-card-{}", row.branch)
+                }))
+                .child(head)
+                .children(stats::describe(group, style::ty::CAPTION).map(|numbers| {
+                    div()
+                        .debug_selector(|| format!("merge-diff-{}", row.branch))
+                        .flex()
+                        .items_center()
+                        .gap(style::r(8.))
+                        .ty(style::ty::CAPTION)
+                        .text_color(style::muted())
+                        .child(numbers)
+                        .children(stats::summary(group).map(|counts| {
+                            div().min_w_0().truncate().child(SharedString::from(counts))
+                        }))
+                }));
         if let Some(last) = &row.last {
             let what = format!("Try {}. {}", row.attempt - 1, reason(last));
             c = c.child(failed_step(last, what));

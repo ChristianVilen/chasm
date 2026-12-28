@@ -727,7 +727,7 @@ impl Shell {
         );
         let op = self.worktree_ops(cx).remove(worktree);
         if let Some(merge) = op.and_then(|op| op.merge) {
-            return Some(res::nested_merge_card(merge.section(now_ms), said));
+            return Some(res::nested_merge_card(merge.section(group, now_ms), said));
         }
         // Before chasmd's first sample, nothing is measured.
         let sample = Latest::get(cx).unwrap_or_else(|| {
@@ -774,7 +774,7 @@ impl Shell {
         let (project, group) = self.model.worktree(worktree)?;
         let op = self.worktree_ops(cx).remove(worktree);
         if let Some(merge) = op.and_then(|op| op.merge) {
-            let section = merge.section(crate::sidebar::now_ms());
+            let section = merge.section(group, crate::sidebar::now_ms());
             return Some(res::frame(MERGE_CARD_WIDTH).child(section));
         }
         res::card(&Table {

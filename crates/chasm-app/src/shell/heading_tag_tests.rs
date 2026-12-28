@@ -217,3 +217,33 @@ fn a_failed_check_has_a_card_even_where_nothing_runs(cx: &mut TestAppContext) {
         assert_eq!(carded(cx, name), shows);
     }
 }
+
+#[gpui::test]
+fn a_merging_worktrees_card_keeps_its_diff(cx: &mut TestAppContext) {
+    let queued = |branch: &str| {
+        let ahead = vec!["other".into()];
+        merge(branch, "/w", "main", MergeState::Queued { ahead })
+    };
+    let (_, cx) = shown(cx, "dev", false, queued);
+    let mut changed = worktree("p", "/w", Some("dev"), false);
+    if let Row::Worktree(w) = &mut changed {
+        w.diff = Some(chasm_protocol::DiffStat {
+            files: 3,
+            added: 236,
+            deleted: 292,
+        });
+    }
+    let hub = cx.update(|_, cx| SyncHub::global(cx));
+    hub.update(cx, |hub, cx| {
+        let index = hub.handle(&Topic::Index {}).unwrap();
+        hub.apply_events(index_events(index, false, 1, vec![changed]), cx);
+    });
+    cx.run_until_parked();
+    let heading = bounds(cx, HEADING);
+    assert!(carded(
+        cx,
+        point(heading.left() + px(30.), heading.center().y)
+    ));
+    let diff = bounds(cx, "merge-diff-dev");
+    assert!(bounds(cx, CARD).contains(&diff.center()));
+}
