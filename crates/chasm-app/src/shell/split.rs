@@ -371,6 +371,14 @@ impl Shell {
             },
         )
         .detach();
+        cx.subscribe_in(
+            &chat,
+            window,
+            |this, _, open: &chat::OpenTurnChanges, window, cx| {
+                this.open_turn_changes(open, window, cx);
+            },
+        )
+        .detach();
         cx.subscribe(&chat, |this, _, asked: &chat::CommitMenuRequested, cx| {
             let target = crate::sidebar::menu::MenuTarget::Commit(asked.menu.clone());
             this.sidebar_event(SidebarEvent::OpenMenu(target, asked.at), cx);

@@ -1,6 +1,7 @@
 //! What can be done to a changed file wherever one is listed: the turn's
 //! files card in a chat, and the changes panel's tree and the headers over
-//! its diff. A button shown on the row's hover copies the file's path; a
+//! its diff. A button shown on the row's hover copies the file's path, and
+//! the card has one beside it for the file's diff in the changes panel; a
 //! right-click opens the file's menu (`sidebar::menu::file_menu` in the app),
 //! which the shell draws. A right-click on a file a chat links to opens
 //! the same menu with a jump to its latest turn when available. An image
@@ -8,7 +9,7 @@
 
 use chasm_ui::fade::Hover;
 use chasm_ui::tip::Beside as _;
-use gpui::{Div, Pixels, Point, SharedString, Stateful, div, prelude::*};
+use gpui::{Div, Pixels, Point, Rgba, SharedString, Stateful, div, prelude::*};
 
 use chasm_protocol::WorktreeRef;
 
@@ -189,10 +190,28 @@ pub fn copy_path_button(id: &str, group: &SharedString, copied: bool) -> Statefu
     } else {
         id.to_owned()
     });
-    let color = if copied { style::run() } else { style::faint() };
-    let own: SharedString = format!("{group}-copy").into();
-    let button = div()
-        .id(id)
+    let (glyph, tip, color) = match copied {
+        true => (Icon::Check, "Copied", style::run()),
+        false => (Icon::Copy, "Copy path", style::faint()),
+    };
+    let button = file_button(&id, group, glyph, tip, color);
+    match copied {
+        true => button,
+        false => Hover::revealed(button, group),
+    }
+}
+
+/// A small button `id` on the row of a file whose hover group is `group`.
+pub fn file_button(
+    id: &str,
+    group: &SharedString,
+    glyph: Icon,
+    tip: &'static str,
+    color: Rgba,
+) -> Stateful<Div> {
+    let own: SharedString = format!("{group}-{id}").into();
+    div()
+        .id(SharedString::from(id.to_owned()))
         .group(own.clone())
         .flex()
         .flex_none()
@@ -202,23 +221,14 @@ pub fn copy_path_button(id: &str, group: &SharedString, copied: bool) -> Statefu
         .rounded(style::radius::R4)
         .cursor_pointer()
         .hover(|s| s.bg(style::hover()))
-        .tooltip_beside(move |_, cx| {
-            crate::tooltip::text(if copied { "Copied" } else { "Copy path" }, cx)
-        })
+        .tooltip_beside(move |_, cx| crate::tooltip::text(tip, cx))
         .child(
-            icon(
-                if copied { Icon::Check } else { Icon::Copy },
-                style::icon::I11,
-            )
-            .text_color(color)
-            .when(!copied, |i| {
-                i.group_hover(own, |s| s.text_color(style::text()))
-            }),
-        );
-    match copied {
-        true => button,
-        false => Hover::revealed(button, group),
-    }
+            icon(glyph, style::icon::I11)
+                .text_color(color)
+                .when(color == style::faint(), |i| {
+                    i.group_hover(own, |s| s.text_color(style::text()))
+                }),
+        )
 }
 
 #[cfg(test)]

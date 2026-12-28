@@ -604,6 +604,26 @@ fn another_worktree_shows_while_a_file_is_viewed(cx: &mut TestAppContext) {
     }
 }
 
+/// A turn opened at a file over changes already up shows that file once
+/// its list is in, not the first.
+#[gpui::test]
+fn a_turn_opens_at_its_file_over_what_is_up(cx: &mut TestAppContext) {
+    let (view, mut cx) = tree_panel(&["a.txt", "b.txt"], cx);
+    let cx = &mut cx;
+    view.update(cx, |view, cx| {
+        view.set_all_files(false, cx);
+        let turn = ChangeScope::Turn {
+            session: recipient(false).id,
+            prompt: format!("{:026}", 1).parse().unwrap(),
+        };
+        view.show_scope(turn, cx);
+        view.show_turn_file("c.txt".into(), cx);
+    });
+    listed_files(&view, &["a.txt", "b.txt", "c.txt"], cx);
+    let shown = view.read_with(cx, |view, _| view.selected_file().map(|f| f.path.clone()));
+    assert_eq!(shown.as_deref(), Some("c.txt"));
+}
+
 /// A folder with no git, another scope and a turn whose agent is no
 /// longer the recipient each replace the changes under a file viewed.
 #[gpui::test]

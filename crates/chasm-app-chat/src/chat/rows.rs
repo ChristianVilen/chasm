@@ -70,7 +70,7 @@ pub(super) use tool::title::{
 };
 pub use tool::title::{selectable_tool_summary, tool_arg, tool_name};
 pub(super) use tool::{ToolState, tool_state};
-pub(super) use well::{Disclosure, Well};
+pub(super) use well::{Disclosure, Well, text_control};
 
 /// The height of a reply's actions.
 const REPLY_ACTIONS_H: f32 = 20.;

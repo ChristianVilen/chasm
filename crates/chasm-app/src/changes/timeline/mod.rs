@@ -724,6 +724,10 @@ impl ChangesView {
             }
             return self.read_ahead(cx);
         }
+        // A turn's file still waited for was of the scope left.
+        if matches!(self.going, Some((_, Goal::TurnFile))) {
+            self.going = None;
+        }
         self.next = Some(scope);
         self.timeline.switching = Some(cx.spawn(async move |this, cx| {
             cx.background_executor().timer(SWITCH_WAIT).await;
@@ -755,9 +759,15 @@ impl ChangesView {
 
     /// The diff shows `scope` from here on.
     pub(super) fn enter_scope(&mut self, scope: ChangeScope, cx: &mut Context<Self>) {
+        // Asked for since this scope was picked, a turn's file is of it.
+        let going = (self
+            .going
+            .take_if(|(_, goal)| matches!(goal, Goal::TurnFile)))
+        .filter(|_| self.next.as_ref() == Some(&scope));
         self.drop_next();
         if scope != self.scope {
             self.put_away();
+            self.going = going.or(self.going.take());
             self.scope = scope;
             self.restore();
             self.recard();

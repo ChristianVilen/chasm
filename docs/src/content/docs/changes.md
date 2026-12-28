@@ -9,6 +9,8 @@ Open the Changes panel (`Ctrl+F d` by default; see [Keyboard shortcuts](/keyboar
 
 <p class="media-caption">Review a branch, one turn or a single commit beside the agent chat.</p>
 
+The card that lists a turn's changed files in a chat opens the panel too: **Show changes** shows that turn, and the button that appears when you point at a file shows the turn at that file.
+
 Drag the panel's left edge to change its width, or double-click the edge to go back to the default. Chasm remembers the width as a share of the window.
 
 ## Choose what to compare

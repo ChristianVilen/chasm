@@ -1576,6 +1576,29 @@ impl Shell {
         }
     }
 
+    /// Shows what a turn of a chat changed in the changes panel, aimed at
+    /// the chat's worktree, and gives the panel the keys.
+    pub(super) fn open_turn_changes(
+        &mut self,
+        open: &crate::chat::OpenTurnChanges,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(view) = self.changes_for_chat(&open.worktree, window, cx) {
+            let scope = chasm_protocol::ChangeScope::Turn {
+                session: open.session,
+                prompt: open.prompt,
+            };
+            view.update(cx, |view, cx| {
+                view.show_scope(scope, cx);
+                if let Some(file) = open.file.clone() {
+                    view.show_turn_file(file, cx);
+                }
+            });
+            self.focus_panel(&view, window, cx);
+        }
+    }
+
     /// The changes panel, opened and aimed at a chat's `worktree`.
     fn changes_for_chat(
         &mut self,

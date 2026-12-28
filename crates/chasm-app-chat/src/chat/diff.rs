@@ -34,6 +34,7 @@ use chasm_protocol::{ItemRev, TimelineRow};
 use chasm_ui::inline_text::{InlineText, Segment};
 use chasm_ui::scheme;
 use chasm_ui::selectable::Select;
+use chasm_ui::tip::Beside as _;
 use gpui::{
     AnyElement, App, Context, EntityId, MouseButton, MouseDownEvent, Rgba, SharedString, div,
     prelude::*,
@@ -43,9 +44,11 @@ use serde_json::Value;
 use super::ChatView;
 use super::model::{RowKey, edit_path};
 use super::output::CopyOf;
-use super::rows::Well;
+use super::rows::{Well, text_control};
+use super::turn_changes::Shows;
 use super::ui;
-use crate::file_actions::{FileMenuRequested, FileTarget, copy_path_button};
+use crate::file_actions::{FileMenuRequested, FileTarget, copy_path_button, file_button};
+use crate::icons::Icon;
 use crate::style;
 use crate::style::Typed as _;
 use chasm_ui::fade::Hover;
@@ -1009,7 +1012,12 @@ impl ChatView {
 
     /// The file an edit names at `path`, with `diff`, in the session's
     /// worktree.
-    fn file_target(&self, path: &str, diff: Option<String>, cx: &App) -> Option<FileTarget> {
+    pub(super) fn file_target(
+        &self,
+        path: &str,
+        diff: Option<String>,
+        cx: &App,
+    ) -> Option<FileTarget> {
         let cwd = &self.facts.as_ref()?.cwd;
         let (root, _) = self.files_root()?;
         let host = self.host_id(cx);
@@ -1070,8 +1078,8 @@ impl ChatView {
     }
 
     /// The files a turn edited (`.cf`): how many and the lines changed,
-    /// a button copying the diff, then a row per file that opens to its
-    /// edits.
+    /// buttons showing them in the changes panel, if it can, and copying
+    /// the diff, then a row per file that opens to its edits.
     pub(super) fn files_card(
         &mut self,
         key: &RowKey,
@@ -1096,28 +1104,46 @@ impl ChatView {
             (counts.iter()).fold((0, 0), |(a, d), (added, removed)| (a + added, d + removed));
         let copied = members.to_vec();
         let n = files.len();
+        let shows = self.turn_shown(turn, cx);
         let header = div()
             .flex()
+            // Too narrow for both, the buttons go under the counts.
+            .flex_wrap()
             .items_center()
-            .gap_2()
-            .h(style::height::H30)
             .pl(style::space::S10)
             .pr(style::space::S4)
             .bg(style::panel())
             .text_color(style::text2())
-            .child(format!("{n} changed file{}", if n == 1 { "" } else { "s" }))
-            .child(ui::change_counts(total, style::space::S6, style::ty::LABEL))
-            .child(div().flex_1())
-            .child(self.copy_control(
-                "copy-diff",
-                "Copy diff",
-                CopyOf::Diff(turn),
-                move |this, cx| {
-                    let diff = this.copy_diff(&copied, None, cx);
-                    this.copied(CopyOf::Diff(turn), diff, cx);
-                },
-                cx,
-            ));
+            .child(
+                div()
+                    .flex_none()
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .h(style::height::H30)
+                    .mr(style::space::S8)
+                    .child(format!("{n} changed file{}", if n == 1 { "" } else { "s" }))
+                    .child(ui::change_counts(total, style::space::S6, style::ty::LABEL)),
+            )
+            .child(
+                div()
+                    .flex_none()
+                    .ml_auto()
+                    .flex()
+                    .items_center()
+                    .h(style::height::H30)
+                    .children(shows.clone().map(|shows| show_changes_button(shows, cx)))
+                    .child(self.copy_control(
+                        "copy-diff",
+                        "Copy diff",
+                        CopyOf::Diff(turn),
+                        move |this, cx| {
+                            let diff = this.copy_diff(&copied, None, cx);
+                            this.copied(CopyOf::Diff(turn), diff, cx);
+                        },
+                        cx,
+                    )),
+            );
         let mut card = div()
             .flex()
             .flex_col()
@@ -1144,6 +1170,25 @@ impl ChatView {
             let menu_path = path.to_string();
             let menu_members = members.to_vec();
             let menu_line = (edits.first()).and_then(|e| self.diffs.get(e).first_change());
+            let shown_file =
+                (shows.clone()).and_then(|shows| Some((self.file_shown(&shows, path, cx)?, shows)));
+            let menu_turn = (shown_file.as_ref()).map(|(_, shows)| (self.session, shows.prompt));
+            let open_diff = shown_file.map(|(file, shows)| {
+                file_button(
+                    &format!("file-diff-{i}"),
+                    &group,
+                    Icon::Changes,
+                    "Open diff",
+                    style::faint(),
+                )
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    // Not a click on the row, which opens or closes it.
+                    cx.stop_propagation();
+                    this.open_turn_changes(shows.clone(), Some(file.clone()), cx);
+                }))
+                .children(crate::control::maybe_target(|| format!("file-diff-{i}")))
+                .map(|button| Hover::revealed(button, &group))
+            });
             let copy_path = path.to_string();
             let copy = copy_path_button(&format!("file-copy-{i}"), &group, copied).on_click(
                 cx.listener(move |this, _, _, cx| {
@@ -1166,6 +1211,7 @@ impl ChatView {
                             let diff = this.copy_diff(&menu_members, Some(&menu_path), cx);
                             if let Some(mut file) = this.file_target(&menu_path, Some(diff), cx) {
                                 file.line = menu_line;
+                                file.turn = menu_turn;
                                 let at = event.position;
                                 cx.emit(FileMenuRequested { file, at });
                             }
@@ -1201,23 +1247,46 @@ impl ChatView {
                     )
                     .child(
                         div()
-                            .flex_none()
+                            .flex_initial()
+                            .min_w_0()
+                            .truncate()
                             .ty(style::ty::CODE)
                             .text_color(style::text())
                             .child(name.to_owned()),
                     )
                     .child(
                         div()
+                            .relative()
                             .flex_1()
                             .min_w_0()
-                            .overflow_hidden()
-                            .text_ellipsis()
-                            .whitespace_nowrap()
-                            .text_color(style::muted())
-                            .child(dir.to_owned())
-                            .beside(style::ty::CAPTION.mono(), style::ty::CODE),
+                            .h_full()
+                            .flex()
+                            .items_center()
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .overflow_hidden()
+                                    .text_ellipsis()
+                                    .whitespace_nowrap()
+                                    .text_color(style::muted())
+                                    .child(dir.to_owned())
+                                    .beside(style::ty::CAPTION.mono(), style::ty::CODE),
+                            )
+                            // Over the names, which need the room in a
+                            // narrow chat.
+                            .child(
+                                div()
+                                    .absolute()
+                                    .right_0()
+                                    .top_0()
+                                    .h_full()
+                                    .flex()
+                                    .items_center()
+                                    .children(open_diff.map(|b| b.bg(style::panel())))
+                                    .child(copy.bg(style::panel())),
+                            ),
                     )
-                    .child(copy)
                     .child(ui::change_counts(
                         counts[i],
                         style::space::S6,
@@ -1241,6 +1310,19 @@ impl ChatView {
         }
         card.into_any_element()
     }
+}
+
+/// The button in a files card's header that shows the turn in the changes
+/// panel.
+fn show_changes_button(shows: Shows, cx: &Context<ChatView>) -> gpui::Stateful<gpui::Div> {
+    const ID: &str = "show-changes";
+    text_control(ID, Some(Icon::Changes), "Show changes", style::muted())
+        .tooltip_beside(|_, cx| crate::tooltip::text("Show this turn in the Changes panel", cx))
+        .on_click(cx.listener(move |this, _, _, cx| {
+            cx.stop_propagation();
+            this.open_turn_changes(shows.clone(), None, cx);
+        }))
+        .children(crate::control::maybe_target(|| ID))
 }
 
 /// A well of diff rows. The rows are as wide as the longest line and the

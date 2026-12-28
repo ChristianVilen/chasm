@@ -3,6 +3,37 @@ use super::*;
 /// The tallest a tool's well grows before it scrolls (`.tool pre`).
 pub(in crate::chat::rows) const WELL_MAX: f32 = 280.;
 
+/// A button `id` in a card's header: `glyph`, if any, and `label`.
+pub(in crate::chat) fn text_control(
+    id: &'static str,
+    glyph: Option<Icon>,
+    label: &'static str,
+    color: gpui::Rgba,
+) -> Stateful<Div> {
+    div()
+        .id(id)
+        .debug_selector(move || id.to_owned())
+        .group(id)
+        .flex_none()
+        .flex()
+        .items_center()
+        .gap(style::space::S5)
+        .h(style::r(REPLY_ACTIONS_H))
+        .px(style::r(7.))
+        .rounded(style::radius::R5)
+        .bg(style::panel())
+        .ty(style::ty::CAPTION)
+        .text_color(color)
+        .cursor_pointer()
+        .tinted_to(style::text())
+        .children(glyph.map(|glyph| {
+            icon(glyph, style::icon::I11)
+                .text_color(color)
+                .group_hover(id, |s| s.text_color(style::text()))
+        }))
+        .child(label)
+}
+
 impl ChatView {
     /// A tool card's copy button, `id`, doing `copy`: shown while the
     /// pointer is on `group`, or while it says how its copy of `of` went.
@@ -49,34 +80,13 @@ impl ChatView {
             CopyOf::Error(_) => "Copy the whole error",
             CopyOf::Diff(_) => "Copy the diff",
         };
-        div()
-            .id(id)
-            .debug_selector(move || id.to_owned())
-            .group(id)
-            .flex_none()
-            .flex()
-            .items_center()
-            .gap(style::space::S5)
-            .h(style::r(REPLY_ACTIONS_H))
-            .px(style::r(7.))
-            .rounded(style::radius::R5)
-            .bg(style::panel())
-            .ty(style::ty::CAPTION)
-            .text_color(color)
-            .cursor_pointer()
-            .tinted_to(style::text())
+        text_control(id, glyph, label, color)
             .tooltip_beside(move |_, cx| crate::tooltip::text(tip, cx))
             .on_click(cx.listener(move |this, _, _, cx| {
                 // Not a click on the header, which opens or closes it.
                 cx.stop_propagation();
                 copy(this, cx);
             }))
-            .children(glyph.map(|glyph| {
-                icon(glyph, style::icon::I11)
-                    .text_color(color)
-                    .group_hover(id, |s| s.text_color(style::text()))
-            }))
-            .child(label)
     }
 
     /// The button beside an output well's Copy that opens the output of

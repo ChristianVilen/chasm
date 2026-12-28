@@ -99,6 +99,7 @@ mod subagent_type;
 mod tasks;
 mod to_composer;
 mod tool_images;
+mod turn_changes;
 pub use chasm_app_base::ui;
 pub mod viewer;
 pub(crate) mod watches;
@@ -306,6 +307,7 @@ pub struct ChatView {
     /// the collapsed card may show its tail.
     live_tails: HashMap<ItemId, Option<gpui::Task<()>>>,
     tool_images: tool_images::ToolImages,
+    turn_changes: turn_changes::TurnChanges,
     /// The last copy a tool card's button made, while it says how it went.
     copy: Option<(output::CopyOf, output::Copying)>,
     copy_timer: Option<gpui::Task<()>>,
@@ -544,6 +546,7 @@ pub use queued_edit::QueuedRemoved;
 pub use session_mention::ShowMentionedSession;
 pub use side_chat::SideChatRequested;
 pub use subagent_pane::PaneWidth;
+pub use turn_changes::OpenTurnChanges;
 pub use worktree_mention::ShowMentionedWorktree;
 
 /// The chat asks its host to open a terminal in `worktree` running
@@ -1018,6 +1021,7 @@ impl ChatView {
             outputs: output::Outputs::default(),
             live_tails: HashMap::new(),
             tool_images: tool_images::ToolImages::default(),
+            turn_changes: turn_changes::TurnChanges::default(),
             copy: None,
             copy_timer: None,
             copy_edge: None,

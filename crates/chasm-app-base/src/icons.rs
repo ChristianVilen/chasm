@@ -57,6 +57,7 @@ icons! {
     Calendar => "calendar.svg",
     Camera => "camera.svg",
     Cards => "cards.svg",
+    Changes => "changes.svg",
     Check => "check.svg",
     ChecksFailing => "checks-failing.svg",
     ChecksPassing => "checks-passing.svg",
