@@ -2,7 +2,8 @@ use std::cell::{Cell, RefCell};
 use std::time::Instant;
 
 use gpui::{
-    EntityId, EntityInputHandler, FocusHandle, StyleRefinement, TestAppContext, VisualTestContext,
+    EntityId, EntityInputHandler, FocusHandle, Modifiers, StyleRefinement, TestAppContext,
+    VisualTestContext, point,
 };
 
 use super::*;
@@ -388,6 +389,69 @@ fn a_full_disk_shows_over_the_chat(cx: &mut TestAppContext) {
     }
 }
 
+/// A long prompt that didn't reach the agent shows folded, as a sent one
+/// does, with the line that offers to send it again in view, and opens.
+#[gpui::test]
+fn an_unsent_prompt_folds_under_its_resend(cx: &mut TestAppContext) {
+    let (host, cx) = mount(cx);
+    let chat = host.read_with(cx, |host, _| host.left.clone());
+    let mut failed = live(1, "");
+    failed.outbox.push(chasm_protocol::OutboxRow {
+        intent_id: "dispatch".into(),
+        kind: "user".into(),
+        status: chasm_protocol::OutboxStatus::Failed,
+        created_ms: 0,
+        text: Some("Look at **this**\n\n".repeat(60)),
+        attachments: Vec::new(),
+        action: None,
+    });
+    serve_live(cx, vec![(1, failed), (2, live(1, ""))], 0);
+    serve_timeline(cx, 1, vec![]);
+    let folded = cx.debug_bounds("prompt-bubble").unwrap().size.height;
+    let line = cx.debug_bounds("unsent").unwrap();
+    let edge = chat.read_with(cx, |chat, _| chat.list.viewport_bounds().bottom());
+    assert!(
+        line.top() >= edge,
+        "{line:?} starts above the dock, at {edge}"
+    );
+    // Its text is selected apart from the transcript's.
+    let at = cx.debug_bounds("prompt-bubble").unwrap().origin + point(px(20.), px(20.));
+    cx.simulate_mouse_down(at, MouseButton::Left, Modifiers::none());
+    cx.simulate_mouse_move(
+        at + point(px(60.), px(0.)),
+        MouseButton::Left,
+        Modifiers::none(),
+    );
+    cx.simulate_mouse_up(
+        at + point(px(60.), px(0.)),
+        MouseButton::Left,
+        Modifiers::none(),
+    );
+    chat.read_with(cx, |chat, cx| {
+        assert!(chat.dragged(cx));
+        assert!(
+            !chat
+                .unsent_text
+                .selection
+                .read(cx)
+                .selected_text()
+                .is_empty()
+        );
+        assert_eq!(chat.selection.read(cx).paragraphs().count(), 0);
+    });
+    chat.update(cx, |chat, cx| {
+        chat.toggle(RowKey::Unsent("dispatch".into()), cx)
+    });
+    cx.run_until_parked();
+    assert!(cx.debug_bounds("prompt-bubble").unwrap().size.height > folded);
+    let line = cx.debug_bounds("unsent").unwrap();
+    let edge = chat.read_with(cx, |chat, _| chat.list.viewport_bounds().bottom());
+    assert!(line.top() >= edge, "{line:?} is out of the dock, at {edge}");
+
+    serve_live(cx, vec![(1, live(2, ""))], 1);
+    assert!(cx.debug_bounds("unsent").is_none());
+}
+
 #[gpui::test]
 fn opencode_session_fork_does_not_need_a_forkable_reply(cx: &mut TestAppContext) {
     let (host, cx) = mount(cx);
@@ -692,10 +756,10 @@ fn sent_frame(
             Some(style::panel2().into()),
             "prompt changed brightness"
         );
+        assert!(chat.dock(window, cx).is_none(), "the dock showed");
         let key = RowKey::Item(ScopeId::Main {}, ItemId::for_action(id));
         let rows: Vec<&RowKey> = chat.rows.iter().map(|r| &r.key).collect();
         assert_eq!(rows.last(), Some(&&RowKey::Status), "{rows:?}");
-        assert!(chat.dock(window, cx).is_none(), "the dock showed");
         chat.rows
             .iter()
             .position(|r| r.key == key)

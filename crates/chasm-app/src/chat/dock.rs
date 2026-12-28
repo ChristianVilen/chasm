@@ -9,10 +9,11 @@ use chasm_model::{
     RunState, SessionGrant, TurnState,
 };
 use chasm_protocol::{
-    Action, FetchBody, FetchReq, LiveSnapshot, OutboxStatus, QuestionAnswer, QueuePlace, SendMode,
-    WorktreeOpKind, WorktreeOpRow, WorktreeOpState,
+    Action, FetchBody, FetchReq, LiveSnapshot, OutboxRow, OutboxStatus, QuestionAnswer, QueuePlace,
+    SendMode, WorktreeOpKind, WorktreeOpRow, WorktreeOpState,
 };
 use chasm_ui::float::Floats as _;
+use chasm_ui::selectable::{self, Scroller, TextSelection};
 use chasm_ui::tip::Beside as _;
 use chasm_ui::tokens::motion;
 use std::path::Path;
@@ -20,9 +21,9 @@ use std::time::{Duration, Instant};
 
 use chasm_model::{ItemBody, ScopeId};
 use gpui::{
-    AnimationExt as _, AnyElement, App, ClickEvent, Context, Div, ElementId, Focusable, FontWeight,
-    HighlightStyle, KeyDownEvent, Rgba, SharedString, Stateful, StyledText, Window, div,
-    prelude::*, px, relative,
+    AnimationExt as _, AnyElement, App, ClickEvent, Context, Div, ElementId, Entity, Focusable,
+    FontWeight, HighlightStyle, KeyDownEvent, Rgba, ScrollHandle, SharedString, Stateful,
+    StyledText, Window, div, prelude::*, px, relative,
 };
 
 use super::approval::Review;
@@ -40,6 +41,31 @@ use crate::sidebar::limit::Limit;
 use crate::sidebar::model::still_to_move;
 use crate::style;
 use crate::style::Typed as _;
+
+/// The text of the prompts that weren't sent, which is selected apart from
+/// the transcript's.
+pub(super) struct UnsentText {
+    pub selection: Entity<TextSelection>,
+    /// The prompts are being drawn.
+    pub drawing: bool,
+    /// The last press was in them.
+    pub pressed: bool,
+}
+
+impl UnsentText {
+    pub fn new(scroll: &ScrollHandle, cx: &mut Context<ChatView>) -> Self {
+        let selection = cx.new(TextSelection::new);
+        selection.update(cx, |s, _| {
+            s.set_scroller(Some(Scroller::Handle(scroll.clone())))
+        });
+        cx.observe(&selection, |_, _, cx| cx.notify()).detach();
+        Self {
+            selection,
+            drawing: false,
+            pressed: false,
+        }
+    }
+}
 
 pub(super) fn retry_text(
     retry: &chasm_model::ProviderRetry,
@@ -407,8 +433,9 @@ impl ChatView {
     /// What stands between the transcript and the composer: the workers'
     /// strip, then the chat's own. Together they leave the transcript half
     /// the height, the strip's list giving way first.
-    pub(super) fn dock(&self, window: &Window, cx: &Context<Self>) -> Option<AnyElement> {
-        let own = self.own_dock(window, cx);
+    pub(super) fn dock(&mut self, window: &Window, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let unsent = self.unsent_prompts(window, cx);
+        let own = self.own_dock(unsent, window, cx);
         if !self.workers_shown {
             return own;
         }
@@ -445,7 +472,12 @@ impl ChatView {
         )
     }
 
-    fn own_dock(&self, window: &Window, cx: &Context<Self>) -> Option<AnyElement> {
+    fn own_dock(
+        &self,
+        unsent: Option<AnyElement>,
+        window: &Window,
+        cx: &Context<Self>,
+    ) -> Option<AnyElement> {
         let live = self.live_ref(cx)?;
         let can_act = self.hub.read(cx).state().can_act();
         let actions = self.actions.read(cx);
@@ -490,7 +522,7 @@ impl ChatView {
             .chain(self.secret_card(can_act, cx))
             .collect();
         let tasks = self.running_tasks(state, can_act && !unsupported, actions, cx);
-        let prompts = self.prompts(live, can_act, actions, cx);
+        let prompts = self.prompts(live, unsent, can_act, actions, cx);
         let strip = self.task_strip(state, cx);
         let goal = self.goal_strip(state, cx);
         let agents = self.subagent_dock(cx);
@@ -1903,82 +1935,130 @@ impl ChatView {
         });
     }
 
-    /// Prompts not in the transcript: uncertain writes to resend or
-    /// discard, and those waiting in the queue.
+    /// The prompts that didn't reach the agent, or may not have, drawn as
+    /// sent ones are, each under a line that says so and offers to send it
+    /// again or discard it. The line comes first, so that a long prompt
+    /// can't push it out of the dock.
+    fn unsent_prompts(&mut self, window: &Window, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let rows: Vec<OutboxRow> = (self.live_ref(cx).into_iter())
+            .flat_map(|live| live.outbox.iter().filter(|r| needs_recovery(r)).cloned())
+            .collect();
+        // Those that went, or fold now, leave nothing behind to select.
+        (self.unsent_text.selection).update(cx, |s, _| s.forget_body(0..usize::MAX));
+        if rows.is_empty() {
+            return None;
+        }
+        self.unsent_text.drawing = true;
+        let prompts: Vec<_> = (rows.into_iter().enumerate())
+            .map(|(ix, row)| {
+                let key = RowKey::Unsent(row.intent_id.clone());
+                let text = row.text.as_deref().unwrap_or_default();
+                let open = self.model.is_open(&key);
+                let prompt = self.user(
+                    &key,
+                    text,
+                    &row.attachments,
+                    None,
+                    None,
+                    open,
+                    None,
+                    ix,
+                    window,
+                    cx,
+                );
+                div()
+                    .id(ElementId::Name(format!("unsent-{}", row.intent_id).into()))
+                    .flex()
+                    .flex_col()
+                    .gap(style::space::S4)
+                    .child(self.unsent_line(row, cx))
+                    .child(prompt)
+            })
+            .collect();
+        self.unsent_text.drawing = false;
+        Some(
+            selectable::area(&self.unsent_text.selection, cx)
+                .capture_any_mouse_down(cx.listener(|this, _, _, _| {
+                    this.unsent_text.pressed = true;
+                }))
+                .flex()
+                .flex_col()
+                .gap(style::space::S6)
+                .children(prompts)
+                .into_any_element(),
+        )
+    }
+
+    /// Why the prompt of `row` wasn't sent, beside Resend and Discard.
+    fn unsent_line(&self, row: OutboxRow, cx: &Context<Self>) -> Div {
+        let session = self.session;
+        let actions = self.actions.read(cx);
+        let busy = actions.is_busy(&Busy::Outbox(session, row.intent_id.clone()))
+            || actions.is_busy(&Busy::Resend(session, row.intent_id.clone()));
+        let enabled = self.hub.read(cx).state().can_act() && !busy;
+        let why = match row.status {
+            OutboxStatus::Uncertain => "May not have reached the agent",
+            OutboxStatus::Failed => "Not sent: the agent didn't take it",
+            _ => "Not sent: the agent stopped first",
+        };
+        let (resend, discard) = (
+            text_button(format!("resend-{}", row.intent_id), "Resend", enabled),
+            text_button(format!("discard-{}", row.intent_id), "Discard", enabled),
+        );
+        let discarded = row.intent_id.clone();
+        div()
+            .debug_selector(|| "unsent".to_owned())
+            .flex()
+            .items_center()
+            .justify_end()
+            .gap(style::space::S4)
+            .ty(style::ty::CAPTION)
+            .child(
+                icon(Icon::StatusFailed, style::icon::I13)
+                    .flex_none()
+                    .text_color(style::fail()),
+            )
+            .child(
+                div()
+                    .min_w_0()
+                    .mr(style::space::S4)
+                    .text_color(style::fail())
+                    .child(why),
+            )
+            .child(resend.when(enabled, |b| {
+                b.on_click(cx.listener(move |this, _, _, cx| {
+                    let row = row.clone();
+                    this.actions.update(cx, |a, cx| {
+                        let text = row.text.unwrap_or_default();
+                        a.resend(session, row.intent_id, text, row.attachments, cx)
+                    });
+                }))
+            }))
+            .child(discard.when(enabled, |b| {
+                b.on_click(cx.listener(move |this, _, _, cx| {
+                    let intent_id = discarded.clone();
+                    this.actions.update(cx, |a, cx| {
+                        a.act(
+                            Busy::Outbox(session, intent_id.clone()),
+                            Action::Discard { session, intent_id },
+                            cx,
+                        )
+                    });
+                }))
+            }))
+    }
+
+    /// Prompts not in the transcript: those of [`Self::unsent_prompts`],
+    /// and those waiting in the queue.
     fn prompts(
         &self,
         live: &LiveSnapshot,
+        unsent: Option<AnyElement>,
         can_act: bool,
         actions: &Actions,
         cx: &Context<Self>,
     ) -> Option<AnyElement> {
         let session = self.session;
-        let recover: Vec<AnyElement> = live
-            .outbox
-            .iter()
-            .filter(|r| needs_recovery(r))
-            .map(|row| {
-                let busy = actions.is_busy(&Busy::Outbox(session, row.intent_id.clone()))
-                    || actions.is_busy(&Busy::Resend(session, row.intent_id.clone()));
-                let enabled = can_act && !busy;
-                let why = match row.status {
-                    OutboxStatus::Uncertain => "May not have reached the agent",
-                    OutboxStatus::Failed => "Couldn't be sent",
-                    _ => "Not sent: its run ended first",
-                };
-                let text = row.text.clone().unwrap_or_default();
-                let attachments = row.attachments.clone();
-                let (resend_intent, discard_intent) =
-                    (row.intent_id.clone(), row.intent_id.clone());
-                // The words of a browser note; a resend still sends all of it.
-                let shown = chasm_model::browser_note::shown_with(&text, &attachments);
-                bubble(attachments::with_summary(shown, &attachments))
-                    .border_color(style::alpha(style::fail(), 0.5))
-                    .child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .gap(style::r(10.))
-                            .ty(style::ty::CAPTION)
-                            .child(div().flex_1().text_color(style::fail()).child(why))
-                            .child(
-                                text_button(format!("resend-{}", row.intent_id), "Resend", enabled)
-                                    .when(enabled, |b| {
-                                        b.on_click(cx.listener(move |this, _, _, cx| {
-                                            let (intent, text, attachments) = (
-                                                resend_intent.clone(),
-                                                text.clone(),
-                                                attachments.clone(),
-                                            );
-                                            this.actions.update(cx, |a, cx| {
-                                                a.resend(session, intent, text, attachments, cx)
-                                            });
-                                        }))
-                                    }),
-                            )
-                            .child(
-                                text_button(
-                                    format!("discard-{}", row.intent_id),
-                                    "Discard",
-                                    enabled,
-                                )
-                                .when(enabled, |b| {
-                                    b.on_click(cx.listener(move |this, _, _, cx| {
-                                        let intent_id = discard_intent.clone();
-                                        this.actions.update(cx, |a, cx| {
-                                            a.act(
-                                                Busy::Outbox(session, intent_id.clone()),
-                                                Action::Discard { session, intent_id },
-                                                cx,
-                                            )
-                                        });
-                                    }))
-                                }),
-                            ),
-                    )
-                    .into_any_element()
-            })
-            .collect();
         let waiting = self.waiting_prompts(live);
         let queued = (!waiting.is_empty()).then(|| {
             let running = matches!(live.state.turn, TurnState::Running { .. });
@@ -2205,7 +2285,7 @@ impl ChatView {
                 }))
                 .into_any_element()
         });
-        if recover.is_empty() && queued.is_none() {
+        if unsent.is_none() && queued.is_none() {
             return None;
         }
         Some(
@@ -2213,7 +2293,7 @@ impl ChatView {
                 .flex()
                 .flex_col()
                 .gap(style::space::S6)
-                .children(recover)
+                .children(unsent)
                 .children(queued)
                 .into_any_element(),
         )
@@ -2762,28 +2842,6 @@ impl Render for TaskTip {
 /// that shows it stays one line tall.
 fn first_line(text: &str) -> String {
     text.trim().lines().next().unwrap_or("").to_owned()
-}
-
-/// A prompt as the user's bubble, right-aligned as in the transcript.
-fn bubble(text: String) -> Div {
-    div()
-        .self_end()
-        .max_w(relative(0.8))
-        .flex()
-        .flex_col()
-        .gap(style::space::S5)
-        .px(style::r(13.))
-        .py(style::space::S8)
-        .rounded_tl(style::radius::R12)
-        .rounded_tr(style::radius::R12)
-        .rounded_bl(style::radius::R12)
-        .rounded_br(style::radius::R4)
-        .border_1()
-        .border_color(style::border())
-        .bg(style::panel2())
-        .ty(style::ty::BODY)
-        .text_color(style::text())
-        .child(SharedString::from(text))
 }
 
 /// A bordered strip above the composer (`.qdock`, `.tdock`, `.bgdock`).

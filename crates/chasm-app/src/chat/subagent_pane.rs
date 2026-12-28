@@ -691,6 +691,8 @@ impl ChatView {
     pub(super) fn row_selection(&self) -> &Entity<TextSelection> {
         if self.agent_pane.drawing {
             &self.agent_pane.selection
+        } else if self.unsent_text.drawing {
+            &self.unsent_text.selection
         } else {
             &self.selection
         }
@@ -701,11 +703,13 @@ impl ChatView {
         self.agent_pane.drawing
     }
 
-    /// The selection of the surface last pressed: the pane's or the
-    /// transcript's. A press drags only the selection it lands in.
+    /// The selection of the surface last pressed: the pane's, the unsent
+    /// prompts' or the transcript's. A press drags only the selection it lands in.
     pub(super) fn pressed_selection(&self) -> &Entity<TextSelection> {
         if self.agent_pane.pressed && self.agent_open.is_some() {
             &self.agent_pane.selection
+        } else if self.unsent_text.pressed {
+            &self.unsent_text.selection
         } else {
             &self.selection
         }

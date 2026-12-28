@@ -478,6 +478,7 @@ pub struct ChatView {
     /// The transcript's selected text. Its paragraphs are keyed by row,
     /// so rows moving forget it.
     selection: Entity<TextSelection>,
+    unsent_text: dock::UnsentText,
     /// The find bar, while open.
     find: Option<find::Find>,
     /// The search for the last command to copy, while it goes on.
@@ -908,6 +909,7 @@ impl ChatView {
             let (found, current) = chasm_ui::find_bar::found_colors();
             s.set_found_colors(found, current)
         });
+        let approval_keys = approval_keys::ApprovalKeys::default();
         let seen_connection = hub.read(cx).state().connection();
         let workers = {
             let (hub, actions) = (hub.clone(), actions.clone());
@@ -944,7 +946,8 @@ impl ChatView {
             replied: HashMap::new(),
             answered: HashMap::new(),
             leaving: None,
-            approval_keys: Default::default(),
+            unsent_text: dock::UnsentText::new(&approval_keys.scroll, cx),
+            approval_keys,
             request_shown: Default::default(),
             interactions: HashMap::new(),
             secret: None,
@@ -1261,8 +1264,8 @@ impl ChatView {
         self.selection.focus_handle(cx)
     }
 
-    /// The text selected in the transcript or the agent pane, if it has
-    /// focus.
+    /// The text selected in the transcript, the agent pane or a prompt that
+    /// wasn't sent, if it has focus.
     pub(crate) fn focused_text(&self, window: &Window, cx: &App) -> Option<String> {
         let selection = self.pressed_selection();
         (selection.focus_handle(cx).contains_focused(window, cx))
@@ -1272,6 +1275,7 @@ impl ChatView {
     pub fn transcript_focused(&self, window: &Window, cx: &App) -> bool {
         self.selection.focus_handle(cx).contains_focused(window, cx)
             || self.agent_pane_focused(window, cx)
+            || (self.unsent_text.selection.focus_handle(cx)).contains_focused(window, cx)
             || self.find_focused(window, cx)
             || self.viewer_focused(window)
             || self.output_focused(window, cx)
@@ -3015,6 +3019,11 @@ impl Render for ChatView {
             .flex()
             .flex_col()
             .key_context(find::CHAT_CONTEXT)
+            // Capture runs from the root in, so a press in the unsent
+            // prompts lands after this.
+            .capture_any_mouse_down(cx.listener(|this, _, _, _| {
+                this.unsent_text.pressed = false;
+            }))
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(|this, _, _, _| this.allow_mark_seen()),

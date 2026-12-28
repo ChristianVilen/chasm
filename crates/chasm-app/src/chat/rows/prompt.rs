@@ -75,7 +75,7 @@ impl ChatView {
     /// A prompt; one another agent sent is outlined in the accent colour
     /// under a link to the sender, and one Chasm sent is labelled so.
     #[allow(clippy::too_many_arguments)]
-    pub(in crate::chat::rows) fn user(
+    pub(in crate::chat) fn user(
         &mut self,
         key: &RowKey,
         text: &str,
@@ -901,7 +901,7 @@ fn chasm_chip() -> Div {
 
 /// Who sent a prompt the user didn't.
 #[derive(Clone)]
-pub(in crate::chat::rows) enum Sender {
+pub(in crate::chat) enum Sender {
     /// The agent of this Chasm session.
     Agent(chasm_model::SessionId),
     /// Chasm itself, for this reason.

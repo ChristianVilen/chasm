@@ -52,6 +52,9 @@ pub enum RowKey {
     /// The line under a prompt that typed a skill, which opens on its
     /// own: never a row, as the prompt's row draws it.
     Skill(ScopeId, ItemId),
+    /// A prompt that didn't reach the agent, by its intent: never a row, as
+    /// the dock draws it.
+    Unsent(String),
     /// The latest call of the run named by the same item while its turn
     /// runs, with the thought after it, if any. It keeps its key as calls
     /// come, so it stays in place.
