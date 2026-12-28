@@ -39,6 +39,11 @@ case "$*" in
       0) echo "local-$3" >>"$LOG" ;;
       *) exit 2 ;;
     esac
+    [[ ${NEXTEST_PROFILE-} == gate ]] || exit 2
+    if [[ -n ${FLAKY_LOG-} ]]; then
+      mkdir -p target/check-logs
+      printf '%s\n' "$FLAKY_LOG" >"target/check-logs/$FLAKY_NAME.log"
+    fi
     [[ ${ROUTE_FAIL-} != "$3" ]]
     ;;
   *) exit 2 ;;
@@ -190,6 +195,27 @@ if grep -q "scripts unchanged" <<<"$said"; then
   echo "FAIL: the scripts' tests were skipped" >&2
   failures=$((failures + 1))
 fi
+
+branch flaky
+echo target >>.git/info/exclude
+change crates/chasm-lone/src/lib.rs
+list=.git/flaky-tests.tsv
+flaky_log='[stderr]    TRY 1 FAIL [   7.367s] chasm-lone::it waits::for_it
+[stderr]    FLAKY 2/3 [   0.012s] chasm-lone::it waits::for_it
+[stderr]    FLAKY 3/3 [  10.250s] chasm-lone other'
+recorded() { # EXPECTED: the list's lines without their times
+  if [[ $(cut -f2- "$list" 2>/dev/null | tr '\t' '|' | paste -sd, -) != "$1" ]]; then
+    echo "FAIL: recorded $(cat "$list")" >&2
+    failures=$((failures + 1))
+  fi
+}
+FLAKY_NAME=test-app FLAKY_LOG=$flaky_log gate "another check's older log is left alone" 0 "check"
+recorded ""
+FLAKY_NAME=test FLAKY_LOG=$flaky_log ROUTE_FAIL=check gate "a flaky test doesn't pass a failed check" 1 "check"
+recorded ""
+FLAKY_NAME=test FLAKY_LOG=$flaky_log gate "a flaky test is recorded" 0 "check" \
+  "flaky, passed on a retry: chasm-lone::it waits::for_it$"
+recorded "flaky|chasm-lone other|3,flaky|chasm-lone::it waits::for_it|2"
 
 branch shared
 change assets/icon

@@ -27,6 +27,10 @@
 #     toolchain, assets and check configuration are shared.
 #   - `gate`, both at once, otherwise.
 #
+# A failed test is tried twice more. One that then passes doesn't block the
+# merge, but is recorded in flaky-tests.tsv in the repository's Git directory,
+# as time, branch, test and try; `just flaky` counts them.
+#
 # The tests of the scripts themselves run only when something outside crates/
 # and docs/ changes; see scripts/script-test.
 #
@@ -186,5 +190,23 @@ unset CHASM_SCRIPTS_UNCHANGED
 if ! grep -qvE '^(crates|docs)/' < <(printf '%s\n' "${changed[@]}"); then
   export CHASM_SCRIPTS_UNCHANGED=1
 fi
+export NEXTEST_PROFILE=gate
 run scripts/route-check run --no-wake "$group"
+
+# Only the logs of this run's checks: the directory keeps older ones.
+logs=()
+[[ $group == gate-app ]] || logs+=(target/check-logs/test.log)
+[[ $group == check ]] || logs+=(target/check-logs/test-app.log)
+# nextest names a flaky test as `FLAKY 2/3 [   0.012s] BINARY TEST`.
+tab=$'\t'
+flaky=$(sed -nE 's/^(\[[a-z]+\])? *FLAKY ([0-9]+)\/[0-9]+ \[[^]]*\] (.*[^ ]) *$/\3'"$tab"'\2/p' "${logs[@]}" 2>/dev/null |
+  sort -u) || true
+if [[ -n $flaky ]]; then
+  list=$(git rev-parse --path-format=absolute --git-common-dir)/flaky-tests.tsv
+  before=$(date +%Y-%m-%dT%H:%M:%S)$tab$(git branch --show-current)
+  while IFS= read -r line; do
+    printf '%s\t%s\n' "$before" "$line" >>"$list"
+    say "flaky, passed on a retry: ${line%"$tab"*}"
+  done <<<"$flaky"
+fi
 say "passed"

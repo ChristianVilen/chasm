@@ -173,6 +173,15 @@ shellcheck:
     done <"$list"
     shellcheck -x "${files[@]}"
 
+# Tests that passed only on a retry in the merge gate, most often first, with
+# the last time (see scripts/merge-gate)
+flaky:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    list=$(git rev-parse --git-common-dir)/flaky-tests.tsv
+    [[ -s "$list" ]] || { echo "no flaky tests recorded"; exit 0; }
+    awk -F '\t' '{ n[$3]++; last[$3] = $1 } END { for (t in n) printf "%4d  %s  %s\n", n[t], last[t], t }' "$list" | sort -rn
+
 # Configure Git to use the repository hooks
 install-hooks:
     scripts/install-git-hook-shims

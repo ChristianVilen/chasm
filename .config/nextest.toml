@@ -107,3 +107,10 @@ retries = 2
 
 [profile.ci.junit]
 path = "junit.xml"
+
+# The merge gate. A test that passes on a retry doesn't block a merge;
+# scripts/merge-gate records it. Three tries of a test that hangs have to end
+# before the gate's own time limit, ten minutes, hence the shorter one here.
+[profile.gate]
+retries = 2
+slow-timeout = { period = "60s", terminate-after = 2 }

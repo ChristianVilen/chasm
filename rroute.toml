@@ -5,7 +5,7 @@ argv = ["scripts/check-command", "check"]
 cwd = "root"
 prepare = ["python3", "-I", "scripts/prepare-check.py", "changed"]
 remote_env = { CHASM_PARITY_REQUIRE_WORKMUX = "1" }
-forward_env = ["CHASM_SCRIPTS_UNCHANGED"]
+forward_env = ["CHASM_SCRIPTS_UNCHANGED", "NEXTEST_PROFILE"]
 pull = ["target/check-logs/"]
 skip_pull_exit_codes = [78]
 excludes = ["history"]
@@ -34,7 +34,7 @@ argv = ["scripts/check-command", "gate"]
 cwd = "root"
 prepare = ["python3", "-I", "scripts/prepare-check.py", "changed"]
 remote_env = { CHASM_PARITY_REQUIRE_WORKMUX = "1" }
-forward_env = ["CHASM_SCRIPTS_UNCHANGED"]
+forward_env = ["CHASM_SCRIPTS_UNCHANGED", "NEXTEST_PROFILE"]
 pull = ["target/check-logs/"]
 skip_pull_exit_codes = [78]
 excludes = ["history"]
@@ -45,7 +45,7 @@ argv = ["scripts/check-command", "gate-app"]
 cwd = "root"
 prepare = ["python3", "-I", "scripts/prepare-check.py", "bless"]
 remote_env = { CHASM_PARITY_REQUIRE_WORKMUX = "1" }
-forward_env = ["CHASM_SCRIPTS_UNCHANGED"]
+forward_env = ["CHASM_SCRIPTS_UNCHANGED", "NEXTEST_PROFILE"]
 pull = ["target/check-logs/"]
 skip_pull_exit_codes = [78]
 excludes = ["history"]

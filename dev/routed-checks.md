@@ -59,6 +59,11 @@ The gate runs one checkle group, picked by what the branch changes:
 | Nothing that a GPUI crate depends on or that both halves share | `check`, as `just check` |
 | Anything else | `gate`: `check` and `app` at once |
 
+A test that fails is tried twice more. If it then passes, the gate goes on and
+adds it to `flaky-tests.tsv` in the repository's Git directory. `just flaky`
+shows how often each test was retried. A successful merge doesn't show the
+gate's output, so this list is where flaky tests come to light.
+
 The gate clears `CHASM_BLESS` so checks always compare fixtures. When a branch
 needs checks, it probes the worker and, if that fails to connect, calls
 `rroute machine wake` once and waits up to one minute. Without a configured
