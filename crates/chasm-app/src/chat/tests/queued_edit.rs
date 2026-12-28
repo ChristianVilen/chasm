@@ -11,9 +11,9 @@ use super::*;
 const PROMPTS: [&str; 3] = ["one", "two", "three"];
 
 /// A chat over a chasmd that serves what the test says it holds.
-struct Queue<'a> {
+struct Queue {
     chat: Entity<ChatView>,
-    cx: &'a mut VisualTestContext,
+    cx: VisualTestContext,
     live: LiveSnapshot,
     ids: Vec<ActionId>,
     seq: u64,
@@ -21,7 +21,7 @@ struct Queue<'a> {
 
 /// `session(1)`, its turn running with [`PROMPTS`] queued, and `draft`
 /// written with the caret after its first letter.
-fn queued<'a>(cx: &'a mut TestAppContext, draft: &str) -> Queue<'a> {
+fn queued(cx: &mut TestAppContext, draft: &str) -> Queue {
     let mut live = running_live();
     let ids: Vec<ActionId> = PROMPTS.map(|_| chasm_client::new_action_id()).to_vec();
     live.queued = (ids.iter().zip(PROMPTS))
@@ -35,7 +35,8 @@ fn queued<'a>(cx: &'a mut TestAppContext, draft: &str) -> Queue<'a> {
             queued_ms: 0,
         })
         .collect();
-    let (chat, cx) = asked_of(cx, Harness::Claude, live.clone(), draft);
+    let (chat, mut window_cx) = asked_of(cx, Harness::Claude, live.clone(), draft);
+    let cx = &mut window_cx;
     if !draft.is_empty() {
         chat.update(cx, |chat, cx| {
             chat.editor.update(cx, |e, cx| e.select_range(1..1, cx))
@@ -43,7 +44,7 @@ fn queued<'a>(cx: &'a mut TestAppContext, draft: &str) -> Queue<'a> {
     }
     let mut q = Queue {
         chat,
-        cx,
+        cx: window_cx,
         live,
         ids,
         seq: 0,
@@ -69,17 +70,18 @@ fn body(rev: u64, text: &str) -> Draft {
     }
 }
 
-impl Queue<'_> {
+impl Queue {
     fn serve(&mut self) {
         self.seq += 1;
-        serve_live(self.cx, vec![(1, self.live.clone())], self.seq);
-        find::tests::frames(self.cx);
+        serve_live(&mut self.cx, vec![(1, self.live.clone())], self.seq);
+        find::tests::frames(&mut self.cx);
     }
 
     /// Has what is typed saved without the wait.
     fn flush(&mut self) {
-        (self.cx).update(|_, cx| Actions::global(cx).update(cx, |a, cx| a.flush(session(1), cx)));
-        self.cx.run_until_parked();
+        self.cx
+            .update(|_, cx| Actions::global(cx).update(cx, |a, cx| a.flush(session(1), cx)));
+        self.cx.run_until_parked_with_frame();
     }
 
     fn last(&mut self) -> (ActionId, Action) {
@@ -93,11 +95,11 @@ impl Queue<'_> {
     fn ack(&mut self, result: ActResult) {
         let (action_id, _) = self.last();
         let hub = self.cx.update(|_, cx| SyncHub::global(cx));
-        hub.update(self.cx, |hub, cx| {
+        hub.update(&mut self.cx, |hub, cx| {
             hub.apply_events(vec![chasm_client::Event::Ack { action_id, result }], cx)
         });
-        self.cx.run_until_parked();
-        find::tests::frames(self.cx);
+        self.cx.run_until_parked_with_frame();
+        find::tests::frames(&mut self.cx);
     }
 
     fn done(&mut self, rev: Option<u64>) {
@@ -133,25 +135,25 @@ impl Queue<'_> {
     }
 
     fn click(&mut self, selector: &'static str) {
-        find::tests::frames(self.cx);
+        find::tests::frames(&mut self.cx);
         let at = (self.cx.debug_bounds(selector)).unwrap_or_else(|| panic!("no {selector}"));
         self.cx.simulate_click(at.center(), gpui::Modifiers::none());
-        self.cx.run_until_parked();
+        self.cx.run_until_parked_with_frame();
     }
 
     fn keys(&mut self, keys: &str) {
         self.cx.simulate_keystrokes(keys);
-        self.cx.run_until_parked();
-        find::tests::frames(self.cx);
+        self.cx.run_until_parked_with_frame();
+        find::tests::frames(&mut self.cx);
     }
 
     fn shows(&mut self, selector: &'static str) -> bool {
-        find::tests::frames(self.cx);
+        find::tests::frames(&mut self.cx);
         self.cx.debug_bounds(selector).is_some()
     }
 
     fn text(&mut self) -> String {
-        text(&self.chat, self.cx)
+        text(&self.chat, &mut self.cx)
     }
 
     fn notice(&mut self) -> Option<String> {
@@ -204,7 +206,7 @@ fn an_edit_takes_the_composer_and_gives_the_draft_back(cx: &mut TestAppContext) 
     );
     // The draft is back at once, its caret where it was.
     assert_eq!(q.text(), "my draft");
-    assert_eq!(caret(&q.chat, q.cx), 1);
+    assert_eq!(caret(&q.chat, &mut q.cx), 1);
     q.live.edit = None;
     q.live.queued[n].text = text;
     q.serve();
@@ -212,7 +214,7 @@ fn an_edit_takes_the_composer_and_gives_the_draft_back(cx: &mut TestAppContext) 
     assert!(!q.shows("edit-band") && !q.shows("set-aside-tab"));
     assert_eq!(q.text(), "my draft");
     assert_eq!(q.notice(), None);
-    assert!(sends(q.cx).is_empty());
+    assert!(sends(&mut q.cx).is_empty());
 }
 
 /// The key edits the latest prompt of the user's own; Esc cancels the edit
@@ -234,7 +236,7 @@ fn the_key_edits_the_latest_and_esc_cancels(cx: &mut TestAppContext) {
             edit
         }
     );
-    assert!(!interrupting(q.cx));
+    assert!(!interrupting(&mut q.cx));
     assert_eq!((q.text().as_str(), q.notice()), ("my draft", None));
     // chasmd's word of the edit still open doesn't bring it back.
     q.serve();
@@ -245,7 +247,7 @@ fn the_key_edits_the_latest_and_esc_cancels(cx: &mut TestAppContext) {
     assert_eq!((q.text().as_str(), q.notice()), ("my draft", None));
     // With the edit gone, Esc is the turn's again.
     q.keys("escape");
-    assert!(interrupting(q.cx));
+    assert!(interrupting(&mut q.cx));
 }
 
 /// A request that comes during an edit is neither answered nor denied by
@@ -262,7 +264,7 @@ fn saving_an_edit_answers_no_request(cx: &mut TestAppContext) {
             false => vec![approval("perm-1", "rm -rf build")],
         };
         q.serve();
-        read_request(q.cx);
+        read_request(&mut q.cx);
         assert_eq!(q.text(), "one!");
         assert!(q.shows("Save") && !q.shows("Deny"));
         q.keys("enter");
@@ -270,7 +272,7 @@ fn saving_an_edit_answers_no_request(cx: &mut TestAppContext) {
             q.last().1,
             Action::SaveQueuedEdit { ref text, .. } if text == "one!"
         ));
-        let answered = (acted(q.cx).iter()).any(|a| {
+        let answered = (acted(&mut q.cx).iter()).any(|a| {
             matches!(
                 a,
                 Action::Deny { .. } | Action::Answer { .. } | Action::Send { .. }
@@ -335,11 +337,11 @@ fn a_save_that_comes_too_late_keeps_the_text(cx: &mut TestAppContext) {
 fn attachments_stay_with_what_they_were_added_to(cx: &mut TestAppContext) {
     let mut q = queued(cx, "my draft");
     let chat = q.chat.clone();
-    let (_home, made) = two_chips(&chat, q.cx);
-    assert_eq!(chips(&chat, q.cx), made);
+    let (_home, made) = two_chips(&chat, &mut q.cx);
+    assert_eq!(chips(&chat, &mut q.cx), made);
     q.click("qEdit-0");
     let edit = q.open(0);
-    assert_eq!(chips(&chat, q.cx), Vec::<Attachment>::new());
+    assert_eq!(chips(&chat, &mut q.cx), Vec::<Attachment>::new());
     let add = |q: &mut Queue, a: &Attachment, done: bool| {
         let made = match done {
             true => gpui::Task::ready(vec![Ok(a.clone())]),
@@ -353,23 +355,22 @@ fn attachments_stay_with_what_they_were_added_to(cx: &mut TestAppContext) {
             }
         };
         let actions = q.cx.update(|_, cx| Actions::global(cx));
-        actions.update(q.cx, |a, cx| {
+        actions.update(&mut q.cx, |a, cx| {
             a.queue_import(session(1), Some(edit), made, cx)
         });
-        q.cx.run_until_parked();
+        q.cx.run_until_parked_with_frame();
     };
     add(&mut q, &made[0], true);
-    assert_eq!(chips(&chat, q.cx), made[..1]);
+    assert_eq!(chips(&chat, &mut q.cx), made[..1]);
     add(&mut q, &made[1], false);
     q.live.queued.remove(0);
     q.live.edit = None;
     q.serve();
-    assert_eq!(chips(&chat, q.cx), made, "the draft's own");
-    q.cx.executor()
-        .advance_clock(std::time::Duration::from_secs(6));
-    q.cx.run_until_parked();
-    assert_eq!(chips(&chat, q.cx), made);
-    assert!((acted(q.cx).iter()).any(|a| matches!(
+    assert_eq!(chips(&chat, &mut q.cx), made, "the draft's own");
+    q.cx.advance_clock(std::time::Duration::from_secs(6));
+    q.cx.run_until_parked_with_frame();
+    assert_eq!(chips(&chat, &mut q.cx), made);
+    assert!((acted(&mut q.cx).iter()).any(|a| matches!(
         a,
         Action::StashDraft { attachments, .. } if attachments[..] == made[1..]
     )));
@@ -391,7 +392,7 @@ fn an_open_edit_shows_in_a_chat_opened_anew(cx: &mut TestAppContext) {
     let session = session(1);
     let again =
         q.cx.update(|window, cx| cx.new(|cx| ChatView::new(session, Mode::Active, window, cx)));
-    assert_eq!(text(&again, q.cx), "two, changed");
+    assert_eq!(text(&again, &mut q.cx), "two, changed");
 }
 
 /// Commands Chasm carries out are text in a queued prompt.
@@ -421,20 +422,20 @@ fn a_long_text_scrolls_in_a_short_pane(cx: &mut TestAppContext) {
     q.serve();
     for editing in [false, true] {
         if editing {
-            q.chat.update_in(q.cx, |chat, window, cx| {
+            q.chat.update_in(&mut q.cx, |chat, window, cx| {
                 chat.edit_latest_queued(window, cx);
             });
             q.open(2);
         }
         for height in [440., 560., 700., 1400.] {
             q.cx.simulate_resize(gpui::size(px(2700.), px(height)));
-            q.chat.update(q.cx, |chat, cx| {
+            q.chat.update(&mut q.cx, |chat, cx| {
                 let end = long.len();
                 chat.editor.update(cx, |e, cx| e.select_range(end..end, cx));
             });
-            find::tests::frames(q.cx);
+            find::tests::frames(&mut q.cx);
             let action = q.cx.debug_bounds("composer-action").unwrap();
-            let (text, end) = q.chat.read_with(q.cx, |chat, cx| {
+            let (text, end) = q.chat.read_with(&q.cx, |chat, cx| {
                 let editor = chat.editor.read(cx);
                 assert_eq!(editor.text(), long);
                 (editor.bounds().unwrap(), editor.offset_bounds(long.len()))

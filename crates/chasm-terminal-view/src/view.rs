@@ -12,8 +12,8 @@ use chasm_shim_protocol::{
 use gpui::{
     App, Bounds, ClipboardItem, Context, Edges, EventEmitter, FocusHandle, Focusable, Font,
     FontFallbacks, FontFeatures, FontStyle, FontWeight, Hsla, InteractiveElement, IntoElement,
-    LineLayout, ParentElement, Pixels, Point, Rems, Render, ShapedGlyph, ShapedRun, SharedString,
-    Styled, TextRun, Window, WindowTextSystem, div, point, px,
+    LineLayout, ParentElement, Pixels, Point, Rems, Render, ShapedGlyph, ShapedGlyphs, ShapedRun,
+    SharedString, Styled, TextRun, Window, WindowTextSystem, div, point, px,
 };
 
 use crate::element::{TerminalElement, font_metrics};
@@ -670,7 +670,10 @@ impl TerminalView {
         if let Some(copy) = clipboard {
             let copied = SelectedText::new(copy, ended);
             if copied.missing != Some(Missing::All) {
-                cx.write_to_clipboard(ClipboardItem::new_string(copied.text));
+                cx.write_clipboard(
+                    gpui::ClipboardKind::Standard,
+                    ClipboardItem::new_string(copied.text),
+                );
             }
             missing = copied.missing;
         }
@@ -1193,11 +1196,11 @@ fn shape_ascii(
             descent: line.descent,
             runs: vec![ShapedRun {
                 font_id: primary,
-                glyphs: vec![ShapedGlyph {
+                glyphs: ShapedGlyphs::from_iter([ShapedGlyph {
                     position: point(px(0.), glyph.position.y),
                     index: 0,
                     ..glyph
-                }],
+                }]),
             }],
             len: 1,
         };
@@ -1232,6 +1235,7 @@ mod tests {
     use gpui::{AppContext as _, TestAppContext};
 
     use super::*;
+    use crate::pointer::tests::next;
     use crate::selection::Mode;
 
     fn make_row(text: &str) -> Row {
@@ -1316,7 +1320,7 @@ mod tests {
             assert!(v.has_selection());
             v.copy(cx);
         });
-        assert_eq!(requests.try_recv().unwrap(), ViewRequest::History);
+        assert_eq!(next(&mut requests).unwrap(), ViewRequest::History);
         let page = HistoryPage {
             from_abs_line: evicted_before,
             evicted_before,
@@ -1328,7 +1332,9 @@ mod tests {
         };
         view.update(cx, |v, cx| v.sync_scroll(vec![page], false, cx));
         assert_eq!(
-            cx.read_from_clipboard().and_then(|i| i.text()).as_deref(),
+            cx.read(|cx| cx.read_clipboard(gpui::ClipboardKind::Standard))
+                .and_then(|i| i.text())
+                .as_deref(),
             Some("line0\nline1\nline2\nline3\nline4\nline5")
         );
     }
@@ -1347,7 +1353,7 @@ mod tests {
             v.clear_selection();
             text
         });
-        assert_eq!(requests.try_recv().unwrap(), ViewRequest::History);
+        assert_eq!(next(&mut requests).unwrap(), ViewRequest::History);
         assert!(text.try_recv().is_err());
         let page = |rows: &[&str]| HistoryPage {
             from_abs_line: first_live - 1,
@@ -1362,7 +1368,10 @@ mod tests {
             missing: None,
         };
         assert_eq!(text.try_recv().unwrap(), whole("hist1\nline2"));
-        assert!(cx.read_from_clipboard().is_none());
+        assert!(
+            cx.read(|cx| cx.read_clipboard(gpui::ClipboardKind::Standard))
+                .is_none()
+        );
 
         // One whose rows are renumbered is given up, which its asker sees.
         let text = view.update(cx, |v, cx| {
@@ -1382,11 +1391,17 @@ mod tests {
     }
 
     fn set_clipboard(cx: &mut TestAppContext, text: &str) {
-        cx.write_to_clipboard(ClipboardItem::new_string(text.into()));
+        cx.read(|cx| {
+            cx.write_clipboard(
+                gpui::ClipboardKind::Standard,
+                ClipboardItem::new_string(text.into()),
+            )
+        });
     }
 
     fn clipboard(cx: &mut TestAppContext) -> Option<String> {
-        cx.read_from_clipboard().and_then(|item| item.text())
+        cx.read(|cx| cx.read_clipboard(gpui::ClipboardKind::Standard))
+            .and_then(|item| item.text())
     }
 
     /// What copies said they lack since last asked.
@@ -1418,7 +1433,7 @@ mod tests {
                 assert!(v.copy.is_empty());
             });
             assert_eq!(clipboard(cx).as_deref(), Some("line2"));
-            assert_eq!(missing(|| requests.try_recv().ok()), [Missing::Ended]);
+            assert_eq!(missing(|| next(&mut requests)), [Missing::Ended]);
         }
     }
 
@@ -1432,7 +1447,7 @@ mod tests {
             v.copy(cx);
         });
         assert_eq!(clipboard(cx).as_deref(), Some("line2\nline3\nline4\nline5"));
-        assert_eq!(missing(|| requests.try_recv().ok()), [Missing::Ended]);
+        assert_eq!(missing(|| next(&mut requests)), [Missing::Ended]);
     }
 
     #[gpui::test]
@@ -1454,12 +1469,12 @@ mod tests {
             v.sync_scroll(vec![page(last, vec![make_row("line1")])], false, cx);
         });
         assert_eq!(clipboard(cx).as_deref(), Some("line1\nline2"));
-        assert_eq!(missing(|| requests.try_recv().ok()), [Missing::Scrolled]);
+        assert_eq!(missing(|| next(&mut requests)), [Missing::Scrolled]);
 
         // The selection is there to copy again, until none of it is left.
         view.update(cx, |v, cx| v.copy(cx));
         assert_eq!(clipboard(cx).as_deref(), Some("line1\nline2"));
-        assert_eq!(missing(|| requests.try_recv().ok()), [Missing::Scrolled]);
+        assert_eq!(missing(|| next(&mut requests)), [Missing::Scrolled]);
         set_clipboard(cx, "before");
         view.update(cx, |v, cx| {
             v.selection = Some(select_range(evicted_before, last, 5));
@@ -1468,7 +1483,7 @@ mod tests {
             v.copy(cx);
         });
         assert_eq!(clipboard(cx).as_deref(), Some("before"));
-        assert_eq!(missing(|| requests.try_recv().ok()), [Missing::All]);
+        assert_eq!(missing(|| next(&mut requests)), [Missing::All]);
     }
 
     #[gpui::test]
@@ -1488,7 +1503,7 @@ mod tests {
             assert!(!v.has_selection());
         });
         assert_eq!(clipboard(cx).as_deref(), Some("before"));
-        assert_eq!(missing(|| requests.try_recv().ok()), [Missing::All]);
+        assert_eq!(missing(|| next(&mut requests)), [Missing::All]);
     }
 
     #[gpui::test]
@@ -1496,7 +1511,10 @@ mod tests {
         let (view, first_live, evicted_before, history_gen) = view_with_scrollback(cx);
         let mut requests = cx.events(&view);
         cx.update(|cx| {
-            cx.write_to_clipboard(ClipboardItem::new_string("clipboard-kept".into()));
+            cx.write_clipboard(
+                gpui::ClipboardKind::Standard,
+                ClipboardItem::new_string("clipboard-kept".into()),
+            );
         });
 
         // PRIMARY-only scrollback copy never clobbers CLIPBOARD.
@@ -1504,7 +1522,7 @@ mod tests {
             v.selection = Some(select_range(first_live - 1, first_live, 5));
             v.copy_to(CopyTargets::selection(false), cx);
         });
-        assert_eq!(requests.try_recv().unwrap(), ViewRequest::History);
+        assert_eq!(next(&mut requests).unwrap(), ViewRequest::History);
         let page = HistoryPage {
             from_abs_line: first_live - 1,
             evicted_before,
@@ -1519,7 +1537,9 @@ mod tests {
             Some("hist1\nline2")
         );
         assert_eq!(
-            cx.read_from_clipboard().and_then(|i| i.text()).as_deref(),
+            cx.read(|cx| cx.read_clipboard(gpui::ClipboardKind::Standard))
+                .and_then(|i| i.text())
+                .as_deref(),
             Some("clipboard-kept")
         );
 
@@ -1541,7 +1561,9 @@ mod tests {
         };
         view2.update(cx, |v, cx| v.sync_scroll(vec![page], false, cx));
         assert_eq!(
-            cx.read_from_clipboard().and_then(|i| i.text()).as_deref(),
+            cx.read(|cx| cx.read_clipboard(gpui::ClipboardKind::Standard))
+                .and_then(|i| i.text())
+                .as_deref(),
             Some("hist1\nline2")
         );
         assert_eq!(

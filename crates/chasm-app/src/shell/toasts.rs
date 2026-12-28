@@ -395,7 +395,8 @@ mod tests {
 
     #[gpui::test]
     fn same_name_removals_keep_one_restore_per_project_and_snapshot(cx: &mut gpui::TestAppContext) {
-        let (shell, cx) = mount(cx);
+        let (shell, mut cx) = mount(cx);
+        let cx = &mut cx;
         let hub = cx.update(|_, cx| SyncHub::global(cx));
         let workspace = workspace_events(cx, 0, vec![]);
         hub.update(cx, |hub, cx| {
@@ -445,7 +446,8 @@ mod tests {
 
     #[gpui::test]
     fn the_undo_key_takes_the_newest_undo_toast(cx: &mut gpui::TestAppContext) {
-        let (shell, cx) = mount(cx);
+        let (shell, mut cx) = mount(cx);
+        let cx = &mut cx;
         cx.update(|_, cx| crate::shell::bind_static(cx));
         let session: SessionId = format!("{:026}", 1).parse().unwrap();
         shell.update_in(cx, |s, w, cx| {

@@ -16,7 +16,7 @@ use std::rc::Rc;
 use gpui::{
     AnyTooltip, AnyView, App, AvailableSpace, BorderStyle, Bounds, Corners, CursorStyle,
     DispatchPhase, Edges, Element, ElementId, Font, FontStyle, FontWeight, GlobalElementId, Hitbox,
-    HitboxBehavior, Hsla, InspectorElementId, IntoElement, LayoutId, MouseButton, MouseDownEvent,
+    HitboxBehavior, Hsla, InspectorElementId, LayoutId, MouseButton, MouseDownEvent,
     MouseMoveEvent, MouseUpEvent, Pixels, Point, ShapedLine, ShapedLineCursor, SharedString, Size,
     StrikethroughStyle, TextAlign, TextRun, TransformationMatrix, UnderlineStyle, WhiteSpace,
     Window, fill, point, px, quad, size,
@@ -890,14 +890,6 @@ impl Element for InlineText {
     }
 }
 
-impl IntoElement for InlineText {
-    type Element = Self;
-
-    fn into_element(self) -> Self {
-        self
-    }
-}
-
 /// The byte offset in the joined segments' text nearest `point`: on the line
 /// it is level with, clamped to the text above and below.
 fn index_at(laid: &Laid, bounds: Bounds<Pixels>, point: Point<Pixels>) -> usize {
@@ -1670,7 +1662,7 @@ mod tests {
     use std::cell::Cell;
 
     use super::*;
-    use gpui::{Context, ParentElement, Render, Styled, prelude::FluentBuilder};
+    use gpui::{Context, IntoElement, ParentElement, Render, Styled, prelude::FluentBuilder};
 
     thread_local! {
         /// Pieces of text shaped, on this thread.
@@ -1712,8 +1704,9 @@ mod tests {
         SHAPED.with(|n| n.set(0));
         PAINTED.with(|n| n.set(0));
         CUT.with(|n| n.set(0));
-        let (_, cx) = cx.add_window_view(|_, _| view);
-        cx.run_until_parked();
+        let (_, mut cx) = cx.add_window_view(|_, _| view);
+        let cx = &mut cx;
+        cx.run_until_parked_with_frame();
         (PAINTED.with(Cell::get), CUT.with(Cell::get))
     }
 
@@ -1764,12 +1757,13 @@ mod tests {
         use gpui::{AppContext as _, Modifiers};
         let opened = Rc::new(Cell::new(0));
         let state = cx.new(crate::selectable::TextSelection::new);
-        let (_, cx) = cx.add_window_view(|_, _| ShiftLinks(state.clone(), opened.clone()));
+        let (_, mut cx) = cx.add_window_view(|_, _| ShiftLinks(state.clone(), opened.clone()));
+        let cx = &mut cx;
         let click = |x: f32, y: f32, modifiers, cx: &mut gpui::VisualTestContext| {
             let at = point(px(x), px(y));
             cx.simulate_mouse_move(at, None, modifiers);
             cx.simulate_click(at, modifiers);
-            cx.run_until_parked();
+            cx.run_until_parked_with_frame();
         };
         // The click leaves an anchor a Shift-click would select from.
         click(4., 10., Modifiers::none(), cx);
@@ -1855,11 +1849,12 @@ mod tests {
 
     #[gpui::test]
     fn code_shapes_tokens_once_and_paints_what_shows(cx: &mut gpui::TestAppContext) {
-        let (_, cx) = cx.add_window_view(|_, _| Code { lines: 150 });
+        let (_, mut cx) = cx.add_window_view(|_, _| Code { lines: 150 });
+        let cx = &mut cx;
         SHAPED.with(|n| n.set(0));
         PAINTED.with(|n| n.set(0));
         cx.update(|window, _| window.refresh());
-        cx.run_until_parked();
+        cx.run_until_parked_with_frame();
         // Each token shaped once and painted whole, and only on the ten
         // lines that show, with one each side.
         assert_eq!(SHAPED.with(Cell::get), 150 * 8);
@@ -1891,12 +1886,13 @@ mod tests {
     #[gpui::test]
     fn kept_text_is_shaped_again_only_once_it_would_look_different(cx: &mut gpui::TestAppContext) {
         let segments: Rc<[Segment]> = code(5).into();
-        let (view, cx) = cx.add_window_view(|_, _| KeptCode {
+        let (view, mut cx) = cx.add_window_view(|_, _| KeptCode {
             segments,
             color: gpui::red(),
             width: 400.,
         });
-        cx.run_until_parked();
+        let cx = &mut cx;
+        cx.run_until_parked_with_frame();
         let shaped = |change: fn(&mut KeptCode), cx: &mut gpui::VisualTestContext| {
             SHAPED.with(|n| n.set(0));
             PAINTED.with(|n| n.set(0));
@@ -1904,7 +1900,7 @@ mod tests {
                 change(view);
                 cx.notify();
             });
-            cx.run_until_parked();
+            cx.run_until_parked_with_frame();
             (SHAPED.with(Cell::get), PAINTED.with(Cell::get))
         };
         let (again, whole) = shaped(|_| {}, cx);

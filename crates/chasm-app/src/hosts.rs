@@ -2379,7 +2379,7 @@ mod tests {
 
         // Explicit disconnect flips hub state immediately and persists.
         reg.update(cx, |reg, cx| reg.disconnect_remote(&srv_id, cx).unwrap());
-        cx.run_until_parked();
+        cx.run_until_parked_with_frame();
         assert_eq!(
             reg.read_with(cx, |r, cx| r
                 .entry(&HostId::Remote(srv_id.clone()))
@@ -2438,7 +2438,7 @@ mod tests {
                 cx,
             );
         });
-        cx.run_until_parked();
+        cx.run_until_parked_with_frame();
         assert!(matches!(
             reg.read_with(cx, |r, cx| r
                 .entry(&HostId::Remote(srv_id.clone()))
@@ -2470,8 +2470,9 @@ mod tests {
         let remote_id = record.host_id();
         let remote = registry.update(cx, |reg, cx| reg.attach_remote_offline(record, cx).unwrap());
         let local = registry.read_with(cx, |r, _| r.local());
-        let (root, vcx) =
+        let (root, mut vcx) =
             cx.add_window_view(|window, cx| crate::shell::Root::new(paths, window, cx));
+        let vcx = &mut vcx;
         local.hub().update(vcx, |hub, cx| {
             hub.apply_events(
                 vec![
@@ -2508,9 +2509,8 @@ mod tests {
             });
         });
         std::thread::sleep(crate::actions::draft::SAVE_DELAY + Duration::from_millis(25));
-        vcx.executor()
-            .advance_clock(crate::actions::draft::SAVE_DELAY + Duration::from_millis(50));
-        vcx.run_until_parked();
+        vcx.advance_clock(crate::actions::draft::SAVE_DELAY + Duration::from_millis(50));
+        vcx.run_until_parked_with_frame();
 
         let saves = |hub: &Entity<SyncHub>, vcx: &mut gpui::VisualTestContext| {
             hub.read_with(vcx, |h, _| {
@@ -2631,9 +2631,10 @@ mod tests {
             crate::kept::init(dir.path(), cx);
             (reg, remote)
         });
-        let (_root, vcx) =
+        let (_root, mut vcx) =
             cx.add_window_view(|window, cx| crate::shell::Root::new(paths, window, cx));
-        vcx.run_until_parked();
+        let vcx = &mut vcx;
+        vcx.run_until_parked_with_frame();
 
         let local = reg.read_with(vcx, |r, _| r.local());
         let local_session: chasm_model::SessionId = "01JEB6Q8Z3M4N5P6Q7R8S9T010".parse().unwrap();

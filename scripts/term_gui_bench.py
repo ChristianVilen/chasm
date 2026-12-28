@@ -5,7 +5,7 @@
 Runs chasm-app (perf profile, `dev-control`) on a disposable channel with one
 git repository and terminals running a load script it commands through
 files, with `CHASM_TERMINAL_TRACE=1` (the terminal element's timing lines)
-and `ZED_MEASUREMENTS=1` (GPUI's frame durations). The window floats in the
+and `GPUI_MEASUREMENTS=1` (GPUI's frame durations). The window floats in the
 screen's corner without the keyboard, and `CHASM_DEV_UNTHROTTLED=1` lets it
 draw at the display's rate as an active window would. Writes OUT/gui.json
 and prints a summary.

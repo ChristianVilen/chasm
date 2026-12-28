@@ -688,11 +688,12 @@ mod tests {
     #[gpui::test]
     fn a_right_press_on_the_button_stays_with_it(cx: &mut gpui::TestAppContext) {
         let reached = std::rc::Rc::new(std::cell::Cell::new(false));
-        let (_, cx) = cx.add_window_view({
+        let (_, mut cx) = cx.add_window_view({
             let reached = reached.clone();
             |_, _| Top(reached)
         });
-        cx.run_until_parked();
+        let cx = &mut cx;
+        cx.run_until_parked_with_frame();
         let at = cx.debug_bounds("profile-button").unwrap().center();
         cx.simulate_mouse_down(at, MouseButton::Right, gpui::Modifiers::none());
         cx.simulate_mouse_up(at, MouseButton::Right, gpui::Modifiers::none());

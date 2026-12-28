@@ -18,7 +18,8 @@ fn activate(cx: &mut VisualTestContext) {
 
 #[gpui::test]
 fn opening_an_unread_turn_waits_for_the_timeline_and_marks_only_the_reply(cx: &mut TestAppContext) {
-    let (chats, cx) = mount_split(cx);
+    let (chats, mut cx) = mount_split(cx);
+    let cx = &mut cx;
     let chat = &chats[0];
     chat.update(cx, |c, _| c.resume_transcript(None, true));
     let turn = chasm_model::TurnId {
@@ -45,7 +46,8 @@ fn opening_an_unread_turn_waits_for_the_timeline_and_marks_only_the_reply(cx: &m
 
 #[gpui::test]
 fn returning_to_a_long_reply_keeps_following_until_jump(cx: &mut TestAppContext) {
-    let (chats, cx) = mount_split(cx);
+    let (chats, mut cx) = mount_split(cx);
+    let cx = &mut cx;
     serve_live(cx, (1..=3).map(|n| (n, live(1, ""))).collect(), 0);
     for n in 2..=3 {
         super::tests::serve_timeline(cx, n, Vec::new());
@@ -144,8 +146,9 @@ fn upsert(cx: &mut VisualTestContext, rows: Vec<TimelineRow>, len: u64, seq: u64
 
 /// A chat on a 30-turn transcript, scrolled 17 px into the first row of
 /// turn 20's reply.
-fn scrolled_up(cx: &mut TestAppContext) -> (Entity<ChatView>, &mut VisualTestContext) {
-    let (chats, cx) = mount_split(cx);
+fn scrolled_up(cx: &mut TestAppContext) -> (Entity<ChatView>, VisualTestContext) {
+    let (chats, mut window_cx) = mount_split(cx);
+    let cx = &mut window_cx;
     serve_live(cx, vec![(1, live(0, ""))], 0);
     serve(cx, turns(0, 30), None);
     let chat = chats[0].clone();
@@ -158,7 +161,7 @@ fn scrolled_up(cx: &mut TestAppContext) -> (Entity<ChatView>, &mut VisualTestCon
     });
     cx.update(|window, _| window.refresh());
     frames(cx);
-    (chat, cx)
+    (chat, window_cx)
 }
 
 /// The row at the scroll top, how far into it, and its height.
@@ -173,7 +176,8 @@ fn top(chat: &Entity<ChatView>, cx: &mut VisualTestContext) -> (RowKey, Pixels, 
 /// The top row grows, and the replies above and below it gain rows.
 #[gpui::test]
 fn late_heights_leave_the_top_row_in_place(cx: &mut TestAppContext) {
-    let (chat, cx) = scrolled_up(cx);
+    let (chat, mut cx) = scrolled_up(cx);
+    let cx = &mut cx;
     let before = top(&chat, cx);
     let lead = "a sentence long enough to wrap the paragraph, and another after \
                 it that wraps it onto a third line at least, and a third to be sure. ";
@@ -193,7 +197,8 @@ fn late_heights_leave_the_top_row_in_place(cx: &mut TestAppContext) {
 /// bottom on to it.
 #[gpui::test]
 fn rows_added_below_move_only_a_reader_at_the_bottom(cx: &mut TestAppContext) {
-    let (chat, cx) = scrolled_up(cx);
+    let (chat, mut cx) = scrolled_up(cx);
+    let cx = &mut cx;
     let before = top(&chat, cx);
     upsert(cx, turns(30, 31), 62, 1);
     assert_eq!(top(&chat, cx), before);

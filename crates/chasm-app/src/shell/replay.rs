@@ -135,7 +135,7 @@ mod tests {
     /// from the caches the first uncached frame left.
     #[gpui::test]
     fn an_uncached_frame_after_a_replay_draws_the_cached_children_afresh(cx: &mut TestAppContext) {
-        let (root, cx) = cx.add_window_view(|_, cx| {
+        let (root, mut cx) = cx.add_window_view(|_, cx| {
             let guard = Rc::new(RefCell::new(ReplayGuard::default()));
             let leaf = cx.new(|_| Leaf);
             let pane = cx.new(|_| Pane {
@@ -149,13 +149,14 @@ mod tests {
                 cached: true,
             }
         });
+        let cx = &mut cx;
         let mut draw = |lines, cached| {
             root.update(cx, |root, cx| {
                 root.lines = lines;
                 root.cached = cached;
                 cx.notify();
             });
-            cx.run_until_parked();
+            cx.run_until_parked_with_frame();
         };
         for lines in [18, 7] {
             draw(lines, true);

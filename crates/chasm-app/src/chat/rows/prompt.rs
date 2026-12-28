@@ -1211,7 +1211,10 @@ fn unavailable_attachment(attachment: &chasm_model::Attachment, ix: usize, i: us
                 .ty(style::ty::CAPTION)
                 .text_color(style::accent())
                 .on_click(move |_, _, cx| {
-                    cx.write_to_clipboard(gpui::ClipboardItem::new_string(path.clone()));
+                    cx.write_clipboard(
+                        gpui::ClipboardKind::Standard,
+                        gpui::ClipboardItem::new_string(path.clone()),
+                    );
                 })
                 .child("Copy remote path")
         }))

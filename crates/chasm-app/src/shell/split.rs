@@ -2682,8 +2682,9 @@ mod tests {
             tmp.path(),
             u32::MAX,
         );
-        let (shell, cx) =
+        let (shell, mut cx) =
             cx.add_window_view(|window, cx| Shell::new_for_host(handle, paths, true, window, cx));
+        let cx = &mut cx;
         let tid: TerminalId = format!("{:026}", 7).parse().unwrap();
         shell.update_in(cx, |s, window, cx| {
             s.mount(tid, RunSeq(1), false, None, window, cx);

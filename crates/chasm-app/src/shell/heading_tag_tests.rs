@@ -34,13 +34,14 @@ fn merge(branch: &str, path: &str, into: &str, state: MergeState) -> Row {
 
 /// A worktree on `branch` with an agent, which leads a worker in another
 /// if `leads`, and what `tag` adds.
-fn shown<'a>(
-    cx: &'a mut TestAppContext,
+fn shown(
+    cx: &mut TestAppContext,
     branch: &str,
     leads: bool,
     tag: Tag,
-) -> (Entity<Shell>, &'a mut VisualTestContext) {
-    let (shell, cx) = mount(cx);
+) -> (Entity<Shell>, VisualTestContext) {
+    let (shell, mut window_cx) = mount(cx);
+    let cx = &mut window_cx;
     let agent = |n, path: &str, parent| {
         let mut row = session(n, path, Some("p"), SessionStatus::Idle {});
         if let Row::Session(s) = &mut row {
@@ -71,7 +72,7 @@ fn shown<'a>(
         hub.apply_events(index_events(index, true, 0, rows), cx);
         hub.apply_events(workspace, cx);
     });
-    cx.run_until_parked();
+    cx.run_until_parked_with_frame();
     // The hover card shows only once chasmd has sampled the processes.
     shell.update(cx, |shell, cx| {
         let latest = Latest {
@@ -82,8 +83,8 @@ fn shown<'a>(
         Latest::set_for_host(shell.host.id(), latest, cx);
         cx.notify();
     });
-    cx.run_until_parked();
-    (shell, cx)
+    cx.run_until_parked_with_frame();
+    (shell, window_cx)
 }
 
 fn bounds(cx: &mut VisualTestContext, selector: &'static str) -> Bounds<Pixels> {
@@ -93,7 +94,7 @@ fn bounds(cx: &mut VisualTestContext, selector: &'static str) -> Bounds<Pixels> 
 
 fn hover(cx: &mut VisualTestContext, at: gpui::Point<Pixels>) {
     cx.simulate_mouse_move(at, None, Modifiers::none());
-    cx.run_until_parked();
+    cx.run_until_parked_with_frame();
 }
 
 /// Merges into the branch of `/w`, numbered as their commits are.
@@ -125,14 +126,15 @@ fn index(cx: &mut VisualTestContext, seq: u64, ops: Vec<Op>) {
         let msg = ServerMsg::Delta { sub, seq, ops };
         hub.apply_events(vec![chasm_client::Event::Topic { handle, msg }], cx);
     });
-    cx.run_until_parked();
+    cx.run_until_parked_with_frame();
 }
 
 /// Newest first, each opening its commit in the changes panel on the
 /// branch, but for one whose commit isn't found.
 #[gpui::test]
 fn the_count_of_merges_lists_them_and_stays_under_the_pointer(cx: &mut TestAppContext) {
-    let (shell, cx) = shown(cx, "dev", false, |_| landed(0..1).remove(0));
+    let (shell, mut cx) = shown(cx, "dev", false, |_| landed(0..1).remove(0));
+    let cx = &mut cx;
     let first = shell.read_with(cx, |s, _| s.model.merges.values().next().unwrap().id);
     let more = landed(1..3);
     let mut ids: Vec<_> = (more.iter())
@@ -177,8 +179,8 @@ fn the_count_of_merges_lists_them_and_stays_under_the_pointer(cx: &mut TestAppCo
     let open = |cx: &mut VisualTestContext| {
         let tag = bounds(cx, "landed-/w");
         hover(cx, tag.center());
-        cx.executor().advance_clock(DWELL);
-        cx.run_until_parked();
+        cx.advance_clock(DWELL);
+        cx.run_until_parked_with_frame();
         bounds(cx, "merges-card")
     };
     let card = open(cx);
@@ -191,18 +193,18 @@ fn the_count_of_merges_lists_them_and_stays_under_the_pointer(cx: &mut TestAppCo
     bounds(cx, "landed-/w");
     let last = bounds(cx, "merges-card-row-2").center();
     hover(cx, last);
-    cx.executor().advance_clock(GRACE * 3);
-    cx.run_until_parked();
+    cx.advance_clock(GRACE * 3);
+    cx.run_until_parked_with_frame();
     bounds(cx, "landed-/w");
 
     // The oldest is last, and its commit isn't known.
     cx.simulate_click(last, Modifiers::none());
-    cx.run_until_parked();
+    cx.run_until_parked_with_frame();
     bounds(cx, "merges-card");
     shell.read_with(cx, |s, _| assert!(s.shown_changes().is_none()));
     let newest = bounds(cx, "merges-card-row-0").center();
     cx.simulate_click(newest, Modifiers::none());
-    cx.run_until_parked();
+    cx.run_until_parked_with_frame();
     assert!(cx.debug_bounds("merges-card").is_none());
     shell.read_with(cx, |s, cx| {
         let view = s.shown_changes().expect("the panel is open").read(cx);

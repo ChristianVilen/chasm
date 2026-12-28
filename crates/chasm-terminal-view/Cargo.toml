@@ -33,6 +33,7 @@ objc2-foundation = { workspace = true, features = ["std", "NSArray", "NSData", "
 # The `record` example feeds a VT specimen through the shim's terminal to
 # produce the fixture frames the `replay` example paints.
 chasm-shim = { path = "../chasm-shim" }
+futures-lite.workspace = true
 gpui = { workspace = true, features = ["test-support"] }
 gpui_platform = { workspace = true, features = ["font-kit"] }
 serde_json.workspace = true

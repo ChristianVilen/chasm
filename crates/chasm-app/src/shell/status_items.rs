@@ -246,13 +246,14 @@ mod tests {
     use super::*;
 
     /// A connected shell with no status bar items of its own.
-    fn shell_with(cx: &mut TestAppContext) -> (Entity<Shell>, &mut VisualTestContext) {
-        let (shell, cx) = mount(cx);
+    fn shell_with(cx: &mut TestAppContext) -> (Entity<Shell>, VisualTestContext) {
+        let (shell, mut window_cx) = mount(cx);
+        let cx = &mut window_cx;
         shell.update(cx, |shell, cx| {
             shell.bar_layout = BarLayout::default();
             shell.refresh_status(cx);
         });
-        cx.run_until_parked();
+        cx.run_until_parked_with_frame();
         let hub = shell.read_with(cx, |s, _| s.hub.clone());
         let index = hub.read_with(cx, |h, _| h.handle(&Topic::Index {}).unwrap());
         let handle = hub.read_with(cx, |h, _| h.handle(&Topic::StatusBar {}).unwrap());
@@ -275,8 +276,8 @@ mod tests {
             shell.workspace_loaded = true;
             shell.refresh_status(cx);
         });
-        cx.run_until_parked();
-        (shell, cx)
+        cx.run_until_parked_with_frame();
+        (shell, window_cx)
     }
 
     #[gpui::test]
@@ -285,7 +286,8 @@ mod tests {
         use crate::sidebar::model::tests::{project, worktree};
         use chasm_protocol::ProjectKind;
 
-        let (shell, cx) = shell_with(cx);
+        let (shell, mut cx) = shell_with(cx);
+        let cx = &mut cx;
         let hub = shell.read_with(cx, |s, _| s.hub.clone());
         let folder = |id: &str, name: &str, root: &str, kind| match project(id, name, root) {
             Row::Project(row) => Row::Project(chasm_protocol::ProjectRow { kind, ..row }),
@@ -307,7 +309,7 @@ mod tests {
         });
         let events = workspace_events(cx, 0, Vec::new());
         hub.update(cx, |hub, cx| hub.apply_events(events, cx));
-        cx.run_until_parked();
+        cx.run_until_parked_with_frame();
         let select = |seq, at: Option<(&str, &str)>, cx: &mut gpui::VisualTestContext| {
             let selection = Row::WorkspaceSelection(chasm_protocol::layout::WorkspaceSelection {
                 rev: chasm_protocol::layout::LayoutRev(seq),
@@ -325,7 +327,7 @@ mod tests {
                 let handle = hub.handle(&Topic::Workspace {}).unwrap();
                 hub.apply_events(vec![Event::Topic { handle, msg }], cx)
             });
-            cx.run_until_parked();
+            cx.run_until_parked_with_frame();
             hub.read_with(cx, |hub, _| hub.status_focuses().to_vec())
         };
         let some = |text: &str| Some(text.to_owned());

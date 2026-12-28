@@ -124,7 +124,7 @@ mod tests {
     /// Each frame drawn settled has the row in view, the first one too.
     #[gpui::test]
     fn a_list_settles_scrolled(cx: &mut TestAppContext) {
-        let (list, cx) = cx.add_window_view(|_, _| {
+        let (list, mut cx) = cx.add_window_view(|_, _| {
             let scroll = Reveal::new();
             scroll.scroll_to_item(40);
             List {
@@ -132,9 +132,10 @@ mod tests {
                 settled: Vec::new(),
             }
         });
+        let cx = &mut cx;
         for _ in 0..3 {
             cx.update(|window, _| window.refresh());
-            cx.run_until_parked();
+            cx.run_until_parked_with_frame();
             list.read_with(cx, |list, _| {
                 if !list.settled.last().copied().unwrap_or(false) {
                     return;

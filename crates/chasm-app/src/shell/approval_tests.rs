@@ -56,24 +56,25 @@ pub(super) fn beside_one_agent(cx: &mut VisualTestContext, seq: u64) {
     let events = workspace_events(cx, seq, rows);
     let hub = cx.update(|_, cx| SyncHub::global(cx));
     hub.update(cx, |hub, cx| hub.apply_events(events, cx));
-    cx.run_until_parked();
+    cx.run_until_parked_with_frame();
 }
 
 pub(super) fn select(cx: &mut VisualTestContext, seq: u64, pane: u8, zoomed: bool) {
     let events = workspace_events(cx, seq, layout(seq + 1, pane, zoomed));
     let hub = cx.update(|_, cx| SyncHub::global(cx));
     hub.update(cx, |hub, cx| hub.apply_events(events, cx));
-    cx.run_until_parked();
+    cx.run_until_parked_with_frame();
 }
 
 /// The shell with pane `selected` selected, the agents `waiting` each
 /// waiting on an approval named after it, drawn long enough to answer.
-pub(super) fn shown<'a>(
-    cx: &'a mut TestAppContext,
+pub(super) fn shown(
+    cx: &mut TestAppContext,
     selected: u8,
     waiting: &[u8],
-) -> (Entity<Shell>, &'a mut VisualTestContext) {
-    let (shell, cx) = mount(cx);
+) -> (Entity<Shell>, VisualTestContext) {
+    let (shell, mut window_cx) = mount(cx);
+    let cx = &mut window_cx;
     cx.update(|_, cx| crate::shell::init(cx));
     cx.simulate_resize(gpui::size(px(2400.), px(1000.)));
     let hub = cx.update(|_, cx| SyncHub::global(cx));
@@ -95,13 +96,13 @@ pub(super) fn shown<'a>(
         serve_live(cx, *n, live, u32::from(*n));
     }
     settle(cx);
-    (shell, cx)
+    (shell, window_cx)
 }
 
 pub(super) fn settle(cx: &mut VisualTestContext) {
-    cx.executor().advance_clock(crate::chat::SETTLE);
+    cx.advance_clock(crate::chat::SETTLE);
     cx.update(|window, _| window.refresh());
-    cx.run_until_parked();
+    cx.run_until_parked_with_frame();
 }
 
 fn release(cx: &mut VisualTestContext, key: &'static str) {
@@ -115,7 +116,7 @@ pub(super) fn press(cx: &mut VisualTestContext, key: &'static str) {
     release(cx, "ctrl-f");
     cx.simulate_keystrokes(key);
     release(cx, key);
-    cx.run_until_parked();
+    cx.run_until_parked_with_frame();
 }
 
 /// The approvals answered, each with whether it was allowed.
@@ -135,7 +136,8 @@ fn answer(of: u8, allowed: bool) -> (String, bool) {
 
 #[gpui::test]
 fn the_selected_agents_request_is_answered_from_its_composer(cx: &mut TestAppContext) {
-    let (shell, cx) = shown(cx, 1, &[0, 1]);
+    let (shell, mut cx) = shown(cx, 1, &[0, 1]);
+    let cx = &mut cx;
     let chat = shell.read_with(cx, |shell, _| shell.slots[&id(1)].chat.clone().unwrap());
     cx.update(|window, cx| {
         let focus = chat.read(cx).composer_focus(cx).expect("an active chat");
@@ -153,14 +155,16 @@ fn the_selected_agents_request_is_answered_from_its_composer(cx: &mut TestAppCon
 
 #[gpui::test]
 fn an_agent_not_selected_isnt_answered_for_the_one_that_is(cx: &mut TestAppContext) {
-    let (_shell, cx) = shown(cx, 1, &[1]);
+    let (_shell, mut cx) = shown(cx, 1, &[1]);
+    let cx = &mut cx;
     press(cx, "y");
     assert_eq!(answers(cx), []);
 }
 
 #[gpui::test]
 fn from_a_terminal_the_only_agent_waiting_in_view_is_answered(cx: &mut TestAppContext) {
-    let (shell, cx) = shown(cx, 3, &[1]);
+    let (shell, mut cx) = shown(cx, 3, &[1]);
+    let cx = &mut cx;
     assert!(cx.debug_bounds("approve-keys").is_some());
     press(cx, "u");
     assert_eq!(answers(cx), [answer(1, false)]);
@@ -171,7 +175,8 @@ fn from_a_terminal_the_only_agent_waiting_in_view_is_answered(cx: &mut TestAppCo
 
 #[gpui::test]
 fn from_a_terminal_several_agents_waiting_are_left_alone(cx: &mut TestAppContext) {
-    let (_shell, cx) = shown(cx, 3, &[0, 1]);
+    let (_shell, mut cx) = shown(cx, 3, &[0, 1]);
+    let cx = &mut cx;
     assert!(cx.debug_bounds("approve-keys").is_none());
     press(cx, "y");
     assert_eq!(answers(cx), []);
@@ -179,7 +184,8 @@ fn from_a_terminal_several_agents_waiting_are_left_alone(cx: &mut TestAppContext
 
 #[gpui::test]
 fn an_agent_a_zoomed_terminal_hides_isnt_answered(cx: &mut TestAppContext) {
-    let (_shell, cx) = shown(cx, 3, &[1]);
+    let (_shell, mut cx) = shown(cx, 3, &[1]);
+    let cx = &mut cx;
     select(cx, 1, 3, true);
     settle(cx);
     press(cx, "y");
@@ -196,7 +202,8 @@ fn an_agent_a_zoomed_terminal_hides_isnt_answered(cx: &mut TestAppContext) {
 /// A chord bound without the prefix answers once however long it is held.
 #[gpui::test]
 fn a_held_chord_answers_one_request(cx: &mut TestAppContext) {
-    let (shell, cx) = shown(cx, 1, &[]);
+    let (shell, mut cx) = shown(cx, 1, &[]);
+    let cx = &mut cx;
     let mut live = live(2, "");
     live.state.open_requests = vec![approval("a", "ls"), approval("b", "pwd")];
     serve_live(cx, 0, live, 7);
@@ -210,14 +217,14 @@ fn a_held_chord_answers_one_request(cx: &mut TestAppContext) {
     });
     cx.update(|_, cx| crate::keymap::apply(&keymap, cx));
     shell.update(cx, |_, cx| cx.notify());
-    cx.run_until_parked();
-    cx.simulate_keystrokes(chord);
+    cx.run_until_parked_with_frame();
+    crate::chat::tests::hold(cx, chord);
     settle(cx);
     cx.simulate_event(KeyDownEvent {
         keystroke: Keystroke::parse(chord).unwrap(),
         is_held: true,
         prefer_character_input: false,
     });
-    cx.run_until_parked();
+    cx.run_until_parked_with_frame();
     assert_eq!(answers(cx), [("a".to_owned(), true)]);
 }

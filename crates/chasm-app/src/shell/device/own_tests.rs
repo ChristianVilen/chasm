@@ -206,7 +206,7 @@ fn serve(all: DevicesSnapshot, cx: &mut VisualTestContext) {
         ];
         hub.apply_events(events, cx);
     });
-    cx.run_until_parked();
+    cx.run_until_parked_with_frame();
 }
 
 /// The shell of a server neither follows the devices of this machine nor
@@ -224,8 +224,9 @@ fn a_servers_shell_has_no_devices(cx: &mut TestAppContext) {
     let home = tempfile::tempdir().unwrap();
     let channel = chasm_core::channel::Channel::parse("test-no-devices").unwrap();
     let paths = chasm_core::channel::ChannelPaths::new(channel, home.path(), u32::MAX);
-    let (shell, cx) =
+    let (shell, mut cx) =
         cx.add_window_view(|window, cx| Shell::new_for_host(server, paths, true, window, cx));
+    let cx = &mut cx;
     let hub = cx.update(|_, cx| SyncHub::global(cx));
     let _here = hub.update(cx, |hub, cx| hub.acquire(Topic::Devices {}, cx));
     serve(all(vec![row(DevicePhase::Ready {})]), cx);
@@ -240,7 +241,7 @@ fn a_servers_shell_has_no_devices(cx: &mut TestAppContext) {
 
 fn run(shell: &Entity<Shell>, cmd: Cmd, cx: &mut VisualTestContext) {
     shell.update_in(cx, |s, window, cx| s.run(cmd, window, cx));
-    cx.run_until_parked();
+    cx.run_until_parked_with_frame();
 }
 
 fn is_shown(shell: &Entity<Shell>, cx: &mut VisualTestContext) -> bool {
@@ -276,7 +277,8 @@ fn done(id: &str) -> ActResult {
 
 #[gpui::test]
 fn a_device_opens_without_a_question_when_one_can_be_guessed(cx: &mut TestAppContext) {
-    let (shell, cx) = shown(cx, Start::Placed);
+    let (shell, mut cx) = shown(cx, Start::Placed);
+    let cx = &mut cx;
     // The kind used last.
     serve(all(Vec::new()), cx);
     run(&shell, Cmd::ToggleDevice, cx);
@@ -314,7 +316,8 @@ fn a_device_opens_without_a_question_when_one_can_be_guessed(cx: &mut TestAppCon
 
 #[gpui::test]
 fn a_device_can_be_called_off_from_the_click_on(cx: &mut TestAppContext) {
-    let (shell, cx) = shown(cx, Start::Placed);
+    let (shell, mut cx) = shown(cx, Start::Placed);
+    let cx = &mut cx;
     serve(all(Vec::new()), cx);
     let opens = |cx: &mut VisualTestContext| {
         run(&shell, Cmd::ToggleDevice, cx);
@@ -329,6 +332,7 @@ fn a_device_can_be_called_off_from_the_click_on(cx: &mut TestAppContext) {
     let id = opens(cx);
     let cancel = cx.debug_bounds("device-cancel").unwrap().center();
     cx.simulate_click(cancel, Modifiers::none());
+    cx.run_until_parked_with_frame();
     // chasmd is asked once it has something to close, and never again shows
     // it as starting.
     assert_eq!(asked(cx).unwrap().0, id);
@@ -349,6 +353,7 @@ fn a_device_can_be_called_off_from_the_click_on(cx: &mut TestAppContext) {
     serve(all(vec![row(queued())]), cx);
     let cancel = cx.debug_bounds("device-cancel").unwrap().center();
     cx.simulate_click(cancel, Modifiers::none());
+    cx.run_until_parked_with_frame();
     assert_eq!(message(cx), "Closing iPhone 18");
     serve(all(vec![row(queued())]), cx);
     assert_eq!(message(cx), "Closing iPhone 18");
@@ -403,7 +408,8 @@ fn starting_over_says_what_is_lost() {
 
 #[gpui::test]
 fn starting_over_deletes_the_device_only_once_another_can_be_made(cx: &mut TestAppContext) {
-    let (shell, cx) = shown(cx, Start::Placed);
+    let (shell, mut cx) = shown(cx, Start::Placed);
+    let cx = &mut cx;
     let made = DeviceRow {
         udid: Some("U".into()),
         base: Some("b1".into()),
@@ -413,7 +419,7 @@ fn starting_over_deletes_the_device_only_once_another_can_be_made(cx: &mut TestA
     told.bases[0].id = "b1".into();
     serve(told.clone(), cx);
     shell.update_in(cx, |s, _, cx| s.show_device(&repo(), cx));
-    cx.run_until_parked();
+    cx.run_until_parked_with_frame();
     let press = |cx: &mut VisualTestContext| {
         let over = cx.debug_bounds("device-start-over").unwrap().center();
         cx.simulate_click(over, Modifiers::none());
@@ -451,7 +457,8 @@ fn starting_over_deletes_the_device_only_once_another_can_be_made(cx: &mut TestA
 
 #[gpui::test]
 fn another_kind_takes_the_place_of_the_device_once_the_user_agrees(cx: &mut TestAppContext) {
-    let (shell, cx) = shown(cx, Start::Placed);
+    let (shell, mut cx) = shown(cx, Start::Placed);
+    let cx = &mut cx;
     cx.update(|_, cx| {
         crate::shell::init(cx);
         crate::shell::init_replace_device(cx);
@@ -469,7 +476,7 @@ fn another_kind_takes_the_place_of_the_device_once_the_user_agrees(cx: &mut Test
         cx.simulate_keystrokes("enter");
         let keystroke = gpui::Keystroke::parse("enter").unwrap();
         cx.simulate_event(gpui::KeyUpEvent { keystroke });
-        cx.run_until_parked();
+        cx.run_until_parked_with_frame();
     };
     let choose = |what: &str, cx: &mut VisualTestContext| {
         run(&shell, Cmd::ChooseDevice, cx);
@@ -481,13 +488,13 @@ fn another_kind_takes_the_place_of_the_device_once_the_user_agrees(cx: &mut Test
     choose("iphone 17", cx);
     assert!(asks(cx) && asked(cx).is_none());
     cx.simulate_keystrokes("escape");
-    cx.run_until_parked();
+    cx.run_until_parked_with_frame();
     assert!(!asks(cx) && asked(cx).is_none());
 
     choose("iphone 17", cx);
     let confirm = cx.debug_bounds("replace-device-confirm").unwrap().center();
     cx.simulate_click(confirm, Modifiers::none());
-    cx.run_until_parked();
+    cx.run_until_parked_with_frame();
     assert!(!asks(cx) && is_shown(&shell, cx));
     let (id, command) = asked(cx).unwrap();
     assert_eq!(command, DeviceCommand::Close { delete: true });
@@ -518,7 +525,8 @@ fn another_kind_takes_the_place_of_the_device_once_the_user_agrees(cx: &mut Test
 
 #[gpui::test]
 fn an_agent_uses_a_device_only_while_its_turn_runs(cx: &mut TestAppContext) {
-    let (shell, cx) = shown(cx, Start::Placed);
+    let (shell, mut cx) = shown(cx, Start::Placed);
+    let cx = &mut cx;
     let mut told = all(vec![row(DevicePhase::Ready {})]);
     told.devices[0].run = Some(DeviceRun {
         control: Some(DeviceControl::Agent {
@@ -541,7 +549,7 @@ fn an_agent_uses_a_device_only_while_its_turn_runs(cx: &mut TestAppContext) {
             let rows = vec![agent(0, status.clone())];
             hub.apply_events(index_events(index, false, seq as u64 + 1, rows), cx);
         });
-        cx.run_until_parked();
+        cx.run_until_parked_with_frame();
         shell.update(cx, |s, cx| {
             let (kinds, _) = s.device_kinds(cx);
             let other = kinds.iter().find(|kind| kind.replaces.is_some()).unwrap();
@@ -556,7 +564,8 @@ fn an_agent_uses_a_device_only_while_its_turn_runs(cx: &mut TestAppContext) {
 
 #[gpui::test]
 fn hiding_the_pane_leaves_the_device_and_offers_to_close_it(cx: &mut TestAppContext) {
-    let (shell, cx) = shown(cx, Start::Placed);
+    let (shell, mut cx) = shown(cx, Start::Placed);
+    let cx = &mut cx;
     // One there was before the app started shows by its marks alone.
     serve(all(vec![unavailable()]), cx);
     assert!(!is_shown(&shell, cx));
@@ -569,16 +578,16 @@ fn hiding_the_pane_leaves_the_device_and_offers_to_close_it(cx: &mut TestAppCont
     // Its way out is whole however narrow the pane is.
     let whole = cx.update(|window, _| window.viewport_size());
     cx.simulate_resize(gpui::size(gpui::px(820.), gpui::px(600.)));
-    cx.run_until_parked();
+    cx.run_until_parked_with_frame();
     let (hide, strip) = ["device-hide", "device-strip"]
         .map(|id| cx.debug_bounds(id).unwrap())
         .into();
     assert!(hide.right() < strip.right(), "{hide:?} in {strip:?}");
     cx.simulate_resize(whole);
-    cx.run_until_parked();
+    cx.run_until_parked_with_frame();
     let hide = cx.debug_bounds("device-hide").unwrap().center();
     cx.simulate_click(hide, Modifiers::none());
-    cx.run_until_parked();
+    cx.run_until_parked_with_frame();
     assert!(!is_shown(&shell, cx) && asked(cx).is_none());
     shell.update(cx, |s, cx| {
         let toast = s.toasts.toasts.iter().last().unwrap();
@@ -587,7 +596,7 @@ fn hiding_the_pane_leaves_the_device_and_offers_to_close_it(cx: &mut TestAppCont
         let id = toast.id;
         s.take_toast_action(id, cx);
     });
-    cx.run_until_parked();
+    cx.run_until_parked_with_frame();
     let close = DeviceCommand::Close { delete: false };
     assert_eq!(asked(cx).unwrap().1, close);
 
@@ -601,7 +610,8 @@ fn hiding_the_pane_leaves_the_device_and_offers_to_close_it(cx: &mut TestAppCont
 
 #[gpui::test]
 fn an_open_pane_is_kept_and_comes_back_without_starting_a_device(cx: &mut TestAppContext) {
-    let (shell, cx) = shown(cx, Start::Placed);
+    let (shell, mut cx) = shown(cx, Start::Placed);
+    let cx = &mut cx;
     serve(all(vec![unavailable()]), cx);
     run(&shell, Cmd::ToggleDevice, cx);
     // One save at a time: the one before may be on its way.
@@ -638,7 +648,8 @@ fn what_a_device_gives_goes_to_the_chat_it_is_for(cx: &mut TestAppContext) {
     use chasm_core::channel::{Channel, ChannelPaths};
 
     let home = tempfile::tempdir().unwrap();
-    let (shell, cx) = shown(cx, Start::Placed);
+    let (shell, mut cx) = shown(cx, Start::Placed);
+    let cx = &mut cx;
     cx.update(|_, cx| {
         let channel = Channel::parse("dev-device-chat").unwrap();
         crate::chat::attachments::init(ChannelPaths::new(channel, home.path(), 501), cx);
@@ -676,7 +687,7 @@ fn what_a_device_gives_goes_to_the_chat_it_is_for(cx: &mut TestAppContext) {
             assert!(actions.importing(first) && !actions.importing(second));
         });
     });
-    cx.run_until_parked();
+    cx.run_until_parked_with_frame();
     shell.read_with(cx, |s, _| {
         let toast = s.toasts.toasts.iter().last().unwrap();
         assert!(toast.text.starts_with("Added to your message in "));
@@ -688,7 +699,8 @@ fn a_pane_stays_open_while_a_new_chasmd_reads_the_worktrees(cx: &mut TestAppCont
     use super::super::sidebar_view::tests::index_events;
     use crate::sidebar::model::tests::{project, worktree};
 
-    let (shell, cx) = shown(cx, Start::Placed);
+    let (shell, mut cx) = shown(cx, Start::Placed);
+    let cx = &mut cx;
     serve(all(vec![unavailable()]), cx);
     run(&shell, Cmd::ToggleDevice, cx);
     let pane = shell.read_with(cx, |s, _| s.devices.panes[&repo()].clone());
@@ -698,7 +710,7 @@ fn a_pane_stays_open_while_a_new_chasmd_reads_the_worktrees(cx: &mut TestAppCont
             let index = hub.handle(&Topic::Index {}).unwrap();
             hub.apply_events(index_events(index, true, seq, rows), cx);
         });
-        cx.run_until_parked();
+        cx.run_until_parked_with_frame();
     };
     // Its projects come out of its database, their worktrees from git.
     let mut unread = project("p", "Repo", "/repo");
@@ -722,10 +734,11 @@ fn a_pane_stays_open_while_a_new_chasmd_reads_the_worktrees(cx: &mut TestAppCont
 }
 
 /// A shell showing agent 0's chat in a tab of the worktree.
-fn chatting(cx: &mut TestAppContext) -> (Entity<Shell>, &mut VisualTestContext) {
-    let (shell, cx) = super::super::sidebar_view::tests::mount(cx);
+fn chatting(cx: &mut TestAppContext) -> (Entity<Shell>, VisualTestContext) {
+    let (shell, mut window_cx) = super::super::sidebar_view::tests::mount(cx);
+    let cx = &mut window_cx;
     chat_in(None, cx);
-    (shell, cx)
+    (shell, window_cx)
 }
 
 /// Has chasmd tell the window of agent 0's chat in a tab of the worktree,
@@ -777,7 +790,7 @@ fn chat_in(kept: Option<String>, cx: &mut VisualTestContext) {
         hub.apply_events(index_events(index, true, 0, rows), cx);
         hub.apply_events(workspace, cx);
     });
-    cx.run_until_parked();
+    cx.run_until_parked_with_frame();
     serve_chats(cx);
 }
 
@@ -808,12 +821,13 @@ fn dot(shell: &Entity<Shell>, cx: &mut VisualTestContext) -> bool {
 
 #[gpui::test]
 fn an_agent_s_device_shows_as_it_starts_and_leaves_the_keyboard(cx: &mut TestAppContext) {
-    let (shell, cx) = chatting(cx);
+    let (shell, mut cx) = chatting(cx);
+    let cx = &mut cx;
     serve(all(Vec::new()), cx);
     let chat = shell.read_with(cx, |s, _| s.selected_chat().cloned().unwrap());
     let composer = chat.read_with(cx, |c, cx| c.composer_focus(cx).unwrap());
     cx.update(|window, cx| window.focus(&composer, cx));
-    cx.run_until_parked();
+    cx.run_until_parked_with_frame();
     cx.simulate_input("half a ");
     serve(all(vec![by_agent(queued(), 0)]), cx);
     assert!(is_shown(&shell, cx));
@@ -828,7 +842,8 @@ fn an_agent_s_device_shows_as_it_starts_and_leaves_the_keyboard(cx: &mut TestApp
 
 #[gpui::test]
 fn a_pane_the_user_closed_stays_closed_while_the_worktree_has_the_device(cx: &mut TestAppContext) {
-    let (shell, cx) = chatting(cx);
+    let (shell, mut cx) = chatting(cx);
+    let cx = &mut cx;
     // One the user took from a terminal opens once an agent uses it.
     let used = |since_ms, by: bool| {
         let mut row = DeviceRow {
@@ -853,7 +868,7 @@ fn a_pane_the_user_closed_stays_closed_while_the_worktree_has_the_device(cx: &mu
     }
     navigate(&shell, cx, 1);
     shell.update(cx, |s, cx| s.leave_loose(cx));
-    cx.run_until_parked();
+    cx.run_until_parked_with_frame();
     assert!(!is_shown(&shell, cx));
     // Given up and taken again, it is another time.
     serve(all(vec![row(DevicePhase::Off {})]), cx);
@@ -863,7 +878,8 @@ fn a_pane_the_user_closed_stays_closed_while_the_worktree_has_the_device(cx: &mu
 
 #[gpui::test]
 fn a_device_from_before_the_app_started_opens_no_pane(cx: &mut TestAppContext) {
-    let (shell, cx) = chatting(cx);
+    let (shell, mut cx) = chatting(cx);
+    let cx = &mut cx;
     let mut before = by_agent(DevicePhase::Ready {}, 0);
     before.run = unavailable().run;
     before.lease.as_mut().unwrap().since_ms = 1;
@@ -873,12 +889,13 @@ fn a_device_from_before_the_app_started_opens_no_pane(cx: &mut TestAppContext) {
 
 #[gpui::test]
 fn what_the_user_has_beside_the_chat_stays_there(cx: &mut TestAppContext) {
-    let (shell, cx) = chatting(cx);
+    let (shell, mut cx) = chatting(cx);
+    let cx = &mut cx;
     serve(all(Vec::new()), cx);
     let chat = shell.read_with(cx, |s, _| s.chat_beside_device().unwrap());
     let toggle = |cx: &mut VisualTestContext| {
         shell.update_in(cx, |s, window, cx| s.open_browser(chat, window, cx));
-        cx.run_until_parked();
+        cx.run_until_parked_with_frame();
     };
     let opens = |since_ms, cx: &mut VisualTestContext| {
         serve(all(vec![by_agent(queued(), since_ms)]), cx);
@@ -901,19 +918,19 @@ fn what_the_user_has_beside_the_chat_stays_there(cx: &mut TestAppContext) {
     }
 
     shell.update_in(cx, |s, window, cx| s.toggle_changes(window, cx));
-    cx.run_until_parked();
+    cx.run_until_parked_with_frame();
     assert!(!opens(3, cx));
     assert!(shell.read_with(cx, |s, _| s.shown_changes().is_some()));
     shell.update(cx, |s, cx| s.close_changes(cx));
-    cx.run_until_parked();
+    cx.run_until_parked_with_frame();
     assert!(!is_shown(&shell, cx));
 
     let whole = cx.update(|window, _| window.viewport_size());
     cx.simulate_resize(gpui::size(gpui::px(780.), gpui::px(600.)));
-    cx.run_until_parked();
+    cx.run_until_parked_with_frame();
     assert!(!opens(4, cx) && dot(&shell, cx));
     cx.simulate_resize(whole);
-    cx.run_until_parked();
+    cx.run_until_parked_with_frame();
     assert!(!is_shown(&shell, cx));
     assert!(opens(5, cx));
 }

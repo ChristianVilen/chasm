@@ -29,28 +29,30 @@ pub(super) fn chat(n: u8, title: &str) -> Chat {
 fn offer(view: &Entity<ChangesView>, chats: Vec<Chat>, cx: &mut VisualTestContext) {
     let new = Some(Harness::Claude);
     view.update(cx, |view, cx| view.set_offered(Offered { chats, new }, cx));
-    cx.run_until_parked();
+    cx.run_until_parked_with_frame();
 }
 
 /// A comment, "saved", on a worktree with the chats 1, the one the panel is
 /// aimed at, 2 and 3.
-fn three(cx: &mut TestAppContext) -> (Entity<ChangesView>, &mut VisualTestContext) {
+fn three(cx: &mut TestAppContext) -> (Entity<ChangesView>, VisualTestContext) {
     cx.update(chasm_ui::menu::init);
-    let (view, cx) = commented(cx);
+    let (view, mut window_cx) = commented(cx);
+    let cx = &mut window_cx;
     offer(
         &view,
         vec![chat(1, "agent"), chat(2, "two"), chat(3, "three")],
         cx,
     );
-    (view, cx)
+    (view, window_cx)
 }
 
 /// The same where no chat works.
-fn empty(cx: &mut TestAppContext) -> (Entity<ChangesView>, &mut VisualTestContext) {
-    let (view, cx) = three(cx);
+fn empty(cx: &mut TestAppContext) -> (Entity<ChangesView>, VisualTestContext) {
+    let (view, mut window_cx) = three(cx);
+    let cx = &mut window_cx;
     view.update(cx, |view, cx| view.set_target(Some(worktree()), None, cx));
     offer(&view, Vec::new(), cx);
-    (view, cx)
+    (view, window_cx)
 }
 
 /// Types `text` into the box of a comment on a line of a file.
@@ -78,7 +80,7 @@ pub(crate) fn write_comment(view: &Entity<ChangesView>, text: &str, cx: &mut Vis
     editor.update_in(cx, |editor, window, cx| {
         gpui::EntityInputHandler::replace_text_in_range(editor, None, text, window, cx)
     });
-    cx.run_until_parked();
+    cx.run_until_parked_with_frame();
 }
 
 /// Saves a comment on `view`'s worktree, without a diff to write it on.
@@ -107,7 +109,7 @@ pub(crate) fn save_comment(view: &Entity<ChangesView>, text: &str, cx: &mut Visu
         view.comments.entry(worktree).or_default().push(comment);
         cx.notify();
     });
-    cx.run_until_parked();
+    cx.run_until_parked_with_frame();
 }
 
 /// Who gets them, by name.
@@ -159,7 +161,8 @@ fn menu_open(view: &Entity<ChangesView>, cx: &mut VisualTestContext) -> bool {
 
 #[gpui::test]
 fn a_chat_picked_by_key_gets_one_comment_and_then_the_rest(cx: &mut TestAppContext) {
-    let (view, cx) = three(cx);
+    let (view, mut cx) = three(cx);
+    let cx = &mut cx;
     assert_eq!(goes_to(&view, cx).as_deref(), Some("agent"));
     cx.simulate_keystrokes("s");
     assert!(menu_open(&view, cx));
@@ -198,7 +201,8 @@ fn a_chat_picked_by_key_gets_one_comment_and_then_the_rest(cx: &mut TestAppConte
 
 #[gpui::test]
 fn a_refused_send_keeps_the_comments_and_the_pick(cx: &mut TestAppContext) {
-    let (view, cx) = three(cx);
+    let (view, mut cx) = three(cx);
+    let cx = &mut cx;
     cx.simulate_keystrokes("s down down enter");
     cx.simulate_keystrokes(SEND_COMMENT);
     cx.simulate_keystrokes(SEND_COMMENT);
@@ -211,7 +215,8 @@ fn a_refused_send_keeps_the_comments_and_the_pick(cx: &mut TestAppContext) {
 
 #[gpui::test]
 fn each_worktree_keeps_its_pick_and_comments(cx: &mut TestAppContext) {
-    let (view, cx) = three(cx);
+    let (view, mut cx) = three(cx);
+    let cx = &mut cx;
     cx.simulate_keystrokes("s down enter s");
     let other = WorktreeRef {
         path: "/w2".into(),
@@ -232,7 +237,8 @@ fn each_worktree_keeps_its_pick_and_comments(cx: &mut TestAppContext) {
 
 #[gpui::test]
 fn with_no_chat_the_comments_start_one(cx: &mut TestAppContext) {
-    let (view, cx) = empty(cx);
+    let (view, mut cx) = empty(cx);
+    let cx = &mut cx;
     assert_eq!(goes_to(&view, cx).as_deref(), Some("New chat"));
     cx.simulate_keystrokes("s");
     assert!(!menu_open(&view, cx), "there is nothing to choose");
@@ -260,7 +266,8 @@ fn with_no_chat_the_comments_start_one(cx: &mut TestAppContext) {
 
 #[gpui::test]
 fn a_chat_that_doesnt_start_loses_no_comment(cx: &mut TestAppContext) {
-    let (view, cx) = empty(cx);
+    let (view, mut cx) = empty(cx);
+    let cx = &mut cx;
     for (n, result) in [refused(), done(None)].into_iter().enumerate() {
         cx.simulate_keystrokes(SEND_COMMENT);
         assert!(saved(&view, cx).is_empty());
@@ -274,7 +281,8 @@ fn a_chat_that_doesnt_start_loses_no_comment(cx: &mut TestAppContext) {
 
 #[gpui::test]
 fn a_new_chat_that_refuses_its_first_prompt_gets_the_next_send(cx: &mut TestAppContext) {
-    let (view, cx) = empty(cx);
+    let (view, mut cx) = empty(cx);
+    let cx = &mut cx;
     cx.simulate_keystrokes(SEND_COMMENT);
     ack(started(cx)[0], done(Some(sid(7))), cx);
     offer(&view, vec![chat(5, "five"), chat(7, "seven")], cx);
@@ -290,7 +298,8 @@ fn a_new_chat_that_refuses_its_first_prompt_gets_the_next_send(cx: &mut TestAppC
 /// never sent, and one after keeps who was picked.
 #[gpui::test]
 fn a_restart_keeps_what_wasnt_sent_and_the_pick(cx: &mut TestAppContext) {
-    let (view, cx) = three(cx);
+    let (view, mut cx) = three(cx);
+    let cx = &mut cx;
     cx.simulate_keystrokes("s up enter");
     view.read_with(cx, |view, _| {
         assert_eq!(view.goes(), Some(Goes::New(Harness::Claude)));

@@ -4,7 +4,8 @@ use super::*;
 fn incremental_reveal_matches_full_projection(cx: &mut TestAppContext) {
     use chasm_protocol::Op;
     use std::time::Duration;
-    let (chats, cx) = mount_split(cx);
+    let (chats, mut cx) = mount_split(cx);
+    let cx = &mut cx;
     serve_live(cx, (1..=3).map(|n| (n, live(1, ""))).collect(), 0);
     let id = ItemId::user("i41");
     let chunks = [
@@ -43,8 +44,8 @@ fn incremental_reveal_matches_full_projection(cx: &mut TestAppContext) {
                 c.reveal_clock = Some(c.frame_at + Duration::from_millis(ms));
             });
         }
-        assert!(cx.update(|window, cx| window.simulate_next_frame(cx)) > 0);
-        cx.run_until_parked();
+        assert!(cx.run_frame());
+        cx.run_until_parked_with_frame();
     };
     for frame in 0..24 {
         if frame < 2 * chunks.len() && frame % 2 == 0 {
@@ -138,7 +139,8 @@ fn incremental_reveal_matches_full_projection(cx: &mut TestAppContext) {
 fn a_stalled_chat_wakes_on_append_and_stops_on_removal(cx: &mut TestAppContext) {
     use chasm_protocol::{ItemRev, Key, Op};
     use std::time::Duration;
-    let (chats, cx) = mount_split(cx);
+    let (chats, mut cx) = mount_split(cx);
+    let cx = &mut cx;
     cx.update(|_, cx| cx.set_reduce_motion(true));
     serve_live(cx, (1..=3).map(|n| (n, live(1, ""))).collect(), 0);
     // A chat that waits for its messages asks for frames until its loading
@@ -147,7 +149,12 @@ fn a_stalled_chat_wakes_on_append_and_stops_on_removal(cx: &mut TestAppContext) 
         serve_timeline(cx, n, Vec::new());
     }
     let chat = &chats[0];
-    let frame = |cx: &mut VisualTestContext| cx.update(|window, cx| window.simulate_next_frame(cx));
+    // Draws a frame, and says how many waited for it.
+    let frame = |cx: &mut VisualTestContext| {
+        let waiting = cx.update(|window, cx| window.run_next_frame_callbacks(cx));
+        cx.run_frame();
+        waiting
+    };
     for (i, mode) in [reveal::Mode::Fade, reveal::Mode::Pace]
         .into_iter()
         .enumerate()
@@ -194,11 +201,11 @@ fn a_stalled_chat_wakes_on_append_and_stops_on_removal(cx: &mut TestAppContext) 
             c.reveal_clock = Some(c.frame_at + Duration::from_millis(32))
         });
         assert!(frame(cx) > 0);
-        cx.run_until_parked();
+        cx.run_until_parked_with_frame();
         assert!((5..text.len()).contains(&shown(cx)));
         timeline_delta(cx, seq + 2, Op::Remove(Key::Item { id: id.clone() }));
         frame(cx);
-        cx.run_until_parked();
+        cx.run_until_parked_with_frame();
         assert_eq!(shown(cx), text.len());
         assert_eq!(frame(cx), 0);
     }

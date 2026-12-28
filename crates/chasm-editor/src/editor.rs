@@ -26,7 +26,7 @@ impl gpui::Global for ClipboardOverride {}
 fn peek_clipboard(cx: &App) -> Option<ClipboardItem> {
     cx.try_global::<ClipboardOverride>()
         .and_then(|o| o.0.clone())
-        .or_else(|| cx.read_from_clipboard())
+        .or_else(|| cx.read_clipboard(gpui::ClipboardKind::Standard))
 }
 
 /// What a paste reads, taking [`ClipboardOverride`]'s item.
@@ -35,7 +35,7 @@ pub fn take_clipboard(cx: &mut App) -> Option<ClipboardItem> {
         .is_some_and(|o| o.0.is_some())
         .then(|| cx.global_mut::<ClipboardOverride>().0.take())
         .flatten()
-        .or_else(|| cx.read_from_clipboard())
+        .or_else(|| cx.read_clipboard(gpui::ClipboardKind::Standard))
 }
 
 /// Monotonic token tracking the latest in-app PRIMARY selection so an
@@ -50,7 +50,7 @@ impl gpui::Global for PrimaryGeneration {}
 /// Reads non-empty text from the Linux/FreeBSD PRIMARY selection.
 #[cfg(any(target_os = "linux", target_os = "freebsd"))]
 pub fn read_primary_text(cx: &App) -> Option<String> {
-    cx.read_from_primary()
+    cx.read_clipboard(gpui::ClipboardKind::Primary)
         .and_then(|item| item.text())
         .filter(|text| !text.is_empty())
 }
@@ -69,7 +69,10 @@ pub fn write_primary_text(cx: &mut App, text: impl Into<String>) {
     let text = text.into();
     if !text.is_empty() {
         let _ = reserve_primary_generation(cx);
-        cx.write_to_primary(ClipboardItem::new_string(text));
+        cx.write_clipboard(
+            gpui::ClipboardKind::Primary,
+            ClipboardItem::new_string(text),
+        );
     }
 }
 
@@ -79,7 +82,10 @@ pub fn write_primary_text(cx: &mut App, text: impl Into<String>) {
 pub fn write_primary_text_if_current(cx: &mut App, generation: u64, text: impl Into<String>) {
     let text = text.into();
     if !text.is_empty() && cx.default_global::<PrimaryGeneration>().0 == generation {
-        cx.write_to_primary(ClipboardItem::new_string(text));
+        cx.write_clipboard(
+            gpui::ClipboardKind::Primary,
+            ClipboardItem::new_string(text),
+        );
     }
 }
 use crate::buffer::{
@@ -1179,7 +1185,10 @@ impl Editor {
     fn copy(&mut self, _: &Copy, _: &mut Window, cx: &mut Context<Self>) {
         let text = self.buffer.selected_text();
         if !text.is_empty() {
-            cx.write_to_clipboard(ClipboardItem::new_string(text.to_string()));
+            cx.write_clipboard(
+                gpui::ClipboardKind::Standard,
+                ClipboardItem::new_string(text.to_string()),
+            );
             self.remember_chips(cx);
         }
     }
@@ -1190,7 +1199,10 @@ impl Editor {
         }
         self.remember_chips(cx);
         if let Some(text) = self.buffer.cut() {
-            cx.write_to_clipboard(ClipboardItem::new_string(text));
+            cx.write_clipboard(
+                gpui::ClipboardKind::Standard,
+                ClipboardItem::new_string(text),
+            );
             self.after_change(Some(window), true, cx);
         }
     }
@@ -1275,9 +1287,10 @@ impl Editor {
     fn show_character_palette(
         &mut self,
         _: &ShowCharacterPalette,
-        window: &mut Window,
+        #[cfg_attr(not(target_os = "macos"), expect(unused_variables))] window: &mut Window,
         _: &mut Context<Self>,
     ) {
+        #[cfg(target_os = "macos")]
         window.show_character_palette();
     }
 
@@ -1617,7 +1630,9 @@ impl Editor {
 
     fn on_scroll(&mut self, event: &ScrollEvent, _: &mut Window, cx: &mut Context<Self>) {
         let line_height = self.style.line_height;
-        self.scroll_y -= event.delta.pixel_delta(line_height).y;
+        let viewport = self.layout.as_ref().map(|l| l.bounds.size);
+        let viewport = viewport.unwrap_or_default();
+        self.scroll_y -= event.delta.pixel_delta(line_height, viewport).y;
         cx.notify();
     }
 

@@ -407,13 +407,11 @@ mod tests {
     use crate::subagents::fixtures::{self, Scene, State, one, task_id, three};
 
     /// A mounted chat of session 1 showing `scene`, drawn.
-    fn shown<'a>(
-        cx: &'a mut TestAppContext,
-        scene: &Scene,
-    ) -> (Entity<ChatView>, &'a mut VisualTestContext) {
-        let (chat, cx) = subagent_tests::shown(cx, scene);
+    fn shown(cx: &mut TestAppContext, scene: &Scene) -> (Entity<ChatView>, VisualTestContext) {
+        let (chat, mut window_cx) = subagent_tests::shown(cx, scene);
+        let cx = &mut window_cx;
         frames(cx);
-        (chat, cx)
+        (chat, window_cx)
     }
 
     fn stop(n: &str, cx: &mut VisualTestContext) -> Option<gpui::Bounds<gpui::Pixels>> {
@@ -422,7 +420,8 @@ mod tests {
 
     #[gpui::test]
     fn stop_on_a_row_stops_that_agent(cx: &mut TestAppContext) {
-        let (_, cx) = shown(cx, &three());
+        let (_, mut cx) = shown(cx, &three());
+        let cx = &mut cx;
         let at = stop("b", cx).expect("Claude can stop a subagent");
         cx.simulate_mouse_move(at.center(), None, gpui::Modifiers::none());
         frames(cx);
@@ -442,7 +441,8 @@ mod tests {
 
     #[gpui::test]
     fn an_approval_names_the_agent_that_asks(cx: &mut TestAppContext) {
-        let (_, cx) = shown(cx, &one(State::NeedsApproval));
+        let (_, mut cx) = shown(cx, &one(State::NeedsApproval));
+        let cx = &mut cx;
         assert!(cx.debug_bounds("approval-asker").is_some());
     }
 }

@@ -21,10 +21,10 @@ fn open(chat: &Entity<ChatView>, task: &TaskId, cx: &mut VisualTestContext) {
 /// Draws until nothing is left to do.
 fn frames(cx: &mut VisualTestContext) {
     for _ in 0..3 {
-        cx.run_until_parked();
+        cx.run_until_parked_with_frame();
         cx.update(|window, _| window.refresh());
     }
-    cx.run_until_parked();
+    cx.run_until_parked_with_frame();
 }
 
 /// The pane's rows, by key.
@@ -97,7 +97,8 @@ fn folded(n: &str) -> Vec<RowKey> {
 
 #[gpui::test]
 fn a_live_agent_shows_its_scope_folded_and_follows_what_comes(cx: &mut TestAppContext) {
-    let (chat, cx) = shown(cx, &one(State::Working));
+    let (chat, mut cx) = shown(cx, &one(State::Working));
+    let cx = &mut cx;
     let a = task_id("a");
     open(&chat, &a, cx);
     let scope = ScopeId::Agent { task: a.clone() };
@@ -126,7 +127,8 @@ fn a_live_agent_shows_its_scope_folded_and_follows_what_comes(cx: &mut TestAppCo
 
 #[gpui::test]
 fn a_finished_agent_keeps_its_rows_and_shows_its_report_and_files(cx: &mut TestAppContext) {
-    let (chat, cx) = shown(cx, &one(State::Working));
+    let (chat, mut cx) = shown(cx, &one(State::Working));
+    let cx = &mut cx;
     let a = task_id("a");
     open(&chat, &a, cx);
     serve_scope(cx, 1, ScopeId::Agent { task: a.clone() }, 400, work("a"));
@@ -211,7 +213,8 @@ fn a_foreground_agents_result_shows_whole_with_its_stats(cx: &mut TestAppContext
     let whole = "Redesigned the question cards.\n\nThe picker now shares one card, \
                  and the old dialog is gone.";
     let (scene, id, full) = foreground("Redesigned the question cards.", whole);
-    let (chat, cx) = shown(cx, &scene);
+    let (chat, mut cx) = shown(cx, &scene);
+    let cx = &mut cx;
     let a = task_id("a");
     open(&chat, &a, cx);
     serve_scope(cx, 1, ScopeId::Agent { task: a.clone() }, 400, work("a"));
@@ -268,7 +271,8 @@ fn child_item(k: u64, status: &str, body: serde_json::Value) -> TimelineRow {
 #[gpui::test]
 fn a_detached_childs_card_opens_its_transcript_and_its_report_ends_it(cx: &mut TestAppContext) {
     use chasm_model::ChildStatus;
-    let (chat, cx) = shown(cx, &fixtures::detached(ChildStatus::Working, &[]));
+    let (chat, mut cx) = shown(cx, &fixtures::detached(ChildStatus::Working, &[]));
+    let cx = &mut cx;
     let c2 = TaskId::detached("c2");
     let card = chat.read_with(cx, |chat, cx| chat.session_subagents(cx));
     assert_eq!(card.len(), 1);
@@ -354,7 +358,8 @@ fn click(cx: &mut VisualTestContext, selector: &'static str) {
 
 #[gpui::test]
 fn closing_the_open_tab_opens_the_next_and_leaves_its_agent_working(cx: &mut TestAppContext) {
-    let (chat, cx) = shown(cx, &three());
+    let (chat, mut cx) = shown(cx, &three());
+    let cx = &mut cx;
     let (a, b, c) = (task_id("a"), task_id("b"), task_id("c"));
     open(&chat, &a, cx);
     assert_eq!(tabs(&chat, cx), vec![a.clone(), b.clone(), c.clone()]);

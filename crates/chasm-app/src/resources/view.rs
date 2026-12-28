@@ -1575,18 +1575,25 @@ mod tests {
             Rc::new(move |port, _| opened.set(Some(port)))
         };
         let at = gpui::point(gpui::px(8.), gpui::px(6.));
-        let (view, cx) = cx.add_window_view(|_, _| Served(Some(open)));
-        cx.run_until_parked();
+        let (view, mut cx) = cx.add_window_view(|_, _| Served(Some(open)));
+        let cx = &mut cx;
+        cx.run_until_parked_with_frame();
         cx.simulate_click(at, Default::default());
-        assert_eq!((opened.take(), cx.opened_url()), (Some(5173), None));
+        assert_eq!(
+            (opened.take(), cx.platform().opened_url()),
+            (Some(5173), None)
+        );
 
         view.update(cx, |v, cx| {
             v.0 = None;
             cx.notify();
         });
-        cx.run_until_parked();
+        cx.run_until_parked_with_frame();
         cx.simulate_click(at, Default::default());
         assert_eq!(opened.take(), None);
-        assert_eq!(cx.opened_url().as_deref(), Some("http://localhost:5173"));
+        assert_eq!(
+            cx.platform().opened_url().as_deref(),
+            Some("http://localhost:5173")
+        );
     }
 }

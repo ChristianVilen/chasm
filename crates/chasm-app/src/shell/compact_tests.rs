@@ -9,13 +9,14 @@ use super::tests::workspace_events;
 use super::*;
 use crate::sidebar::model::tests::{id, project, session, worktree};
 
-fn mount(cx: &mut TestAppContext) -> (Entity<Shell>, &mut VisualTestContext) {
-    let (shell, cx) = super::sidebar_view::tests::mount(cx);
+fn mount(cx: &mut TestAppContext) -> (Entity<Shell>, VisualTestContext) {
+    let (shell, mut window_cx) = super::sidebar_view::tests::mount(cx);
+    let cx = &mut window_cx;
     cx.update(|_, cx| {
         crate::shell::init(cx);
         chasm_ui::menu::init(cx);
     });
-    (shell, cx)
+    (shell, window_cx)
 }
 
 fn agent(n: u8, path: &str, title: &str, parent: Option<SessionId>) -> Row {
@@ -52,8 +53,9 @@ fn rows() -> Vec<Row> {
 }
 
 /// Shows `rows` to an app that can act, with the setting on.
-fn shown(cx: &mut TestAppContext, rows: Vec<Row>) -> (Entity<Shell>, &mut VisualTestContext) {
-    let (shell, cx) = mount(cx);
+fn shown(cx: &mut TestAppContext, rows: Vec<Row>) -> (Entity<Shell>, VisualTestContext) {
+    let (shell, mut window_cx) = mount(cx);
+    let cx = &mut window_cx;
     let hub = cx.update(|_, cx| SyncHub::global(cx));
     let workspace = workspace_events(cx, 0, vec![]);
     hub.update(cx, |hub, cx| {
@@ -61,13 +63,13 @@ fn shown(cx: &mut TestAppContext, rows: Vec<Row>) -> (Entity<Shell>, &mut Visual
         hub.apply_events(index_events(index, true, 0, rows), cx);
         hub.apply_events(workspace, cx);
     });
-    cx.run_until_parked();
+    cx.run_until_parked_with_frame();
     shell.update(cx, |s, cx| {
         s.compact_worktrees = true;
         cx.notify();
     });
-    cx.run_until_parked();
-    (shell, cx)
+    cx.run_until_parked_with_frame();
+    (shell, window_cx)
 }
 
 fn at(cx: &mut VisualTestContext, selector: String) -> Option<Bounds<Pixels>> {
@@ -80,7 +82,8 @@ fn line(cx: &mut VisualTestContext, n: u8) -> Bounds<Pixels> {
 
 #[gpui::test]
 fn a_compact_rows_menu_leads_to_its_worktrees(cx: &mut TestAppContext) {
-    let (shell, cx) = shown(cx, rows());
+    let (shell, mut cx) = shown(cx, rows());
+    let cx = &mut cx;
     let items = |n: u8, cx: &mut VisualTestContext| {
         let row = line(cx, n);
         cx.simulate_mouse_down(
@@ -88,7 +91,7 @@ fn a_compact_rows_menu_leads_to_its_worktrees(cx: &mut TestAppContext) {
             MouseButton::Right,
             Modifiers::none(),
         );
-        cx.run_until_parked();
+        cx.run_until_parked_with_frame();
         let picks = shell.update(cx, |s, cx| {
             let menu = s.menu.as_ref().expect("a menu opens");
             let picks = s.menu_items(menu, cx).unwrap().into_iter();
@@ -97,7 +100,7 @@ fn a_compact_rows_menu_leads_to_its_worktrees(cx: &mut TestAppContext) {
             cx.notify();
             picks
         });
-        cx.run_until_parked();
+        cx.run_until_parked_with_frame();
         picks
     };
     let one = items(1, cx);

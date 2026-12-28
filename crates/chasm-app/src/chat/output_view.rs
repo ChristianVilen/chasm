@@ -1159,12 +1159,13 @@ mod tests {
 
     /// The first chat showing `rows`, the card of the lone call `call`
     /// among them open.
-    fn chat_with<'a>(
+    fn chat_with(
         rows: Vec<TimelineRow>,
         call: &ItemId,
-        cx: &'a mut TestAppContext,
-    ) -> (Entity<ChatView>, &'a mut VisualTestContext) {
-        let (chats, cx) = mount_split(cx);
+        cx: &mut TestAppContext,
+    ) -> (Entity<ChatView>, VisualTestContext) {
+        let (chats, mut window_cx) = mount_split(cx);
+        let cx = &mut window_cx;
         serve_live(cx, (1..=3).map(|n| (n, live(1, ""))).collect(), 0);
         serve_timeline(cx, 1, rows);
         for n in 2..=3 {
@@ -1176,7 +1177,7 @@ mod tests {
             chat.toggle(RowKey::Run(ScopeId::Main {}, call.clone()), cx)
         });
         frames(cx);
-        (chat, cx)
+        (chat, window_cx)
     }
 
     /// Clicks `selector`, shown once the pointer is on `over`.
@@ -1216,7 +1217,10 @@ mod tests {
     }
 
     fn clipboard(cx: &mut VisualTestContext) -> Option<String> {
-        cx.update(|_, cx| cx.read_from_clipboard().and_then(|c| c.text()))
+        cx.update(|_, cx| {
+            cx.read_clipboard(gpui::ClipboardKind::Standard)
+                .and_then(|c| c.text())
+        })
     }
 
     /// The view's Copy copies the whole output, its command's the command
@@ -1225,7 +1229,8 @@ mod tests {
     fn the_view_copies_the_output_the_command_and_a_selection(cx: &mut TestAppContext) {
         let call = command(1, "line 1\n", true);
         let id = call.item.id.clone();
-        let (chat, cx) = chat_with(vec![call], &id, cx);
+        let (chat, mut cx) = chat_with(vec![call], &id, cx);
+        let cx = &mut cx;
         click("tool-output", "open-output", cx);
         // What the card has shows while the rest is read.
         assert_eq!(lines(&chat, cx), ["line 1"]);

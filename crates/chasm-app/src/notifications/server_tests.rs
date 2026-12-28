@@ -35,13 +35,14 @@ fn add_server(name: &str, cx: &mut VisualTestContext) -> HostId {
     registry.update(cx, |registry, cx| {
         registry.attach_remote_offline(record, cx).unwrap();
     });
-    cx.run_until_parked();
+    cx.run_until_parked_with_frame();
     host
 }
 
 /// The app with banners on, looked at by nobody.
-fn app(cx: &mut TestAppContext) -> (Rc<Given>, WindowHandle<Root>, &mut VisualTestContext) {
-    let (_, cx) = mount(cx);
+fn app(cx: &mut TestAppContext) -> (Rc<Given>, WindowHandle<Root>, VisualTestContext) {
+    let (_, mut window_cx) = mount(cx);
+    let cx = &mut window_cx;
     let dir = tempfile::tempdir().unwrap();
     let paths = ChannelPaths::new(Channel::parse("test").unwrap(), dir.path(), 0);
     let (given, root) = cx.update(|window, cx| {
@@ -59,8 +60,8 @@ fn app(cx: &mut TestAppContext) -> (Rc<Given>, WindowHandle<Root>, &mut VisualTe
         notify::opt_in(cx).detach();
     });
     cx.deactivate_window();
-    cx.run_until_parked();
-    (given, root, cx)
+    cx.run_until_parked_with_frame();
+    (given, root, window_cx)
 }
 
 fn asking(n: u8, cause: &str) -> Row {
@@ -99,7 +100,7 @@ fn hub(host: &HostId, cx: &mut VisualTestContext) -> Entity<SyncHub> {
 
 fn apply(host: &HostId, events: Vec<Event>, cx: &mut VisualTestContext) {
     hub(host, cx).update(cx, |hub, cx| hub.apply_events(events, cx));
-    cx.run_until_parked();
+    cx.run_until_parked_with_frame();
 }
 
 /// The `Index` and `Workspace` subscriptions of `host`'s connection `ahead`
@@ -170,8 +171,8 @@ fn change(host: &HostId, seq: u64, row: Row, edges: Vec<Event>, cx: &mut VisualT
 
 /// Lets the bursts gathered end, and answers what the banners ask.
 fn settle(cx: &mut VisualTestContext) {
-    cx.executor().advance_clock(Duration::from_secs(1));
-    cx.run_until_parked();
+    cx.advance_clock(Duration::from_secs(1));
+    cx.run_until_parked_with_frame();
     let handles = cx.update(|_, cx| HostRegistry::global(cx).read(cx).handles());
     for handle in handles {
         handle.hub().update(cx, |hub, cx| {
@@ -182,7 +183,7 @@ fn settle(cx: &mut VisualTestContext) {
             }
         });
     }
-    cx.run_until_parked();
+    cx.run_until_parked_with_frame();
 }
 
 /// The agents whose banners were posted since the last call.
@@ -209,7 +210,7 @@ fn agent(host: &HostId, n: u8) -> Hosted<Selection> {
 fn click(target: &Hosted<Selection>, cx: &mut VisualTestContext) {
     let tag = Tag::new("test", encode_target_tag(target)).unwrap();
     cx.cx.update(|cx| Notifier::on_click(tag, None, cx));
-    cx.run_until_parked();
+    cx.run_until_parked_with_frame();
 }
 
 /// The host the window shows and what is selected on it.
@@ -223,7 +224,8 @@ fn shown(root: WindowHandle<Root>, cx: &mut VisualTestContext) -> (HostId, Optio
 
 #[gpui::test]
 fn an_agent_on_a_server_raises_a_banner_naming_it_and_counts(cx: &mut TestAppContext) {
-    let (given, _, cx) = app(cx);
+    let (given, _, mut cx) = app(cx);
+    let cx = &mut cx;
     let build = add_server("build", cx);
     connect(&HostId::Local, vec![asking(2, "old")], cx);
     connect(&build, vec![calm(1)], cx);
@@ -243,7 +245,8 @@ fn an_agent_on_a_server_raises_a_banner_naming_it_and_counts(cx: &mut TestAppCon
 
 #[gpui::test]
 fn what_arose_before_a_server_connects_raises_nothing(cx: &mut TestAppContext) {
-    let (given, _, cx) = app(cx);
+    let (given, _, mut cx) = app(cx);
+    let cx = &mut cx;
     let build = add_server("build", cx);
     connect(&build, vec![asking(1, "a"), asking(2, "b")], cx);
     settle(cx);
@@ -272,7 +275,8 @@ fn what_arose_before_a_server_connects_raises_nothing(cx: &mut TestAppContext) {
 
 #[gpui::test]
 fn equal_session_ids_on_two_hosts_stay_apart(cx: &mut TestAppContext) {
-    let (given, root, cx) = app(cx);
+    let (given, root, mut cx) = app(cx);
+    let cx = &mut cx;
     let build = add_server("build", cx);
     connect(&HostId::Local, vec![calm(1)], cx);
     connect(&build, vec![calm(1)], cx);
@@ -286,7 +290,7 @@ fn equal_session_ids_on_two_hosts_stay_apart(cx: &mut TestAppContext) {
         }
     })
     .unwrap();
-    cx.run_until_parked();
+    cx.run_until_parked_with_frame();
     for host in [&HostId::Local, &build] {
         change(host, 1, asking(1, "q"), vec![raised(1, "q")], cx);
     }
@@ -310,7 +314,8 @@ fn equal_session_ids_on_two_hosts_stay_apart(cx: &mut TestAppContext) {
 
 #[gpui::test]
 fn a_removed_server_takes_its_banners_along(cx: &mut TestAppContext) {
-    let (given, root, cx) = app(cx);
+    let (given, root, mut cx) = app(cx);
+    let cx = &mut cx;
     let build = add_server("build", cx);
     connect(&HostId::Local, vec![calm(1)], cx);
     connect(&build, vec![calm(1), calm(2)], cx);
@@ -319,14 +324,14 @@ fn a_removed_server_takes_its_banners_along(cx: &mut TestAppContext) {
     assert_eq!(posted(&given), [agent(&build, 1)]);
     // Another is asked for when the server goes.
     change(&build, 2, asking(2, "p"), vec![raised(2, "p")], cx);
-    cx.executor().advance_clock(Duration::from_secs(1));
-    cx.run_until_parked();
+    cx.advance_clock(Duration::from_secs(1));
+    cx.run_until_parked_with_frame();
     let gone = hub(&build, cx);
     let registry = cx.update(|_, cx| HostRegistry::global(cx));
     registry.update(cx, |registry, cx| {
         (registry.remove_remote(build.remote_id().unwrap(), cx)).unwrap();
     });
-    cx.run_until_parked();
+    cx.run_until_parked_with_frame();
     gone.update(cx, |hub, cx| {
         for (req, _) in hub.asked().to_vec() {
             hub.answer(req, Err(FetchError::NotFound {}), cx);
@@ -343,7 +348,8 @@ fn a_removed_server_takes_its_banners_along(cx: &mut TestAppContext) {
 
 #[gpui::test]
 fn a_clicked_banner_opens_its_chat_on_its_server(cx: &mut TestAppContext) {
-    let (_, root, cx) = app(cx);
+    let (_, root, mut cx) = app(cx);
+    let cx = &mut cx;
     let build = add_server("build", cx);
     connect(&HostId::Local, vec![calm(1), calm(2)], cx);
     connect(&build, vec![calm(1), calm(2)], cx);
@@ -360,7 +366,8 @@ fn a_clicked_banner_opens_its_chat_on_its_server(cx: &mut TestAppContext) {
 
 #[gpui::test]
 fn a_click_waits_for_its_server_until_the_user_leaves_it(cx: &mut TestAppContext) {
-    let (_, root, cx) = app(cx);
+    let (_, root, mut cx) = app(cx);
+    let cx = &mut cx;
     let build = add_server("build", cx);
     let slow = add_server("slow", cx);
     connect(&HostId::Local, vec![calm(1)], cx);
@@ -376,7 +383,7 @@ fn a_click_waits_for_its_server_until_the_user_leaves_it(cx: &mut TestAppContext
         root.activate_host(HostId::Local, window, cx);
     })
     .unwrap();
-    cx.run_until_parked();
+    cx.run_until_parked_with_frame();
     // Coming back doesn't bring the click back.
     root.update(cx, |root, window, cx| {
         root.activate_host(slow.clone(), window, cx);
@@ -388,7 +395,8 @@ fn a_click_waits_for_its_server_until_the_user_leaves_it(cx: &mut TestAppContext
 
 #[gpui::test]
 fn a_server_paired_with_another_store_starts_afresh(cx: &mut TestAppContext) {
-    let (given, _, cx) = app(cx);
+    let (given, _, mut cx) = app(cx);
+    let cx = &mut cx;
     let build = add_server("build", cx);
     connect(&build, vec![calm(1)], cx);
     change(&build, 1, asking(1, "q"), vec![raised(1, "q")], cx);
@@ -399,7 +407,7 @@ fn a_server_paired_with_another_store_starts_afresh(cx: &mut TestAppContext) {
         let store = "00000000000000000000000000000002".to_owned();
         (registry.re_pair_remote(build.remote_id().unwrap(), store, None, cx)).unwrap();
     });
-    cx.run_until_parked();
+    cx.run_until_parked_with_frame();
     assert_eq!(dismissed(&given), [agent(&build, 1)]);
     assert_eq!(badge(cx), Some(0));
     connect(&build, vec![calm(1)], cx);
@@ -411,7 +419,8 @@ fn a_server_paired_with_another_store_starts_afresh(cx: &mut TestAppContext) {
 
 #[gpui::test]
 fn a_program_on_a_server_names_it_in_its_banner(cx: &mut TestAppContext) {
-    let (given, _, cx) = app(cx);
+    let (given, _, mut cx) = app(cx);
+    let cx = &mut cx;
     let build = add_server("build", cx);
     let terminal: TerminalId = "01JEB6Q8Z3M4N5P6Q7R8S9T0W1".parse().unwrap();
     cx.update(|_, cx| {

@@ -62,7 +62,7 @@ pub fn run(path: &Path) -> Result<()> {
     let doc = markup::github::parse(&text);
     let title: SharedString = format!("Chasm markdown demo: {}", path.display()).into();
 
-    let open = move |cx: &mut App| -> Result<()> {
+    let open = move |cx: &mut App| -> gpui::Task<Result<()>> {
         theme::init(cx);
         theme::set_theme_config(
             chasm_config::ThemeSetting::System,
@@ -94,7 +94,7 @@ pub fn run(path: &Path) -> Result<()> {
             }),
             ..Default::default()
         };
-        cx.open_window(options, |window, cx| {
+        let opening = cx.open_window(options, move |window, cx| {
             cx.new(|cx| {
                 cx.observe_window_appearance(window, |_, window, cx| {
                     theme::sync_window(window, cx);
@@ -105,8 +105,8 @@ pub fn run(path: &Path) -> Result<()> {
                     drag: titlebar::Drag::default(),
                 }
             })
-        })?;
-        Ok(())
+        });
+        cx.spawn(async move |_| opening.await.map(|_| ()))
     };
     #[cfg(target_os = "linux")]
     return crate::linux::run(crate::icons::Assets, open);
@@ -115,8 +115,12 @@ pub fn run(path: &Path) -> Result<()> {
         gpui_platform::application()
             .with_assets(chasm_ui::assets::Assets)
             .run(move |cx| {
-                open(cx).expect("open window");
-                cx.activate(true);
+                let opening = open(cx);
+                cx.spawn(async move |cx| {
+                    opening.await.expect("open window");
+                    cx.update(|cx| cx.activate(true));
+                })
+                .detach();
             });
         Ok(())
     }

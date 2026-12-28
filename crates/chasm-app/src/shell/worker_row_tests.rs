@@ -20,8 +20,9 @@ fn shown(
     status: SessionStatus,
     change: impl Fn(&mut Row),
     more: Vec<Row>,
-) -> (Entity<Shell>, &mut VisualTestContext) {
-    let (shell, cx) = mount(cx);
+) -> (Entity<Shell>, VisualTestContext) {
+    let (shell, mut window_cx) = mount(cx);
+    let cx = &mut window_cx;
     // Placed in its worktree, as chasmd does.
     let agent = |n, path: &str, status, parent| {
         let mut row = session(n, path, Some("p"), status);
@@ -54,12 +55,12 @@ fn shown(
         hub.apply_events(index_events(index, true, 0, rows), cx);
         hub.apply_events(workspace, cx);
     });
-    cx.run_until_parked();
+    cx.run_until_parked_with_frame();
     assert!(
         part(cx, "worker-branch").is_some(),
         "the worker isn't nested"
     );
-    (shell, cx)
+    (shell, window_cx)
 }
 
 /// Where the worker's `part` is drawn, if it is.
@@ -70,7 +71,7 @@ fn part(cx: &mut VisualTestContext, part: &str) -> Option<Bounds<Pixels>> {
 
 fn hover(cx: &mut VisualTestContext, at: gpui::Point<Pixels>) {
     cx.simulate_mouse_move(at, None, Modifiers::none());
-    cx.run_until_parked();
+    cx.run_until_parked_with_frame();
 }
 
 /// Rests the pointer on the start of the worker's row.
@@ -91,14 +92,15 @@ fn changed(row: &mut Row) {
 
 #[gpui::test]
 fn a_hovered_worker_offers_its_menu_and_archive(cx: &mut TestAppContext) {
-    let (_, cx) = shown(cx, SessionStatus::Idle {}, |_| {}, vec![]);
+    let (_, mut cx) = shown(cx, SessionStatus::Idle {}, |_| {}, vec![]);
+    let cx = &mut cx;
     assert_eq!((part(cx, "menu"), part(cx, "archive")), (None, None));
     hover_row(cx);
     let menu = part(cx, "menu").expect("no menu button");
     let archive = part(cx, "archive").expect("no Archive button");
     assert!(menu.right() <= archive.left());
     cx.simulate_click(archive.center(), Modifiers::none());
-    cx.run_until_parked();
+    cx.run_until_parked_with_frame();
     let archived = acted(cx)
         .into_iter()
         .any(|(_, a)| matches!(a, Action::Archive { session, .. } if session == id(2)));
@@ -124,11 +126,12 @@ const COMMITTED: &str = "branch-/w";
 
 #[gpui::test]
 fn a_hovered_row_s_stats_open_the_changes(cx: &mut TestAppContext) {
-    let (shell, cx) = shown(cx, SessionStatus::Idle {}, changed_twice, vec![]);
+    let (shell, mut cx) = shown(cx, SessionStatus::Idle {}, changed_twice, vec![]);
+    let cx = &mut cx;
     hover_row(cx);
     let at = cx.debug_bounds(COMMITTED).expect("no committed stat");
     cx.simulate_click(at.center(), Modifiers::none());
-    cx.run_until_parked();
+    cx.run_until_parked_with_frame();
     let open = shell.read_with(cx, |s, _| s.changes.as_ref().is_some_and(|c| c.open));
     assert!(open, "{:?}", acted(cx));
 }

@@ -16,11 +16,12 @@ const OLD: u8 = 2;
 const NEW: u8 = 4;
 
 /// The old chat with the keys, of a machine that answers late.
-fn on_server(cx: &mut TestAppContext) -> (Entity<Shell>, &mut VisualTestContext) {
+fn on_server(cx: &mut TestAppContext) -> (Entity<Shell>, VisualTestContext) {
     SEQ.set(1);
-    let (shell, cx) = ready_chat(cx);
+    let (shell, mut window_cx) = ready_chat(cx);
+    let cx = &mut window_cx;
     shell.update(cx, |s, _| s.late_for_test = true);
-    (shell, cx)
+    (shell, window_cx)
 }
 
 /// The old chat's tab and the new one's, or the new one beside it.
@@ -63,7 +64,7 @@ fn rows(cx: &mut VisualTestContext, rows: Vec<Row>) {
         let index = hub.handle(&Topic::Index {}).unwrap();
         hub.apply_events(index_events(index, false, seq, rows), cx);
     });
-    cx.run_until_parked();
+    cx.run_until_parked_with_frame();
 }
 
 fn draft(shell: &Entity<Shell>, cx: &mut VisualTestContext, n: u8) -> String {
@@ -134,7 +135,8 @@ type IsAsked = fn(&Action) -> bool;
 
 #[gpui::test]
 fn what_is_typed_for_a_new_chat_is_its_own_from_the_key_press(cx: &mut TestAppContext) {
-    let (shell, cx) = on_server(cx);
+    let (shell, mut cx) = on_server(cx);
+    let cx = &mut cx;
     let asks: [(Ask, bool); 3] = [
         (|s, w, cx| s.run(Cmd::NewAgentTab, w, cx), false),
         (
@@ -173,7 +175,7 @@ fn what_is_typed_for_a_new_chat_is_its_own_from_the_key_press(cx: &mut TestAppCo
         workspace(cx, both(split));
         cx.simulate_input("ll");
         ack(cx, action, placed());
-        cx.run_until_parked();
+        cx.run_until_parked_with_frame();
         cx.simulate_input("o");
         serve_chats(cx);
         new_chat_has_keys(&shell, cx);
@@ -191,7 +193,8 @@ fn what_is_typed_for_a_new_chat_is_its_own_from_the_key_press(cx: &mut TestAppCo
 
 #[gpui::test]
 fn what_is_sent_to_a_new_chat_goes_in_order(cx: &mut TestAppContext) {
-    let (shell, cx) = on_server(cx);
+    let (shell, mut cx) = on_server(cx);
+    let cx = &mut cx;
     shell.update(cx, |s, cx| s.new_agent(cx));
     for text in ["one", "two"] {
         cx.simulate_input(text);
@@ -202,7 +205,7 @@ fn what_is_sent_to_a_new_chat_goes_in_order(cx: &mut TestAppContext) {
     let action = last(cx, is_place);
     arrives(cx, false);
     ack(cx, action, placed());
-    cx.run_until_parked();
+    cx.run_until_parked_with_frame();
     serve_chats(cx);
     let texts = |cx: &mut VisualTestContext| {
         (sends(cx).into_iter())
@@ -215,7 +218,7 @@ fn what_is_sent_to_a_new_chat_goes_in_order(cx: &mut TestAppContext) {
     assert_eq!(texts(cx), ["one"]);
     let first = sends(cx)[0].0;
     ack(cx, first, done(None));
-    cx.run_until_parked();
+    cx.run_until_parked_with_frame();
     assert_eq!(texts(cx), ["one", "two"]);
     new_chat_has_keys(&shell, cx);
     assert_eq!(draft(&shell, cx, NEW), "three");
@@ -226,7 +229,8 @@ fn what_is_sent_to_a_new_chat_goes_in_order(cx: &mut TestAppContext) {
 /// chat before it is there.
 #[gpui::test]
 fn added_output_goes_with_what_is_sent_ahead(cx: &mut TestAppContext) {
-    let (shell, cx) = on_server(cx);
+    let (shell, mut cx) = on_server(cx);
+    let cx = &mut cx;
     let home = tempfile::tempdir().unwrap();
     let channel = chasm_core::channel::Channel::parse("dev-ahead").unwrap();
     let paths = chasm_core::channel::ChannelPaths::new(channel, home.path(), 501);
@@ -244,7 +248,7 @@ fn added_output_goes_with_what_is_sent_ahead(cx: &mut TestAppContext) {
     let action = last(cx, is_place);
     arrives(cx, false);
     ack(cx, action, placed());
-    cx.run_until_parked();
+    cx.run_until_parked_with_frame();
     serve_chats(cx);
     super::approval_tests::settle(cx);
     // It goes once the draft with the output is saved.
@@ -254,7 +258,7 @@ fn added_output_goes_with_what_is_sent_ahead(cx: &mut TestAppContext) {
         draft_rev: Some(chasm_protocol::DraftRev(2)),
     };
     ack(cx, save, saved);
-    cx.run_until_parked();
+    cx.run_until_parked_with_frame();
     let is_send = |a: &Action| matches!(a, Action::Send { .. });
     let (_, sent) = last_acted(cx, is_send).expect("sent");
     let Action::Send {
@@ -274,7 +278,8 @@ fn added_output_goes_with_what_is_sent_ahead(cx: &mut TestAppContext) {
 /// and shown once chasmd names them.
 #[gpui::test]
 fn what_is_typed_for_a_chat_made_from_another_is_its_own(cx: &mut TestAppContext) {
-    let (shell, cx) = on_server(cx);
+    let (shell, mut cx) = on_server(cx);
+    let cx = &mut cx;
     let asks: [(Ask, IsAsked); 3] = [
         (
             |s, _, cx| {
@@ -314,7 +319,7 @@ fn what_is_typed_for_a_chat_made_from_another_is_its_own(cx: &mut TestAppContext
                 false => done(Some(Created::Session { session: id(NEW) })),
             },
         );
-        cx.run_until_parked();
+        cx.run_until_parked_with_frame();
         cx.simulate_input("l");
         arrives(cx, side);
         cx.simulate_input("o");
@@ -333,7 +338,8 @@ fn what_is_typed_for_a_chat_made_from_another_is_its_own(cx: &mut TestAppContext
 
 #[gpui::test]
 fn what_is_typed_for_a_new_worktree_waits_for_its_form(cx: &mut TestAppContext) {
-    let (shell, cx) = on_server(cx);
+    let (shell, mut cx) = on_server(cx);
+    let cx = &mut cx;
     rows(cx, vec![agent(OLD, SessionStatus::Idle {})]);
     shell.update_in(cx, |s, w, cx| s.start_worktree(w, cx));
     cx.simulate_input("fix it");
@@ -341,7 +347,7 @@ fn what_is_typed_for_a_new_worktree_waits_for_its_form(cx: &mut TestAppContext) 
     let action = last(cx, is_place);
     arrives(cx, false);
     ack(cx, action, placed());
-    cx.run_until_parked();
+    cx.run_until_parked_with_frame();
     serve_chats(cx);
     check_form(&shell, cx, NEW, true);
     new_chat_has_keys(&shell, cx);
@@ -350,7 +356,8 @@ fn what_is_typed_for_a_new_worktree_waits_for_its_form(cx: &mut TestAppContext) 
 
 #[gpui::test]
 fn a_chat_without_a_tab_takes_what_is_typed_as_its_row_is_clicked(cx: &mut TestAppContext) {
-    let (shell, cx) = on_server(cx);
+    let (shell, mut cx) = on_server(cx);
+    let cx = &mut cx;
     let mut row = agent(NEW, SessionStatus::Idle {});
     if let Row::Session(row) = &mut row {
         row.worktree = Some(repo());
@@ -365,7 +372,7 @@ fn a_chat_without_a_tab_takes_what_is_typed_as_its_row_is_clicked(cx: &mut TestA
     });
     workspace(cx, both(false));
     ack(cx, action, placed());
-    cx.run_until_parked();
+    cx.run_until_parked_with_frame();
     serve_chats(cx);
     new_chat_has_keys(&shell, cx);
     assert_eq!(draft(&shell, cx, NEW), "hello");
@@ -373,14 +380,15 @@ fn a_chat_without_a_tab_takes_what_is_typed_as_its_row_is_clicked(cx: &mut TestA
 
 #[gpui::test]
 fn what_is_typed_for_a_chat_that_is_refused_goes_to_the_next(cx: &mut TestAppContext) {
-    let (shell, cx) = on_server(cx);
+    let (shell, mut cx) = on_server(cx);
+    let cx = &mut cx;
     shell.update(cx, |s, cx| s.new_agent(cx));
     cx.simulate_input("one");
     cx.simulate_keystrokes("enter");
     cx.simulate_input("two");
     let action = last(cx, is_place);
     ack(cx, action, refused());
-    cx.run_until_parked();
+    cx.run_until_parked_with_frame();
     // What it covered is back, and doesn't get the rest either.
     cx.simulate_input("!");
     shell.read_with(cx, |s, _| {
@@ -397,18 +405,19 @@ fn what_is_typed_for_a_chat_that_is_refused_goes_to_the_next(cx: &mut TestAppCon
     assert_eq!(draft(&shell, cx, OLD), "");
     assert!(sends(cx).is_empty());
     shell.update(cx, |s, cx| s.new_agent(cx));
-    cx.run_until_parked();
+    cx.run_until_parked_with_frame();
     assert_eq!(ahead(&shell, cx).unwrap(), "one\n\ntwo!");
 }
 
 #[gpui::test]
 fn a_new_chat_gets_what_was_typed_for_it_after_the_user_left(cx: &mut TestAppContext) {
-    let (shell, cx) = on_server(cx);
+    let (shell, mut cx) = on_server(cx);
+    let cx = &mut cx;
     shell.update(cx, |s, cx| s.new_agent(cx));
     cx.simulate_input("for the new one");
     let action = last(cx, is_place);
     shell.update(cx, |s, cx| s.show(Selection::Agent(id(OLD)), cx));
-    cx.run_until_parked();
+    cx.run_until_parked_with_frame();
     cx.simulate_input("for the old one");
     ack(cx, action, placed());
     rows(cx, vec![agent(NEW, SessionStatus::New {})]);
@@ -419,7 +428,8 @@ fn a_new_chat_gets_what_was_typed_for_it_after_the_user_left(cx: &mut TestAppCon
 /// A chat that loads makes the app wait to act on it, not to open another.
 #[gpui::test]
 fn things_open_while_a_chat_loads(cx: &mut TestAppContext) {
-    let (shell, cx) = on_server(cx);
+    let (shell, mut cx) = on_server(cx);
+    let cx = &mut cx;
     let hub = cx.update(|_, cx| SyncHub::global(cx));
     let split = |agent| Cmd::Split {
         agent,
@@ -442,7 +452,7 @@ fn things_open_while_a_chat_loads(cx: &mut TestAppContext) {
             s.focus_selected = true;
             cx.notify();
         });
-        cx.run_until_parked();
+        cx.run_until_parked_with_frame();
         assert!(!hub.read_with(cx, |hub, _| hub.state().can_act()));
         let before = hub.read_with(cx, |hub, _| hub.acted().len());
         shell.update_in(cx, |s, w, cx| s.run(cmd, w, cx));
@@ -461,9 +471,10 @@ fn things_open_while_a_chat_loads(cx: &mut TestAppContext) {
 
 #[gpui::test]
 fn on_this_machine_a_new_chat_shows_once_it_is_there(cx: &mut TestAppContext) {
-    let (shell, cx) = ready_chat(cx);
+    let (shell, mut cx) = ready_chat(cx);
+    let cx = &mut cx;
     shell.update(cx, |s, cx| s.new_agent(cx));
-    cx.run_until_parked();
+    cx.run_until_parked_with_frame();
     shell.read_with(cx, |s, _| {
         assert!(s.openings.is_empty());
         assert_eq!(s.stage(), None);
@@ -471,13 +482,14 @@ fn on_this_machine_a_new_chat_shows_once_it_is_there(cx: &mut TestAppContext) {
     let action = last(cx, is_place);
     arrives(cx, false);
     ack(cx, action, placed());
-    cx.run_until_parked();
+    cx.run_until_parked_with_frame();
     new_chat_has_keys(&shell, cx);
 }
 
 #[gpui::test]
 fn a_new_terminal_shows_before_it_is_there(cx: &mut TestAppContext) {
-    let (shell, cx) = on_server(cx);
+    let (shell, mut cx) = on_server(cx);
+    let cx = &mut cx;
     shell.update(cx, |s, cx| s.new_shell(repo(), cx));
     cx.simulate_input("ls");
     shell.read_with(cx, |s, cx| {
@@ -490,7 +502,7 @@ fn a_new_terminal_shows_before_it_is_there(cx: &mut TestAppContext) {
     assert!(cx.debug_bounds("tab-opening").is_some());
     let action = last(cx, is_place);
     ack(cx, action, refused());
-    cx.run_until_parked();
+    cx.run_until_parked_with_frame();
     assert_eq!(shell.read_with(cx, |s, _| s.stage()), None);
     assert!(cx.debug_bounds("tab-opening").is_none());
 }

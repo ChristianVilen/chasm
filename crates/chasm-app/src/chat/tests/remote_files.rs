@@ -22,7 +22,7 @@ pub(super) struct Fixture {
 pub(super) fn fixture(
     live: chasm_protocol::LiveSnapshot,
     cx: &mut TestAppContext,
-) -> (Fixture, &mut VisualTestContext) {
+) -> (Fixture, VisualTestContext) {
     fixture_with(live, Vec::new(), cx)
 }
 
@@ -31,7 +31,7 @@ pub(super) fn fixture_with(
     live: chasm_protocol::LiveSnapshot,
     rows: Vec<chasm_protocol::TimelineRow>,
     cx: &mut TestAppContext,
-) -> (Fixture, &mut VisualTestContext) {
+) -> (Fixture, VisualTestContext) {
     let id = ServerId::parse("srv").unwrap();
     let server = Arc::new(FakeForwards::default());
     let handle = cx.update(|cx| {
@@ -49,8 +49,9 @@ pub(super) fn fixture_with(
         })
     });
     let hub = handle.hub().clone();
-    let (chat, cx) =
+    let (chat, mut window_cx) =
         cx.add_window_view(|w, cx| ChatView::new_for_host(handle, session(1), Mode::Active, w, cx));
+    let cx = &mut window_cx;
     let (home, paths) = store(cx);
     serve_live_to(&hub, cx, vec![(1, live)], 0, 0);
     serve_scope_to(&hub, cx, 1, ScopeId::Main {}, 201, rows);
@@ -58,7 +59,7 @@ pub(super) fn fixture_with(
         let focus = chat.read(cx).editor.read(cx).focus_handle(cx);
         window.focus(&focus, cx);
     });
-    cx.run_until_parked();
+    cx.run_until_parked_with_frame();
     let fixture = Fixture {
         chat,
         hub,
@@ -66,7 +67,7 @@ pub(super) fn fixture_with(
         paths,
         home,
     };
-    (fixture, cx)
+    (fixture, window_cx)
 }
 
 pub(super) fn png(shade: u8) -> Vec<u8> {
@@ -79,15 +80,20 @@ pub(super) fn png(shade: u8) -> Vec<u8> {
 
 impl Fixture {
     fn copy(&self, shade: u8, cx: &mut VisualTestContext) {
-        let image = gpui::Image::from_bytes(gpui::ImageFormat::Png, png(shade));
-        cx.write_to_clipboard(gpui::ClipboardItem::new_image(&image));
+        let image = gpui::Image::from_bytes(gpui::ImageFormat::PNG, png(shade));
+        cx.read(|cx| {
+            cx.write_clipboard(
+                gpui::ClipboardKind::Standard,
+                gpui::ClipboardItem::new_image(&image),
+            )
+        });
     }
 
     /// Takes the copied image as the paste key does, leaving what that
     /// starts to run.
     fn paste(&self, cx: &mut VisualTestContext) {
         self.chat.update_in(cx, |chat, window, cx| {
-            let mut item = cx.read_from_clipboard().unwrap();
+            let mut item = cx.read_clipboard(gpui::ClipboardKind::Standard).unwrap();
             let intakes = attachments::pasted(&mut item, true).unwrap();
             chat.take_in(intakes, window, cx);
         });
@@ -96,7 +102,7 @@ impl Fixture {
     /// Runs what is waiting until the composer shows a file on its way.
     fn until_arriving(&self, cx: &mut VisualTestContext) {
         while self.arriving(cx) == 0 {
-            assert!(cx.executor().tick(), "no file set off");
+            assert!(cx.tick(), "no file set off");
         }
     }
 
@@ -149,13 +155,14 @@ impl Fixture {
         self.chat.update_in(cx, |chat, window, cx| {
             chat.drop_files(&ExternalPaths(paths.into()), window, cx)
         });
-        cx.run_until_parked();
+        cx.run_until_parked_with_frame();
     }
 }
 
 #[gpui::test]
 fn a_pasted_image_is_on_the_server_before_its_prompt_goes(cx: &mut TestAppContext) {
-    let (f, cx) = fixture(live(1, ""), cx);
+    let (f, mut cx) = fixture(live(1, ""), cx);
+    let cx = &mut cx;
     cx.simulate_input("look");
     f.copy(1, cx);
     f.paste(cx);
@@ -170,7 +177,7 @@ fn a_pasted_image_is_on_the_server_before_its_prompt_goes(cx: &mut TestAppContex
     });
     assert!(f.sends(cx).is_empty());
 
-    cx.run_until_parked();
+    cx.run_until_parked_with_frame();
     assert_eq!(f.stored(), [png(1)]);
     assert_eq!(chips(&f.chat, cx).len(), 1);
     assert_eq!(f.arriving(cx), 0);
@@ -181,11 +188,12 @@ fn a_pasted_image_is_on_the_server_before_its_prompt_goes(cx: &mut TestAppContex
 
 #[gpui::test]
 fn an_upload_that_fails_keeps_the_draft_and_says_why(cx: &mut TestAppContext) {
-    let (f, cx) = fixture(live(1, ""), cx);
+    let (f, mut cx) = fixture(live(1, ""), cx);
+    let cx = &mut cx;
     f.copy(1, cx);
     cx.simulate_keystrokes(chasm_editor::secondary!("v"));
     cx.simulate_input("look");
-    cx.run_until_parked();
+    cx.run_until_parked_with_frame();
     let reasons: [(Refusal, &str); 3] = [
         (|| SshError::Outdated, "Chasm on build-box is too old"),
         (
@@ -201,7 +209,7 @@ fn an_upload_that_fails_keeps_the_draft_and_says_why(cx: &mut TestAppContext) {
         *f.server.refuses.lock().unwrap() = Some(why);
         f.copy(2, cx);
         cx.simulate_keystrokes(chasm_editor::secondary!("v"));
-        cx.run_until_parked();
+        cx.run_until_parked_with_frame();
         let notice = f.notice(cx).unwrap();
         assert!(notice.contains(said), "{notice}");
         assert!(notice.contains("build-box"), "{notice}");
@@ -226,7 +234,8 @@ fn an_upload_that_fails_keeps_the_draft_and_says_why(cx: &mut TestAppContext) {
 
 #[gpui::test]
 fn dropped_files_go_to_the_server_and_a_folder_doesn_t(cx: &mut TestAppContext) {
-    let (f, cx) = fixture(live(1, ""), cx);
+    let (f, mut cx) = fixture(live(1, ""), cx);
+    let cx = &mut cx;
     f.drop(&["shot.png", "notes.pdf", "clip.mp4"], cx);
     assert_eq!(f.stored(), [png(40)]);
     assert_eq!(f.sent_files(), ["notes.pdf", "clip.mp4"]);
@@ -255,15 +264,20 @@ fn dropped_files_go_to_the_server_and_a_folder_doesn_t(cx: &mut TestAppContext) 
     f.chat.update_in(cx, |chat, window, cx| {
         chat.drop_files(&ExternalPaths(vec![folder].into()), window, cx)
     });
-    cx.run_until_parked();
+    cx.run_until_parked_with_frame();
     let notice = f.notice(cx).unwrap();
     assert!(notice.contains("project is a folder"), "{notice}");
     // The pasted path of a video here sends it too; another may be the
     // server's.
     let mut paste = |path: String| {
-        cx.write_to_clipboard(gpui::ClipboardItem::new_string(path));
+        cx.read(|cx| {
+            cx.write_clipboard(
+                gpui::ClipboardKind::Standard,
+                gpui::ClipboardItem::new_string(path),
+            )
+        });
         cx.simulate_keystrokes(chasm_editor::secondary!("v"));
-        cx.run_until_parked();
+        cx.run_until_parked_with_frame();
         f.text(cx)
     };
     assert_eq!(paste(here("clip.mp4").unwrap()), "");
@@ -274,7 +288,8 @@ fn dropped_files_go_to_the_server_and_a_folder_doesn_t(cx: &mut TestAppContext) 
 
 #[gpui::test]
 fn removing_a_file_on_its_way_ends_its_upload(cx: &mut TestAppContext) {
-    let (f, cx) = fixture(live(1, ""), cx);
+    let (f, mut cx) = fixture(live(1, ""), cx);
+    let cx = &mut cx;
     let path = f.home.path().join("clip.mp4");
     std::fs::write(&path, b"video").unwrap();
     f.chat.update_in(cx, |chat, window, cx| {
@@ -286,7 +301,7 @@ fn removing_a_file_on_its_way_ends_its_upload(cx: &mut TestAppContext) {
         c.remove_waiting(on_its_way, cx);
         assert!(!c.composer_importing(cx));
     });
-    cx.run_until_parked();
+    cx.run_until_parked_with_frame();
     assert!(f.sent_files().is_empty(), "the server was to stop");
     assert!(chips(&f.chat, cx).is_empty());
     assert_eq!(f.notice(cx), None);
@@ -294,7 +309,8 @@ fn removing_a_file_on_its_way_ends_its_upload(cx: &mut TestAppContext) {
 
 #[gpui::test]
 fn an_own_answer_names_its_image_where_the_server_has_it(cx: &mut TestAppContext) {
-    let (f, cx) = fixture(asking(&[(2, false)]), cx);
+    let (f, mut cx) = fixture(asking(&[(2, false)]), cx);
+    let cx = &mut cx;
     let answer = |cx: &mut VisualTestContext| {
         f.hub.read_with(cx, |hub, _| {
             (hub.acted().iter()).find_map(|(_, action)| match action {
@@ -311,7 +327,7 @@ fn an_own_answer_names_its_image_where_the_server_has_it(cx: &mut TestAppContext
         chat.write_own(&ask_id(), 0, window, cx);
         chat.attach_to_own(ask_id(), 0, files, cx);
     });
-    cx.run_until_parked();
+    cx.run_until_parked_with_frame();
     assert_eq!(f.stored(), [png(1)]);
     f.chat.update(cx, |chat, cx| {
         assert!(chat.answered(&ask_id(), 0));
@@ -339,7 +355,7 @@ fn an_own_answer_names_its_image_where_the_server_has_it(cx: &mut TestAppContext
         let info = Box::new(info);
         hub.answer(asked.unwrap(), Ok(FetchBody::SessionInfo { info }), cx)
     });
-    cx.run_until_parked();
+    cx.run_until_parked_with_frame();
     let id = chasm_core::attachments::id_of(&png(1));
     assert_eq!(
         answer(cx),
@@ -349,7 +365,8 @@ fn an_own_answer_names_its_image_where_the_server_has_it(cx: &mut TestAppContext
 
 #[gpui::test]
 fn a_sent_image_shows_while_this_machine_has_it(cx: &mut TestAppContext) {
-    let (f, cx) = fixture(live(1, ""), cx);
+    let (f, mut cx) = fixture(live(1, ""), cx);
+    let cx = &mut cx;
     let here = attachments::import(
         &f.paths,
         attachments::Pending::Image {

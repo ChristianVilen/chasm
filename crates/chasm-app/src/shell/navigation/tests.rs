@@ -9,9 +9,10 @@ use super::Destination;
 use crate::chooser::{Chooser, Target};
 use crate::sidebar::model::tests::{of, profile_row, project, session, terminal, worktree};
 
-fn start(cx: &mut TestAppContext) -> (Entity<Shell>, &mut VisualTestContext) {
+fn start(cx: &mut TestAppContext) -> (Entity<Shell>, VisualTestContext) {
     cx.update(chasm_ui::theme::init);
-    let (shell, cx) = mount(cx);
+    let (shell, mut window_cx) = mount(cx);
+    let cx = &mut window_cx;
     let hub = cx.update(|_, cx| {
         crate::keymap::apply(&Keymap::default(), cx);
         SyncHub::global(cx)
@@ -34,7 +35,7 @@ fn start(cx: &mut TestAppContext) -> (Entity<Shell>, &mut VisualTestContext) {
     for at in 1..=3 {
         publish(cx, at, true);
     }
-    (shell, cx)
+    (shell, window_cx)
 }
 
 // The terminal and chat 4 share a worktree. The terminal changes
@@ -107,7 +108,7 @@ fn publish_for(cx: &mut VisualTestContext, at: u8, open: bool, profile: Option<S
     }
     let events = workspace_events_for_profile(cx, seq, rows, profile);
     hub.update(cx, |hub, cx| hub.apply_events(events, cx));
-    cx.run_until_parked();
+    cx.run_until_parked_with_frame();
     serve_chats(cx);
 }
 
@@ -175,7 +176,8 @@ const FORWARD: &str = chasm_editor::by_platform!("cmd-]", "ctrl-pagedown");
 
 #[gpui::test]
 fn secondary_click_mentions_main_and_linked_checkouts_in_the_current_chat(cx: &mut TestAppContext) {
-    let (shell, cx) = start(cx);
+    let (shell, mut cx) = start(cx);
+    let cx = &mut cx;
     let chat = shell.read_with(cx, |shell, _| shell.selected_chat().unwrap().clone());
     cx.simulate_input("compare!");
     cx.simulate_keystrokes("left");
@@ -183,7 +185,7 @@ fn secondary_click_mentions_main_and_linked_checkouts_in_the_current_chat(cx: &m
     for row in ["worktree-/p", "worktree-/branch"] {
         let at = cx.debug_bounds(row).unwrap().center();
         cx.simulate_click(at, secondary);
-        cx.run_until_parked();
+        cx.run_until_parked_with_frame();
     }
     cx.simulate_input("here");
     assert!(
@@ -209,7 +211,8 @@ fn secondary_click_mentions_main_and_linked_checkouts_in_the_current_chat(cx: &m
 
 #[gpui::test]
 fn navigation_keys_retrace_chats_and_terminals_across_projects(cx: &mut TestAppContext) {
-    let (shell, cx) = start(cx);
+    let (shell, mut cx) = start(cx);
+    let cx = &mut cx;
     shell.update_in(cx, |shell, window, cx| {
         assert!(
             shell
@@ -237,7 +240,8 @@ fn navigation_keys_retrace_chats_and_terminals_across_projects(cx: &mut TestAppC
 
 #[gpui::test]
 fn closed_terminal_is_skipped_in_both_directions(cx: &mut TestAppContext) {
-    let (_shell, cx) = start(cx);
+    let (_shell, mut cx) = start(cx);
+    let cx = &mut cx;
     publish(cx, 3, false);
     step(cx, BACK, 1, false);
     step(cx, FORWARD, 3, false);
@@ -245,7 +249,8 @@ fn closed_terminal_is_skipped_in_both_directions(cx: &mut TestAppContext) {
 
 #[gpui::test]
 fn repeated_back_steps_from_the_pending_target(cx: &mut TestAppContext) {
-    let (shell, cx) = start(cx);
+    let (shell, mut cx) = start(cx);
+    let cx = &mut cx;
     cx.simulate_keystrokes(BACK);
     cx.simulate_keystrokes(BACK);
     publish(cx, 2, true);
@@ -271,7 +276,8 @@ fn repeated_back_steps_from_the_pending_target(cx: &mut TestAppContext) {
 
 #[gpui::test]
 fn profile_jump_skips_the_profiles_initial_selection(cx: &mut TestAppContext) {
-    let (shell, cx) = start(cx);
+    let (shell, mut cx) = start(cx);
+    let cx = &mut cx;
     shell.update(cx, |shell, _| {
         let all = Rc::make_mut(&mut shell.all);
         all.profiles = vec![profile_row("work", "Work"), profile_row("home", "Home")];
@@ -299,9 +305,10 @@ fn profile_jump_skips_the_profiles_initial_selection(cx: &mut TestAppContext) {
 /// Home holds project p, with chats 1 and 4 and the terminal; work holds
 /// project q and chat 3. The window shows chat 1, then the terminal, in
 /// home.
-fn two_profiles(cx: &mut TestAppContext) -> (Entity<Shell>, &mut VisualTestContext) {
+fn two_profiles(cx: &mut TestAppContext) -> (Entity<Shell>, VisualTestContext) {
     cx.update(chasm_ui::theme::init);
-    let (shell, cx) = mount(cx);
+    let (shell, mut window_cx) = mount(cx);
+    let cx = &mut window_cx;
     let hub = cx.update(|_, cx| {
         crate::keymap::apply(&Keymap::default(), cx);
         SyncHub::global(cx)
@@ -334,7 +341,7 @@ fn two_profiles(cx: &mut TestAppContext) -> (Entity<Shell>, &mut VisualTestConte
     });
     publish_for(cx, 1, true, Some("home".into()));
     publish_for(cx, 2, true, Some("home".into()));
-    (shell, cx)
+    (shell, window_cx)
 }
 
 /// Switches profile as the profile switcher does, chasmd then showing
@@ -404,7 +411,8 @@ fn shows(shell: &Entity<Shell>, cx: &mut VisualTestContext, profile: &str, selec
 
 #[gpui::test]
 fn back_and_forward_follow_a_profile_switch(cx: &mut TestAppContext) {
-    let (shell, cx) = two_profiles(cx);
+    let (shell, mut cx) = two_profiles(cx);
+    let cx = &mut cx;
     switch(&shell, cx, "work", 3);
     shows(&shell, cx, "work", Selection::Agent(id(3)));
     // Home shows chat 4 when it comes back, which Back doesn't record.
@@ -428,7 +436,8 @@ fn back_and_forward_follow_a_profile_switch(cx: &mut TestAppContext) {
 
 #[gpui::test]
 fn back_skips_a_pane_closed_in_the_profile_it_returns_to(cx: &mut TestAppContext) {
-    let (shell, cx) = two_profiles(cx);
+    let (shell, mut cx) = two_profiles(cx);
+    let cx = &mut cx;
     switch(&shell, cx, "work", 3);
     // The terminal's tab closed meanwhile; its row remains.
     step_across(cx, BACK, "home", 4, 1, false);
@@ -442,7 +451,8 @@ fn back_skips_a_pane_closed_in_the_profile_it_returns_to(cx: &mut TestAppContext
 
 #[gpui::test]
 fn back_skips_a_removed_profiles_visits(cx: &mut TestAppContext) {
-    let (shell, cx) = two_profiles(cx);
+    let (shell, mut cx) = two_profiles(cx);
+    let cx = &mut cx;
     switch(&shell, cx, "work", 3);
     switch(&shell, cx, "home", 4);
     shows(&shell, cx, "home", Selection::Agent(id(4)));
@@ -460,7 +470,8 @@ fn back_skips_a_removed_profiles_visits(cx: &mut TestAppContext) {
 /// Ctrl+Shift+Space then Ctrl+J, with Shift still down from the prefix.
 #[gpui::test]
 fn a_modifier_still_held_from_the_prefix_is_ignored(cx: &mut TestAppContext) {
-    let (shell, cx) = start(cx);
+    let (shell, mut cx) = start(cx);
+    let cx = &mut cx;
     let yaml = "keys:\n  prefix_key: ctrl-shift-space\n";
     let config = chasm_config::parse(yaml, "", std::path::Path::new("/"))
         .config
@@ -478,7 +489,8 @@ fn a_modifier_still_held_from_the_prefix_is_ignored(cx: &mut TestAppContext) {
 
 #[gpui::test]
 fn back_after_cycling_panes_before_the_daemon_replies(cx: &mut TestAppContext) {
-    let (shell, cx) = start(cx);
+    let (shell, mut cx) = start(cx);
+    let cx = &mut cx;
     publish(cx, 5, true);
     cx.simulate_keystrokes(chasm_editor::by_platform!(
         "alt-cmd-]",
@@ -505,7 +517,8 @@ fn finish(cx: &mut VisualTestContext, matches: impl Fn(&LayoutAction) -> bool) {
 
 #[gpui::test]
 fn opening_a_shell_skips_the_worktrees_previous_tab(cx: &mut TestAppContext) {
-    let (shell, cx) = start(cx);
+    let (shell, mut cx) = start(cx);
+    let cx = &mut cx;
     publish(cx, 3, false);
     shell.update(cx, |shell, cx| {
         shell.new_shell(
@@ -525,7 +538,8 @@ fn opening_a_shell_skips_the_worktrees_previous_tab(cx: &mut TestAppContext) {
 
 #[gpui::test]
 fn a_pane_closed_during_back_does_not_add_its_sibling(cx: &mut TestAppContext) {
-    let (_shell, cx) = start(cx);
+    let (_shell, mut cx) = start(cx);
+    let cx = &mut cx;
     cx.simulate_keystrokes(BACK);
     let (pane, _) = last_acted(cx, |a| {
         matches!(a, Action::Layout(LayoutAction::SelectPane { .. }))
@@ -575,7 +589,8 @@ fn chooser_lists(shell: &Entity<Shell>, cx: &mut VisualTestContext) -> (Vec<Targ
 
 #[gpui::test]
 fn the_window_chooser_s_key_again_lists_and_reaches_every_profile(cx: &mut TestAppContext) {
-    let (shell, cx) = two_profiles(cx);
+    let (shell, mut cx) = two_profiles(cx);
+    let cx = &mut cx;
     let home = |path: &str| WorktreeRef {
         project: ProjectId("p".into()),
         path: path.into(),

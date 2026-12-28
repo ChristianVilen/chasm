@@ -210,14 +210,6 @@ impl<K: Hash + Eq + Clone + 'static> GlideList<K> {
     }
 }
 
-impl<K: Hash + Eq + Clone + 'static> IntoElement for GlideList<K> {
-    type Element = Self;
-
-    fn into_element(self) -> Self {
-        self
-    }
-}
-
 impl<K: Hash + Eq + Clone + 'static> Element for GlideList<K> {
     type RequestLayoutState = ();
     type PrepaintState = Hitbox;
@@ -351,14 +343,6 @@ struct Tracked<K> {
     child: AnyElement,
     /// Where a row gliding up goes behind the pinned row.
     clip: Option<ContentMask<Pixels>>,
-}
-
-impl<K: Hash + Eq + Clone + 'static> IntoElement for Tracked<K> {
-    type Element = Self;
-
-    fn into_element(self) -> Self {
-        self
-    }
 }
 
 impl<K: Hash + Eq + Clone + 'static> Element for Tracked<K> {

@@ -619,7 +619,7 @@ mod tests {
         files: Entity<ServerFiles>,
     }
 
-    fn fixture(cx: &mut TestAppContext) -> (Fixture, &mut VisualTestContext) {
+    fn fixture(cx: &mut TestAppContext) -> (Fixture, VisualTestContext) {
         let id = ServerId::parse("srv").unwrap();
         let server = Arc::new(FakeForwards::default());
         let (hub, files) = cx.update(|cx| {
@@ -654,6 +654,7 @@ mod tests {
                 files.fetch(&self.host, path, want, For::Opening, cx)
             });
             self.server.tell(&self.hub, cx);
+            use gpui::TestForegroundExecutorExt as _;
             cx.foreground_executor().block_test(read)
         }
 
@@ -688,7 +689,8 @@ mod tests {
 
     #[gpui::test]
     fn a_file_is_read_again_only_once_it_changed(cx: &mut TestAppContext) {
-        let (it, cx) = fixture(cx);
+        let (it, mut cx) = fixture(cx);
+        let cx = &mut cx;
         it.server.serve("/srv/app/a b.md", b"one", 1);
         let first = it.fetch("/srv/app/a b.md", Want::Whole, cx).unwrap();
         assert_eq!(std::fs::read(&first.path).unwrap(), b"one");
@@ -715,13 +717,14 @@ mod tests {
 
     #[gpui::test]
     fn no_copies_stay_once_the_app_quits(cx: &mut TestAppContext) {
-        // Quitting frees the window's context, so it can't be what quits.
-        let (it, window) = fixture(cx);
+        let (it, mut window) = fixture(cx);
+        let window = &mut window;
         it.server.serve("/srv/a", b"a", 1);
         let copy = it.fetch("/srv/a", Want::Whole, window).unwrap().path;
         let dir = copy.parent().and_then(Path::parent).unwrap();
         assert!(copy.exists() && dir.join(LOCK).exists());
         cx.quit();
+        cx.run_until_parked();
         assert!(!dir.exists());
     }
 }

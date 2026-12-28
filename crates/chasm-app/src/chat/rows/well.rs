@@ -204,7 +204,9 @@ impl ChatView {
                 if this.latch.held_by_transcript(event) {
                     return;
                 }
-                let delta = event.delta.pixel_delta(window.line_height());
+                let delta = event
+                    .delta
+                    .pixel_delta(window.line_height(), wheel.bounds().size);
                 if crate::chat::latch::scroll(&wheel, delta) {
                     cx.stop_propagation();
                     cx.notify();

@@ -21,10 +21,7 @@ fn rm() -> OpenRequest {
 }
 
 /// `harness`'s chat, its turn running and nothing asked yet.
-fn working(
-    cx: &mut TestAppContext,
-    harness: Harness,
-) -> (Entity<ChatView>, &mut VisualTestContext) {
+fn working(cx: &mut TestAppContext, harness: Harness) -> (Entity<ChatView>, VisualTestContext) {
     asked_of(cx, harness, waiting(Vec::new()), "")
 }
 
@@ -57,7 +54,7 @@ fn click_send(label: &'static str, cx: &mut VisualTestContext) {
     find::tests::frames(cx);
     let at = cx.debug_bounds(label).expect("the button").center();
     cx.simulate_click(at, gpui::Modifiers::none());
-    cx.run_until_parked();
+    cx.run_until_parked_with_frame();
 }
 
 /// An approval that arrives as a follow-up is written, however long
@@ -65,7 +62,8 @@ fn click_send(label: &'static str, cx: &mut VisualTestContext) {
 #[gpui::test]
 fn an_approval_arriving_mid_draft_stays_open(cx: &mut TestAppContext) {
     for (long_ago, by_key) in [(false, "enter"), (true, "alt-enter")] {
-        let (_, cx) = working(cx, Harness::Claude);
+        let (_, mut cx) = working(cx, Harness::Claude);
+        let cx = &mut cx;
         cx.simulate_input("also fix the docs");
         serve_live(cx, vec![(1, waiting(vec![rm()]))], 1);
         if long_ago {
@@ -96,7 +94,8 @@ fn an_approval_arriving_mid_draft_stays_open(cx: &mut TestAppContext) {
 #[gpui::test]
 fn an_approval_read_first_is_denied_as_the_composer_says(cx: &mut TestAppContext) {
     for (harness, by_key) in [(Harness::Claude, "click"), (Harness::Codex, "alt-enter")] {
-        let (_, cx) = working(cx, harness);
+        let (_, mut cx) = working(cx, harness);
+        let cx = &mut cx;
         assert!(shows(FOLLOW_UP, cx));
         serve_live(cx, vec![(1, waiting(vec![rm()]))], 1);
         // Just come, it isn't read yet.
@@ -121,10 +120,11 @@ fn an_approval_read_first_is_denied_as_the_composer_says(cx: &mut TestAppContext
 /// A key pressed as the card appears was on its way before it.
 #[gpui::test]
 fn a_draft_begun_as_the_request_appears_is_not_its_answer(cx: &mut TestAppContext) {
-    let (_, cx) = working(cx, Harness::Claude);
+    let (_, mut cx) = working(cx, Harness::Claude);
+    let cx = &mut cx;
     serve_live(cx, vec![(1, waiting(vec![rm()]))], 1);
     find::tests::frames(cx);
-    cx.executor().advance_clock(SETTLE / 2);
+    cx.advance_clock(SETTLE / 2);
     cx.simulate_input("go on");
     read_request(cx);
     assert!(shows("Steer", cx));
@@ -143,7 +143,8 @@ fn a_draft_begun_as_the_request_appears_is_not_its_answer(cx: &mut TestAppContex
 fn a_request_that_takes_another_s_place_is_not_denied(cx: &mut TestAppContext) {
     let next = approval("perm-2", "make");
     let first = waiting(vec![rm(), next.clone()]);
-    let (_, cx) = asked_of(cx, Harness::Claude, first, "");
+    let (_, mut cx) = asked_of(cx, Harness::Claude, first, "");
+    let cx = &mut cx;
     cx.simulate_input("use clean");
     assert!(shows("Deny", cx));
     serve_live(cx, vec![(1, waiting(vec![next]))], 1);
@@ -159,7 +160,8 @@ fn a_request_that_takes_another_s_place_is_not_denied(cx: &mut TestAppContext) {
 fn a_restored_draft_answers_nothing(cx: &mut TestAppContext) {
     let mut restored = waiting(vec![rm()]);
     restored.draft.text = "from before".into();
-    let (chat, cx) = asked(cx, restored);
+    let (chat, mut cx) = asked(cx, restored);
+    let cx = &mut cx;
     chat.update(cx, |chat, _| {
         chat.facts = Some(facts(Harness::Claude, String::new()))
     });
@@ -186,7 +188,7 @@ fn refuse_send(cx: &mut VisualTestContext) {
         };
         hub.apply_events(vec![chasm_client::Event::Ack { action_id, result }], cx);
     });
-    cx.run_until_parked();
+    cx.run_until_parked_with_frame();
 }
 
 /// chasmd has saved the draft, whose save a send waits for.
@@ -205,7 +207,7 @@ fn draft_saved(cx: &mut VisualTestContext) {
             .collect();
         hub.apply_events(saves, cx);
     });
-    cx.run_until_parked();
+    cx.run_until_parked_with_frame();
 }
 
 /// Attachments begin a draft too, from when they are pasted, not from
@@ -218,7 +220,8 @@ fn attachments_alone_begin_a_draft(cx: &mut TestAppContext) {
         (home, attachments::import(&paths, file).unwrap())
     };
     for before in [false, true] {
-        let (chat, cx) = working(cx, Harness::Claude);
+        let (chat, mut cx) = working(cx, Harness::Claude);
+        let cx = &mut cx;
         let (_home, file) = image(cx);
         let ask = |cx: &mut VisualTestContext| {
             serve_live(cx, vec![(1, waiting(vec![rm()]))], 1);
@@ -238,8 +241,8 @@ fn attachments_alone_begin_a_draft(cx: &mut TestAppContext) {
         if before {
             ask(cx);
         }
-        cx.executor().advance_clock(SETTLE * 4);
-        cx.run_until_parked();
+        cx.advance_clock(SETTLE * 4);
+        cx.run_until_parked_with_frame();
         let on_send = chat.read_with(cx, |chat, cx| chat.on_send(cx));
         assert_eq!(on_send.is_some(), !before);
         assert!(shows(if before { "Steer" } else { "Deny" }, cx));
@@ -257,7 +260,8 @@ fn attachments_alone_begin_a_draft(cx: &mut TestAppContext) {
 #[gpui::test]
 fn a_recalled_prompt_answers_what_was_read_when_it_was_recalled(cx: &mut TestAppContext) {
     for edit in ["", "!"] {
-        let (chat, cx) = working(cx, Harness::Claude);
+        let (chat, mut cx) = working(cx, Harness::Claude);
+        let cx = &mut cx;
         cx.simulate_keystrokes("up");
         list_prompts(&chat, &["earlier"], cx);
         assert_eq!(text(&chat, cx), "earlier");
@@ -277,7 +281,8 @@ fn a_recalled_prompt_answers_what_was_read_when_it_was_recalled(cx: &mut TestApp
 #[gpui::test]
 fn a_form_arriving_mid_draft_waits_for_the_composer(cx: &mut TestAppContext) {
     let form = || waiting(asking(&[(2, false), (2, true)]).state.open_requests);
-    let (chat, cx) = working(cx, Harness::Codex);
+    let (chat, mut cx) = working(cx, Harness::Codex);
+    let cx = &mut cx;
     cx.simulate_input("go ");
     serve_live(cx, vec![(1, form())], 1);
     read_request(cx);
@@ -292,7 +297,8 @@ fn a_form_arriving_mid_draft_waits_for_the_composer(cx: &mut TestAppContext) {
         assert_eq!(chat.answering, Some((ask_id(), 0)))
     });
 
-    let (chat, cx) = working(cx, Harness::Codex);
+    let (chat, mut cx) = working(cx, Harness::Codex);
+    let cx = &mut cx;
     cx.simulate_input("go on");
     serve_live(cx, vec![(1, form())], 1);
     read_request(cx);
@@ -310,7 +316,8 @@ fn a_form_arriving_mid_draft_waits_for_the_composer(cx: &mut TestAppContext) {
 #[gpui::test]
 fn a_draft_begun_as_a_form_appears_is_a_follow_up(cx: &mut TestAppContext) {
     let form = || waiting(asking(&[(2, true)]).state.open_requests);
-    let (chat, cx) = working(cx, Harness::Codex);
+    let (chat, mut cx) = working(cx, Harness::Codex);
+    let cx = &mut cx;
     serve_live(cx, vec![(1, form())], 1);
     find::tests::frames(cx);
     // The composer takes the form up with its card, in one step.
@@ -337,7 +344,8 @@ fn plans_and_subagents_say_what_a_send_does(cx: &mut TestAppContext) {
         backgrounded: true,
         ..chasm_model::TaskState::started(task, chasm_model::TaskKind::Subagent, "explore")
     }];
-    let (_, cx) = asked_of(cx, Harness::Claude, live, "");
+    let (_, mut cx) = asked_of(cx, Harness::Claude, live, "");
+    let cx = &mut cx;
     assert!(!shows(DENY, cx));
     cx.simulate_input("wait");
     assert!(!shows("Deny", cx));
@@ -350,7 +358,8 @@ fn plans_and_subagents_say_what_a_send_does(cx: &mut TestAppContext) {
 #[gpui::test]
 fn two_panes_agree_on_what_the_draft_answers(cx: &mut TestAppContext) {
     for before in [true, false] {
-        let (split, chats, cx) = mount_split_host(cx);
+        let (split, chats, mut cx) = mount_split_host(cx);
+        let cx = &mut cx;
         serve_live(
             cx,
             vec![(1, waiting(Vec::new())), (2, live(1, "")), (3, live(1, ""))],

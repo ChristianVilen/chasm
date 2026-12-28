@@ -125,7 +125,7 @@ mod tests {
             let focus = chat.read(cx).selection.focus_handle(cx);
             window.focus(&focus, cx);
         });
-        cx.run_until_parked();
+        cx.run_until_parked_with_frame();
     }
 
     fn composer_focused(chat: &Entity<ChatView>, cx: &mut VisualTestContext) -> bool {
@@ -151,7 +151,8 @@ mod tests {
 
     #[gpui::test]
     fn typing_in_the_transcript_types_at_the_draft_s_end(cx: &mut TestAppContext) {
-        let (chat, cx) = asked(cx, live(1, "hello "));
+        let (chat, mut cx) = asked(cx, live(1, "hello "));
+        let cx = &mut cx;
         focus_transcript(&chat, cx);
         // Shortcuts stay where they are.
         cx.simulate_keystrokes("cmd-h ctrl-h");
@@ -169,7 +170,8 @@ mod tests {
 
     #[gpui::test]
     fn a_selection_or_find_keeps_typed_keys_in_the_transcript(cx: &mut TestAppContext) {
-        let (chat, cx) = asked(cx, live(1, ""));
+        let (chat, mut cx) = asked(cx, live(1, ""));
+        let cx = &mut cx;
         let at = |offset| Pos {
             key: (0, 0),
             offset,
@@ -203,14 +205,20 @@ mod tests {
 
     #[gpui::test]
     fn paste_in_the_transcript_types_text_at_the_draft_s_end(cx: &mut TestAppContext) {
-        let (chat, cx) = asked(cx, live(1, "hello "));
+        let (chat, mut cx) = asked(cx, live(1, "hello "));
+        let cx = &mut cx;
         chat.update(cx, |c, cx| {
             c.editor.update(cx, |e, cx| e.select_range(0..0, cx))
         });
         focus_transcript(&chat, cx);
-        cx.write_to_clipboard(gpui::ClipboardItem::new_string("world".into()));
+        cx.read(|cx| {
+            cx.write_clipboard(
+                gpui::ClipboardKind::Standard,
+                gpui::ClipboardItem::new_string("world".into()),
+            )
+        });
         cx.simulate_keystrokes(chasm_editor::secondary!("v"));
-        cx.run_until_parked();
+        cx.run_until_parked_with_frame();
         assert!(composer_focused(&chat, cx));
         assert_eq!(draft(&chat, cx), ("hello world".to_owned(), 11));
     }

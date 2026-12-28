@@ -86,7 +86,7 @@ fn mount(
     mode: Mode,
     updates: Entity<Updates>,
     cx: &mut TestAppContext,
-) -> (Entity<UpdateSheet>, Rc<Cell<usize>>, &mut VisualTestContext) {
+) -> (Entity<UpdateSheet>, Rc<Cell<usize>>, VisualTestContext) {
     cx.update(|cx| {
         sheet::init(cx);
         cx.bind_keys([KeyBinding::new(
@@ -95,15 +95,17 @@ fn mount(
             None,
         )]);
     });
-    let (sheet, cx) = cx.add_window_view(|window, cx| UpdateSheet::new(mode, updates, window, cx));
+    let (sheet, mut window_cx) =
+        cx.add_window_view(|window, cx| UpdateSheet::new(mode, updates, window, cx));
+    let cx = &mut window_cx;
     let closed = Rc::new(Cell::new(0));
     let count = closed.clone();
     cx.update(|_, cx| {
         cx.subscribe(&sheet, move |_, _: &Closed, _| count.set(count.get() + 1))
             .detach();
     });
-    cx.run_until_parked();
-    (sheet, closed, cx)
+    cx.run_until_parked_with_frame();
+    (sheet, closed, window_cx)
 }
 
 #[gpui::test]
@@ -119,7 +121,8 @@ fn the_sheet_shows_the_download_and_restarts_once_it_is_ready(cx: &mut TestAppCo
             cx,
         );
     });
-    let (_, closed, cx) = mount(Mode::Update, updates.clone(), cx);
+    let (_, closed, mut cx) = mount(Mode::Update, updates.clone(), cx);
+    let cx = &mut cx;
     assert!(cx.debug_bounds("update-progress").is_some());
     cx.simulate_keystrokes(crate::keymap::RESTART_KEY);
     assert!(matches!(
@@ -128,10 +131,10 @@ fn the_sheet_shows_the_download_and_restarts_once_it_is_ready(cx: &mut TestAppCo
     ));
 
     updates.update(cx, |u, cx| u.fake_ready("/x.tar.gz".into(), cx));
-    cx.run_until_parked();
+    cx.run_until_parked_with_frame();
     assert!(cx.debug_bounds("update-progress").is_none());
     cx.simulate_keystrokes(crate::keymap::RESTART_KEY);
-    cx.run_until_parked();
+    cx.run_until_parked_with_frame();
     // The test's installer fails before anything changed.
     assert_eq!(
         updates.read_with(cx, |u, _| u.phase().clone()),
@@ -158,7 +161,8 @@ fn an_install_that_cant_update_itself_shows_the_release(cx: &mut TestAppContext)
         Phase::Available
     );
     assert_eq!(item(&updates, cx).map(|i| i.0), Some("Update 0.4.0".into()));
-    let (_, _, cx) = mount(Mode::Update, updates, cx);
+    let (_, _, mut cx) = mount(Mode::Update, updates, cx);
+    let cx = &mut cx;
     assert!(cx.debug_bounds("update-release").is_some());
     assert!(cx.debug_bounds("update-restart").is_none());
 }
@@ -187,7 +191,8 @@ fn held_drafts_show_for_an_installed_build_too(cx: &mut TestAppContext) {
         u.fake_held(Some(2), cx);
         u.fake_perform(perform);
     });
-    let (_, _, cx) = mount(Mode::Update, updates.clone(), cx);
+    let (_, _, mut cx) = mount(Mode::Update, updates.clone(), cx);
+    let cx = &mut cx;
     assert!(cx.debug_bounds("update-say").is_some(), "no drafts strip");
     assert!(
         cx.debug_bounds("update-later").is_some(),
@@ -198,7 +203,7 @@ fn held_drafts_show_for_an_installed_build_too(cx: &mut TestAppContext) {
         .debug_bounds("update-restart")
         .expect("Discard and restart");
     cx.simulate_click(restart.center(), gpui::Modifiers::none());
-    cx.run_until_parked();
+    cx.run_until_parked_with_frame();
     assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 1);
 }
 
@@ -322,13 +327,13 @@ fn only_discard_and_restart_passes_held_drafts(cx: &mut TestAppContext) {
     });
     for _ in 0..2 {
         updates.update(cx, |u, cx| u.restart(false, cx));
-        cx.run_until_parked();
+        cx.run_until_parked_with_frame();
         assert_eq!(updates.read_with(cx, |u, _| u.held()), Some(2));
     }
     assert_eq!(saves.get(), 2);
     assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 0);
     updates.update(cx, |u, cx| u.restart(true, cx));
-    cx.run_until_parked();
+    cx.run_until_parked_with_frame();
     assert_eq!(saves.get(), 2);
     assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 1);
 }
@@ -348,7 +353,7 @@ fn a_download_that_fails_to_verify_at_install_is_downloaded_again(cx: &mut TestA
         }));
         u.restart(false, cx);
     });
-    cx.run_until_parked();
+    cx.run_until_parked_with_frame();
     assert!(matches!(
         updates.read_with(cx, |u, _| u.phase().clone()),
         Phase::VerifyFailed(_)

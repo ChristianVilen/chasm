@@ -48,7 +48,7 @@ fn right_click(id: &'static str, cx: &mut VisualTestContext) {
     cx.simulate_mouse_move(at, None, gpui::Modifiers::none());
     cx.simulate_mouse_down(at, gpui::MouseButton::Right, gpui::Modifiers::none());
     cx.simulate_mouse_up(at, gpui::MouseButton::Right, gpui::Modifiers::none());
-    cx.run_until_parked();
+    cx.run_until_parked_with_frame();
 }
 
 fn prompt(attachments: Vec<Attachment>) -> chasm_protocol::TimelineRow {
@@ -80,7 +80,8 @@ fn a_video_a_reply_shows_has_its_file_s_menu(cx: &mut TestAppContext) {
     std::fs::write(&clip, b"video").unwrap();
     let text = format!("Look:\n\n![The run]({})", clip.display());
     let rows = vec![reply(1, &text, ItemStatus::Complete)];
-    let (chat, cx) = transcript(cx, live(1, ""), rows);
+    let (chat, mut cx) = transcript(cx, live(1, ""), rows);
+    let cx = &mut cx;
     chat.update(cx, |chat, cx| {
         let cwd = dir.path().display().to_string();
         chat.facts = Some(facts(chasm_model::Harness::Claude, cwd));
@@ -91,7 +92,7 @@ fn a_video_a_reply_shows_has_its_file_s_menu(cx: &mut TestAppContext) {
     right_click("markdown-video", cx);
     assert_eq!(menus.take(), [["Copy path", REVEAL]]);
     assert!(chat.read_with(cx, |c, _| c.link_menu.is_none()));
-    assert_eq!(cx.opened_url(), None, "it doesn't play");
+    assert_eq!(cx.platform().opened_url(), None, "it doesn't play");
 
     std::fs::remove_file(&clip).unwrap();
     right_click("markdown-video", cx);
@@ -110,7 +111,8 @@ fn what_the_user_sent_has_a_menu(cx: &mut TestAppContext) {
     let shot = attachments::Pending::Image { bytes, name: None };
     let shot = attachments::import(&paths, shot).unwrap();
     let sent = vec![video(&clip, None), shot.clone()];
-    let (chat, cx) = transcript(cx, live(1, ""), vec![prompt(sent)]);
+    let (chat, mut cx) = transcript(cx, live(1, ""), vec![prompt(sent)]);
+    let cx = &mut cx;
     let stored = cx.update(|_, cx| {
         attachments::init(paths, cx);
         attachments::images::stored(&shot, cx).unwrap()
@@ -146,7 +148,8 @@ fn what_went_to_a_server_is_the_file_it_came_from(cx: &mut TestAppContext) {
             origin: Some(notes.display().to_string()),
         },
     ];
-    let (it, cx) = fixture_with(live(1, ""), vec![prompt(sent)], cx);
+    let (it, mut cx) = fixture_with(live(1, ""), vec![prompt(sent)], cx);
+    let cx = &mut cx;
     find::tests::frames(cx);
     let asked = Rc::new(RefCell::new(Vec::new()));
     cx.update(|_, cx| {

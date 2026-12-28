@@ -1195,7 +1195,7 @@ impl Notifier {
             self.raise = Some(token);
             cx.defer(|cx| {
                 cx.activate(true);
-                crate::app_window::show(cx);
+                crate::app_window::show(cx, |_, _| {});
             });
         }
     }

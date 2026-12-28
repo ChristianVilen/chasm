@@ -53,7 +53,7 @@ fn layout(cx: &mut VisualTestContext, rev: u64, tabs: &[Binding]) {
     let hub = cx.update(|_, cx| SyncHub::global(cx));
     let events = workspace_events(cx, rev - 1, rows);
     hub.update(cx, |hub, cx| hub.apply_events(events, cx));
-    cx.run_until_parked();
+    cx.run_until_parked_with_frame();
 }
 
 fn agents(ids: &[u8]) -> Vec<Binding> {
@@ -63,8 +63,9 @@ fn agents(ids: &[u8]) -> Vec<Binding> {
 }
 
 /// A worktree with agents 1, 2 and 3, a tab each.
-fn shown(cx: &mut TestAppContext) -> (Entity<Shell>, &mut VisualTestContext) {
-    let (shell, cx) = mount(cx);
+fn shown(cx: &mut TestAppContext) -> (Entity<Shell>, VisualTestContext) {
+    let (shell, mut window_cx) = mount(cx);
+    let cx = &mut window_cx;
     let mut rows = vec![
         project("p", "Repo", "/repo"),
         worktree("p", "/repo", Some("main"), true),
@@ -77,7 +78,7 @@ fn shown(cx: &mut TestAppContext) -> (Entity<Shell>, &mut VisualTestContext) {
     });
     layout(cx, 1, &agents(&[1, 2, 3]));
     serve_chats(cx);
-    (shell, cx)
+    (shell, window_cx)
 }
 
 fn bounds(cx: &mut VisualTestContext, name: String) -> Option<Bounds<Pixels>> {
@@ -132,7 +133,7 @@ fn press(cx: &mut VisualTestContext, at: gpui::Point<Pixels>, click_count: usize
         modifiers,
         click_count,
     });
-    cx.run_until_parked();
+    cx.run_until_parked_with_frame();
 }
 
 /// Hovers agent `n`'s row, then clicks its Archive button, and answers
@@ -141,7 +142,7 @@ fn archive(cx: &mut VisualTestContext, n: u8) -> gpui::Point<Pixels> {
     let line = row(cx, n)[0].expect("a row");
     let start = point(line.left() + px(6.), line.center().y);
     cx.simulate_mouse_move(start, None, Modifiers::none());
-    cx.run_until_parked();
+    cx.run_until_parked_with_frame();
     let at = row(cx, n)[2].expect("an Archive button").center();
     cx.simulate_mouse_move(at, None, Modifiers::none());
     press(cx, at, 1);
@@ -161,7 +162,8 @@ fn index(cx: &mut VisualTestContext, seq: u64, row: Row) {
 
 #[gpui::test]
 fn an_archived_row_stays_as_it_was_and_goes_once(cx: &mut TestAppContext) {
-    let (shell, cx) = shown(cx);
+    let (shell, mut cx) = shown(cx);
+    let cx = &mut cx;
     let first = row(cx, 1)[0];
     let at = archive(cx, 1);
     // On its way: the row and its buttons are where they were.
@@ -191,7 +193,8 @@ fn an_archived_row_stays_as_it_was_and_goes_once(cx: &mut TestAppContext) {
 /// a click on one waits for the chat.
 #[gpui::test]
 fn the_next_row_keeps_its_buttons_while_a_chat_loads(cx: &mut TestAppContext) {
-    let (_, cx) = shown(cx);
+    let (_, mut cx) = shown(cx);
+    let cx = &mut cx;
     archive(cx, 3);
     layout(cx, 2, &agents(&[1, 2]));
     let hub = cx.update(|_, cx| SyncHub::global(cx));
@@ -205,7 +208,8 @@ fn the_next_row_keeps_its_buttons_while_a_chat_loads(cx: &mut TestAppContext) {
 
 #[gpui::test]
 fn a_refused_archive_leaves_its_row_and_says_why(cx: &mut TestAppContext) {
-    let (shell, cx) = shown(cx);
+    let (shell, mut cx) = shown(cx);
+    let cx = &mut cx;
     archive(cx, 1);
     let before = row(cx, 1);
     let (action, _) = archives(cx)[0];
@@ -219,7 +223,8 @@ fn a_refused_archive_leaves_its_row_and_says_why(cx: &mut TestAppContext) {
 
 #[gpui::test]
 fn a_double_click_archives_one_session(cx: &mut TestAppContext) {
-    let (shell, cx) = shown(cx);
+    let (shell, mut cx) = shown(cx);
+    let cx = &mut cx;
     // While the first is on its way.
     let at = archive(cx, 1);
     press(cx, at, 2);

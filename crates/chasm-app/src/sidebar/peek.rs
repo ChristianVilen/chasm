@@ -914,18 +914,17 @@ mod tests {
         let rest = |cx: &mut gpui::TestAppContext| {
             peek.update(cx, |p, cx| p.left(a, cx));
             peek.update(cx, |p, cx| p.moved(a, point(px(10.), px(10.)), cx));
-            cx.executor().advance_clock(DWELL);
-            cx.run_until_parked();
+            cx.advance_clock(DWELL);
+            cx.run_until_parked_with_frame();
         };
         reconcile(cx, None, Some(1), false, None);
 
         peek.update(cx, |p, cx| p.moved(a, point(px(10.), px(10.)), cx));
-        cx.executor()
-            .advance_clock(DWELL - Duration::from_millis(1));
-        cx.run_until_parked();
+        cx.advance_clock(DWELL - Duration::from_millis(1));
+        cx.run_until_parked_with_frame();
         assert_eq!(shown(cx), None);
-        cx.executor().advance_clock(Duration::from_millis(1));
-        cx.run_until_parked();
+        cx.advance_clock(Duration::from_millis(1));
+        cx.run_until_parked_with_frame();
         assert_eq!(shown(cx), Some(a));
         assert_eq!(sent.get(), 1);
         let fetched = Fetched {
@@ -979,8 +978,8 @@ mod tests {
         reconcile(cx, Some(b), Some(3), false, None);
         peek.update(cx, |p, cx| p.moved(a, point(px(30.), px(30.)), cx));
         reconcile(cx, Some(b), Some(3), false, Some(a));
-        cx.executor().advance_clock(DWELL);
-        cx.run_until_parked();
+        cx.advance_clock(DWELL);
+        cx.run_until_parked_with_frame();
         assert_eq!(shown(cx), None);
         assert_eq!(sent.get(), 5);
 
@@ -991,8 +990,8 @@ mod tests {
         reconcile(cx, Some(a), Some(3), false, Some(a));
         reconcile(cx, Some(b), Some(3), false, None);
         peek.update(cx, |p, cx| p.moved(a, point(px(20.), px(20.)), cx));
-        cx.executor().advance_clock(DWELL);
-        cx.run_until_parked();
+        cx.advance_clock(DWELL);
+        cx.run_until_parked_with_frame();
         assert_eq!(shown(cx), Some(a));
         assert_eq!(sent.get(), 6);
     }

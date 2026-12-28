@@ -1853,7 +1853,7 @@ pub(crate) mod tests {
         hub.update(cx, |h, cx| {
             h.apply_events(daemon_ready_events(store_id), cx);
         });
-        cx.run_until_parked();
+        cx.run_until_parked_with_frame();
     }
 
     #[gpui::test]
@@ -1906,7 +1906,7 @@ pub(crate) mod tests {
         remote_hub.update(cx, |h, cx| {
             h.apply_events(vec![Event::State(ConnState::Disconnected)], cx);
         });
-        cx.run_until_parked();
+        cx.run_until_parked_with_frame();
         assert!(matches!(
             coord.read_with(cx, |c, _| c.get(request_id).map(|l| l.phase.clone())),
             Some(RemoteLaunchPhase::Uncertain { .. })
@@ -1957,7 +1957,7 @@ pub(crate) mod tests {
                 cx,
             );
         });
-        cx.run_until_parked();
+        cx.run_until_parked_with_frame();
         assert!(matches!(
             coord2.read_with(cx, |c, _| c.get(request_id).map(|l| l.phase.clone())),
             Some(RemoteLaunchPhase::Accepted { session, .. }) if session == session_id
@@ -2017,7 +2017,7 @@ pub(crate) mod tests {
                 cx,
             );
         });
-        cx.run_until_parked();
+        cx.run_until_parked_with_frame();
         assert!(
             matches!(
                 coord.read_with(cx, |c, _| c.get(missing_req).map(|l| l.phase.clone())),
@@ -2075,7 +2075,7 @@ pub(crate) mod tests {
                 cx,
             );
         });
-        cx.run_until_parked();
+        cx.run_until_parked_with_frame();
         assert!(matches!(
             coord.read_with(cx, |c, _| c.get(race_req).map(|l| l.phase.clone())),
             Some(RemoteLaunchPhase::Accepted { session, .. }) if session == session_id
@@ -2132,7 +2132,7 @@ pub(crate) mod tests {
                 cx,
             );
         });
-        cx.run_until_parked();
+        cx.run_until_parked_with_frame();
         assert!(matches!(
             coord.read_with(cx, |c, _| c.get(refused_req).map(|l| l.phase.clone())),
             Some(RemoteLaunchPhase::NeedsSetup { reason }) if reason.contains("Sign in to Claude")
@@ -2172,7 +2172,7 @@ pub(crate) mod tests {
                 cx,
             );
         });
-        cx.run_until_parked();
+        cx.run_until_parked_with_frame();
         assert!(matches!(
             coord.read_with(cx, |c, _| c.get(hook_req).map(|l| l.phase.clone())),
             Some(RemoteLaunchPhase::SetupUncertain { reason }) if reason.contains("Cancel, then send again")
@@ -2224,7 +2224,7 @@ pub(crate) mod tests {
                     .unwrap();
                 c.apply_status(request_id, status, cx);
             });
-            cx.run_until_parked();
+            cx.run_until_parked_with_frame();
             request_id
         };
         // Another start of the app.
@@ -2350,7 +2350,7 @@ pub(crate) mod tests {
                 cx,
             );
         });
-        cx.run_until_parked();
+        cx.run_until_parked_with_frame();
         assert!(matches!(
             coord.read_with(cx, |c, _| c.get(req_id).map(|l| l.phase.clone())),
             Some(RemoteLaunchPhase::Accepted { session, .. }) if session == session_id
@@ -2361,7 +2361,7 @@ pub(crate) mod tests {
             r.re_pair_remote_force(&srv_id, "store-new".into(), None, cx)
                 .unwrap();
         });
-        cx.run_until_parked();
+        cx.run_until_parked_with_frame();
         assert!(
             coord.read_with(cx, |c, _| c.get(req_id).is_none()),
             "accepted launch from old store must be invalidated on re-pair"

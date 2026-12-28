@@ -193,13 +193,13 @@ mod tests {
         }
     }
 
-    fn mount(cx: &mut TestAppContext) -> &mut VisualTestContext {
+    fn mount(cx: &mut TestAppContext) -> VisualTestContext {
         cx.update(|cx| {
             super::init(cx);
             cx.set_prompt_builder(super::build);
         });
-        let (_, cx) = cx.add_window_view(|_, _| Empty);
-        cx
+        let (_, window_cx) = cx.add_window_view(|_, _| Empty);
+        window_cx
     }
 
     /// Opens a prompt; the cell gets its answer.
@@ -218,18 +218,19 @@ mod tests {
         cx.update(|_, cx| {
             cx.spawn(async move |_| set.set(answer.await.ok())).detach();
         });
-        cx.run_until_parked();
+        cx.run_until_parked_with_frame();
         got
     }
 
     fn answered(cx: &mut VisualTestContext, answer: Rc<Cell<Option<usize>>>) -> Option<usize> {
-        cx.run_until_parked();
+        cx.run_until_parked_with_frame();
         answer.get()
     }
 
     #[gpui::test]
     fn a_click_answers_with_its_button(cx: &mut TestAppContext) {
-        let cx = mount(cx);
+        let mut cx = mount(cx);
+        let cx = &mut cx;
         let answer = ask(cx);
         let at = cx.debug_bounds("prompt-button-1").unwrap().center();
         cx.simulate_click(at, Modifiers::none());
@@ -239,7 +240,8 @@ mod tests {
 
     #[gpui::test]
     fn enter_answers_the_default_and_escape_cancels(cx: &mut TestAppContext) {
-        let cx = mount(cx);
+        let mut cx = mount(cx);
+        let cx = &mut cx;
         let answer = ask(cx);
         cx.simulate_keystrokes("enter");
         assert_eq!(answered(cx, answer), Some(0));

@@ -134,7 +134,7 @@ mod tests {
                 hub.apply_events(index_events(handle, seq == 0, seq, vec![row]), cx);
             })
         });
-        cx.run_until_parked();
+        cx.run_until_parked_with_frame();
     }
 
     fn unread(shell: &Entity<Shell>, cx: &mut VisualTestContext) -> bool {
@@ -142,8 +142,9 @@ mod tests {
     }
 
     /// Agent 1 at work, its chat shown in the key window if `looking`.
-    fn working(looking: bool, cx: &mut TestAppContext) -> (Entity<Shell>, &mut VisualTestContext) {
-        let (shell, cx) = mount(cx);
+    fn working(looking: bool, cx: &mut TestAppContext) -> (Entity<Shell>, VisualTestContext) {
+        let (shell, mut window_cx) = mount(cx);
+        let cx = &mut window_cx;
         send(0, agent(false, false), cx);
         shell.update(cx, |shell, cx| {
             shell.window_visible = true;
@@ -153,13 +154,14 @@ mod tests {
         if looking {
             cx.update(|window, _| window.activate_window());
         }
-        cx.run_until_parked();
-        (shell, cx)
+        cx.run_until_parked_with_frame();
+        (shell, window_cx)
     }
 
     #[gpui::test]
     fn a_turn_that_ends_in_view_never_shows_unread(cx: &mut TestAppContext) {
-        let (shell, cx) = working(true, cx);
+        let (shell, mut cx) = working(true, cx);
+        let cx = &mut cx;
         send(1, agent(true, true), cx);
         assert!(!unread(&shell, cx));
         // chasmd took it as seen; marked unread since, it shows.
@@ -170,17 +172,19 @@ mod tests {
 
     #[gpui::test]
     fn a_turn_that_stays_unread_shows_after_a_while(cx: &mut TestAppContext) {
-        let (shell, cx) = working(true, cx);
+        let (shell, mut cx) = working(true, cx);
+        let cx = &mut cx;
         send(1, agent(true, true), cx);
         assert!(!unread(&shell, cx));
-        cx.executor().advance_clock(WAIT);
-        cx.run_until_parked();
+        cx.advance_clock(WAIT);
+        cx.run_until_parked_with_frame();
         assert!(unread(&shell, cx));
     }
 
     #[gpui::test]
     fn a_turn_that_ends_unwatched_shows_unread_at_once(cx: &mut TestAppContext) {
-        let (shell, cx) = working(false, cx);
+        let (shell, mut cx) = working(false, cx);
+        let cx = &mut cx;
         send(1, agent(true, true), cx);
         assert!(unread(&shell, cx));
     }

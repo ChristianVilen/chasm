@@ -7,11 +7,11 @@ use std::sync::{Arc, Mutex};
 use resvg::{tiny_skia, usvg};
 
 use super::marks::{self, Mark, Metrics, Rect, Shape};
-use crate::svg_draw::{fonts, straight_bgra};
+use crate::svg_draw::{self, straight_bgra};
 
 /// Reads the system's fonts ahead of the first callout.
 pub fn warm() {
-    fonts();
+    svg_draw::warm();
 }
 
 /// A callout drawn with its top left at the origin, to draw wherever it
@@ -36,11 +36,7 @@ fn callout(text: &str, ink: usize, number: usize, m: &Metrics) -> Result<Arc<Cal
     if let Some(c) = (KEPT.lock().unwrap().as_ref()).and_then(|kept| kept.get(&key)) {
         return Ok(c.clone());
     }
-    let options = usvg::Options {
-        fontdb: fonts(),
-        ..usvg::Options::default()
-    };
-    let width = measure(text, m, &options);
+    let width = measure(text, m);
     let mark = Mark {
         shape: Shape::Callout {
             at: gpui::point(0., 0.),
@@ -52,7 +48,7 @@ fn callout(text: &str, ink: usize, number: usize, m: &Metrics) -> Result<Arc<Cal
     marks::mark_svg(&mut body, &mark, number, width, m);
     let rect = marks::callout_box(gpui::point(0., 0.), text.lines().count(), width, m).rect;
     let svg = marks::document(rect.w.max(1.), rect.h.max(1.), &body);
-    let tree = usvg::Tree::from_str(&svg, &options).map_err(|e| e.to_string())?;
+    let tree = svg_draw::parse(&svg).map_err(|e| e.to_string())?;
     let c = Arc::new(Callout { tree, width });
     let mut kept = KEPT.lock().unwrap();
     let kept = kept.get_or_insert_with(HashMap::new);
@@ -64,14 +60,14 @@ fn callout(text: &str, ink: usize, number: usize, m: &Metrics) -> Result<Arc<Cal
 }
 
 /// The widest line of a callout's `text` as the fonts set it.
-fn measure(text: &str, m: &Metrics, options: &usvg::Options) -> f32 {
-    let measured = usvg::Tree::from_str(&marks::measure_svg(text, m), options).ok();
+fn measure(text: &str, m: &Metrics) -> f32 {
+    let measured = svg_draw::parse(&marks::measure_svg(text, m)).ok();
     text.lines()
         .enumerate()
         .map(|(j, line)| {
             (measured.as_ref())
                 .and_then(|tree| tree.node_by_id(&marks::line_id(j)))
-                .map(|node| node.abs_bounding_box().width())
+                .and_then(|node| Some(node.abs_bounding_box()?.width()))
                 .filter(|w| *w > 0.)
                 .unwrap_or_else(|| marks::estimate(line, m))
         })
@@ -122,8 +118,7 @@ fn draw(
         }
         let svg = marks::document(w, h, run);
         run.clear();
-        let tree =
-            usvg::Tree::from_str(&svg, &usvg::Options::default()).map_err(|e| e.to_string())?;
+        let tree = svg_draw::parse(&svg).map_err(|e| e.to_string())?;
         resvg::render(&tree, transform, &mut pixmap.as_mut());
         Ok::<_, String>(())
     };
@@ -166,11 +161,7 @@ pub struct Layer {
 /// The pixels of `svg` drawn at `width` by `height`, four bytes each.
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 pub fn drawn(svg: &str, width: u32, height: u32) -> Option<Vec<u8>> {
-    let options = usvg::Options {
-        fontdb: fonts(),
-        ..usvg::Options::default()
-    };
-    let tree = usvg::Tree::from_str(svg, &options).ok()?;
+    let tree = svg_draw::parse(svg).ok()?;
     let mut pixmap = tiny_skia::Pixmap::new(width, height)?;
     let whole = tiny_skia::Transform::identity();
     resvg::render(&tree, whole, &mut pixmap.as_mut());

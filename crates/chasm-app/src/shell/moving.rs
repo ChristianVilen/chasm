@@ -211,11 +211,9 @@ mod tests {
 
     /// A window on the idle session 1 in the worktree at `cwd`, of a
     /// project with the worktrees main, has and other.
-    fn shown<'a>(
-        cx: &'a mut TestAppContext,
-        cwd: &str,
-    ) -> (Entity<Shell>, &'a mut VisualTestContext) {
-        let (shell, cx) = mount(cx);
+    fn shown(cx: &mut TestAppContext, cwd: &str) -> (Entity<Shell>, VisualTestContext) {
+        let (shell, mut window_cx) = mount(cx);
+        let cx = &mut window_cx;
         cx.update(|_, cx| crate::chooser::init(cx));
         let hub = cx.update(|_, cx| SyncHub::global(cx));
         hub.update(cx, |hub, cx| {
@@ -240,7 +238,7 @@ mod tests {
             .unwrap();
         workspace(cx, layout);
         serve_chats(cx);
-        (shell, cx)
+        (shell, window_cx)
     }
 
     fn open(shell: &Entity<Shell>, cx: &mut VisualTestContext) -> Entity<BranchPicker> {
@@ -248,7 +246,7 @@ mod tests {
             assert_eq!(s.blocked(Cmd::MoveToWorktree, cx), None);
             s.run(Cmd::MoveToWorktree, window, cx);
         });
-        cx.run_until_parked();
+        cx.run_until_parked_with_frame();
         shell.read_with(cx, |s, _| {
             s.moves
                 .dialog
@@ -270,7 +268,7 @@ mod tests {
     fn answer(cx: &mut VisualTestContext, req: FetchId, body: FetchBody) {
         let hub = cx.update(|_, cx| SyncHub::global(cx));
         hub.update(cx, |hub, cx| hub.answer(req, Ok(body), cx));
-        cx.run_until_parked();
+        cx.run_until_parked_with_frame();
     }
 
     fn tell(cx: &mut VisualTestContext, options: MoveOptions) {
@@ -292,7 +290,7 @@ mod tests {
 
     fn press(cx: &mut VisualTestContext, keys: &str) {
         cx.simulate_keystrokes(keys);
-        cx.run_until_parked();
+        cx.run_until_parked_with_frame();
     }
 
     fn moved(cx: &mut VisualTestContext) -> Option<(MoveTarget, bool)> {
@@ -312,13 +310,14 @@ mod tests {
     }
 
     fn drawn(cx: &mut VisualTestContext, what: &'static str) -> bool {
-        cx.run_until_parked();
+        cx.run_until_parked_with_frame();
         cx.debug_bounds(what).is_some()
     }
 
     #[gpui::test]
     fn enter_moves_to_a_new_worktree_of_a_free_name(cx: &mut TestAppContext) {
-        let (shell, cx) = shown(cx, "/repo");
+        let (shell, mut cx) = shown(cx, "/repo");
+        let cx = &mut cx;
         let view = open(&shell, cx);
         assert_eq!(
             view.read_with(cx, |v, cx| v.typed_text(cx)),
@@ -352,7 +351,8 @@ mod tests {
 
     #[gpui::test]
     fn a_name_that_cannot_be_one_lights_nothing(cx: &mut TestAppContext) {
-        let (shell, cx) = shown(cx, "/repo");
+        let (shell, mut cx) = shown(cx, "/repo");
+        let cx = &mut cx;
         let view = open(&shell, cx);
         // Typing replaces the name offered.
         press(cx, "h a s .");
@@ -376,7 +376,8 @@ mod tests {
 
     #[gpui::test]
     fn from_a_worktree_main_comes_first(cx: &mut TestAppContext) {
-        let (shell, cx) = shown(cx, "/other");
+        let (shell, mut cx) = shown(cx, "/other");
+        let cx = &mut cx;
         let view = open(&shell, cx);
         view.read_with(cx, |v, cx| {
             assert_eq!(v.typed_text(cx), "");
@@ -390,7 +391,8 @@ mod tests {
     /// What `keys` move an agent with uncommitted changes to, and whether
     /// those come along.
     fn moved_by(cx: &mut TestAppContext, keys: &str) -> Option<(MoveTarget, bool)> {
-        let (shell, cx) = shown(cx, "/repo");
+        let (shell, mut cx) = shown(cx, "/repo");
+        let cx = &mut cx;
         open(&shell, cx);
         tell(cx, dirty());
         assert!(drawn(cx, "move-bring") && drawn(cx, "move-stops"));
@@ -414,13 +416,14 @@ mod tests {
 
     #[gpui::test]
     fn the_menu_says_why_a_session_stays(cx: &mut TestAppContext) {
-        let (shell, cx) = shown(cx, "/repo");
+        let (shell, mut cx) = shown(cx, "/repo");
+        let cx = &mut cx;
         let item = |cx: &mut VisualTestContext| {
             shell.update(cx, |s, cx| {
                 s.ask_move_options(id(1), cx);
                 s.open_menu_at(MenuTarget::Session(id(1)), Default::default(), cx);
             });
-            cx.run_until_parked();
+            cx.run_until_parked_with_frame();
         };
         let read = |cx: &mut VisualTestContext| {
             shell.update(cx, |s, cx| {
@@ -508,7 +511,8 @@ mod tests {
 
     #[gpui::test]
     fn a_refused_move_says_why_unless_its_header_does(cx: &mut TestAppContext) {
-        let (shell, cx) = shown(cx, "/repo");
+        let (shell, mut cx) = shown(cx, "/repo");
+        let cx = &mut cx;
         let send = |cx: &mut VisualTestContext| {
             shell.update(cx, |s, cx| {
                 s.move_session(id(1), new_branch("x"), false, cx)

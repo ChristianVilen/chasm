@@ -273,22 +273,20 @@ mod tests {
 
     fn settle(cx: &mut VisualTestContext) {
         for _ in 0..2 {
-            cx.run_until_parked();
-            cx.update(|window, cx| window.simulate_next_frame(cx));
+            cx.run_until_parked_with_frame();
+            cx.run_frame();
         }
-        cx.run_until_parked();
+        cx.run_until_parked_with_frame();
     }
 
-    fn opened(
-        cx: &mut TestAppContext,
-        width: f32,
-    ) -> (gpui::Entity<Shell>, &mut VisualTestContext) {
-        let (shell, cx) = mount(cx);
+    fn opened(cx: &mut TestAppContext, width: f32) -> (gpui::Entity<Shell>, VisualTestContext) {
+        let (shell, mut window_cx) = mount(cx);
+        let cx = &mut window_cx;
         cx.update(|_, cx| crate::shell::init(cx));
         cx.simulate_resize(size(px(width), px(800.)));
         shell.update_in(cx, |s, window, cx| s.toggle_changes(window, cx));
         settle(cx);
-        (shell, cx)
+        (shell, window_cx)
     }
 
     fn panel(cx: &mut VisualTestContext) -> Bounds<Pixels> {
@@ -354,7 +352,8 @@ mod tests {
 
     #[gpui::test]
     fn dragging_the_line_sizes_the_panel_and_a_double_click_resets_it(cx: &mut TestAppContext) {
-        let (shell, cx) = opened(cx, 1600.);
+        let (shell, mut cx) = opened(cx, 1600.);
+        let cx = &mut cx;
         let whole = room(&shell, cx).width;
         near(panel(cx).size.width, whole * SHARE);
         near(panel(cx).right(), px(1600.));

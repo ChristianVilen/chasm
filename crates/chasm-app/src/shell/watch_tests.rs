@@ -58,7 +58,7 @@ pub(super) fn serve_live(
         },
     ];
     hub.update(cx, |hub, cx| hub.apply_events(events, cx));
-    cx.run_until_parked();
+    cx.run_until_parked_with_frame();
 }
 
 /// Where `selector` is drawn, if it is.
@@ -71,7 +71,7 @@ fn click(cx: &mut VisualTestContext, selector: &str) {
         .unwrap_or_else(|| panic!("{selector} isn't drawn"))
         .center();
     cx.simulate_click(at, gpui::Modifiers::none());
-    cx.run_until_parked();
+    cx.run_until_parked_with_frame();
 }
 
 /// The watch actions sent so far, as `kind watch`.
@@ -100,7 +100,8 @@ fn watch_fetches(cx: &mut VisualTestContext) -> Vec<(chasm_protocol::FetchId, St
 
 #[gpui::test]
 fn stop_in_the_popover_stops_the_watch(cx: &mut TestAppContext) {
-    let (_, cx) = shown(cx);
+    let (_, mut cx) = shown(cx);
+    let cx = &mut cx;
     let mut live = crate::chat::tests::live(2, "");
     live.watches = vec![watch(0, "w1", WatchState::Active {})];
     serve_live(cx, 0, live, 1);
@@ -117,7 +118,8 @@ fn stop_in_the_popover_stops_the_watch(cx: &mut TestAppContext) {
 #[gpui::test]
 fn a_change_during_a_fetch_is_fetched_too(cx: &mut TestAppContext) {
     use crate::chat::watches::tests::detail;
-    let (_, cx) = shown(cx);
+    let (_, mut cx) = shown(cx);
+    let cx = &mut cx;
     let paused = watch(
         0,
         "w1",
@@ -138,7 +140,7 @@ fn a_change_during_a_fetch_is_fetched_too(cx: &mut TestAppContext) {
             watch: Box::new(detail(&paused)),
         };
         hub.update(cx, |hub, cx| hub.answer(fetch, Ok(body), cx));
-        cx.run_until_parked();
+        cx.run_until_parked_with_frame();
     };
     list(&paused, 1, cx);
     answer(0, cx);

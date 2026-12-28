@@ -59,7 +59,9 @@ impl Latch {
         if !event.delta.precise() {
             return None;
         }
-        let delta = event.delta.pixel_delta(window.line_height());
+        let delta = event
+            .delta
+            .pixel_delta(window.line_height(), handle.bounds().size);
         let mut inner = self.0.borrow_mut();
         if event.touch_phase == TouchPhase::Started {
             if !inner.took_start {

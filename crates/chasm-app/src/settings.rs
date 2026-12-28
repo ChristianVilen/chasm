@@ -3879,7 +3879,7 @@ mod tests {
             ]);
             hub.apply_events(events, cx);
         });
-        cx.run_until_parked();
+        cx.run_until_parked_with_frame();
     }
 
     /// Switching an agent off writes the order without it, and moves the
@@ -3896,8 +3896,9 @@ mod tests {
             init(cx);
         });
         let hub = cx.update(|cx| SyncHub::global(cx));
-        let (_page, cx) =
+        let (_page, mut cx) =
             cx.add_window_view(|window, cx| SettingsPage::new(hub.clone(), window, cx));
+        let cx = &mut cx;
         publish_config(
             &hub,
             "agents:\n  order: [codex]\n  default_harness: codex\n",
@@ -3917,7 +3918,7 @@ mod tests {
         let click = |id: &'static str, cx: &mut gpui::VisualTestContext| {
             let at = cx.debug_bounds(id).unwrap().center();
             cx.simulate_click(at, Modifiers::default());
-            cx.run_until_parked();
+            cx.run_until_parked_with_frame();
         };
         let order = |v: &str| ("agents.order".to_owned(), Some(v.to_owned()));
         // The last one shown stays.
@@ -3949,8 +3950,9 @@ mod tests {
             init(cx);
         });
         let hub = cx.update(|cx| SyncHub::global(cx));
-        let (page, cx) =
+        let (page, mut cx) =
             cx.add_window_view(|window, cx| SettingsPage::new(hub.clone(), window, cx));
+        let cx = &mut cx;
         publish_config(
             &hub,
             "sidebar:\n  sort: activity\n  outside_processes: 3\n",
@@ -3961,7 +3963,7 @@ mod tests {
             page.show(Section::Sidebar, cx);
             window.focus(&page.focus, cx);
         });
-        cx.run_until_parked();
+        cx.run_until_parked_with_frame();
         let quiet = |key: &str, cx: &mut gpui::VisualTestContext| {
             page.read_with(cx, |page, cx| {
                 let config = page.config(cx).unwrap();
@@ -4023,8 +4025,9 @@ mod tests {
             init(cx);
         });
         let hub = cx.update(|cx| SyncHub::global(cx));
-        let (page, cx) =
+        let (page, mut cx) =
             cx.add_window_view(|window, cx| SettingsPage::new(hub.clone(), window, cx));
+        let cx = &mut cx;
         let push_workspace = |yaml: &str, rev: u32, cx: &mut gpui::VisualTestContext| {
             let config = app_config_from_yaml(yaml);
             hub.update(cx, |hub, cx| {
@@ -4067,7 +4070,7 @@ mod tests {
                 ]);
                 hub.apply_events(events, cx);
             });
-            cx.run_until_parked();
+            cx.run_until_parked_with_frame();
         };
 
         page.update(cx, |page, cx| page.show(Section::Appearance, cx));
@@ -4079,7 +4082,7 @@ mod tests {
         page.update(cx, |page, cx| {
             page.set("ui.theme", Some("system".to_owned()), cx);
         });
-        cx.run_until_parked();
+        cx.run_until_parked_with_frame();
         assert!(cx.debug_bounds("settings-ui.light_theme").is_some());
         assert!(cx.debug_bounds("settings-ui.dark_theme").is_some());
 
@@ -4096,7 +4099,7 @@ mod tests {
                 cx,
             );
         });
-        cx.run_until_parked();
+        cx.run_until_parked_with_frame();
 
         // Unrelated workspace tick with the exact same pre-edit config arrives
         // after Done and before the new AppConfig snapshot.
@@ -4119,7 +4122,7 @@ mod tests {
             page.set("ui.theme", Some("catppuccin-latte".to_owned()), cx);
             page.set("ui.theme", Some("system".to_owned()), cx);
         });
-        cx.run_until_parked();
+        cx.run_until_parked_with_frame();
         let reversal_action = hub.read_with(cx, |hub, _| hub.acted().last().unwrap().0);
 
         // Even a new AppConfig snapshot arriving while the reversal is unacked
@@ -4141,7 +4144,7 @@ mod tests {
                 cx,
             );
         });
-        cx.run_until_parked();
+        cx.run_until_parked_with_frame();
 
         page.read_with(cx, |page, _| {
             assert!(!page.pending.contains_key("ui.theme"));

@@ -151,7 +151,10 @@ fn reached(server: &str, f: Forwarded, then: PortUse, cx: &mut Context<Shell>) {
 fn copied(text: String, arrow: &str, cx: &mut Context<Shell>) {
     say(format!("Copied {text} ({arrow})"), false, cx);
     if !crate::dev_control::enabled() {
-        cx.write_to_clipboard(ClipboardItem::new_string(text));
+        cx.write_clipboard(
+            gpui::ClipboardKind::Standard,
+            ClipboardItem::new_string(text),
+        );
     }
 }
 

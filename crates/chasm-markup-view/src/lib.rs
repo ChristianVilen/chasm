@@ -2408,7 +2408,10 @@ fn copy_button(
         })
         .on_click(move |_, _, cx| {
             cx.stop_propagation();
-            cx.write_to_clipboard(ClipboardItem::new_string(text.to_string()));
+            cx.write_clipboard(
+                gpui::ClipboardKind::Standard,
+                ClipboardItem::new_string(text.to_string()),
+            );
             let at = Instant::now();
             copied.update(cx, |c, cx| {
                 if c.at.is_none() {
@@ -2487,19 +2490,21 @@ mod tests {
         let doc = markup::github::parse_prompt(
             "Run:\n\n```sh\nssh -t cachy 'sudo poweroff'\n\n \t\n```\n",
         );
-        let (_, cx) = cx.add_window_view(|_, _| Body(doc, gpui::px(600.)));
-        cx.run_until_parked();
+        let (_, mut cx) = cx.add_window_view(|_, _| Body(doc, gpui::px(600.)));
+        let cx = &mut cx;
+        cx.run_until_parked_with_frame();
         let button = cx.debug_bounds("copy-code").expect("a Copy button");
         cx.simulate_click(button.center(), gpui::Modifiers::none());
-        cx.run_until_parked();
+        cx.run_until_parked_with_frame();
         assert_eq!(
-            cx.read_from_clipboard().and_then(|c| c.text()).as_deref(),
+            cx.read(|cx| cx.read_clipboard(gpui::ClipboardKind::Standard))
+                .and_then(|c| c.text())
+                .as_deref(),
             Some("ssh -t cachy 'sudo poweroff'\n\n \t")
         );
         assert!(cx.debug_bounds("code-copied").is_some());
-        cx.executor()
-            .advance_clock(std::time::Duration::from_millis(1600));
-        cx.run_until_parked();
+        cx.advance_clock(std::time::Duration::from_millis(1600));
+        cx.run_until_parked_with_frame();
         assert!(cx.debug_bounds("copy-code").is_some());
         assert!(cx.debug_bounds("code-copied").is_none());
     }
@@ -2530,8 +2535,9 @@ mod tests {
             }
         }
         let ran = std::rc::Rc::default();
-        let (_, cx) = cx.add_window_view(|_, _| Commands(std::rc::Rc::clone(&ran)));
-        cx.run_until_parked();
+        let (_, mut cx) = cx.add_window_view(|_, _| Commands(std::rc::Rc::clone(&ran)));
+        let cx = &mut cx;
+        cx.run_until_parked_with_frame();
         let run = cx.debug_bounds("run-code").unwrap();
         let wrap = cx.debug_bounds("wrap-code").unwrap();
         let copy = cx.debug_bounds("copy-code").unwrap();
@@ -2544,12 +2550,13 @@ mod tests {
     #[gpui::test]
     fn a_right_click_in_a_quote_notes_its_markdown(cx: &mut gpui::TestAppContext) {
         let doc = markup::github::parse("before\n\n> - one\n> - two\n");
-        let (_, cx) = cx.add_window_view(|_, _| Body(doc, gpui::px(600.)));
-        cx.run_until_parked();
+        let (_, mut cx) = cx.add_window_view(|_, _| Body(doc, gpui::px(600.)));
+        let cx = &mut cx;
+        cx.run_until_parked_with_frame();
         let quote = cx.debug_bounds("quote").expect("a quote");
         let at = quote.center();
         cx.simulate_mouse_down(at, gpui::MouseButton::Right, gpui::Modifiers::none());
-        cx.run_until_parked();
+        cx.run_until_parked_with_frame();
         let noted = cx.update(|_, cx| super::pressed_quote(at, cx));
         assert_eq!(noted.as_deref(), Some("- one\n- two"));
         let elsewhere = cx.update(|_, cx| super::pressed_quote(quote.origin, cx));

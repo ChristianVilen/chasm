@@ -1076,7 +1076,10 @@ impl ChangesView {
             return;
         };
         let copy = |text: String, cx: &mut Context<Self>| {
-            cx.write_to_clipboard(ClipboardItem::new_string(text));
+            cx.write_clipboard(
+                gpui::ClipboardKind::Standard,
+                ClipboardItem::new_string(text),
+            );
         };
         match pick {
             MenuPick::CopyPath => {
@@ -1608,6 +1611,7 @@ impl ChangesView {
                 };
                 self.scroll_x = self.scroll_x.min(max_x);
                 let path = path.clone();
+                let viewport = viewing.list.clone();
                 div()
                     .id("changes-view")
                     .relative()
@@ -1615,7 +1619,8 @@ impl ChangesView {
                     .min_h_0()
                     .bg(style::well())
                     .on_scroll(cx.listener(move |this, event: &ScrollEvent, window, cx| {
-                        let delta = event.delta.pixel_delta(window.line_height());
+                        let viewport = viewport.viewport_bounds().size;
+                        let delta = event.delta.pixel_delta(window.line_height(), viewport);
                         if delta.x.abs() > delta.y.abs() {
                             this.scroll_x = (this.scroll_x - delta.x).clamp(px(0.), max_x);
                             cx.notify();

@@ -76,14 +76,6 @@ pub struct Marked {
     mark: Mark,
 }
 
-impl IntoElement for Marked {
-    type Element = Self;
-
-    fn into_element(self) -> Self {
-        self
-    }
-}
-
 impl Element for Marked {
     type RequestLayoutState = ();
     type PrepaintState = ();
@@ -139,14 +131,6 @@ pub struct Kept {
     id: ElementId,
     strip: Option<Shaded>,
     mark: Mark,
-}
-
-impl IntoElement for Kept {
-    type Element = Self;
-
-    fn into_element(self) -> Self {
-        self
-    }
 }
 
 /// The strip's scroll, and the place it was last scrolled for.

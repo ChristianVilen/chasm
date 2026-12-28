@@ -478,9 +478,7 @@ fn decode_svg(
 mod tests {
     use super::*;
 
-    fn svg() -> gpui::SvgRenderer {
-        gpui::SvgRenderer::new(std::sync::Arc::new(()))
-    }
+    use crate::svg_draw::naming_files::renderer as svg;
 
     #[test]
     fn only_local_paths_resolve() {

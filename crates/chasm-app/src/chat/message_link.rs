@@ -203,7 +203,10 @@ impl ChatView {
             let host = self.hub.read(cx).host().clone();
             Excerpts::tell_for(&host, link.session, turn, excerpt, cx);
         }
-        cx.write_to_clipboard(ClipboardItem::new_string(crate::links::session(link)));
+        cx.write_clipboard(
+            gpui::ClipboardKind::Standard,
+            ClipboardItem::new_string(crate::links::session(link)),
+        );
         window.dispatch_action(Box::new(MessageLinkCopied), cx);
         cx.notify();
     }
@@ -213,7 +216,10 @@ impl ChatView {
         let Some(quote) = self.link_menu.take().and_then(|m| m.quote) else {
             return;
         };
-        cx.write_to_clipboard(ClipboardItem::new_string(quote.to_string()));
+        cx.write_clipboard(
+            gpui::ClipboardKind::Standard,
+            ClipboardItem::new_string(quote.to_string()),
+        );
         window.dispatch_action(Box::new(QuoteCopied), cx);
         cx.notify();
     }
@@ -374,7 +380,8 @@ mod tests {
     /// turn as any prompt is.
     #[gpui::test]
     fn a_rows_turn_counts_every_prompt_before_it(cx: &mut TestAppContext) {
-        let (chats, cx) = mount_split(cx);
+        let (chats, mut cx) = mount_split(cx);
+        let cx = &mut cx;
         serve_live(cx, (1..=3).map(|n| (n, live(1, ""))).collect(), 0);
         let mut rows = turns(10, 13, &[]);
         rows.push(wake(26, 1));
@@ -412,7 +419,8 @@ mod tests {
     /// that turn shows its prompt.
     #[gpui::test]
     fn a_replys_menu_copies_its_turns_link_and_a_jump_shows_it(cx: &mut TestAppContext) {
-        let (chats, cx) = mount_split(cx);
+        let (chats, mut cx) = mount_split(cx);
+        let cx = &mut cx;
         serve_live(cx, (1..=3).map(|n| (n, live(1, ""))).collect(), 0);
         serve(cx, turns(0, 30, &[]), None);
         frames(cx);
@@ -430,7 +438,9 @@ mod tests {
         let item = cx.debug_bounds("menu-item-0").unwrap();
         cx.simulate_click(item.center(), none);
         frames(cx);
-        let copied = cx.read_from_clipboard().and_then(|c| c.text());
+        let copied = cx
+            .read(|cx| cx.read_clipboard(gpui::ClipboardKind::Standard))
+            .and_then(|c| c.text());
         assert_eq!(copied, Some(format!("chasm://session/{}#30", session(1))));
         assert!(chat.read_with(cx, |c, _| c.link_menu.is_none()));
         // Its chip's tooltip has the start of the turn's prompt.

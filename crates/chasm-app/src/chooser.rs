@@ -4184,7 +4184,8 @@ mod tests {
     #[gpui::test]
     fn tab_completes_the_folder_highlighted_where_no_name_is_shared(cx: &mut gpui::TestAppContext) {
         setup(cx);
-        let (chooser, cx) = open_picker(cx);
+        let (chooser, mut cx) = open_picker(cx);
+        let cx = &mut cx;
         let entry = |name: &str| chasm_protocol::DirectoryEntry {
             name: name.into(),
             path: format!("/home/dev/{name}"),
@@ -4223,7 +4224,8 @@ mod tests {
     fn a_tilde_path_makes_a_project_in_the_servers_home(cx: &mut gpui::TestAppContext) {
         use chasm_protocol::{CheckoutValidation, DirectoryEntry};
         setup(cx);
-        let (chooser, cx) = open_picker(cx);
+        let (chooser, mut cx) = open_picker(cx);
+        let cx = &mut cx;
         chooser.update_in(cx, |c, window, cx| {
             c.picker.as_mut().unwrap().remote = Some(RemoteBrowse {
                 server_id: crate::hosts::ServerId::parse("srv-build").ok(),
@@ -4277,23 +4279,22 @@ mod tests {
 
     /// A project picker with no registered projects, so the repositories
     /// are all it can list.
-    fn open_picker(
-        cx: &mut gpui::TestAppContext,
-    ) -> (Entity<Chooser>, &mut gpui::VisualTestContext) {
+    fn open_picker(cx: &mut gpui::TestAppContext) -> (Entity<Chooser>, gpui::VisualTestContext) {
         open_picker_for(Opens::Shell, cx)
     }
 
     fn open_picker_for(
         opens: Opens,
         cx: &mut gpui::TestAppContext,
-    ) -> (Entity<Chooser>, &mut gpui::VisualTestContext) {
+    ) -> (Entity<Chooser>, gpui::VisualTestContext) {
         let model = Rc::new(SidebarModel::build_placed(&[]));
-        let (chooser, cx) = cx.add_window_view(|window, cx| {
+        let (chooser, mut window_cx) = cx.add_window_view(|window, cx| {
             let hub = SyncHub::global(cx);
             Chooser::projects(hub, model, None, opens, window, cx)
         });
-        cx.run_until_parked();
-        (chooser, cx)
+        let cx = &mut window_cx;
+        cx.run_until_parked_with_frame();
+        (chooser, window_cx)
     }
 
     fn repos_asked(cx: &mut gpui::VisualTestContext) -> Vec<FetchId> {
@@ -4324,11 +4325,11 @@ mod tests {
                 hub.answer(req, Ok(body), cx)
             })
         });
-        cx.run_until_parked();
+        cx.run_until_parked_with_frame();
     }
 
     fn shows(selector: &'static str, cx: &mut gpui::VisualTestContext) -> bool {
-        cx.run_until_parked();
+        cx.run_until_parked_with_frame();
         cx.debug_bounds(selector).is_some()
     }
 
@@ -4347,7 +4348,8 @@ mod tests {
                 status: RootStatus::Scanned { count: 0 },
             })
             .to_vec();
-        let (chooser, cx) = open_picker_for(Opens::Agent, cx);
+        let (chooser, mut cx) = open_picker_for(Opens::Agent, cx);
+        let cx = &mut cx;
         answer_with_roots(Vec::new(), roots, cx);
         chooser.update_in(cx, |c, _, cx| {
             c.query.update(cx, |q, cx| q.set_text("acme", cx))
@@ -4356,7 +4358,7 @@ mod tests {
         chooser.read_with(cx, |c, cx| {
             assert!(!c.picker.as_ref().unwrap().checked(c.query.read(cx).text()));
         });
-        cx.run_until_parked();
+        cx.run_until_parked_with_frame();
         assert!(!shows("chooser-empty", cx));
         chooser.read_with(cx, |c, _| {
             let offered: Vec<&Target> = (c.shown.iter())
@@ -4385,7 +4387,8 @@ mod tests {
             (Opens::Shell, Opens::Shell, Opens::Agent),
             (Opens::Agent, Opens::Agent, Opens::Shell),
         ] {
-            let (chooser, vcx) = open_picker_for(opens, cx);
+            let (chooser, mut vcx) = open_picker_for(opens, cx);
+            let vcx = &mut vcx;
             answer(vec![repo("/code/alpha", None, None)], vcx);
             if opens == Opens::Project {
                 vcx.update(|_, cx| {

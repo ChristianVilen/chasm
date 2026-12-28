@@ -638,7 +638,7 @@ impl ChangesView {
         if picture.zoom.level.is_none() {
             return;
         }
-        picture.zoom.pan += event.delta.pixel_delta(line);
+        picture.zoom.pan += event.delta.pixel_delta(line, stage.area.size);
         stage.settle(&mut picture.zoom);
         cx.stop_propagation();
         cx.notify();
@@ -1108,7 +1108,7 @@ mod tests {
         git(root, &["init", "-q"]);
         git(root, &["add", "a.svg"]);
         git(root, &["commit", "-qm", "a"]);
-        let svg = SvgRenderer::new(Arc::new(()));
+        let svg = crate::svg_draw::naming_files::renderer();
         let file = load(Kind::Image, &path, None, &svg).unwrap();
         assert_eq!(shown(&file.image), SHOWN);
         let revision = load_revision(root, "HEAD", "a.svg", (900, 900), &svg).unwrap();
@@ -1125,7 +1125,7 @@ mod tests {
             .unwrap();
         git(root, &["add", "a.png"]);
         git(root, &["commit", "-qm", "a"]);
-        let svg = SvgRenderer::new(Arc::new(()));
+        let svg = crate::svg_draw::naming_files::renderer();
         let read = load_revision(root, "HEAD", "a.png", (10, 10), &svg).unwrap();
         assert_eq!(read.natural, Some((30, 20)));
         assert!(read.translucent);

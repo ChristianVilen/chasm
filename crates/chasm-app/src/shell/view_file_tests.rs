@@ -10,7 +10,8 @@ fn refer_to_a_commit_in_the_selected_chat(cx: &mut TestAppContext) {
     use crate::chat::{NoComposer, ReferInChat, Referred};
 
     cx.update(crate::changes::init);
-    let (shell, cx) = super::subagent_tests::shown(cx);
+    let (shell, mut cx) = super::subagent_tests::shown(cx);
+    let cx = &mut cx;
     let chat = shell.read_with(cx, |shell, _| shell.selected_chat().unwrap().clone());
     let editor = chat.read_with(cx, |chat, _| chat.composer_editor().clone());
     editor.update(cx, |editor, cx| editor.set_text("", cx));
@@ -26,11 +27,11 @@ fn refer_to_a_commit_in_the_selected_chat(cx: &mut TestAppContext) {
         cx.update(|window, cx| {
             window.dispatch_action(Box::new(ReferInChat(vec![commit(subject)])), cx)
         });
-        cx.run_until_parked();
+        cx.run_until_parked_with_frame();
     };
     // Beside the chat, the composer takes the keys.
     shell.update_in(cx, |shell, window, cx| shell.toggle_changes(window, cx));
-    cx.run_until_parked();
+    cx.run_until_parked_with_frame();
     refer("one", cx);
     cx.simulate_input("x");
     let draft = format!("{} x", commit("one").text());
@@ -41,7 +42,7 @@ fn refer_to_a_commit_in_the_selected_chat(cx: &mut TestAppContext) {
     shell.update_in(cx, |shell, window, cx| {
         shell.maximise_changes(Some(true), window, cx)
     });
-    cx.run_until_parked();
+    cx.run_until_parked_with_frame();
     refer("two", cx);
     assert_eq!(editor.read_with(cx, |e, _| e.chips().len()), 2);
     assert!(shell.read_with(cx, |shell, _| shell.changes_maximised()));
@@ -69,7 +70,8 @@ fn quote_rendered_markdown_into_the_selected_chat(cx: &mut TestAppContext) {
     use chasm_ui::selectable::Pos;
 
     cx.update(crate::changes::init);
-    let (shell, cx) = super::subagent_tests::shown(cx);
+    let (shell, mut cx) = super::subagent_tests::shown(cx);
+    let cx = &mut cx;
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("guide.md");
     std::fs::write(&path, "Before **café**\n\nAfter this.\n").unwrap();
@@ -83,11 +85,11 @@ fn quote_rendered_markdown_into_the_selected_chat(cx: &mut TestAppContext) {
             line: None,
         })
     });
-    cx.run_until_parked();
+    cx.run_until_parked_with_frame();
     shell.update_in(cx, |shell, window, cx| {
         shell.maximise_changes(Some(true), window, cx)
     });
-    cx.run_until_parked();
+    cx.run_until_parked_with_frame();
     let panel = shell.read_with(cx, |shell, _| shell.shown_changes().cloned().unwrap());
     // An event from a different agent in this worktree can't edit this draft.
     panel.update(cx, |_, cx| {
@@ -110,7 +112,7 @@ fn quote_rendered_markdown_into_the_selected_chat(cx: &mut TestAppContext) {
         );
     });
     cx.simulate_keystrokes(">");
-    cx.run_until_parked();
+    cx.run_until_parked_with_frame();
     assert!(!shell.read_with(cx, |shell, _| shell.changes_maximised()));
     assert!(selection.read_with(cx, |s, _| s.range().is_none()));
     cx.simulate_input("reply>");
@@ -129,7 +131,8 @@ fn an_executable_is_viewed_and_edited_and_never_run(cx: &mut TestAppContext) {
     use std::os::unix::fs::PermissionsExt;
 
     cx.update(crate::changes::init);
-    let (shell, cx) = super::subagent_tests::shown(cx);
+    let (shell, mut cx) = super::subagent_tests::shown(cx);
+    let cx = &mut cx;
     let dir = tempfile::tempdir().unwrap();
     let made = |name: &str| {
         let path = dir.path().join(name);
@@ -139,7 +142,7 @@ fn an_executable_is_viewed_and_edited_and_never_run(cx: &mut TestAppContext) {
     };
     let (script, page, video) = (made("run.py"), made("page.html"), made("run.mp4"));
     let viewed = |cx: &mut gpui::VisualTestContext| {
-        cx.run_until_parked();
+        cx.run_until_parked_with_frame();
         shell.read_with(cx, |shell, cx| {
             shell.file_in_view(cx).map(|(path, ..)| path)
         })
@@ -170,7 +173,7 @@ fn an_executable_is_viewed_and_edited_and_never_run(cx: &mut TestAppContext) {
             });
             shell.edit_file(script.clone(), Some(3), None, cx);
         });
-        cx.run_until_parked();
+        cx.run_until_parked_with_frame();
         let edited = shell.update(cx, |shell, _| std::mem::take(&mut shell.edited));
         assert_eq!(edited, [(script.clone(), Some(3))], "{editor}");
         assert_eq!(!REVEALED.take().is_empty(), revealed, "{editor}");
@@ -179,14 +182,15 @@ fn an_executable_is_viewed_and_edited_and_never_run(cx: &mut TestAppContext) {
         let failed = hint.is_some_and(|(text, _)| text.contains("didn't start"));
         assert_eq!(failed, !revealed, "{editor}");
     }
-    assert_eq!(cx.opened_url(), None);
+    assert_eq!(cx.platform().opened_url(), None);
 }
 
 /// A denial's feedback field keeps the keys when the shell next gives
 /// them to the selected pane, as it does the transcript's.
 #[gpui::test]
 fn the_feedback_field_keeps_the_keys_from_the_selected_chat(cx: &mut TestAppContext) {
-    let (shell, cx) = super::subagent_tests::shown(cx);
+    let (shell, mut cx) = super::subagent_tests::shown(cx);
+    let cx = &mut cx;
     let chat = shell.read_with(cx, |shell, _| shell.selected_chat().unwrap().clone());
     let request = chasm_model::RequestId {
         provider: "ask-1".into(),
@@ -209,7 +213,8 @@ fn the_feedback_field_keeps_the_keys_from_the_selected_chat(cx: &mut TestAppCont
 #[gpui::test]
 fn back_forward_and_find_act_on_the_panel_with_the_keys(cx: &mut TestAppContext) {
     cx.update(crate::changes::init);
-    let (shell, cx) = super::subagent_tests::shown(cx);
+    let (shell, mut cx) = super::subagent_tests::shown(cx);
+    let cx = &mut cx;
     let dir = tempfile::tempdir().unwrap();
     let log = dir.path().join("run.log");
     let text: String = (1..=40).map(|n| format!("line {n}\n")).collect();
@@ -226,9 +231,9 @@ fn back_forward_and_find_act_on_the_panel_with_the_keys(cx: &mut TestAppContext)
             })
         });
     });
-    cx.run_until_parked();
+    cx.run_until_parked_with_frame();
     cx.update(|window, _| window.refresh());
-    cx.run_until_parked();
+    cx.run_until_parked_with_frame();
     let panel = shell.read_with(cx, |shell, _| shell.shown_changes().cloned().unwrap());
     let steps = |cx: &mut gpui::VisualTestContext| {
         panel.read_with(cx, |panel, _| (panel.can_step(false), panel.can_step(true)))
@@ -236,7 +241,7 @@ fn back_forward_and_find_act_on_the_panel_with_the_keys(cx: &mut TestAppContext)
     assert_eq!(steps(cx), (true, false));
     let run = |cmd, cx: &mut gpui::VisualTestContext| {
         shell.update_in(cx, |shell, window, cx| shell.run(cmd, window, cx));
-        cx.run_until_parked();
+        cx.run_until_parked_with_frame();
     };
     use crate::prefix::Cmd;
     run(Cmd::Navigate { forward: false }, cx);
@@ -251,7 +256,7 @@ fn back_forward_and_find_act_on_the_panel_with_the_keys(cx: &mut TestAppContext)
     assert!(panel.read_with(cx, |panel, _| panel.finding()));
     // Esc closes the bar first, then the panel.
     cx.simulate_keystrokes("escape");
-    cx.run_until_parked();
+    cx.run_until_parked_with_frame();
     assert!(!panel.read_with(cx, |panel, _| panel.finding()));
     assert!(shell.read_with(cx, |shell, _| shell.shown_changes().is_some()));
 }
@@ -262,12 +267,13 @@ fn the_undo_key_leaves_a_branch_alone_while_a_field_has_the_keys(cx: &mut TestAp
     use chasm_protocol::{Action, GitAct};
 
     cx.update(crate::changes::init);
-    let (shell, cx) = super::subagent_tests::shown(cx);
+    let (shell, mut cx) = super::subagent_tests::shown(cx);
+    let cx = &mut cx;
     let hub = cx.update(|_, cx| SyncHub::global(cx));
     let chat = shell.read_with(cx, |shell, _| shell.selected_chat().unwrap().clone());
     let editor = chat.read_with(cx, |chat, _| chat.composer_editor().clone());
     shell.update_in(cx, |shell, window, cx| shell.toggle_changes(window, cx));
-    cx.run_until_parked();
+    cx.run_until_parked_with_frame();
     let panel = shell.read_with(cx, |shell, _| shell.shown_changes().cloned().unwrap());
     let id: ActionId = format!("{:026}", 7).parse().unwrap();
     let worktree = WorktreeRef {
@@ -287,7 +293,7 @@ fn the_undo_key_leaves_a_branch_alone_while_a_field_has_the_keys(cx: &mut TestAp
                 undo: Some(undo),
             })
         });
-        cx.run_until_parked();
+        cx.run_until_parked_with_frame();
     };
     let undone = |cx: &mut gpui::VisualTestContext| {
         hub.read_with(cx, |hub, _| {
@@ -299,7 +305,7 @@ fn the_undo_key_leaves_a_branch_alone_while_a_field_has_the_keys(cx: &mut TestAp
     };
     let press = |cx: &mut gpui::VisualTestContext| {
         cx.update(|window, cx| window.dispatch_action(Box::new(chasm_editor::Undo), cx));
-        cx.run_until_parked();
+        cx.run_until_parked_with_frame();
     };
     let offers = |cx: &mut gpui::VisualTestContext| {
         shell.read_with(cx, |shell, _| {
@@ -310,25 +316,25 @@ fn the_undo_key_leaves_a_branch_alone_while_a_field_has_the_keys(cx: &mut TestAp
 
     discarded(cx);
     cx.update(|window, cx| window.focus(&editor.focus_handle(cx), cx));
-    cx.run_until_parked();
+    cx.run_until_parked_with_frame();
     press(cx);
     assert_eq!((undone(cx), offers(cx)), (0, 1));
 
     // Undone from elsewhere, its toast offers nothing any more.
     panel.update(cx, |_, cx| cx.emit(ChangesEvent::Undone(id)));
-    cx.run_until_parked();
+    cx.run_until_parked_with_frame();
     assert_eq!(offers(cx), 0);
 
     discarded(cx);
     cx.update(|window, cx| window.focus(&panel.focus_handle(cx), cx));
-    cx.run_until_parked();
+    cx.run_until_parked_with_frame();
     press(cx);
     assert_eq!((undone(cx), offers(cx)), (1, 0));
 }
 
 /// Whether the banner that says why something wasn't done is drawn.
 fn told(cx: &mut gpui::VisualTestContext) -> bool {
-    cx.run_until_parked();
+    cx.run_until_parked_with_frame();
     cx.debug_bounds("dismiss-notice").is_some()
 }
 
@@ -337,7 +343,8 @@ fn a_refusal_shows_over_a_maximised_panel_until_the_next_try(cx: &mut TestAppCon
     use crate::changes::ChangesEvent;
 
     cx.update(crate::changes::init);
-    let (shell, cx) = super::subagent_tests::shown(cx);
+    let (shell, mut cx) = super::subagent_tests::shown(cx);
+    let cx = &mut cx;
     for max in [false, true] {
         shell.update_in(cx, |shell, window, cx| {
             shell.maximise_changes(Some(true), window, cx);

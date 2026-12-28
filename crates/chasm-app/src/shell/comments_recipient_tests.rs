@@ -34,7 +34,7 @@ fn chats(ns: &[u8]) -> Vec<Row> {
 fn panel(m: &Machines, host: &HostId, cx: &mut VisualTestContext) -> Entity<ChangesView> {
     let shell = m.shell(host, cx);
     shell.update_in(cx, |shell, window, cx| shell.toggle_changes(window, cx));
-    cx.run_until_parked();
+    cx.run_until_parked_with_frame();
     let view = shell.read_with(cx, |shell, _| shell.shown_changes().unwrap().clone());
     save_comment(&view, "why?", cx);
     redraw(cx);
@@ -49,7 +49,7 @@ fn serve(m: &Machines, host: &HostId, cx: &mut VisualTestContext) {
 
 fn redraw(cx: &mut VisualTestContext) {
     cx.update(|window, _| window.refresh());
-    cx.run_until_parked();
+    cx.run_until_parked_with_frame();
 }
 
 fn titles(view: &Entity<ChangesView>, cx: &mut VisualTestContext) -> Vec<String> {
@@ -76,7 +76,8 @@ fn with(mut row: Row, change: impl FnOnce(&mut chasm_protocol::SessionSummary)) 
 
 #[gpui::test]
 fn the_menu_lists_the_worktrees_chats_as_the_sidebar_does(cx: &mut TestAppContext) {
-    let (m, cx) = mount(&[], cx);
+    let (m, mut cx) = mount(&[], cx);
+    let cx = &mut cx;
     let here = HostId::Local;
     let mut rows = chats(&[1, 3]);
     // Newer than chat 1, whose tab is before it.
@@ -109,7 +110,8 @@ fn the_menu_lists_the_worktrees_chats_as_the_sidebar_does(cx: &mut TestAppContex
 
 #[gpui::test]
 fn comments_with_no_chat_left_start_one_that_shows(cx: &mut TestAppContext) {
-    let (m, cx) = mount(&[], cx);
+    let (m, mut cx) = mount(&[], cx);
+    let cx = &mut cx;
     let here = HostId::Local;
     m.connect(&here, chats(&[1]), 1, cx);
     let view = panel(&m, &here, cx);
@@ -118,7 +120,7 @@ fn comments_with_no_chat_left_start_one_that_shows(cx: &mut TestAppContext) {
     assert_eq!(goes_to(&view, cx).as_deref(), Some("New chat"));
     serve(&m, &here, cx);
     view.update(cx, |view, cx| view.send(cx));
-    cx.run_until_parked();
+    cx.run_until_parked_with_frame();
     let (start, _) = acted(&m, &here, cx)[0].clone();
     // The chat is listed before its start is answered, so the panel reads
     // it by then, which holds up other actions.
@@ -153,13 +155,14 @@ fn ack(
     m.hub(host, cx).update(cx, |hub, cx| {
         hub.apply_events(vec![chasm_client::Event::Ack { action_id, result }], cx)
     });
-    cx.run_until_parked();
+    cx.run_until_parked_with_frame();
 }
 
 /// Chats 1 and 2 are there on both machines, under other names.
 #[gpui::test]
 fn comments_on_a_servers_worktree_stay_on_that_server(cx: &mut TestAppContext) {
-    let (m, cx) = mount(&["build"], cx);
+    let (m, mut cx) = mount(&["build"], cx);
+    let cx = &mut cx;
     let (here, build) = (HostId::Local, server("build"));
     m.connect(&here, chats(&[1]), 1, cx);
     let mut rows = chats(&[]);
@@ -171,7 +174,7 @@ fn comments_on_a_servers_worktree_stay_on_that_server(cx: &mut TestAppContext) {
     assert_eq!(goes_to(&view, cx).as_deref(), Some("remote 2"));
     serve(&m, &build, cx);
     view.update(cx, |view, cx| view.send(cx));
-    cx.run_until_parked();
+    cx.run_until_parked_with_frame();
     assert!(matches!(
         &acted(&m, &build, cx)[..],
         [(_, Action::Send { session, .. })] if *session == sid(2)
@@ -184,7 +187,7 @@ fn comments_on_a_servers_worktree_stay_on_that_server(cx: &mut TestAppContext) {
     redraw(cx);
     serve(&m, &build, cx);
     view.update(cx, |view, cx| view.send(cx));
-    cx.run_until_parked();
+    cx.run_until_parked_with_frame();
     assert!(matches!(
         acted(&m, &build, cx).last(),
         Some((_, Action::NewSession { .. }))
@@ -196,7 +199,8 @@ fn comments_on_a_servers_worktree_stay_on_that_server(cx: &mut TestAppContext) {
 /// the default again.
 #[gpui::test]
 fn an_archived_pick_falls_back_to_the_default(cx: &mut TestAppContext) {
-    let (m, cx) = mount(&[], cx);
+    let (m, mut cx) = mount(&[], cx);
+    let cx = &mut cx;
     let here = HostId::Local;
     m.connect(&here, chats(&[1, 2]), 1, cx);
     let view = panel(&m, &here, cx);
@@ -222,7 +226,8 @@ fn comments_are_left_for_the_next_window(cx: &mut TestAppContext) {
 }
 
 fn comments_are_left(here: HostId, cx: &mut TestAppContext) {
-    let (m, cx) = mount(&["build"], cx);
+    let (m, mut cx) = mount(&["build"], cx);
+    let cx = &mut cx;
     let dir = tempfile::tempdir().unwrap();
     m.connect(&here, chats(&[1]), 1, cx);
     cx.update(|_, cx| crate::kept::init(dir.path(), cx));
@@ -244,7 +249,8 @@ fn comments_are_left(here: HostId, cx: &mut TestAppContext) {
 /// changes: comments, one half written, and those in a prompt that waits.
 #[gpui::test]
 fn comments_are_on_disk_soon_after_a_change(cx: &mut TestAppContext) {
-    let (m, cx) = mount(&["build"], cx);
+    let (m, mut cx) = mount(&["build"], cx);
+    let cx = &mut cx;
     for host in [HostId::Local, server("build")] {
         let dir = tempfile::tempdir().unwrap();
         let file = dir.path().join(crate::kept::FILE);
@@ -252,9 +258,8 @@ fn comments_are_on_disk_soon_after_a_change(cx: &mut TestAppContext) {
         cx.update(|_, cx| crate::kept::init(dir.path(), cx));
         let view = panel(&m, &host, cx);
         let on_disk = |cx: &mut VisualTestContext| {
-            cx.executor()
-                .advance_clock(crate::actions::draft::SAVE_DELAY);
-            cx.run_until_parked();
+            cx.advance_clock(crate::actions::draft::SAVE_DELAY);
+            cx.run_until_parked_with_frame();
             let unsaved = std::fs::read(&file).ok()?;
             let mut unsaved: crate::kept::Unsaved = serde_json::from_slice(&unsaved).unwrap();
             unsaved.take_comments(&host)
@@ -278,7 +283,7 @@ fn comments_are_on_disk_soon_after_a_change(cx: &mut TestAppContext) {
 
         serve(&m, &host, cx);
         view.update(cx, |view, cx| view.send(cx));
-        cx.run_until_parked();
+        cx.run_until_parked_with_frame();
         let sent = acted(&m, &host, cx).pop().unwrap().0;
         assert!(
             serde_json::to_string(&has(cx))
@@ -302,7 +307,8 @@ fn comments_are_on_disk_soon_after_a_change(cx: &mut TestAppContext) {
 /// paths are the same, and go with a server that is removed.
 #[gpui::test]
 fn comments_of_one_machine_never_show_on_another(cx: &mut TestAppContext) {
-    let (m, cx) = mount(&["build", "test"], cx);
+    let (m, mut cx) = mount(&["build", "test"], cx);
+    let cx = &mut cx;
     let [here, build, test] = [HostId::Local, server("build"), server("test")];
     let dir = tempfile::tempdir().unwrap();
     for host in [&here, &build, &test] {
@@ -327,6 +333,6 @@ fn comments_of_one_machine_never_show_on_another(cx: &mut TestAppContext) {
     let id = build.remote_id().unwrap().clone();
     let gone = m.reg.update(cx, |r, cx| r.remove_remote(&id, cx));
     assert!(gone.unwrap().is_some());
-    cx.run_until_parked();
+    cx.run_until_parked_with_frame();
     cx.update(|_, cx| assert_eq!(crate::kept::take_comments(&build, cx), None));
 }

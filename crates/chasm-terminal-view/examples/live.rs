@@ -71,7 +71,10 @@ impl Live {
         });
         cx.subscribe(&pane, |_, _, event, cx| match event {
             TerminalPaneEvent::Clipboard(text) => {
-                cx.write_to_clipboard(ClipboardItem::new_string(text.clone()));
+                cx.write_clipboard(
+                    gpui::ClipboardKind::Standard,
+                    ClipboardItem::new_string(text.clone()),
+                );
                 eprintln!("live: copied {} bytes", text.len());
             }
             TerminalPaneEvent::Bell => eprintln!("live: bell"),
@@ -173,10 +176,13 @@ fn main() {
                 window_bounds: Some(WindowBounds::Windowed(bounds)),
                 ..Default::default()
             };
-            cx.open_window(options, |window, cx| {
+            let opening = cx.open_window(options, |window, cx| {
                 cx.new(|cx| Live::new(paths, terminals, window, cx))
+            });
+            cx.spawn(async move |cx| {
+                opening.await.expect("open window");
+                cx.update(|cx| cx.activate(true));
             })
-            .expect("open window");
-            cx.activate(true);
+            .detach();
         });
 }

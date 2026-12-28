@@ -14,10 +14,7 @@ struct Fixture {
 }
 
 /// The panel on the worktree at `root` on a server.
-fn fixture<'a>(
-    root: &std::path::Path,
-    cx: &'a mut TestAppContext,
-) -> (Fixture, &'a mut VisualTestContext) {
+fn fixture(root: &std::path::Path, cx: &mut TestAppContext) -> (Fixture, VisualTestContext) {
     let id = ServerId::parse("srv").unwrap();
     let server = Arc::new(FakeForwards::default());
     let handle = cx.update(|cx| {
@@ -33,15 +30,16 @@ fn fixture<'a>(
         })
     });
     let hub = handle.hub().clone();
-    let (view, cx) = cx.add_window_view(|_, cx| ChangesView::new_for_host(handle, cx));
+    let (view, mut window_cx) = cx.add_window_view(|_, cx| ChangesView::new_for_host(handle, cx));
+    let cx = &mut window_cx;
     cx.simulate_resize(gpui::size(px(900.), px(1000.)));
     let worktree = WorktreeRef {
         project: ProjectId("p".into()),
         path: root.to_str().unwrap().into(),
     };
     view.update(cx, |view, cx| view.set_target(Some(worktree), None, cx));
-    cx.run_until_parked();
-    (Fixture { view, hub, server }, cx)
+    cx.run_until_parked_with_frame();
+    (Fixture { view, hub, server }, window_cx)
 }
 
 impl Fixture {
@@ -69,8 +67,7 @@ impl Fixture {
 
     /// The same, after the next look at the server.
     fn later(&self, cx: &mut VisualTestContext) -> String {
-        cx.executor()
-            .advance_clock(std::time::Duration::from_secs(4));
+        cx.advance_clock(std::time::Duration::from_secs(4));
         self.shown(cx)
     }
 }
@@ -80,7 +77,8 @@ fn a_servers_file_shows_as_it_is_there(cx: &mut TestAppContext) {
     let here = tempfile::tempdir().unwrap();
     std::fs::write(here.path().join("a.txt"), "this machine's").unwrap();
     std::fs::write(here.path().join("only-here.txt"), "this machine's").unwrap();
-    let (it, cx) = fixture(here.path(), cx);
+    let (it, mut cx) = fixture(here.path(), cx);
+    let cx = &mut cx;
     let at = |name: &str| here.path().join(name);
     let serve = |name: &str, text: &str, ms| {
         it.server
@@ -132,7 +130,8 @@ fn png(width: u32, height: u32) -> Vec<u8> {
 fn a_changed_image_shows_before_and_after(cx: &mut TestAppContext) {
     let here = tempfile::tempdir().unwrap();
     std::fs::write(here.path().join("a.png"), png(50, 50)).unwrap();
-    let (it, cx) = fixture(here.path(), cx);
+    let (it, mut cx) = fixture(here.path(), cx);
+    let cx = &mut cx;
     cx.update(|_, cx| crate::chat::viewer::init(cx));
     let at = |name: &str| here.path().join(name).to_str().unwrap().to_owned();
     let rev = "1f".repeat(20);

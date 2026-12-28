@@ -50,7 +50,7 @@ fn job(pid: i32, path: &str, ports: &[u16]) -> Job {
 
 /// A pane on a chat in `/shop`, whose server's ports go to the ones
 /// `offset` above.
-fn fixture(offset: u16, cx: &mut TestAppContext) -> (Fixture, &mut VisualTestContext) {
+fn fixture(offset: u16, cx: &mut TestAppContext) -> (Fixture, VisualTestContext) {
     let home = tempfile::tempdir().unwrap();
     let id = ServerId::parse("srv").unwrap();
     let forwards = Arc::new(FakeForwards {
@@ -75,9 +75,11 @@ fn fixture(offset: u16, cx: &mut TestAppContext) -> (Fixture, &mut VisualTestCon
     let hub = handle.hub().clone();
     let host = handle.id().clone();
     connect(&hub, cx);
-    let (pane, cx) = cx.add_window_view(|w, cx| Browser::new_for_host(handle, owner(), w, cx));
+    let (pane, mut window_cx) =
+        cx.add_window_view(|w, cx| Browser::new_for_host(handle, owner(), w, cx));
+    let cx = &mut window_cx;
     pane.update(cx, |b, _| b.worktree = Some(worktree("/shop")));
-    cx.run_until_parked();
+    cx.run_until_parked_with_frame();
     let fixture = Fixture {
         pane,
         hub,
@@ -85,7 +87,7 @@ fn fixture(offset: u16, cx: &mut TestAppContext) -> (Fixture, &mut VisualTestCon
         host,
         _home: home,
     };
-    (fixture, cx)
+    (fixture, window_cx)
 }
 
 fn connect(hub: &Entity<SyncHub>, cx: &mut TestAppContext) {
@@ -99,13 +101,13 @@ fn connect(hub: &Entity<SyncHub>, cx: &mut TestAppContext) {
 impl Fixture {
     fn hear(&self, event: Event, cx: &mut VisualTestContext) {
         self.pane.update_in(cx, |b, w, cx| b.hear(event, w, cx));
-        cx.run_until_parked();
+        cx.run_until_parked_with_frame();
     }
 
     /// Opens `url` as the address field does, and has it load.
     fn open(&self, url: &str, cx: &mut VisualTestContext) {
         assert!(self.pane.update(cx, |b, cx| b.navigate(url, cx)));
-        cx.run_until_parked();
+        cx.run_until_parked_with_frame();
         self.load(cx);
     }
 
@@ -160,7 +162,7 @@ impl Fixture {
             b.follow(cx);
             cx.notify();
         });
-        cx.run_until_parked();
+        cx.run_until_parked_with_frame();
     }
 
     fn forwarded(&self) -> Vec<u16> {
@@ -202,7 +204,7 @@ impl Fixture {
 
     fn follow(&self, cx: &mut VisualTestContext) {
         self.pane.update(cx, |b, cx| b.follow(cx));
-        cx.run_until_parked();
+        cx.run_until_parked_with_frame();
     }
 }
 
@@ -212,20 +214,22 @@ fn at(url: &str) -> Option<String> {
 
 #[gpui::test]
 fn an_address_opens_from_its_port_here_and_reads_as_the_server_s(cx: &mut TestAppContext) {
-    let (f, cx) = fixture(0, cx);
+    let (f, mut cx) = fixture(0, cx);
+    let cx = &mut cx;
     f.open("localhost:5173/a?b=c", cx);
     assert_eq!(f.loads(cx), [at("http://localhost:5173/a?b=c")]);
     assert_eq!(f.page(cx).as_deref(), Some("localhost:5173/a?b=c"));
     assert_eq!(f.said(cx), "", "the same number needs no word");
     assert!(cx.debug_bounds("browser-server").is_some());
     f.pane.update(cx, |b, cx| b.reload(cx));
-    cx.run_until_parked();
+    cx.run_until_parked_with_frame();
     assert_eq!(f.loads(cx), [None]);
 }
 
 #[gpui::test]
 fn a_port_taken_here_is_told_and_the_address_stays_the_server_s(cx: &mut TestAppContext) {
-    let (f, cx) = fixture(1, cx);
+    let (f, mut cx) = fixture(1, cx);
+    let cx = &mut cx;
     f.listen(vec![job(1, "/shop", &[5173, 3000])], cx);
     f.open("localhost:5173/a", cx);
     assert_eq!(f.loads(cx), [at("http://localhost:5174/a")]);
@@ -244,12 +248,13 @@ fn a_port_taken_here_is_told_and_the_address_stays_the_server_s(cx: &mut TestApp
 
 #[gpui::test]
 fn only_the_server_s_own_addresses_open(cx: &mut TestAppContext) {
-    let (f, cx) = fixture(0, cx);
+    let (f, mut cx) = fixture(0, cx);
+    let cx = &mut cx;
     assert!(
         !f.pane
             .update(cx, |b, cx| b.navigate("https://example.com", cx))
     );
-    cx.run_until_parked();
+    cx.run_until_parked_with_frame();
     let said = f.said(cx);
     assert!(said.contains("Enter an address on build-box"), "{said}");
     assert!(f.loads(cx).is_empty());
@@ -258,22 +263,24 @@ fn only_the_server_s_own_addresses_open(cx: &mut TestAppContext) {
 
 #[gpui::test]
 fn nothing_listening_is_told_with_the_server_s_name(cx: &mut TestAppContext) {
-    let (f, cx) = fixture(0, cx);
+    let (f, mut cx) = fixture(0, cx);
+    let cx = &mut cx;
     f.silence(&[5173]);
     f.pane.update(cx, |b, cx| b.navigate("localhost:5173", cx));
-    cx.run_until_parked();
+    cx.run_until_parked_with_frame();
     assert_eq!(f.said(cx), "Nothing listens on port 5173 on build-box.");
     assert!(f.loads(cx).is_empty());
     // Reload tries it again.
     f.silence(&[]);
     f.pane.update(cx, |b, cx| b.reload(cx));
-    cx.run_until_parked();
+    cx.run_until_parked_with_frame();
     assert_eq!(f.loads(cx), [at("http://localhost:5173/")]);
 }
 
 #[gpui::test]
 fn the_worktree_s_ports_are_forwarded_with_the_page(cx: &mut TestAppContext) {
-    let (f, cx) = fixture(0, cx);
+    let (f, mut cx) = fixture(0, cx);
+    let cx = &mut cx;
     let shop = |ports: &[u16]| vec![job(1, "/shop", ports), job(2, "/other", &[8000])];
     f.listen(shop(&[5173, 3000]), cx);
     f.open("localhost:5173", cx);
@@ -294,7 +301,8 @@ fn the_worktree_s_ports_are_forwarded_with_the_page(cx: &mut TestAppContext) {
 
 #[gpui::test]
 fn a_page_that_moves_to_another_port_goes_on_there(cx: &mut TestAppContext) {
-    let (f, cx) = fixture(1, cx);
+    let (f, mut cx) = fixture(1, cx);
+    let cx = &mut cx;
     f.open("localhost:5173", cx);
     f.loads(cx);
     f.moved("http://localhost:3000/login?next=%2F", false, cx);
@@ -310,7 +318,8 @@ fn a_page_that_moves_to_another_port_goes_on_there(cx: &mut TestAppContext) {
 
 #[gpui::test]
 fn a_page_stays_when_nothing_listens_where_it_goes(cx: &mut TestAppContext) {
-    let (f, cx) = fixture(0, cx);
+    let (f, mut cx) = fixture(0, cx);
+    let cx = &mut cx;
     f.open("localhost:5173", cx);
     f.loads(cx);
     f.silence(&[3000]);
@@ -323,7 +332,8 @@ fn a_page_stays_when_nothing_listens_where_it_goes(cx: &mut TestAppContext) {
 
 #[gpui::test]
 fn a_form_s_content_isn_t_dropped_silently(cx: &mut TestAppContext) {
-    let (f, cx) = fixture(0, cx);
+    let (f, mut cx) = fixture(0, cx);
+    let cx = &mut cx;
     f.open("localhost:5173", cx);
     f.loads(cx);
     f.moved("http://localhost:3000/login", true, cx);
@@ -334,18 +344,20 @@ fn a_form_s_content_isn_t_dropped_silently(cx: &mut TestAppContext) {
 
 #[gpui::test]
 fn new_windows_on_the_server_open_in_the_pane(cx: &mut TestAppContext) {
-    let (f, cx) = fixture(1, cx);
+    let (f, mut cx) = fixture(1, cx);
+    let cx = &mut cx;
     f.open("localhost:5173", cx);
     f.loads(cx);
     f.hear(Event::Open("http://localhost:5174/next".into()), cx);
     assert_eq!(f.loads(cx), [at("http://localhost:5174/next")]);
     assert_eq!(f.page(cx).as_deref(), Some("localhost:5173/next"));
-    assert_eq!(cx.opened_url(), None);
+    assert_eq!(cx.platform().opened_url(), None);
 }
 
 #[gpui::test]
 fn a_page_loads_once_more_after_the_server_was_away(cx: &mut TestAppContext) {
-    let (f, cx) = fixture(1, cx);
+    let (f, mut cx) = fixture(1, cx);
+    let cx = &mut cx;
     f.open("localhost:5173/a", cx);
     f.loads(cx);
     f.leave(true, cx);
@@ -353,8 +365,8 @@ fn a_page_loads_once_more_after_the_server_was_away(cx: &mut TestAppContext) {
     // WebKit's own word for it isn't shown.
     f.hear(Event::Status(Some(server::CANNOT_LOAD.into())), cx);
     assert!(!f.said(cx).contains(server::CANNOT_LOAD), "{}", f.said(cx));
-    cx.executor().advance_clock(Duration::from_secs(10));
-    cx.run_until_parked();
+    cx.advance_clock(Duration::from_secs(10));
+    cx.run_until_parked_with_frame();
     assert!(f.loads(cx).is_empty());
 
     f.come_back(cx);
@@ -365,14 +377,15 @@ fn a_page_loads_once_more_after_the_server_was_away(cx: &mut TestAppContext) {
     for _ in 0..3 {
         f.follow(cx);
     }
-    cx.executor().advance_clock(Duration::from_secs(10));
-    cx.run_until_parked();
+    cx.advance_clock(Duration::from_secs(10));
+    cx.run_until_parked_with_frame();
     assert!(f.loads(cx).is_empty(), "once");
 }
 
 #[gpui::test]
 fn a_page_whose_connection_held_goes_on(cx: &mut TestAppContext) {
-    let (f, cx) = fixture(0, cx);
+    let (f, mut cx) = fixture(0, cx);
+    let cx = &mut cx;
     f.open("localhost:5173", cx);
     f.loads(cx);
     f.leave(false, cx);
@@ -384,11 +397,12 @@ fn a_page_whose_connection_held_goes_on(cx: &mut TestAppContext) {
 
 #[gpui::test]
 fn an_address_opened_while_the_server_is_away_opens_on_its_return(cx: &mut TestAppContext) {
-    let (f, cx) = fixture(0, cx);
+    let (f, mut cx) = fixture(0, cx);
+    let cx = &mut cx;
     f.leave(true, cx);
     f.pane
         .update(cx, |b, cx| b.navigate("localhost:5173/a", cx));
-    cx.run_until_parked();
+    cx.run_until_parked_with_frame();
     assert!(f.said(cx).contains("Reconnecting to build-box…"));
     assert!(f.loads(cx).is_empty());
     f.come_back(cx);
@@ -397,9 +411,10 @@ fn an_address_opened_while_the_server_is_away_opens_on_its_return(cx: &mut TestA
 
 #[gpui::test]
 fn a_load_that_fails_is_tried_once_more(cx: &mut TestAppContext) {
-    let (f, cx) = fixture(0, cx);
+    let (f, mut cx) = fixture(0, cx);
+    let cx = &mut cx;
     f.pane.update(cx, |b, cx| b.navigate("localhost:5173", cx));
-    cx.run_until_parked();
+    cx.run_until_parked_with_frame();
     assert_eq!(f.loads(cx).len(), 1);
     let fail = || Event::Status(Some(server::CANNOT_LOAD.into()));
     f.hear(fail(), cx);
@@ -411,7 +426,8 @@ fn a_load_that_fails_is_tried_once_more(cx: &mut TestAppContext) {
 
 #[gpui::test]
 fn notes_name_the_server_s_address_and_their_pictures_go_there(cx: &mut TestAppContext) {
-    let (f, cx) = fixture(1, cx);
+    let (f, mut cx) = fixture(1, cx);
+    let cx = &mut cx;
     f.open("localhost:5173/usage", cx);
     let layout = br#"{"width":600,"height":400,"elements":[]}"#;
     let frame = Frame::new(600, 400, vec![255; 600 * 400 * 4], layout).unwrap();
@@ -424,7 +440,7 @@ fn notes_name_the_server_s_address_and_their_pictures_go_there(cx: &mut TestAppC
         };
         cx.notify();
     });
-    cx.run_until_parked();
+    cx.run_until_parked_with_frame();
     let origin = f.pane.read_with(cx, |b, _| b.bounds.get().origin);
     let (from, to) = (point(px(10.), px(10.)), point(px(160.), px(80.)));
     // One kept, and the open one with it, as only several name their page.
@@ -433,7 +449,7 @@ fn notes_name_the_server_s_address_and_their_pictures_go_there(cx: &mut TestAppC
         cx.simulate_mouse_up(origin + to, MouseButton::Left, Modifiers::none());
         cx.simulate_keystrokes("f i x");
         cx.simulate_keystrokes(send);
-        cx.run_until_parked();
+        cx.run_until_parked_with_frame();
     }
     let attached = f.forwards.attached.lock().unwrap().clone();
     assert_eq!(attached.len(), 2, "{}", f.said(cx));
@@ -451,7 +467,7 @@ impl Fixture {
         cx: &mut VisualTestContext,
     ) -> Result<chasm_protocol::BrowserReply, String> {
         (self.pane).update_in(cx, |b, w, cx| b.agent_call(1, command, w, cx));
-        cx.run_until_parked();
+        cx.run_until_parked_with_frame();
         let answered = self.hub.update(cx, |h, _| h.browser_replies.pop());
         answered.expect("an answer").1
     }
@@ -462,12 +478,13 @@ const SNAPSHOT: chasm_protocol::BrowserCommand = chasm_protocol::BrowserCommand:
 
 #[gpui::test]
 fn an_agent_s_page_loads_through_the_server_s_port(cx: &mut TestAppContext) {
-    let (f, cx) = fixture(1, cx);
+    let (f, mut cx) = fixture(1, cx);
+    let cx = &mut cx;
     let url = "http://localhost:5173/a".to_owned().try_into().unwrap();
     f.pane.update(cx, |b, cx| b.request(Some(url), None, cx));
     f.pane
         .update_in(cx, |b, w, cx| b.agent_call(1, SNAPSHOT, w, cx));
-    cx.run_until_parked();
+    cx.run_until_parked_with_frame();
     assert_eq!(f.loads(cx), [at("http://localhost:5174/a")]);
     let answered = f.hub.read_with(cx, |h, _| h.browser_replies.len());
     assert_eq!(answered, 0, "it waits for the page");
@@ -475,7 +492,8 @@ fn an_agent_s_page_loads_through_the_server_s_port(cx: &mut TestAppContext) {
 
 #[gpui::test]
 fn an_agent_can_open_another_page_after_the_first_moved_on(cx: &mut TestAppContext) {
-    let (f, cx) = fixture(0, cx);
+    let (f, mut cx) = fixture(0, cx);
+    let cx = &mut cx;
     let ask = |url: &str, cx: &mut VisualTestContext| {
         let url = url.to_owned().try_into().unwrap();
         f.pane.update(cx, |b, cx| {
@@ -497,18 +515,20 @@ fn an_agent_can_open_another_page_after_the_first_moved_on(cx: &mut TestAppConte
 
 #[gpui::test]
 fn an_agent_is_told_what_keeps_a_page_from_opening(cx: &mut TestAppContext) {
-    let (f, cx) = fixture(1, cx);
+    let (f, mut cx) = fixture(1, cx);
+    let cx = &mut cx;
     assert!(f.ask(SNAPSHOT, cx).unwrap_err().contains("no page yet"));
     f.silence(&[5173]);
     f.pane.update(cx, |b, cx| b.navigate("localhost:5173", cx));
-    cx.run_until_parked();
+    cx.run_until_parked_with_frame();
     let told = f.ask(SNAPSHOT, cx).unwrap_err();
     assert!(told.contains("Nothing listens on port 5173"), "{told}");
 }
 
 #[gpui::test]
 fn an_agent_sees_only_the_server_s_addresses(cx: &mut TestAppContext) {
-    let (f, cx) = fixture(1, cx);
+    let (f, mut cx) = fixture(1, cx);
+    let cx = &mut cx;
     f.listen(vec![job(1, "/shop", &[5173, 3000])], cx);
     f.open("localhost:5173/a", cx);
     let there = |cx: &mut VisualTestContext| {
@@ -530,7 +550,7 @@ fn an_agent_sees_only_the_server_s_addresses(cx: &mut TestAppContext) {
     f.pane.update(cx, |b, _| b.agent_calls = 0);
     f.silence(&[5173]);
     f.pane.update(cx, |b, cx| b.navigate("localhost:5173", cx));
-    cx.run_until_parked();
+    cx.run_until_parked_with_frame();
     let told = f.ask(SNAPSHOT, cx).unwrap_err();
     assert!(
         told.contains("asked to open http://shop.localhost:5173/x"),
@@ -546,7 +566,8 @@ fn an_agent_sees_only_the_server_s_addresses(cx: &mut TestAppContext) {
 
 #[gpui::test]
 fn an_agent_s_screenshot_goes_to_the_server(cx: &mut TestAppContext) {
-    let (f, cx) = fixture(1, cx);
+    let (f, mut cx) = fixture(1, cx);
+    let cx = &mut cx;
     let layout = br#"{"width":2,"height":1}"#;
     let frame = Frame::new(2, 1, vec![255; 8], layout).unwrap();
     let store = |cx: &mut VisualTestContext| f.pane.read_with(cx, |b, cx| b.takes_files(cx));
@@ -576,16 +597,17 @@ fn an_agent_s_screenshot_goes_to_the_server(cx: &mut TestAppContext) {
 
 #[gpui::test]
 fn an_agent_s_reload_waits_for_the_page(cx: &mut TestAppContext) {
-    let (f, cx) = fixture(1, cx);
+    let (f, mut cx) = fixture(1, cx);
+    let cx = &mut cx;
     f.open("localhost:5173/a", cx);
     f.loads(cx);
     f.pane
         .update_in(cx, |b, w, cx| b.agent_call(1, RELOAD, w, cx));
-    cx.run_until_parked();
+    cx.run_until_parked_with_frame();
     assert_eq!(f.loads(cx), [None]);
     f.load(cx);
-    cx.executor().advance_clock(Duration::from_millis(200));
-    cx.run_until_parked();
+    cx.advance_clock(Duration::from_millis(200));
+    cx.run_until_parked_with_frame();
     let answered = f.hub.update(cx, |h, _| h.browser_replies.pop());
     assert!(answered.unwrap().1.unwrap().text.starts_with("Reloaded"));
 }
@@ -607,13 +629,13 @@ impl Fixture {
             limit_ms,
         };
         (self.pane).update_in(cx, |b, w, cx| b.agent_call(call, command, w, cx));
-        cx.run_until_parked();
+        cx.run_until_parked_with_frame();
     }
 
     fn sight(&self, sight: &'static str, cx: &mut VisualTestContext) {
         self.pane.update(cx, |b, _| b.sight = Some(sight));
-        cx.executor().advance_clock(Duration::from_secs(1));
-        cx.run_until_parked();
+        cx.advance_clock(Duration::from_secs(1));
+        cx.run_until_parked_with_frame();
     }
 
     /// The calls answered since last asked.
@@ -629,7 +651,8 @@ impl Fixture {
 
 #[gpui::test]
 fn an_agent_s_wait_goes_on_until_the_page_shows_it(cx: &mut TestAppContext) {
-    let (f, cx) = fixture(1, cx);
+    let (f, mut cx) = fixture(1, cx);
+    let cx = &mut cx;
     f.open("localhost:5173", cx);
     f.sight(SHOWS_NOT, cx);
     f.wait(1, false, 60_000, cx);
@@ -662,7 +685,8 @@ fn an_agent_s_wait_goes_on_until_the_page_shows_it(cx: &mut TestAppContext) {
 
 #[gpui::test]
 fn an_agent_s_wait_that_can_t_or_doesn_t_come_says_why(cx: &mut TestAppContext) {
-    let (f, cx) = fixture(1, cx);
+    let (f, mut cx) = fixture(1, cx);
+    let cx = &mut cx;
     f.open("localhost:5173", cx);
     let told = |sight, gone, limit_ms, cx: &mut VisualTestContext| {
         f.sight(sight, cx);
@@ -694,19 +718,20 @@ fn an_agent_s_wait_that_can_t_or_doesn_t_come_says_why(cx: &mut TestAppContext) 
 
 #[gpui::test]
 fn an_agent_s_wait_ends_with_its_caller_or_the_pane(cx: &mut TestAppContext) {
-    let (f, cx) = fixture(1, cx);
+    let (f, mut cx) = fixture(1, cx);
+    let cx = &mut cx;
     f.open("localhost:5173", cx);
     f.sight(SHOWS_NOT, cx);
     for call in [1, 2] {
         f.wait(call, false, 60_000, cx);
     }
     f.pane.update(cx, |b, _| b.waits.remove(&1));
-    cx.run_until_parked();
+    cx.run_until_parked_with_frame();
     let answered: Vec<_> = f.answers(cx).into_iter().map(|(call, _)| call).collect();
     assert_eq!(answered, [1]);
     // As the pane does when it closes.
     f.pane.update(cx, |b, _| b.waits.clear());
-    cx.run_until_parked();
+    cx.run_until_parked_with_frame();
     assert_eq!(f.answers(cx), [(2, Err("The browser closed.".into()))]);
 }
 
@@ -726,13 +751,14 @@ impl Fixture {
     fn click_forward(&self, cx: &mut VisualTestContext) {
         let button = cx.debug_bounds("browser-forward-ports").unwrap();
         cx.simulate_click(button.center(), Modifiers::none());
-        cx.run_until_parked();
+        cx.run_until_parked_with_frame();
     }
 }
 
 #[gpui::test]
 fn a_port_the_page_couldn_t_reach_is_forwarded_only_on_a_click(cx: &mut TestAppContext) {
-    let (f, cx) = fixture(0, cx);
+    let (f, mut cx) = fixture(0, cx);
+    let cx = &mut cx;
     f.open("localhost:5173", cx);
     f.loads(cx);
     f.calls(&[5173, 8000, 8000], cx);
@@ -750,7 +776,8 @@ fn a_port_the_page_couldn_t_reach_is_forwarded_only_on_a_click(cx: &mut TestAppC
 
 #[gpui::test]
 fn a_page_that_calls_many_ports_gets_a_few_offered_at_once(cx: &mut TestAppContext) {
-    let (f, cx) = fixture(0, cx);
+    let (f, mut cx) = fixture(0, cx);
+    let cx = &mut cx;
     f.open("localhost:5173", cx);
     f.calls(&(9000..9100).collect::<Vec<_>>(), cx);
     assert_eq!(f.offered(cx), [9000, 9001, 9002]);
@@ -760,7 +787,8 @@ fn a_page_that_calls_many_ports_gets_a_few_offered_at_once(cx: &mut TestAppConte
 
 #[gpui::test]
 fn a_port_that_didn_t_open_is_told_once_the_page_has_the_others(cx: &mut TestAppContext) {
-    let (f, cx) = fixture(0, cx);
+    let (f, mut cx) = fixture(0, cx);
+    let cx = &mut cx;
     f.silence(&[8001]);
     f.open("localhost:5173", cx);
     f.loads(cx);

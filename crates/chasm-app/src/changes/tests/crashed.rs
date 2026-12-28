@@ -32,7 +32,8 @@ fn sent(cx: &mut VisualTestContext) -> Vec<(ActionId, Action)> {
 #[gpui::test]
 fn a_send_without_an_answer_goes_again_as_the_same(cx: &mut TestAppContext) {
     for (from_box, taken) in [(false, true), (false, false), (true, true), (true, false)] {
-        let (view, cx) = shown(cx);
+        let (view, mut cx) = shown(cx);
+        let cx = &mut cx;
         match from_box {
             true => {
                 write_comment(&view, "one", cx);

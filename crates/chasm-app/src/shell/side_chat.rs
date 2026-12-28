@@ -422,10 +422,11 @@ pub(super) mod tests {
         open: SessionStatus,
         split: bool,
         selected: u8,
-    ) -> (Entity<Shell>, &mut VisualTestContext) {
-        let (shell, cx) = mount(cx);
+    ) -> (Entity<Shell>, VisualTestContext) {
+        let (shell, mut window_cx) = mount(cx);
+        let cx = &mut window_cx;
         serve(cx, 0, index(open), layout(1, split, selected));
-        (shell, cx)
+        (shell, window_cx)
     }
 
     fn serve(cx: &mut VisualTestContext, seq: u64, index_rows: Vec<Row>, layout: Vec<Row>) {
@@ -436,7 +437,7 @@ pub(super) mod tests {
             hub.apply_events(index_events(index, seq == 0, seq, index_rows), cx);
             hub.apply_events(workspace, cx);
         });
-        cx.run_until_parked();
+        cx.run_until_parked_with_frame();
         serve_chats(cx);
     }
 
@@ -455,7 +456,8 @@ pub(super) mod tests {
 
     #[gpui::test]
     fn btw_and_side_start_a_side_chat_and_a_refusal_puts_the_draft_back(cx: &mut TestAppContext) {
-        let (shell, cx) = shown(cx, SessionStatus::Idle {}, true, 1);
+        let (shell, mut cx) = shown(cx, SessionStatus::Idle {}, true, 1);
+        let cx = &mut cx;
         let parent = id(PARENT);
         let chat = shell.read_with(cx, |shell, _| shell.slots[&id(1)].chat.clone().unwrap());
         cx.update(|window, cx| {
@@ -465,7 +467,7 @@ pub(super) mod tests {
         let ask = |typed: &str, cx: &mut VisualTestContext| {
             cx.simulate_input(typed);
             cx.simulate_keystrokes("enter");
-            cx.run_until_parked();
+            cx.run_until_parked_with_frame();
             assert_eq!(draft(cx, parent), "", "the draft clears as it is asked");
             chat.read_with(cx, |chat, cx| {
                 assert!(chat.composer_editor().read(cx).text().is_empty())
@@ -523,7 +525,8 @@ pub(super) mod tests {
         cx: &mut TestAppContext,
     ) {
         use chasm_model::Attachment;
-        let (shell, cx) = shown(cx, SessionStatus::Idle {}, true, 1);
+        let (shell, mut cx) = shown(cx, SessionStatus::Idle {}, true, 1);
+        let cx = &mut cx;
         let (parent, side): (SessionId, SessionId) = (id(PARENT), id(OPEN));
         let chat = shell.read_with(cx, |shell, _| shell.slots[&id(1)].chat.clone().unwrap());
         cx.update(|window, cx| {
@@ -558,7 +561,7 @@ pub(super) mod tests {
         let ask = |cx: &mut VisualTestContext| {
             cx.simulate_input("/side");
             cx.simulate_keystrokes("enter");
-            cx.run_until_parked();
+            cx.run_until_parked_with_frame();
             last_acted(cx, start).expect("a side chat asked for")
         };
         let (sent, action) = ask(cx);
@@ -579,7 +582,7 @@ pub(super) mod tests {
                 .clone()
                 .update(cx, |e, cx| e.set_text("", cx))
         });
-        cx.run_until_parked();
+        cx.run_until_parked_with_frame();
         let (sent, _) = ask(cx);
         let created = Some(Created::Placed {
             row: None,
@@ -605,7 +608,8 @@ pub(super) mod tests {
 
     #[gpui::test]
     fn a_side_chat_pane_is_headed_side_chat_with_its_dot_and_deletes(cx: &mut TestAppContext) {
-        let (_, cx) = shown(cx, SessionStatus::Working {}, true, 2);
+        let (_, mut cx) = shown(cx, SessionStatus::Working {}, true, 2);
+        let cx = &mut cx;
         let open: SessionId = id(OPEN);
         let parent: SessionId = id(PARENT);
         assert!(
@@ -626,7 +630,7 @@ pub(super) mod tests {
             .debug_bounds(sel(format!("delete-side-chat-{open}")))
             .expect("its delete button");
         cx.simulate_click(delete.center(), gpui::Modifiers::none());
-        cx.run_until_parked();
+        cx.run_until_parked_with_frame();
         let delete = |a: &Action| matches!(a, Action::DeleteSideChat { .. });
         let sent = last_acted(cx, delete).map(|(_, a)| a);
         assert_eq!(sent, Some(Action::DeleteSideChat { session: open }));

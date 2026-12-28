@@ -1372,14 +1372,15 @@ fn a_sheet_goes_on_once_its_server_is_back(cx: &mut gpui::TestAppContext) {
         super::sheet::init(cx);
         crate::hosts::HostRegistry::init_offline(cx)
     });
-    let (view, cx) = cx.add_window_view(|window, cx| {
+    let (view, mut cx) = cx.add_window_view(|window, cx| {
         let dir = dir.path().to_path_buf();
         super::TransferSheet::new_bring_back(return_ctx(), dir, window, cx)
     });
+    let cx = &mut cx;
     let sheet = |cx: &mut gpui::VisualTestContext,
                  change: &mut dyn FnMut(&mut BringBackMachine)| {
         view.update(cx, |sheet, cx| sheet.with_bring_back(change, cx));
-        cx.run_until_parked();
+        cx.run_until_parked_with_frame();
     };
     sheet(cx, &mut |m| {
         return_ready(m);
@@ -1407,7 +1408,7 @@ fn a_sheet_goes_on_once_its_server_is_back(cx: &mut gpui::TestAppContext) {
                 connection: 2,
             });
         });
-        cx.run_until_parked();
+        cx.run_until_parked_with_frame();
     };
     back(cx, "another");
     sheet(cx, &mut |m| assert_eq!(m.op_gen, asked));
@@ -1450,18 +1451,19 @@ fn a_prompt_not_sent_goes_back_to_its_chat(cx: &mut gpui::TestAppContext) {
         crate::hosts::HostRegistry::init_offline(cx)
     });
     let session: chasm_model::SessionId = "01JEB6Q8Z3M4N5P6Q7R8S9T007".parse().unwrap();
-    let (view, cx) = cx.add_window_view(|window, cx| {
+    let (view, mut cx) = cx.add_window_view(|window, cx| {
         let mut ctx = launch_ctx(None, "Fix it");
         ctx.origin_session = Some(session);
         super::TransferSheet::new_use_current_files(ctx, dir.path().to_path_buf(), window, cx)
     });
+    let cx = &mut cx;
     view.update(cx, |sheet, cx| {
         sheet.with_use_current_files(preview_ready, cx)
     });
-    cx.run_until_parked();
+    cx.run_until_parked_with_frame();
     cx.simulate_input(" today");
     cx.simulate_click(gpui::point(gpui::px(2.), gpui::px(2.)), Default::default());
-    cx.run_until_parked();
+    cx.run_until_parked_with_frame();
     let actions = registry.read_with(cx, |r, _| r.local().actions().clone());
     let kept = actions.read_with(cx, |a, _| a.draft(session).map(|d| d.text().to_owned()));
     assert_eq!(kept.as_deref(), Some("Fix it today"));
@@ -1558,9 +1560,10 @@ fn a_failed_copy_can_be_tried_again_or_closed(cx: &mut gpui::TestAppContext) {
         chasm_editor::init(cx);
         super::sheet::init(cx);
     });
-    let (view, cx) = cx.add_window_view(|window, cx| {
+    let (view, mut cx) = cx.add_window_view(|window, cx| {
         super::TransferSheet::new_seed(seed_ctx(), dir.path().to_path_buf(), window, cx)
     });
+    let cx = &mut cx;
     let closed = std::rc::Rc::new(std::cell::Cell::new(false));
     let closed_c = closed.clone();
     let _sub = cx.update(|_, cx| {
@@ -1571,9 +1574,9 @@ fn a_failed_copy_can_be_tried_again_or_closed(cx: &mut gpui::TestAppContext) {
         })
     });
     view.update(cx, |sheet, cx| sheet.with_seed(|seed| *seed = m, cx));
-    cx.run_until_parked();
+    cx.run_until_parked_with_frame();
     cx.simulate_keystrokes("escape");
-    cx.run_until_parked();
+    cx.run_until_parked_with_frame();
     assert!(closed.get());
 }
 
@@ -1621,14 +1624,15 @@ fn why_a_transfer_failed_stays_until_something_is_typed(cx: &mut gpui::TestAppCo
         chasm_editor::init(cx);
         super::sheet::init(cx);
     });
-    let (view, vcx) = cx.add_window_view(|window, cx| {
+    let (view, mut vcx) = cx.add_window_view(|window, cx| {
         let ctx = launch_ctx(None, "Fix it");
         super::TransferSheet::new_use_current_files(ctx, dir.path().to_path_buf(), window, cx)
     });
+    let vcx = &mut vcx;
     let sheet = |vcx: &mut gpui::VisualTestContext,
                  change: &dyn Fn(&mut UseCurrentFilesMachine)| {
         view.update(vcx, |sheet, cx| sheet.with_use_current_files(change, cx));
-        vcx.run_until_parked();
+        vcx.run_until_parked_with_frame();
     };
     sheet(vcx, &preview_ready);
     sheet(vcx, &|m| {
@@ -1664,16 +1668,17 @@ fn why_a_transfer_failed_stays_until_something_is_typed(cx: &mut gpui::TestAppCo
     };
     assert!(why(vcx));
     vcx.simulate_input("!");
-    vcx.run_until_parked();
+    vcx.run_until_parked_with_frame();
     assert!(!why(vcx));
 
-    let (view, vcx) = cx.add_window_view(|window, cx| {
+    let (view, mut vcx) = cx.add_window_view(|window, cx| {
         let dir = dir.path().to_path_buf();
         super::TransferSheet::new_bring_back(return_ctx(), dir, window, cx)
     });
+    let vcx = &mut vcx;
     let sheet = |vcx: &mut gpui::VisualTestContext, change: &dyn Fn(&mut BringBackMachine)| {
         view.update(vcx, |sheet, cx| sheet.with_bring_back(change, cx));
-        vcx.run_until_parked();
+        vcx.run_until_parked_with_frame();
     };
     sheet(vcx, &return_ready);
     sheet(vcx, &|m| {
@@ -1703,7 +1708,7 @@ fn why_a_transfer_failed_stays_until_something_is_typed(cx: &mut gpui::TestAppCo
     };
     assert!(why(vcx));
     vcx.simulate_input("x");
-    vcx.run_until_parked();
+    vcx.run_until_parked_with_frame();
     assert!(!why(vcx));
 }
 

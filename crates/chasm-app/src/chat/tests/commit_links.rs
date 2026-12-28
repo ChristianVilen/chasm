@@ -49,8 +49,9 @@ struct InRepo {
     menus: Rc<RefCell<Vec<CommitMenu>>>,
 }
 
-fn in_repo<'a>(root: &Path, cx: &'a mut TestAppContext) -> (InRepo, &'a mut VisualTestContext) {
-    let (chats, cx) = mount_split(cx);
+fn in_repo(root: &Path, cx: &mut TestAppContext) -> (InRepo, VisualTestContext) {
+    let (chats, mut window_cx) = mount_split(cx);
+    let cx = &mut window_cx;
     let chat = chats[0].clone();
     let opened = Rc::new(RefCell::new(Vec::new()));
     let menus = Rc::new(RefCell::new(Vec::new()));
@@ -74,7 +75,7 @@ fn in_repo<'a>(root: &Path, cx: &'a mut TestAppContext) -> (InRepo, &'a mut Visu
         opened,
         menus,
     };
-    (repo, cx)
+    (repo, window_cx)
 }
 
 fn place(chat: &Entity<ChatView>, root: &Path, cx: &mut VisualTestContext) {
@@ -96,13 +97,14 @@ fn a_reply_s_hashes_open_their_commits(cx: &mut TestAppContext) {
     let root = dir.path();
     git(root, &["init", "-q", "-b", "main"]);
     let [first, second] = alike(root);
-    let (repo, cx) = in_repo(root, cx);
+    let (repo, mut cx) = in_repo(root, cx);
+    let cx = &mut cx;
     serve_live(cx, (1..=3).map(|n| (n, live(1, ""))).collect(), 0);
     let text = format!("`{}`\n\n{}, and more.", &first[..9], &second[..12]);
     serve_timeline(cx, 1, vec![reply(1, &text, ItemStatus::Complete)]);
     place(&repo.chat, root, cx);
     cx.update(|window, _| window.refresh());
-    cx.run_until_parked();
+    cx.run_until_parked_with_frame();
     let bounds = cx.debug_bounds("latest-reply").expect("the reply");
     // Down the reply's two paragraphs, of which the last has the bounds.
     let mut opened = Vec::new();
@@ -110,7 +112,7 @@ fn a_reply_s_hashes_open_their_commits(cx: &mut TestAppContext) {
         let at = bounds.origin + point(px(24.), px(y as f32));
         cx.simulate_mouse_move(at, None, Modifiers::none());
         cx.simulate_click(at, Modifiers::none());
-        cx.run_until_parked();
+        cx.run_until_parked_with_frame();
         for commit in repo.opened.take() {
             cx.simulate_mouse_down(at, gpui::MouseButton::Right, Modifiers::none());
             opened.push(commit);

@@ -69,7 +69,7 @@ pub(super) fn review(threads: Vec<ReviewThread>) -> PullReview {
 
 pub(super) fn tell(view: &Entity<ChangesView>, review: PullReview, cx: &mut VisualTestContext) {
     view.update(cx, |view, cx| view.take_review(review, cx));
-    cx.run_until_parked();
+    cx.run_until_parked_with_frame();
 }
 
 pub(super) fn line(blob: &str, side: ReviewSide, first: u32, last: u32) -> Place {
@@ -136,7 +136,7 @@ pub(super) fn patched_of(
     ends: Option<PatchEnds>,
     cx: &mut VisualTestContext,
 ) {
-    cx.run_until_parked();
+    cx.run_until_parked_with_frame();
     let req = view.read_with(cx, |view, _| view.asked.first().map(|a| a.id));
     let start = if ends.is_some() { 11 } else { 1 };
     let patch = FilePatch::Hunks {
@@ -160,7 +160,7 @@ pub(super) fn patched_of(
 pub(super) const LINES: [&str; 4] = [" keep", "-old", "+new", " end"];
 
 /// The branch's changes, `a.txt` with [`LINES`], and chasmd taking actions.
-pub(super) fn shown(cx: &mut TestAppContext) -> (Entity<ChangesView>, &mut VisualTestContext) {
+pub(super) fn shown(cx: &mut TestAppContext) -> (Entity<ChangesView>, VisualTestContext) {
     cx.update(|cx| {
         let hub = SyncHub::init_offline(cx);
         hub.update(cx, |hub, cx| {
@@ -172,20 +172,21 @@ pub(super) fn shown(cx: &mut TestAppContext) -> (Entity<ChangesView>, &mut Visua
         chasm_ui::menu::init(cx);
         init(cx);
     });
-    let (view, cx) = cx.add_window_view(|_, cx| ChangesView::new(Actions::global(cx), cx));
+    let (view, mut window_cx) =
+        cx.add_window_view(|_, cx| ChangesView::new(Actions::global(cx), cx));
+    let cx = &mut window_cx;
     view.update(cx, |view, cx| {
         view.set_target(Some(worktree()), Some(recipient(false)), cx);
     });
     listed(&view, cx);
     patched_of(&view, BLOB, &LINES, None, cx);
-    (view, cx)
+    (view, window_cx)
 }
 
 /// The same with a thread on each kind of place.
-pub(super) fn with_threads(
-    cx: &mut TestAppContext,
-) -> (Entity<ChangesView>, &mut VisualTestContext) {
-    let (view, cx) = shown(cx);
+pub(super) fn with_threads(cx: &mut TestAppContext) -> (Entity<ChangesView>, VisualTestContext) {
+    let (view, mut window_cx) = shown(cx);
+    let cx = &mut window_cx;
     tell(
         &view,
         review(vec![
@@ -217,7 +218,7 @@ pub(super) fn with_threads(
         ],
         cx,
     );
-    (view, cx)
+    (view, window_cx)
 }
 
 fn at(view: &Entity<ChangesView>, id: &str, cx: &mut VisualTestContext) -> At {
@@ -285,7 +286,8 @@ fn blob_shown(view: &Entity<ChangesView>, cx: &mut VisualTestContext) -> Option<
 /// with them.
 #[gpui::test]
 fn a_card_and_its_lines_move_at_once(cx: &mut TestAppContext) {
-    let (view, cx) = with_threads(cx);
+    let (view, mut cx) = with_threads(cx);
+    let cx = &mut cx;
     let longer = ["+new", " keep", "-old", "+new", " end"];
     // Its text is on another line of the new version.
     view.update(cx, |view, cx| view.refresh(cx));
@@ -315,9 +317,8 @@ fn a_card_and_its_lines_move_at_once(cx: &mut TestAppContext) {
     listed(&view, cx);
     patched_of(&view, "b4", &longer, None, cx);
     assert_eq!(blob_shown(&view, cx).as_deref(), Some("b3"));
-    cx.executor()
-        .advance_clock(std::time::Duration::from_secs(3));
-    cx.run_until_parked();
+    cx.advance_clock(std::time::Duration::from_secs(3));
+    cx.run_until_parked_with_frame();
     assert_eq!(blob_shown(&view, cx).as_deref(), Some("b4"));
 }
 
@@ -325,7 +326,8 @@ fn a_card_and_its_lines_move_at_once(cx: &mut TestAppContext) {
 /// or on none: another line of the same text is not it.
 #[gpui::test]
 fn a_card_is_never_on_another_line_like_its_own(cx: &mut TestAppContext) {
-    let (view, cx) = shown(cx);
+    let (view, mut cx) = shown(cx);
+    let cx = &mut cx;
     let on = on(ReviewSide::New, 2, "@@ @@\n+same");
     tell(&view, review(vec![thread("t", "a.txt", on)]), cx);
     // Version `n` has the line at this number, among others like it.
@@ -360,7 +362,7 @@ fn a_card_is_never_on_another_line_like_its_own(cx: &mut TestAppContext) {
             }
             _ => {}
         }
-        cx.run_until_parked();
+        cx.run_until_parked_with_frame();
         if let At::Lines(placed, _) = at(&view, "t", cx) {
             let shown = blob_shown(&view, cx).unwrap();
             let shown: usize = shown[1..].parse().unwrap();
@@ -374,7 +376,8 @@ fn a_card_is_never_on_another_line_like_its_own(cx: &mut TestAppContext) {
 /// A file goes by its new path, but for the lines removed from it.
 #[gpui::test]
 fn threads_go_with_a_renamed_file(cx: &mut TestAppContext) {
-    let (view, cx) = shown(cx);
+    let (view, mut cx) = shown(cx);
+    let cx = &mut cx;
     view.update(cx, |view, cx| view.refresh(cx));
     let req = listing(&view, cx).expect("the list asked for");
     let file = |path: &str, old: Option<&str>, status| ChangedFile {
@@ -432,7 +435,8 @@ fn threads_go_with_a_renamed_file(cx: &mut TestAppContext) {
 /// Commits that were lacking came: the threads are looked for again.
 #[gpui::test]
 fn threads_say_what_is_lacking_until_it_was_fetched(cx: &mut TestAppContext) {
-    let (view, cx) = shown(cx);
+    let (view, mut cx) = shown(cx);
+    let cx = &mut cx;
     let on = on(ReviewSide::New, 2, "@@ @@\n+new");
     let told = review(vec![thread("t", "a.txt", on)]);
     tell(&view, told.clone(), cx);
@@ -463,7 +467,8 @@ fn threads_say_what_is_lacking_until_it_was_fetched(cx: &mut TestAppContext) {
 /// threads show with nothing else.
 #[gpui::test]
 fn threads_are_read_and_shown_over_the_branchs_changes_only(cx: &mut TestAppContext) {
-    let (view, cx) = with_threads(cx);
+    let (view, mut cx) = with_threads(cx);
+    let cx = &mut cx;
     let topic = Topic::PullReview {
         worktree: worktree(),
     };
@@ -477,7 +482,7 @@ fn threads_are_read_and_shown_over_the_branchs_changes_only(cx: &mut TestAppCont
         view.show_scope(ChangeScope::Uncommitted {}, cx)
     });
     listed(&view, cx);
-    cx.run_until_parked();
+    cx.run_until_parked_with_frame();
     assert_eq!(holds(cx), 0);
     view.read_with(cx, |view, _| {
         assert!(view.threads().is_empty() && !view.has_comments());
@@ -489,13 +494,14 @@ fn threads_are_read_and_shown_over_the_branchs_changes_only(cx: &mut TestAppCont
     view.update(cx, |view, cx| {
         view.set_target(Some(other_worktree()), Some(recipient(false)), cx)
     });
-    cx.run_until_parked();
+    cx.run_until_parked_with_frame();
     assert_eq!((holds(cx), checked(&view, cx).len()), (0, 0));
 }
 
 #[gpui::test]
 fn a_choice_shows_at_once_and_holds_until_chasmd_tells(cx: &mut TestAppContext) {
-    let (view, cx) = with_threads(cx);
+    let (view, mut cx) = with_threads(cx);
+    let cx = &mut cx;
     let new = key(&view, "new", cx);
     view.update(cx, |view, cx| view.choose_thread(new, false, cx));
     assert_eq!(checked(&view, cx), ["old", "file", "moved", "away"]);
@@ -535,7 +541,8 @@ fn a_choice_shows_at_once_and_holds_until_chasmd_tells(cx: &mut TestAppContext) 
 
 #[gpui::test]
 fn what_is_checked_goes_as_one_prompt(cx: &mut TestAppContext) {
-    let (view, cx) = with_threads(cx);
+    let (view, mut cx) = with_threads(cx);
+    let cx = &mut cx;
     save_comment(&view, "mine", cx);
     save_comment(&view, "later", cx);
     let away = key(&view, "away", cx);
@@ -581,7 +588,8 @@ fn what_is_checked_goes_as_one_prompt(cx: &mut TestAppContext) {
 
 #[gpui::test]
 fn threads_go_to_a_new_chat_once_it_started(cx: &mut TestAppContext) {
-    let (view, cx) = with_threads(cx);
+    let (view, mut cx) = with_threads(cx);
+    let cx = &mut cx;
     view.update(cx, |view, cx| {
         view.set_target(Some(worktree()), None, cx);
         let offered = Offered {
@@ -617,7 +625,8 @@ fn threads_go_to_a_new_chat_once_it_started(cx: &mut TestAppContext) {
 /// as they are, or says that it doesn't.
 #[gpui::test]
 fn the_prompt_names_lines_only_as_they_are_now(cx: &mut TestAppContext) {
-    let (view, cx) = with_threads(cx);
+    let (view, mut cx) = with_threads(cx);
+    let cx = &mut cx;
     let text = |view: &Entity<ChangesView>, cx: &mut VisualTestContext| {
         view.read_with(cx, |view, _| prompt(view))
     };
@@ -654,12 +663,13 @@ fn states(view: &Entity<ChangesView>, cx: &mut VisualTestContext) -> Vec<ThreadS
 fn with_one(
     state: ThreadState,
     cx: &mut TestAppContext,
-) -> (Entity<ChangesView>, &mut VisualTestContext) {
-    let (view, cx) = with_threads(cx);
+) -> (Entity<ChangesView>, VisualTestContext) {
+    let (view, mut window_cx) = with_threads(cx);
+    let cx = &mut window_cx;
     let mut told = view.read_with(cx, |view, _| view.review().unwrap().clone());
     (told.threads[0].state, told.threads[0].checked) = (state, false);
     tell(&view, told, cx);
-    (view, cx)
+    (view, window_cx)
 }
 
 /// A thread that was sent says so whatever is chosen, and only its own box
@@ -667,7 +677,8 @@ fn with_one(
 #[gpui::test]
 fn a_sent_thread_says_so_and_goes_again_only_by_itself(cx: &mut TestAppContext) {
     let state = sent(0);
-    let (view, cx) = with_one(state.clone(), cx);
+    let (view, mut cx) = with_one(state.clone(), cx);
+    let cx = &mut cx;
     let rest = ["old", "file", "moved", "away"];
     let new = key(&view, "new", cx);
     let all = |view: &Entity<ChangesView>, cx: &mut VisualTestContext| {
@@ -693,7 +704,8 @@ fn a_sent_thread_says_so_and_goes_again_only_by_itself(cx: &mut TestAppContext) 
 /// as they were chosen.
 #[gpui::test]
 fn one_comment_goes_alone(cx: &mut TestAppContext) {
-    let (view, cx) = with_threads(cx);
+    let (view, mut cx) = with_threads(cx);
+    let cx = &mut cx;
     save_comment(&view, "mine first", cx);
     save_comment(&view, "mine second", cx);
     let new = key(&view, "new", cx);
@@ -706,7 +718,7 @@ fn one_comment_goes_alone(cx: &mut TestAppContext) {
             blocked: None,
         };
         view.update(cx, |view, cx| view.send_only(&only, cx));
-        cx.run_until_parked();
+        cx.run_until_parked_with_frame();
         let (id, action) = acted(cx).pop().unwrap();
         let (text, threads) = match action {
             Action::SendReview { text, threads, .. } => (text, Some(threads)),
@@ -738,7 +750,8 @@ fn one_comment_goes_alone(cx: &mut TestAppContext) {
 /// stays so.
 #[gpui::test]
 fn nothing_is_sent_while_chasmd_is_away(cx: &mut TestAppContext) {
-    let (view, cx) = with_threads(cx);
+    let (view, mut cx) = with_threads(cx);
+    let cx = &mut cx;
     save_comment(&view, "one", cx);
     let before = acted(cx).len();
     connected(false, cx);
@@ -758,7 +771,8 @@ fn nothing_is_sent_while_chasmd_is_away(cx: &mut TestAppContext) {
 /// which are new until they don't show any more.
 #[gpui::test]
 fn what_is_new_is_so_until_the_panel_was_left(cx: &mut TestAppContext) {
-    let (view, cx) = with_threads(cx);
+    let (view, mut cx) = with_threads(cx);
+    let cx = &mut cx;
     let looked = |cx: &mut VisualTestContext| -> Vec<usize> {
         (acted(cx).into_iter())
             .filter_map(|(_, action)| match action {
@@ -800,7 +814,8 @@ fn all_in(
 /// until the user goes on.
 #[gpui::test]
 fn a_send_that_failed_is_told_of(cx: &mut TestAppContext) {
-    let (view, cx) = with_threads(cx);
+    let (view, mut cx) = with_threads(cx);
+    let cx = &mut cx;
     let says = |cx: &mut VisualTestContext| {
         view.read_with(cx, |view, _| view.failed_tag().map(|tag| tag.whole()))
     };
@@ -834,7 +849,8 @@ fn a_send_that_failed_is_told_of(cx: &mut TestAppContext) {
 /// whichever chat is open meanwhile, unless another is picked.
 #[gpui::test]
 fn a_failed_send_keeps_its_chat(cx: &mut TestAppContext) {
-    let (view, cx) = with_threads(cx);
+    let (view, mut cx) = with_threads(cx);
+    let cx = &mut cx;
     let (first, open) = (chat(1, "agent").to, chat(2, "two").to);
     let to = |cx: &mut VisualTestContext| {
         view.read_with(cx, |view, _| view.goes().unwrap().name().to_owned())
@@ -894,7 +910,8 @@ fn a_thread_whose_unchanged_lines_cannot_be_shown_stays(cx: &mut TestAppContext)
         Err(chasm_protocol::FetchError::NotFound {}),
         Ok(FetchBody::UnchangedLines { lines: Vec::new() }),
     ] {
-        let (view, cx) = shown(cx);
+        let (view, mut cx) = shown(cx);
+        let cx = &mut cx;
         view.update(cx, |view, cx| view.refresh(cx));
         listed(&view, cx);
         let ends = PatchEnds {
@@ -914,7 +931,7 @@ fn a_thread_whose_unchanged_lines_cannot_be_shown_stays(cx: &mut TestAppContext)
         };
         let first = asked(cx);
         answer(&view, first[0], answered, cx);
-        cx.run_until_parked();
+        cx.run_until_parked_with_frame();
         assert_eq!(at(&view, "t", cx), At::Top(Some(Why::NotShown)));
         assert!(drawn(&view, "t", cx));
         assert_eq!(asked(cx), first);

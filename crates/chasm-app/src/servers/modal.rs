@@ -688,7 +688,10 @@ impl ServerSetupModal {
                     )
                     .child(if copied { "Copied" } else { "Copy" })
                     .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
-                        cx.write_to_clipboard(gpui::ClipboardItem::new_string(command.clone()));
+                        cx.write_clipboard(
+                            gpui::ClipboardKind::Standard,
+                            gpui::ClipboardItem::new_string(command.clone()),
+                        );
                         this.copied = Some(which);
                         cx.notify();
                     })),

@@ -310,7 +310,7 @@ impl Page {
                 .child(control("report-dismiss", "Cancel").on_click(cx.listener(|this, _, _, cx| this.dismiss(cx))))
                 .child(primary("report-copy", "Copy to clipboard").on_click(cx.listener(|this, _, _, cx| {
                     if let Some(snapshot) = this.preview.take() {
-                        cx.write_to_clipboard(ClipboardItem::new_string(snapshot.text));
+                        cx.write_clipboard(gpui::ClipboardKind::Standard, ClipboardItem::new_string(snapshot.text));
                         cx.emit(Event::Copied);
                         cx.notify();
                     }
@@ -782,7 +782,8 @@ mod tests {
         let path = home.path().join("private-daemon.yaml");
         std::fs::write(&path, "").unwrap();
         let mut config = publication(&path);
-        let (shell, cx) = super::super::sidebar_view::tests::mount(cx);
+        let (shell, mut cx) = super::super::sidebar_view::tests::mount(cx);
+        let cx = &mut cx;
         super::super::tests::apply_workspace_config(cx, 1, Some(config.clone()));
         let page = shell.update_in(cx, |shell, window, cx| {
             assert!(shell.config_banner(cx).is_some());
@@ -793,7 +794,7 @@ mod tests {
             assert_eq!(page.config.as_ref(), Some(&config));
             cx.emit(Event::Edit(path.clone(), Some(7)));
         });
-        cx.run_until_parked();
+        cx.run_until_parked_with_frame();
         shell.update(cx, |shell, _| {
             assert_eq!(shell.edited, [(path.clone(), Some(7))])
         });
@@ -802,7 +803,7 @@ mod tests {
             cx.emit(Event::Edit(path.clone(), None));
             page.current.state = State::Cancelled;
         });
-        cx.run_until_parked();
+        cx.run_until_parked_with_frame();
         assert!(!path.exists());
         shell.update(cx, |shell, _| assert_eq!(shell.edited.len(), 1));
         config.diagnostics.clear();
@@ -817,7 +818,7 @@ mod tests {
             shell.close_page(cx);
             shell.open_diagnostics(window, cx);
         });
-        cx.run_until_parked();
+        cx.run_until_parked_with_frame();
         shell.update(cx, |shell, _| assert_eq!(shell.edited.len(), 1));
     }
 

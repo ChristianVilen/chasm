@@ -6,10 +6,9 @@ use std::f32::consts::TAU;
 
 use chasm_model::status_bar::GraphStyle;
 use gpui::{
-    AnyElement, Background, Bounds, Hsla, PathBuilder, PathStyle, Pixels, Point, StrokeOptions,
-    Window, canvas, fill, point, prelude::*, px, size,
+    AnyElement, Background, Bounds, Hsla, LineCap, LineJoin, PathBuilder, PathStyle, Pixels, Point,
+    StrokeOptions, Window, canvas, fill, point, prelude::*, px, size,
 };
-use lyon::path::{LineCap, LineJoin};
 
 /// Device pixels per point and how much larger than the design's text the
 /// window's is.
@@ -65,13 +64,12 @@ fn drawn(
 }
 
 fn line(width: Pixels) -> PathBuilder {
-    PathBuilder::stroke(width).with_style(PathStyle::Stroke(
-        StrokeOptions::default()
-            .with_line_width(f32::from(width))
-            .with_line_cap(LineCap::Round)
-            .with_line_join(LineJoin::Round)
-            .with_tolerance(0.02),
-    ))
+    PathBuilder::stroke(width).with_style(PathStyle::Stroke(StrokeOptions {
+        line_width: f32::from(width),
+        line_cap: LineCap::Round,
+        line_join: LineJoin::Round,
+        ..Default::default()
+    }))
 }
 
 /// A circle's edge in `track`, filled clockwise from the top by `share`.

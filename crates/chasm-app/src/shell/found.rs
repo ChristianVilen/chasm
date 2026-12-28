@@ -198,7 +198,7 @@ mod tests {
 
     fn open(shell: &Entity<Shell>, hit: &HistoryHit, cx: &mut VisualTestContext) {
         shell.update(cx, |shell, cx| shell.open_hit(hit, cx));
-        cx.run_until_parked();
+        cx.run_until_parked_with_frame();
         serve_chats(cx);
     }
 
@@ -244,7 +244,8 @@ mod tests {
 
     #[gpui::test]
     fn an_open_session_goes_to_the_message_and_a_title_only_shows(cx: &mut TestAppContext) {
-        let (shell, cx) = shown(cx, Start::Placed);
+        let (shell, mut cx) = shown(cx, Start::Placed);
+        let cx = &mut cx;
         let titled = HistoryHit {
             snippet: None,
             ..hit("a", Some(id(1)))
@@ -262,7 +263,8 @@ mod tests {
 
     #[gpui::test]
     fn an_archived_session_goes_to_the_message_once_restored(cx: &mut TestAppContext) {
-        let (shell, cx) = shown(cx, Start::Placed);
+        let (shell, mut cx) = shown(cx, Start::Placed);
+        let cx = &mut cx;
         let archived = |since: Option<i64>| {
             let mut row = agent(1, SessionStatus::Idle {});
             if let Row::Session(s) = &mut row {
@@ -285,7 +287,8 @@ mod tests {
 
     #[gpui::test]
     fn the_latest_result_opened_shows(cx: &mut TestAppContext) {
-        let (shell, cx) = shown(cx, Start::Placed);
+        let (shell, mut cx) = shown(cx, Start::Placed);
+        let cx = &mut cx;
         // One Chasm runs, while another starts: that one stays behind.
         open(&shell, &hit("a", None), cx);
         open(&shell, &hit("b", Some(id(0))), cx);

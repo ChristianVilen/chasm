@@ -86,35 +86,36 @@ mod tests {
 
     #[gpui::test]
     fn trim_once_per_sustained_occlusion(cx: &mut gpui::TestAppContext) {
-        let cx = cx.add_empty_window();
+        let mut cx = cx.add_empty_window();
+        let cx = &mut cx;
         cx.update(|window, cx| trim_occluded_drawables(window, cx));
         let attempts = || ATTEMPTS.with(Cell::get);
         let before = attempts();
         cx.deactivate_window();
-        cx.executor().advance_clock(TRIM_DELAY * 2);
+        cx.advance_clock(TRIM_DELAY * 2);
         assert_eq!(attempts(), before);
 
         cx.simulate_visibility_change(Hidden);
-        cx.executor().advance_clock(TRIM_DELAY / 2);
+        cx.advance_clock(TRIM_DELAY / 2);
         cx.simulate_visibility_change(Visible);
-        cx.executor().advance_clock(TRIM_DELAY * 2);
+        cx.advance_clock(TRIM_DELAY * 2);
         assert_eq!(attempts(), before);
 
         // A second hide gets a full delay of its own.
         cx.simulate_visibility_change(Hidden);
-        cx.executor().advance_clock(TRIM_DELAY / 2);
+        cx.advance_clock(TRIM_DELAY / 2);
         cx.simulate_visibility_change(Visible);
         cx.simulate_visibility_change(Hidden);
-        cx.executor().advance_clock(TRIM_DELAY / 2);
+        cx.advance_clock(TRIM_DELAY / 2);
         assert_eq!(attempts(), before);
-        cx.executor().advance_clock(TRIM_DELAY / 2);
+        cx.advance_clock(TRIM_DELAY / 2);
         assert_eq!(attempts(), before + 1);
-        cx.executor().advance_clock(TRIM_DELAY * 2);
+        cx.advance_clock(TRIM_DELAY * 2);
         assert_eq!(attempts(), before + 1);
 
         cx.simulate_visibility_change(Visible);
         cx.simulate_visibility_change(Hidden);
-        cx.executor().advance_clock(TRIM_DELAY);
+        cx.advance_clock(TRIM_DELAY);
         assert_eq!(attempts(), before + 2);
     }
 }

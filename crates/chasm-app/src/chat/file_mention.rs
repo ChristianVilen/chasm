@@ -488,13 +488,13 @@ mod tests {
             assert_eq!(kind(&file, cx), None);
             assert_eq!(kind(&gone, cx), None);
         });
-        cx.run_until_parked();
+        cx.run_until_parked_with_frame();
         cx.update(|cx| {
             assert_eq!(kind(&file, cx), Some(Kind::File));
             assert_eq!(kind(&gone, cx), Some(Kind::Missing));
             assert_eq!(kind(dir.path(), cx), None);
         });
-        cx.run_until_parked();
+        cx.run_until_parked_with_frame();
         cx.update(|cx| assert_eq!(kind(dir.path(), cx), Some(Kind::Folder)));
     }
 }

@@ -4467,7 +4467,8 @@ mod tests {
         models[1].name = "Fable 5.2".into();
         models[13].efforts = vec!["low".into(), "high".into()];
         snapshot.state.models = models.clone();
-        let (chat, cx) = asked(cx, snapshot);
+        let (chat, mut cx) = asked(cx, snapshot);
+        let cx = &mut cx;
         chat.update(cx, |chat, cx| {
             // The rows' models, and the one checked.
             let shown = |chat: &ChatView, hide| {

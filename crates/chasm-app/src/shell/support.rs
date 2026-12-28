@@ -77,7 +77,10 @@ impl Shell {
             let _ = this.update(cx, |this, cx| {
                 this.support_info = None;
                 this.hint = None;
-                cx.write_to_clipboard(ClipboardItem::new_string(text));
+                cx.write_clipboard(
+                    gpui::ClipboardKind::Standard,
+                    ClipboardItem::new_string(text),
+                );
                 this.toast("Copied support info", None, cx);
             });
         }));

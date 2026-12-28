@@ -472,9 +472,12 @@ pub fn set_banners(banners: Option<bool>, cx: &mut App) {
 /// Handles the items that aren't the shell's commands.
 pub fn init(cx: &mut App) {
     cx.on_action(|_: &About, _| about());
-    cx.on_action(|_: &Hide, cx| cx.hide());
-    cx.on_action(|_: &HideOthers, cx| cx.hide_other_apps());
-    cx.on_action(|_: &ShowAll, cx| cx.unhide_other_apps());
+    #[cfg(target_os = "macos")]
+    {
+        cx.on_action(|_: &Hide, cx| cx.hide());
+        cx.on_action(|_: &HideOthers, cx| cx.hide_other_apps());
+        cx.on_action(|_: &ShowAll, cx| cx.unhide_other_apps());
+    }
     cx.on_action(|_: &BringAllToFront, _| bring_all_to_front());
     cx.on_action(|_: &ReportIssue, cx| crate::dev_control::open_url(ISSUES_URL, cx));
     cx.on_action(|_: &Minimize, cx| in_window(cx, |w| w.minimize_window()));

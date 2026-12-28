@@ -16,8 +16,9 @@ const BARE: &str = "project-q";
 
 /// Project `p`, with two agents, its worktree in view, and `q`, whose one
 /// worktree is quiet, so that nothing is listed under its heading.
-fn shown(cx: &mut TestAppContext) -> (Entity<Shell>, &mut VisualTestContext) {
-    let (shell, cx) = mount(cx);
+fn shown(cx: &mut TestAppContext) -> (Entity<Shell>, VisualTestContext) {
+    let (shell, mut window_cx) = mount(cx);
+    let cx = &mut window_cx;
     cx.update(|_, cx| chasm_ui::menu::init(cx));
     let rows = vec![
         project("p", "acme", "/repo"),
@@ -53,8 +54,8 @@ fn shown(cx: &mut TestAppContext) -> (Entity<Shell>, &mut VisualTestContext) {
         });
         cx.notify();
     });
-    cx.run_until_parked();
-    (shell, cx)
+    cx.run_until_parked_with_frame();
+    (shell, window_cx)
 }
 
 fn id(project: &str) -> ProjectId {
@@ -83,7 +84,7 @@ fn click(cx: &mut VisualTestContext, position: gpui::Point<Pixels>, click_count:
         click_count,
         ..Default::default()
     });
-    cx.run_until_parked();
+    cx.run_until_parked_with_frame();
 }
 
 /// The layout changes asked of chasmd: what going anywhere sends.
@@ -95,7 +96,8 @@ fn moves(cx: &mut VisualTestContext) -> usize {
 
 #[gpui::test]
 fn each_click_folds_or_unfolds_the_project_in_view(cx: &mut TestAppContext) {
-    let (shell, cx) = shown(cx);
+    let (shell, mut cx) = shown(cx);
+    let cx = &mut cx;
     let before = moves(cx);
     let heading = cx.debug_bounds(HEADING).unwrap();
     let name = point(heading.left() + px(40.), heading.center().y);
@@ -107,9 +109,8 @@ fn each_click_folds_or_unfolds_the_project_in_view(cx: &mut TestAppContext) {
         assert!(!folded(&shell, cx, "p"));
     }
     click(cx, name, 1);
-    cx.executor()
-        .advance_clock(std::time::Duration::from_secs(5));
-    cx.run_until_parked();
+    cx.advance_clock(std::time::Duration::from_secs(5));
+    cx.run_until_parked_with_frame();
     assert!(folded(&shell, cx, "p"), "it stays folded");
     assert_eq!(moves(cx), before);
     let current = shell.read_with(cx, |s, _| s.current_project());
@@ -118,7 +119,8 @@ fn each_click_folds_or_unfolds_the_project_in_view(cx: &mut TestAppContext) {
 
 #[gpui::test]
 fn a_click_on_a_project_with_nothing_to_fold_goes_to_it(cx: &mut TestAppContext) {
-    let (shell, cx) = shown(cx);
+    let (shell, mut cx) = shown(cx);
+    let cx = &mut cx;
     let before = moves(cx);
     let at = center(cx, BARE);
     click(cx, at, 1);

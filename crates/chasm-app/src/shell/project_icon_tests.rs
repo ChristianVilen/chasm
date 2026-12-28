@@ -38,7 +38,10 @@ fn image(path: &Path, modified_ms: i64) -> ProjectImage {
 /// Loads the project with `images` and waits for its icon.
 fn load(cx: &mut VisualTestContext, seq: u64, images: &[ProjectImage]) {
     send(cx, seq, images, None);
-    cx.run_until_parked();
+    // One frame asks for the icon, the next draws it.
+    for _ in 0..2 {
+        cx.run_until_parked_with_frame();
+    }
 }
 
 fn send(cx: &mut VisualTestContext, seq: u64, images: &[ProjectImage], icon: Option<ProjectIcon>) {
@@ -121,12 +124,15 @@ fn images_replaced_leave_the_gpu(cx: &mut TestAppContext) {
     let path = dir.path().join("icon.svg");
     svg(&path, 32, "red");
     cx.update(chasm_ui::theme::init);
-    let (shell, cx) = mount(cx);
+    let (shell, mut cx) = mount(cx);
+    let cx = &mut cx;
     load(cx, 0, &[image(&path, 0)]);
     let mut seen = vec![painted(&shell, cx).0];
     for larger in [true, true, true, false, false, false, false] {
         step(&shell, larger, cx);
-        cx.run_until_parked();
+        for _ in 0..2 {
+            cx.run_until_parked_with_frame();
+        }
         seen.push(painted(&shell, cx).0);
     }
     let last = seen.pop().unwrap();
@@ -151,7 +157,8 @@ fn middle(shell: &Entity<Shell>, cx: &mut VisualTestContext) -> [u8; 3] {
 #[gpui::test]
 fn a_servers_project_has_its_image_from_there(cx: &mut TestAppContext) {
     cx.update(chasm_ui::theme::init);
-    let (w, cx) = super::server_ports::tests::window(0, cx);
+    let (w, mut cx) = super::server_ports::tests::window(0, cx);
+    let cx = &mut cx;
     let hub = w.shell.read_with(cx, |s, _| s.hub.clone());
     let dir = tempfile::tempdir().unwrap();
     // This machine has another file at the same path.
@@ -170,8 +177,7 @@ fn a_servers_project_has_its_image_from_there(cx: &mut TestAppContext) {
 
     // Once the server answers again.
     *w.forwards.away.lock().unwrap() = false;
-    cx.executor()
-        .advance_clock(std::time::Duration::from_secs(6));
+    cx.advance_clock(std::time::Duration::from_secs(6));
     w.forwards.tell(&hub, cx);
     assert_eq!(middle(&w.shell, cx), [0, 0, 255]);
 
@@ -200,7 +206,8 @@ fn a_servers_project_has_its_image_from_there(cx: &mut TestAppContext) {
 #[gpui::test]
 fn a_file_of_this_machine_goes_to_the_server_it_is_an_icon_on(cx: &mut TestAppContext) {
     cx.update(chasm_ui::theme::init);
-    let (w, cx) = super::server_ports::tests::window(0, cx);
+    let (w, mut cx) = super::server_ports::tests::window(0, cx);
+    let cx = &mut cx;
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("drawn.svg");
     svg(&path, 32, "red");
@@ -208,7 +215,7 @@ fn a_file_of_this_machine_goes_to_the_server_it_is_an_icon_on(cx: &mut TestAppCo
         let sent = w
             .shell
             .update(cx, |s, cx| s.on_its_machine(path.clone(), cx));
-        cx.run_until_parked();
+        cx.run_until_parked_with_frame();
         futures_lite::future::block_on(sent)
     };
     assert_eq!(send(cx), Ok("/srv/pastes/1/drawn.svg".into()));
@@ -218,6 +225,6 @@ fn a_file_of_this_machine_goes_to_the_server_it_is_an_icon_on(cx: &mut TestAppCo
     assert_eq!(send(cx), Err(why.into()));
     w.shell
         .update(cx, |_, cx| super::projects::failed(why.into(), cx));
-    cx.run_until_parked();
+    cx.run_until_parked_with_frame();
     assert_eq!(w.said(cx), [why]);
 }

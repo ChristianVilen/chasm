@@ -215,7 +215,10 @@ impl Shell {
             actions = actions.child(
                 ui::button("copy-checkout", "Copy path", Tone::Secondary, true).on_click(
                     cx.listener(move |this, _: &ClickEvent, _, cx| {
-                        cx.write_to_clipboard(ClipboardItem::new_string(copied.clone()));
+                        cx.write_clipboard(
+                            gpui::ClipboardKind::Standard,
+                            ClipboardItem::new_string(copied.clone()),
+                        );
                         this.toast("Path copied", None, cx);
                     }),
                 ),
@@ -458,7 +461,8 @@ mod tests {
 
     #[gpui::test]
     fn a_removed_checkout_with_a_snapshot_offers_its_restore(cx: &mut gpui::TestAppContext) {
-        let (shell, cx) = mount(cx);
+        let (shell, mut cx) = mount(cx);
+        let cx = &mut cx;
         let hub = cx.update(|_, cx| SyncHub::global(cx));
         let mut rows = rows(1, 0);
         let mut id = None;
@@ -490,7 +494,7 @@ mod tests {
             hub.apply_events(index_events(handle, true, 0, rows), cx);
             hub.apply_events(workspace, cx);
         });
-        cx.run_until_parked();
+        cx.run_until_parked_with_frame();
         shell.update(cx, |shell, cx| {
             shell.show(Selection::Agent(id), cx);
             let worktree = WorktreeRef {
@@ -509,7 +513,8 @@ mod tests {
 
     #[gpui::test]
     fn former_checkout_archives_only_the_eligible_subset(cx: &mut gpui::TestAppContext) {
-        let (shell, cx) = mount(cx);
+        let (shell, mut cx) = mount(cx);
+        let cx = &mut cx;
         let hub = cx.update(|_, cx| SyncHub::global(cx));
         let mut rows = rows(2, 0);
         let mut ids = Vec::new();
@@ -543,7 +548,7 @@ mod tests {
             hub.apply_events(index_events(handle, true, 0, rows), cx);
             hub.apply_events(workspace, cx);
         });
-        cx.run_until_parked();
+        cx.run_until_parked_with_frame();
         shell.update(cx, |shell, cx| {
             shell.show(Selection::Agent(ids[0]), cx);
             let options = shell.recovery_options(cx);

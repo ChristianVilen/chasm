@@ -56,7 +56,7 @@ fn inspect(pane: &Entity<DevicePane>, cx: &mut VisualTestContext) {
         p.told_screen(p.inspector.asked, Ok(screen()), cx);
         assert!(p.inspector.on.as_ref().unwrap().screen().is_some());
     });
-    cx.run_until_parked();
+    cx.run_until_parked_with_frame();
 }
 
 fn click(pane: &Entity<DevicePane>, x: f32, y: f32, cx: &mut VisualTestContext) {
@@ -77,7 +77,8 @@ fn chosen(pane: &Entity<DevicePane>, cx: &mut VisualTestContext) -> Option<usize
 #[gpui::test]
 fn pointing_never_reaches_the_device(cx: &mut TestAppContext) {
     let shim = Shim::start();
-    let (pane, cx) = mount(&shim.paths, cx);
+    let (pane, mut cx) = mount(&shim.paths, cx);
+    let cx = &mut cx;
     go_live(&pane, cx);
     inspect(&pane, cx);
 
@@ -117,7 +118,8 @@ fn pointing_never_reaches_the_device(cx: &mut TestAppContext) {
 #[gpui::test]
 fn a_screen_that_moved_is_read_again(cx: &mut TestAppContext) {
     let shim = Shim::start();
-    let (pane, cx) = mount(&shim.paths, cx);
+    let (pane, mut cx) = mount(&shim.paths, cx);
+    let cx = &mut cx;
     go_live(&pane, cx);
     inspect(&pane, cx);
     pane.update(cx, |p, cx| {
@@ -163,7 +165,8 @@ fn a_note_goes_to_the_chat_with_the_code(cx: &mut TestAppContext) {
     let chat: SessionId = format!("{:026}", 1).parse().unwrap();
     let shim = Shim::start();
     let hub = connected(home.path(), cx);
-    let (pane, cx) = mount(&shim.paths, cx);
+    let (pane, mut cx) = mount(&shim.paths, cx);
+    let cx = &mut cx;
     go_live(&pane, cx);
     pane.update(cx, |p, _| p.chat = Some((chat, "Fix it".into())));
     inspect(&pane, cx);
@@ -209,7 +212,7 @@ fn a_note_goes_to_the_chat_with_the_code(cx: &mut TestAppContext) {
         };
         hub.apply_events(vec![ack], cx)
     });
-    cx.run_until_parked();
+    cx.run_until_parked_with_frame();
     pane.read_with(cx, |p, _| assert!(!p.inspecting()));
 }
 
@@ -226,7 +229,8 @@ impl gpui::Render for Holder {
 #[gpui::test]
 fn the_picture_of_a_part_goes_with_the_pane(cx: &mut TestAppContext) {
     let shim = Shim::start();
-    let (pane, cx) = mount(&shim.paths, cx);
+    let (pane, mut cx) = mount(&shim.paths, cx);
+    let cx = &mut cx;
     go_live(&pane, cx);
     let holder = cx.update(|window, cx| {
         let pane = pane.clone();
@@ -239,7 +243,7 @@ fn the_picture_of_a_part_goes_with_the_pane(cx: &mut TestAppContext) {
         image = pane.read_with(cx, |p, _| drawn_crop(p));
         image.is_some()
     });
-    cx.run_until_parked();
+    cx.run_until_parked_with_frame();
     let image = image.unwrap();
     assert!(cx.update(|window, _| window.has_image_atlas_entry(&image)));
     drop(pane);
@@ -247,7 +251,7 @@ fn the_picture_of_a_part_goes_with_the_pane(cx: &mut TestAppContext) {
         holder.0 = None;
         cx.notify();
     });
-    cx.run_until_parked();
+    cx.run_until_parked_with_frame();
     assert!(!cx.update(|window, _| window.has_image_atlas_entry(&image)));
 }
 
@@ -256,7 +260,8 @@ fn a_note_is_sent_after_its_pane_is_closed(cx: &mut TestAppContext) {
     let home = tempfile::tempdir().unwrap();
     let shim = Shim::start();
     connected(home.path(), cx);
-    let (pane, cx) = mount(&shim.paths, cx);
+    let (pane, mut cx) = mount(&shim.paths, cx);
+    let cx = &mut cx;
     go_live(&pane, cx);
     let holder = cx.update(|window, cx| {
         let pane = pane.clone();

@@ -1247,15 +1247,15 @@ mod tests {
         state: HostHeaderState,
         width: f32,
         cx: &mut gpui::TestAppContext,
-    ) -> (Emitted, &mut gpui::VisualTestContext) {
+    ) -> (Emitted, gpui::VisualTestContext) {
         let emitted = Emitted::default();
         let sink = emitted.clone();
-        let (_, cx) = cx.add_window_view(|_, _| Harness {
+        let (_, window_cx) = cx.add_window_view(|_, _| Harness {
             state,
             width,
             on_action: Rc::new(move |act, _, _| sink.borrow_mut().push(act)),
         });
-        (emitted, cx)
+        (emitted, window_cx)
     }
 
     fn server() -> ServerId {
@@ -1286,7 +1286,7 @@ mod tests {
 
     fn hover(cx: &mut gpui::VisualTestContext, at: Point<gpui::Pixels>) {
         cx.simulate_mouse_move(at, None, gpui::Modifiers::none());
-        cx.run_until_parked();
+        cx.run_until_parked_with_frame();
     }
 
     fn offline(explicit: bool) -> HostHealth {
@@ -1323,7 +1323,8 @@ mod tests {
                     name: "build".into(),
                     ..header_state(host.clone(), health.clone())
                 };
-                let (emitted, cx) = show(state, width, cx);
+                let (emitted, mut cx) = show(state, width, cx);
+                let cx = &mut cx;
                 if width == 336. {
                     assert!(part(cx, "host-status", &host).is_some(), "{health:?}");
                 }
@@ -1350,7 +1351,8 @@ mod tests {
                 can_act,
                 ..header_state(host.clone(), HostHealth::Connected)
             };
-            let (emitted, cx) = show(state, 240., cx);
+            let (emitted, mut cx) = show(state, 240., cx);
+            let cx = &mut cx;
             let fold = HostAction::ToggleCollapse(host.clone());
             let click = |cx: &mut gpui::VisualTestContext, position, click_count| {
                 hover(cx, position);

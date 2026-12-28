@@ -4872,7 +4872,10 @@ impl Shell {
                 // over, so only the shell on screen may set the clipboard.
                 TerminalPaneEvent::Clipboard(text) => {
                     if this.shown_terminal() == Some(id) {
-                        cx.write_to_clipboard(ClipboardItem::new_string(text.clone()));
+                        cx.write_clipboard(
+                            gpui::ClipboardKind::Standard,
+                            ClipboardItem::new_string(text.clone()),
+                        );
                     }
                 }
                 // The `Index` row's counters mark the shell, whether or not
@@ -8303,7 +8306,8 @@ pub(crate) mod tests {
         use chasm_core::channel::{Channel, ChannelPaths};
         use chasm_ui::notify::{self, Tag};
 
-        let (shell, cx) = mount(cx);
+        let (shell, mut cx) = mount(cx);
+        let cx = &mut cx;
         let dir = tempfile::tempdir().unwrap();
         let paths = ChannelPaths::new(Channel::parse("test").unwrap(), dir.path(), 0);
         let root = cx.update(|window, cx| {
@@ -8325,21 +8329,21 @@ pub(crate) mod tests {
             hub.apply_events(index_events(handle, true, 0, rows.into()), cx);
             hub.apply_events(workspace, cx);
         });
-        cx.run_until_parked();
+        cx.run_until_parked_with_frame();
         assert_eq!(cx.update(|_, cx| Notifier::enabled(cx)), Some(false));
         // The toggle is the user's intent: no prompt asks again.
         cx.cx.update(Notifier::toggle);
-        cx.run_until_parked();
-        assert!(!cx.cx.has_pending_prompt());
+        cx.run_until_parked_with_frame();
+        assert!(!cx.cx.platform().has_pending_prompt());
         assert_eq!(cx.update(|_, cx| Notifier::enabled(cx)), Some(true));
         assert!(cx.update(|_, cx| notify::opted_in(cx)));
         cx.deactivate_window();
-        cx.run_until_parked();
+        cx.run_until_parked_with_frame();
         let click = |cx: &mut VisualTestContext, channel: &str, n| {
             let tag = Tag::new(channel, id(n).to_string()).unwrap();
             cx.cx
                 .update(|cx| Notifier::on_click(tag, Some("token".into()), cx));
-            cx.run_until_parked();
+            cx.run_until_parked_with_frame();
             shell.read_with(cx, |shell, _| shell.selected())
         };
         assert_eq!(click(cx, "test", 2), Some(Selection::Agent(id(2))));
@@ -8360,7 +8364,8 @@ pub(crate) mod tests {
         use crate::sidebar::model::tests::{project, session, worktree};
         use std::rc::Rc;
 
-        let (shell, cx) = mount(cx);
+        let (shell, mut cx) = mount(cx);
+        let cx = &mut cx;
         let hub = cx.update(|_, cx| SyncHub::global(cx));
         let workspace = workspace_events(cx, 0, vec![]);
         hub.update(cx, |hub, cx| {
@@ -8416,7 +8421,8 @@ pub(crate) mod tests {
         use chasm_protocol::SessionStatus;
         use std::rc::Rc;
 
-        let (shell, cx) = mount(cx);
+        let (shell, mut cx) = mount(cx);
+        let cx = &mut cx;
         cx.update(|_, cx| crate::close_project::init(cx));
         let hub = cx.update(|_, cx| SyncHub::global(cx));
         let workspace = workspace_events(cx, 0, vec![]);
@@ -8432,14 +8438,14 @@ pub(crate) mod tests {
             hub.apply_events(index_events(handle, true, 0, vec![]), cx);
             hub.apply_events(workspace, cx);
         });
-        cx.run_until_parked();
+        cx.run_until_parked_with_frame();
 
         let open_sheet = |rows: &[Row], cx: &mut VisualTestContext| {
             shell.update(cx, |shell, cx| {
                 shell.model = Rc::new(SidebarModel::build(rows));
                 shell.close_project(project_id.clone(), cx);
             });
-            cx.run_until_parked();
+            cx.run_until_parked_with_frame();
             shell.read_with(cx, |shell, _| assert!(shell.sheet.is_some()));
         };
         open_sheet(&rows, cx);
@@ -8463,7 +8469,7 @@ pub(crate) mod tests {
         };
 
         cx.simulate_keystrokes("enter");
-        cx.run_until_parked();
+        cx.run_until_parked_with_frame();
         let first = submitted(cx);
         assert_eq!(first.len(), 1);
         assert_eq!((first[0].1, first[0].2), (2, 1));
@@ -8478,7 +8484,7 @@ pub(crate) mod tests {
                 cx,
             );
         });
-        cx.run_until_parked();
+        cx.run_until_parked_with_frame();
         shell.read_with(cx, |shell, _| {
             assert!(matches!(&shell.notice, Some(Notice::Failed(text)) if text.contains("try closing it again")));
             assert!(shell.sheet.is_none());
@@ -8486,7 +8492,7 @@ pub(crate) mod tests {
 
         open_sheet(&rows, cx);
         cx.simulate_keystrokes("enter");
-        cx.run_until_parked();
+        cx.run_until_parked_with_frame();
         let retry = submitted(cx);
         assert_eq!(retry.len(), 2);
         assert_eq!((retry[1].1, retry[1].2), (3, 2));
@@ -8501,7 +8507,8 @@ pub(crate) mod tests {
         use crate::shell::sidebar_view::tests::{index_events, mount};
         use chasm_protocol::{Draft, DraftRev, ProjectClosePlan, ProjectCloseTab};
 
-        let (shell, cx) = mount(cx);
+        let (shell, mut cx) = mount(cx);
+        let cx = &mut cx;
         let hub = cx.update(|_, cx| SyncHub::global(cx));
         let workspace = workspace_events(cx, 0, vec![]);
         hub.update(cx, |hub, cx| {
@@ -8509,7 +8516,7 @@ pub(crate) mod tests {
             hub.apply_events(index_events(handle, true, 0, vec![]), cx);
             hub.apply_events(workspace, cx);
         });
-        cx.run_until_parked();
+        cx.run_until_parked_with_frame();
         let key = "00000000000000000000000001";
         let session = key.parse().unwrap();
         cx.update(|_, cx| {
@@ -8565,7 +8572,7 @@ pub(crate) mod tests {
                 cx,
             );
         });
-        cx.run_until_parked();
+        cx.run_until_parked_with_frame();
         hub.read_with(cx, |hub, _| {
             assert!(hub.acted().iter().any(|(_, a)| matches!(
                 a, Action::CloseProject { plan: submitted, .. } if *submitted == plan
@@ -8627,7 +8634,7 @@ pub(crate) mod tests {
         });
         let events = events.collect();
         hub.update(cx, |hub, cx| hub.apply_events(events, cx));
-        cx.run_until_parked();
+        cx.run_until_parked_with_frame();
     }
 
     pub(super) fn acted(cx: &mut VisualTestContext) -> Vec<(ActionId, Action)> {
@@ -8647,7 +8654,7 @@ pub(crate) mod tests {
         hub.update(cx, |hub, cx| {
             hub.apply_events(vec![Event::Ack { action_id, result }], cx)
         });
-        cx.run_until_parked();
+        cx.run_until_parked_with_frame();
     }
 
     /// Applies `ops` to the index, as chasmd's delta `seq` does.
@@ -8659,7 +8666,7 @@ pub(crate) mod tests {
             let msg = ServerMsg::Delta { sub, seq, ops };
             hub.apply_events(vec![Event::Topic { handle, msg }], cx);
         });
-        cx.run_until_parked();
+        cx.run_until_parked_with_frame();
     }
 
     pub(crate) fn workspace_events(
@@ -8806,7 +8813,7 @@ pub(crate) mod tests {
             ]);
             hub.apply_events(events, cx);
         });
-        cx.run_until_parked();
+        cx.run_until_parked_with_frame();
     }
 
     #[gpui::test]
@@ -8844,7 +8851,7 @@ pub(crate) mod tests {
             r.attach_remote_offline(rec, cx).unwrap();
         });
         let win = cx.add_window(|window, cx| super::Root::new(paths, window, cx));
-        cx.run_until_parked();
+        cx.run_until_parked_with_frame();
 
         // Mark remote host explicitly disconnected and activate it.
         let remote_id = HostId::Remote(sid.clone());
@@ -8857,7 +8864,7 @@ pub(crate) mod tests {
             assert!(root.activate_host(remote_id.clone(), window, cx));
         })
         .unwrap();
-        cx.run_until_parked();
+        cx.run_until_parked_with_frame();
 
         let remote_shell = win
             .read_with(cx, |root, _| root.shell_for(&remote_id).unwrap().clone())
@@ -8875,7 +8882,7 @@ pub(crate) mod tests {
             ..Default::default()
         };
         cx.update(|cx| cx.set_global(super::keys::OwnInteraction(own.clone())));
-        cx.run_until_parked();
+        cx.run_until_parked_with_frame();
         remote_shell.update(cx, |s, cx| {
             assert_eq!(s.interaction, own);
             let items = s.palette_items(&s.palette_origin(false, cx), cx);
@@ -8906,7 +8913,7 @@ pub(crate) mod tests {
         let message = "exited with status 9".to_owned();
         let failed = Err(chasm_protocol::FetchError::Internal { message });
         remote_hub.update(cx, |hub, cx| hub.answer(req, failed, cx));
-        cx.run_until_parked();
+        cx.run_until_parked_with_frame();
         remote_shell.update(cx, |s, _| {
             let said = match s.notice.take() {
                 Some(super::Notice::Failed(said)) => said,
@@ -8964,14 +8971,13 @@ pub(crate) mod tests {
             .unwrap();
         });
         let _win = cx.add_window(|window, cx| super::Root::new(paths, window, cx));
-        cx.run_until_parked();
+        cx.run_until_parked_with_frame();
         // Its card waits: a launch is usually over before it would show.
         let cards =
             |cx: &mut gpui::TestAppContext| coord.read_with(cx, |c, _| c.launches_for(&sid).len());
         assert_eq!(cards(cx), 0);
-        cx.executor()
-            .advance_clock(std::time::Duration::from_millis(1100));
-        cx.run_until_parked();
+        cx.advance_clock(std::time::Duration::from_millis(1100));
+        cx.run_until_parked_with_frame();
         assert_eq!(cards(cx), 1);
         let (action_id, text) = hub.read_with(cx, |h, _| {
             (h.acted().iter())
@@ -9000,7 +9006,7 @@ pub(crate) mod tests {
         hub.update(cx, |h, cx| {
             h.apply_events(vec![Event::Ack { action_id, result }], cx)
         });
-        cx.run_until_parked();
+        cx.run_until_parked_with_frame();
 
         coord.read_with(cx, |c, _| {
             assert!(c.launches_for(&sid).is_empty());

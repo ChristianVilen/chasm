@@ -260,12 +260,13 @@ mod tests {
     use super::*;
     use crate::sync::SyncHub;
 
-    fn chat(cx: &mut TestAppContext) -> (Entity<ChatView>, &mut VisualTestContext) {
-        let (chats, cx) = mount_split(cx);
+    fn chat(cx: &mut TestAppContext) -> (Entity<ChatView>, VisualTestContext) {
+        let (chats, mut window_cx) = mount_split(cx);
+        let cx = &mut window_cx;
         serve_live(cx, (1..=3).map(|n| (n, live(1, ""))).collect(), 0);
         let composer = chats[0].read_with(cx, |c, cx| c.composer_focus(cx).unwrap());
         cx.update(|window, cx| window.focus(&composer, cx));
-        (chats[0].clone(), cx)
+        (chats[0].clone(), window_cx)
     }
 
     fn found(message: i64, find: &[&str]) -> Rc<FoundMessage> {
@@ -335,7 +336,8 @@ mod tests {
 
     #[gpui::test]
     fn it_opens_at_the_message_with_find_on_its_match(cx: &mut TestAppContext) {
-        let (chat, cx) = chat(cx);
+        let (chat, mut cx) = chat(cx);
+        let cx = &mut cx;
         let rows = turns(0, 150, &[3, 80, 149]);
         let target = rows[161].clone();
         serve(cx, rows, None);
@@ -364,7 +366,8 @@ mod tests {
     /// isn't drawn while it is on its way.
     #[gpui::test]
     fn a_match_on_an_earlier_page_shows_once_the_page_is_there(cx: &mut TestAppContext) {
-        let (chat, cx) = chat(cx);
+        let (chat, mut cx) = chat(cx);
+        let cx = &mut cx;
         let rows = turns(0, 300, &[40]);
         let target = rows[81].clone();
         serve(cx, rows[400..].to_vec(), Some(400));
@@ -383,7 +386,8 @@ mod tests {
 
     #[gpui::test]
     fn a_match_in_a_finished_turns_fold_opens_it(cx: &mut TestAppContext) {
-        let (chat, cx) = chat(cx);
+        let (chat, mut cx) = chat(cx);
+        let cx = &mut cx;
         let mut rows = turns(0, 40, &[]);
         let turn = TurnId {
             run: RunSeq(1),
@@ -420,7 +424,8 @@ mod tests {
 
     #[gpui::test]
     fn a_match_in_a_folded_prompt_opens_it(cx: &mut TestAppContext) {
-        let (chat, cx) = chat(cx);
+        let (chat, mut cx) = chat(cx);
+        let cx = &mut cx;
         let lines: Vec<String> = (0..40).map(|n| format!("line {n}")).collect();
         let target = prompt(100, &format!("{}\nthe zebra", lines.join("\n")));
         let mut rows = turns(0, 40, &[]);
@@ -438,7 +443,8 @@ mod tests {
     /// chat at its end with no bar.
     #[gpui::test]
     fn a_message_that_is_gone_leaves_the_chat_as_it_opens(cx: &mut TestAppContext) {
-        let (chat, cx) = chat(cx);
+        let (chat, mut cx) = chat(cx);
+        let cx = &mut cx;
         let rows = turns(0, 50, &[4]);
         serve(cx, rows, None);
         frames(cx);
@@ -460,7 +466,8 @@ mod tests {
     /// address: the message shows without a bar that finds nothing.
     #[gpui::test]
     fn a_match_that_isnt_drawn_shows_its_message(cx: &mut TestAppContext) {
-        let (chat, cx) = chat(cx);
+        let (chat, mut cx) = chat(cx);
+        let cx = &mut cx;
         let mut rows = turns(0, 50, &[]);
         if let ItemBody::AssistantText { text, .. } = &mut rows[9].item.body {
             *text = "See [the notes](https://example.org/zebra).".into();
@@ -482,7 +489,8 @@ mod tests {
     /// A draft typed while the message is on its way keeps the keys.
     #[gpui::test]
     fn a_draft_typed_meanwhile_keeps_the_keys(cx: &mut TestAppContext) {
-        let (chat, cx) = chat(cx);
+        let (chat, mut cx) = chat(cx);
+        let cx = &mut cx;
         let rows = turns(0, 50, &[4]);
         let target = rows[9].clone();
         serve(cx, rows, None);
@@ -498,12 +506,13 @@ mod tests {
     /// chasmd that doesn't answer doesn't leave the chat undrawn.
     #[gpui::test]
     fn the_transcript_draws_after_a_while_without_an_answer(cx: &mut TestAppContext) {
-        let (chat, cx) = chat(cx);
+        let (chat, mut cx) = chat(cx);
+        let cx = &mut cx;
         serve(cx, turns(0, 50, &[4]), None);
         frames(cx);
         go(&chat, found(1, &["zebra"]), true, cx);
         assert!(hidden(&chat, cx));
-        cx.executor().advance_clock(HIDDEN);
+        cx.advance_clock(HIDDEN);
         frames(cx);
         assert!(!hidden(&chat, cx));
     }

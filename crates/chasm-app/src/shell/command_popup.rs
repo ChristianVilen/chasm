@@ -564,7 +564,10 @@ impl Shell {
             cx.notify();
             return;
         }
-        cx.write_to_clipboard(ClipboardItem::new_string(pending.text));
+        cx.write_clipboard(
+            gpui::ClipboardKind::Standard,
+            ClipboardItem::new_string(pending.text),
+        );
         self.toast("Copied the popup's result", None, cx);
     }
 
@@ -604,7 +607,10 @@ impl Shell {
             }
             Target::None => {}
         }
-        cx.write_to_clipboard(ClipboardItem::new_string(text));
+        cx.write_clipboard(
+            gpui::ClipboardKind::Standard,
+            ClipboardItem::new_string(text),
+        );
         self.toast("Copied the popup's result", None, cx);
     }
 }

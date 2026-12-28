@@ -240,7 +240,7 @@ mod tests {
 
     #[gpui::test]
     fn marks_found_over_a_view_keep_the_next_frame_from_the_cache(cx: &mut gpui::TestAppContext) {
-        let window = cx.add_empty_window();
+        let mut window = cx.add_empty_window();
         window.update(|window, _| {
             begin_frame(window);
             record(hole(rect(10., 10., 20., 20.), 0.), window);

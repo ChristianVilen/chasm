@@ -235,7 +235,7 @@ mod tests {
             let events = events(hub);
             hub.apply_events(events, cx)
         });
-        cx.run_until_parked();
+        cx.run_until_parked_with_frame();
     }
 
     fn connect(reg: &Entity<HostRegistry>, host: &HostId, rows: Vec<Row>, cx: &mut TestAppContext) {

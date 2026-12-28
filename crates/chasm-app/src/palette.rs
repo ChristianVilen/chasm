@@ -2901,7 +2901,7 @@ mod tests {
             terminal: true,
             script: Err("offline"),
         };
-        let (palette, cx) = cx.add_window_view(|window, cx| {
+        let (palette, mut cx) = cx.add_window_view(|window, cx| {
             Palette::new(
                 (origin, listed(never)),
                 (vec![], vec![]),
@@ -2912,6 +2912,7 @@ mod tests {
                 cx,
             )
         });
+        let cx = &mut cx;
         palette.update_in(cx, |p, window, cx| {
             p.query.update(cx, |q, cx| q.set_text("window", cx));
             p.refilter(cx);

@@ -159,7 +159,7 @@ mod recorder {
                 let due = Instant::now() + FRAME;
                 let image = window.update(cx, |_, window, cx| {
                     window.draw(cx).clear(cx);
-                    window.render_to_image()
+                    crate::dev_control::rgba(window.render_to_image()?)
                 });
                 let Ok(Ok(image)) = image else { return };
                 if tx.send((start.elapsed().as_micros(), image)).is_err() {

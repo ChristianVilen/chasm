@@ -234,14 +234,6 @@ pub(crate) struct Code {
     pub fade: Option<Fade>,
 }
 
-impl IntoElement for Code {
-    type Element = Self;
-
-    fn into_element(self) -> Self {
-        self
-    }
-}
-
 impl Element for Code {
     /// The text as drawn, and whether it waits for its tokens.
     type RequestLayoutState = (AnyElement, bool);
@@ -399,8 +391,9 @@ mod tests {
             let first = "fn a() { let x = 1; }";
             markup::github::parse(&format!("```rust\n{first}\n```\n\n```rust\n{second}\n```"))
         };
-        let (view, cx) = cx.add_window_view(|_, _| Blocks(doc("fn b() {}")));
-        cx.run_until_parked();
+        let (view, mut cx) = cx.add_window_view(|_, _| Blocks(doc("fn b() {}")));
+        let cx = &mut cx;
+        cx.run_until_parked_with_frame();
         // Forgotten, code looked up again would be classified again.
         let forget = |cx: &mut gpui::VisualTestContext| {
             cx.update(|_, cx| {
@@ -412,14 +405,14 @@ mod tests {
         let jobs = forget(cx);
         assert_eq!(jobs, 2);
         cx.update(|window, _| window.refresh());
-        cx.run_until_parked();
+        cx.run_until_parked_with_frame();
         assert_eq!(forget(cx), jobs);
         // Of two blocks, only the one whose text changed is.
         view.update(cx, |view, cx| {
             view.0 = doc("fn b() { let y = 2; }");
             cx.notify();
         });
-        cx.run_until_parked();
+        cx.run_until_parked_with_frame();
         assert_eq!(forget(cx), jobs + 1);
     }
 }

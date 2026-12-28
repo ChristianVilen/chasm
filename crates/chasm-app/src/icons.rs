@@ -350,7 +350,7 @@ pub(crate) mod tests {
         }
     }
 
-    fn mount(cx: &mut TestAppContext) -> (Entity<Root>, &mut VisualTestContext) {
+    fn mount(cx: &mut TestAppContext) -> (Entity<Root>, VisualTestContext) {
         mount_with(cx, false, false)
     }
 
@@ -358,7 +358,7 @@ pub(crate) mod tests {
         cx: &mut TestAppContext,
         text: bool,
         caret_only: bool,
-    ) -> (Entity<Root>, &mut VisualTestContext) {
+    ) -> (Entity<Root>, VisualTestContext) {
         cx.add_window_view(|window, cx| {
             // As the shell draws again once shown.
             cx.observe_window_visibility(window, |_, _, _, cx| cx.notify())
@@ -380,8 +380,8 @@ pub(crate) mod tests {
 
     fn tick(cx: &mut VisualTestContext, frames: u32) {
         for _ in 0..frames {
-            cx.executor().advance_clock(SPIN_FRAME);
-            cx.run_until_parked();
+            cx.advance_clock(SPIN_FRAME);
+            cx.run_until_parked_with_frame();
         }
     }
 
@@ -391,8 +391,9 @@ pub(crate) mod tests {
 
     #[gpui::test]
     fn ticks_turn_spinners_without_drawing_their_view(cx: &mut TestAppContext) {
-        let (root, cx) = mount(cx);
-        cx.run_until_parked();
+        let (root, mut cx) = mount(cx);
+        let cx = &mut cx;
+        cx.run_until_parked_with_frame();
         let (rows, painted) = (renders(), layer_paints());
         assert!(painted > 0, "the layer drew no spinner");
         let notified = std::rc::Rc::new(Cell::new(0));
@@ -417,7 +418,7 @@ pub(crate) mod tests {
             rows.running = false;
             cx.notify();
         });
-        cx.run_until_parked();
+        cx.run_until_parked_with_frame();
         let painted = layer_paints();
         tick(cx, 5);
         assert_eq!(layer_paints(), painted, "a stopped spinner kept turning");
@@ -425,8 +426,9 @@ pub(crate) mod tests {
 
     #[gpui::test]
     fn spinners_stop_while_the_window_is_hidden(cx: &mut TestAppContext) {
-        let (_root, cx) = mount(cx);
-        cx.run_until_parked();
+        let (_root, mut cx) = mount(cx);
+        let cx = &mut cx;
+        cx.run_until_parked_with_frame();
         cx.simulate_visibility_change(WindowVisibility::Hidden);
         tick(cx, 2);
         let painted = layer_paints();
@@ -438,7 +440,7 @@ pub(crate) mod tests {
         );
         // Shown again, the window draws and its spinners book again.
         cx.simulate_visibility_change(WindowVisibility::Visible);
-        cx.run_until_parked();
+        cx.run_until_parked_with_frame();
         let shown = layer_paints();
         assert!(shown > painted, "the shown window didn't draw");
         tick(cx, 3);

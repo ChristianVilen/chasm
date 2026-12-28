@@ -11,7 +11,7 @@ use gpui::{
     AnyElement, App, Background, BorderStyle, Bounds, ContentMask, Corners, Div, Edges, ElementId,
     EntityId, Font, Global, GlobalElementId, Hsla, InspectorElementId, LayoutId, Length, Pixels,
     Position, Rgba, SharedString, Size, Style, Svg, TextAlign, TextRun, TransformationMatrix,
-    Window, canvas, div, fill, percentage, point, prelude::*, px, quad, size,
+    Window, canvas, div, fill, point, prelude::*, px, quad, size, turns,
 };
 
 use crate::tokens::motion;
@@ -314,7 +314,7 @@ fn paint_spinner_style(
             let center = bounds.center();
             let matrix = TransformationMatrix::unit()
                 .translate(center.scale(scale))
-                .rotate(percentage(turn).into())
+                .rotate(turns(turn))
                 .translate(center.scale(-scale));
             let path = SharedString::new_static(path);
             let color = Hsla::from(color).opacity(opacity);
@@ -582,14 +582,6 @@ struct SpinScope {
     child: Option<AnyElement>,
 }
 
-impl IntoElement for SpinScope {
-    type Element = Self;
-
-    fn into_element(self) -> Self {
-        self
-    }
-}
-
 impl Element for SpinScope {
     type RequestLayoutState = AnyElement;
     type PrepaintState = ();
@@ -685,14 +677,6 @@ impl IntoElement for InkFrame {
 /// The part of an [`InkFrame`] inside its opacity.
 struct FrameInk(InkFrame);
 
-impl IntoElement for FrameInk {
-    type Element = Self;
-
-    fn into_element(self) -> Self {
-        self
-    }
-}
-
 impl Element for FrameInk {
     type RequestLayoutState = AnyElement;
     type PrepaintState = ();
@@ -765,14 +749,6 @@ pub fn covers_ink(child: impl IntoElement) -> impl IntoElement {
 }
 
 struct CoversInk(Option<AnyElement>);
-
-impl IntoElement for CoversInk {
-    type Element = Self;
-
-    fn into_element(self) -> Self {
-        self
-    }
-}
 
 impl Element for CoversInk {
     type RequestLayoutState = AnyElement;
@@ -894,14 +870,6 @@ impl Render for Spinners {
 
 struct SpinLayer(Vec<EntityId>);
 
-impl IntoElement for SpinLayer {
-    type Element = Self;
-
-    fn into_element(self) -> Self {
-        self
-    }
-}
-
 impl Element for SpinLayer {
     type RequestLayoutState = ();
     type PrepaintState = ();
@@ -996,14 +964,6 @@ impl Element for SpinLayer {
         }
         cx.default_global::<SpinClock>().slots.extend(slots);
         SpinClock::layer_painted(next.filter(|_| !still), window, cx);
-    }
-}
-
-impl IntoElement for Spinner {
-    type Element = Self;
-
-    fn into_element(self) -> Self {
-        self
     }
 }
 
@@ -1270,14 +1230,6 @@ enum Live {
         low: f32,
         period: Duration,
     },
-}
-
-impl IntoElement for Live {
-    type Element = Self;
-
-    fn into_element(self) -> Self {
-        self
-    }
 }
 
 impl Element for Live {

@@ -48,7 +48,7 @@ fn ack(id: ActionId, result: ActResult, cx: &mut TestAppContext) {
             );
         });
     });
-    cx.run_until_parked();
+    cx.run_until_parked_with_frame();
 }
 
 fn done(rev: u64) -> ActResult {
@@ -89,7 +89,7 @@ fn an_unsaved_draft_is_restored_and_saved(cx: &mut TestAppContext) {
     assert_eq!(text(cx), "saved and more");
     assert!(saved(dir.path()).is_some(), "chasmd doesn't have it yet");
     cx.update(connect);
-    cx.run_until_parked();
+    cx.run_until_parked_with_frame();
     let sent = acted(cx);
     let [(id, Action::SetDraft { text, base_rev, .. })] = sent.as_slice() else {
         panic!("{sent:?}");
@@ -111,7 +111,7 @@ fn a_draft_changed_elsewhere_meanwhile_is_not_overwritten(cx: &mut TestAppContex
         });
         connect(cx);
     });
-    cx.run_until_parked();
+    cx.run_until_parked_with_frame();
     assert_eq!(acted(cx), [], "nothing is saved over it");
     cx.update(|cx| {
         let actions = Actions::global(cx).read(cx);
@@ -125,7 +125,7 @@ fn a_draft_changed_elsewhere_meanwhile_is_not_overwritten(cx: &mut TestAppContex
     type_and_keep(dir.path(), "mine", cx);
     start(dir.path(), cx);
     cx.update(connect);
-    cx.run_until_parked();
+    cx.run_until_parked_with_frame();
     let id = acted(cx)[0].0;
     let current = draft(7, "theirs");
     let reason = Rejection::DraftConflict { current };
@@ -228,7 +228,7 @@ fn an_unsaved_edit_of_a_queued_prompt_is_restored_beside_the_draft(cx: &mut Test
         assert_eq!(actions.edit(session()).unwrap().text(), "queued, changed");
     });
     cx.update(connect);
-    cx.run_until_parked();
+    cx.run_until_parked_with_frame();
     let sent = acted(cx);
     assert_eq!(sent.len(), 2, "{sent:?}");
     for (id, action) in sent {

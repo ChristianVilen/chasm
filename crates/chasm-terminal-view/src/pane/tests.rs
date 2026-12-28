@@ -12,21 +12,23 @@ use gpui::{TestAppContext, VisualTestContext};
 use super::*;
 
 /// A pane attaching to a terminal nobody serves: it stays connecting.
-fn connecting(cx: &mut TestAppContext) -> (Entity<TerminalPane>, &mut VisualTestContext) {
+fn connecting(cx: &mut TestAppContext) -> (Entity<TerminalPane>, VisualTestContext) {
     cx.update(chasm_ui::theme::init);
     cx.update(crate::bind_keys);
     let tmp = tempfile::tempdir().unwrap();
     let paths = ChannelPaths::new(Channel::parse("test-start").unwrap(), tmp.path(), u32::MAX);
     let id = format!("{:026}", 1).parse().unwrap();
-    let (pane, cx) =
+    let (pane, mut window_cx) =
         cx.add_window_view(|window, cx| TerminalPane::open(paths, id, RunSeq(1), window, cx));
-    cx.run_until_parked();
-    (pane, cx)
+    let cx = &mut window_cx;
+    cx.run_until_parked_with_frame();
+    (pane, window_cx)
 }
 
 #[gpui::test]
 fn terminal_settings_global_notifies_and_syncs_pane(cx: &mut TestAppContext) {
-    let (pane, cx) = connecting(cx);
+    let (pane, mut cx) = connecting(cx);
+    let cx = &mut cx;
     let notified = std::rc::Rc::new(std::cell::Cell::new(0usize));
     let count = notified.clone();
     cx.update(|_, cx| {
@@ -46,7 +48,7 @@ fn terminal_settings_global_notifies_and_syncs_pane(cx: &mut TestAppContext) {
             copy_on_select: false,
         });
     });
-    cx.run_until_parked();
+    cx.run_until_parked_with_frame();
     assert!(notified.get() >= 1);
     assert!(pane.read_with(cx, |pane, cx| pane.blinks(cx)));
     assert!(pane.read_with(cx, |pane, _| pane.keyboard.option_as_meta));
@@ -61,7 +63,8 @@ fn terminal_pane_reads_existing_terminal_settings_on_open(cx: &mut TestAppContex
             ..TerminalSettings::default()
         });
     });
-    let (pane, cx) = connecting(cx);
+    let (pane, mut cx) = connecting(cx);
+    let cx = &mut cx;
     assert!(pane.read_with(cx, |pane, cx| pane.blinks(cx)));
     assert!(pane.read_with(cx, |pane, _| pane.keyboard.option_as_meta));
 }
@@ -194,7 +197,7 @@ fn terminal_pane_syncs_theme_live_without_resending_on_zoom_or_font(cx: &mut Tes
     let (viewer, mut socket) = attach(Target::new(&paths, id, run));
     let mut viewer = Some(viewer);
 
-    let (pane, cx) = cx.add_window_view(|window, cx| {
+    let (pane, mut cx) = cx.add_window_view(|window, cx| {
         TerminalPane::with_viewer(
             TerminalEndpoint::local(paths.clone()),
             id,
@@ -205,9 +208,10 @@ fn terminal_pane_syncs_theme_live_without_resending_on_zoom_or_font(cx: &mut Tes
             cx,
         )
     });
+    let cx = &mut cx;
     pane.update(cx, TerminalPane::pump);
     feed_screen_with_find_hit(&pane, cx);
-    cx.run_until_parked();
+    cx.run_until_parked_with_frame();
 
     let default_theme = TerminalTheme::from_scheme(&chasm_ui::scheme::DEFAULT);
     assert_eq!(
@@ -231,7 +235,7 @@ fn terminal_pane_syncs_theme_live_without_resending_on_zoom_or_font(cx: &mut Tes
             cx,
         );
     });
-    cx.run_until_parked();
+    cx.run_until_parked_with_frame();
     pane.update(cx, |pane, cx| pane.paste_text("after-zoom".into(), cx));
     assert_eq!(
         next_theme_or_paste(&mut socket),
@@ -251,7 +255,7 @@ fn terminal_pane_syncs_theme_live_without_resending_on_zoom_or_font(cx: &mut Tes
             cx,
         );
     });
-    cx.run_until_parked();
+    cx.run_until_parked_with_frame();
 
     let latte_theme = TerminalTheme::from_scheme(&chasm_ui::scheme::LATTE);
     assert_eq!(
@@ -279,7 +283,7 @@ fn primary_paste_via_shift_insert_and_middle_click(cx: &mut TestAppContext) {
     let (viewer, mut socket) = attach(Target::new(&paths, id, run));
     let mut viewer = Some(viewer);
 
-    let (pane, cx) = cx.add_window_view(|window, cx| {
+    let (pane, mut cx) = cx.add_window_view(|window, cx| {
         TerminalPane::with_viewer(
             TerminalEndpoint::local(paths.clone()),
             id,
@@ -290,9 +294,10 @@ fn primary_paste_via_shift_insert_and_middle_click(cx: &mut TestAppContext) {
             cx,
         )
     });
+    let cx = &mut cx;
     pane.update(cx, TerminalPane::pump);
     feed_screen_with_find_hit(&pane, cx);
-    cx.run_until_parked();
+    cx.run_until_parked_with_frame();
 
     let next_input = |socket: &mut IpcStream| loop {
         match read_msg(socket).unwrap().unwrap() {
@@ -307,8 +312,14 @@ fn primary_paste_via_shift_insert_and_middle_click(cx: &mut TestAppContext) {
     };
 
     cx.update(|_, cx| {
-        cx.write_to_primary(ClipboardItem::new_string("from-primary".into()));
-        cx.write_to_clipboard(ClipboardItem::new_string("from-clipboard".into()));
+        cx.write_clipboard(
+            gpui::ClipboardKind::Primary,
+            ClipboardItem::new_string("from-primary".into()),
+        );
+        cx.write_clipboard(
+            gpui::ClipboardKind::Standard,
+            ClipboardItem::new_string("from-clipboard".into()),
+        );
     });
 
     // Middle click focuses the unfocused pane and pastes PRIMARY.
@@ -318,7 +329,7 @@ fn primary_paste_via_shift_insert_and_middle_click(cx: &mut TestAppContext) {
     });
     cx.simulate_mouse_down(click_at, MouseButton::Middle, Modifiers::none());
     cx.simulate_mouse_up(click_at, MouseButton::Middle, Modifiers::none());
-    cx.run_until_parked();
+    cx.run_until_parked_with_frame();
     cx.update(|window, cx| {
         assert!(pane.read(cx).focus_handle(cx).is_focused(window));
     });
@@ -329,14 +340,14 @@ fn primary_paste_via_shift_insert_and_middle_click(cx: &mut TestAppContext) {
 
     // Shift+Insert pastes PRIMARY while regular Paste still pastes CLIPBOARD.
     cx.simulate_keystrokes("shift-insert");
-    cx.run_until_parked();
+    cx.run_until_parked_with_frame();
     assert_eq!(
         next_input(&mut socket),
         InputEvent::Paste("from-primary".into())
     );
 
     cx.simulate_keystrokes(crate::PASTE_KEY);
-    cx.run_until_parked();
+    cx.run_until_parked_with_frame();
     assert_eq!(
         next_input(&mut socket),
         InputEvent::Paste("from-clipboard".into())
@@ -381,7 +392,7 @@ fn remote_terminal_blocks_offline_input_keeps_screen_and_reattaches_same_run(
     let endpoint = TerminalEndpoint::remote(cfg).unwrap();
     let (viewer, mut socket) = attach(Target::for_channel("stable", id, run));
     let mut viewer = Some(viewer);
-    let (pane, cx) = cx.add_window_view(|window, cx| {
+    let (pane, mut cx) = cx.add_window_view(|window, cx| {
         TerminalPane::with_viewer(
             endpoint,
             id,
@@ -392,7 +403,8 @@ fn remote_terminal_blocks_offline_input_keeps_screen_and_reattaches_same_run(
             cx,
         )
     });
-    cx.run_until_parked();
+    let cx = &mut cx;
+    cx.run_until_parked_with_frame();
 
     // First verified connection: screen arrives and typing works.
     let mut core = Core::new(20, 4);
@@ -500,7 +512,7 @@ fn remote_reconnect_while_host_disconnected_waits_and_reattaches_on_ready(cx: &m
     let endpoint = TerminalEndpoint::remote(cfg.clone()).unwrap();
     let (viewer, mut socket) = attach(Target::for_channel("stable", id, run));
     let mut viewer = Some(viewer);
-    let (pane, cx) = cx.add_window_view(|window, cx| {
+    let (pane, mut cx) = cx.add_window_view(|window, cx| {
         let mut p = TerminalPane::with_viewer(
             endpoint,
             id,
@@ -513,7 +525,8 @@ fn remote_reconnect_while_host_disconnected_waits_and_reattaches_on_ready(cx: &m
         p.set_on_reconnect(|_, _| Ok(ReconnectOutcome::WaitingForHost));
         p
     });
-    cx.run_until_parked();
+    let cx = &mut cx;
+    cx.run_until_parked_with_frame();
 
     // Reach Ready first.
     let mut core = Core::new(20, 4);
@@ -594,9 +607,10 @@ fn open_suspended_skips_viewer_attach_until_reconnected(cx: &mut TestAppContext)
     )
     .with_pinned_store_id("store-suspended");
     let endpoint = TerminalEndpoint::remote(cfg.clone()).unwrap();
-    let (pane, cx) = cx.add_window_view(|window, cx| {
+    let (pane, mut cx) = cx.add_window_view(|window, cx| {
         TerminalPane::open_suspended(endpoint, id, run, true, window, cx)
     });
+    let cx = &mut cx;
     pane.read_with(cx, |pane, _| {
         assert!(pane.viewer.is_none());
         assert!(pane.suspended);
@@ -631,9 +645,10 @@ fn input_for_a_servers_terminal_waits_until_it_first_connects(cx: &mut TestAppCo
     .with_pinned_store_id("store");
     let endpoint = TerminalEndpoint::remote(config).unwrap();
     let id = format!("{:026}", 6).parse().unwrap();
-    let (pane, cx) = cx.add_window_view(|window, cx| {
+    let (pane, mut cx) = cx.add_window_view(|window, cx| {
         TerminalPane::open_with_endpoint(endpoint, id, RunSeq(1), window, cx).unwrap()
     });
+    let cx = &mut cx;
     cx.update(|window, cx| window.focus(&pane.focus_handle(cx), cx));
     cx.simulate_keystrokes("l s enter");
     assert_eq!(pane.read_with(cx, |pane, _| pane.text_ahead()), "ls\n");
@@ -660,11 +675,18 @@ fn input_for_a_new_terminal_waits_until_it_first_connects(cx: &mut TestAppContex
     let endpoint = TerminalEndpoint::remote(config).unwrap();
     let id = format!("{:026}", 5).parse().unwrap();
     let (viewer, mut socket) = attach(Target::for_channel("stable", id, RunSeq(1)));
-    let (pane, cx) = cx.add_window_view(|window, cx| TerminalPane::awaiting(endpoint, window, cx));
+    let (pane, mut cx) =
+        cx.add_window_view(|window, cx| TerminalPane::awaiting(endpoint, window, cx));
+    let cx = &mut cx;
     cx.update(|window, cx| window.focus(&pane.focus_handle(cx), cx));
-    cx.run_until_parked();
+    cx.run_until_parked_with_frame();
     cx.simulate_keystrokes("a up");
-    cx.write_to_clipboard(ClipboardItem::new_string("b\nc".into()));
+    cx.read(|cx| {
+        cx.write_clipboard(
+            gpui::ClipboardKind::Standard,
+            ClipboardItem::new_string("b\nc".into()),
+        )
+    });
     cx.simulate_keystrokes(crate::PASTE_KEY);
     cx.simulate_keystrokes("enter");
     pane.update(cx, |pane, cx| {
@@ -705,11 +727,12 @@ fn a_refused_terminal_drops_what_was_typed(cx: &mut TestAppContext) {
     cx.update(chasm_ui::theme::init);
     let tmp = tempfile::tempdir().unwrap();
     let paths = ChannelPaths::new(Channel::parse("test-ref").unwrap(), tmp.path(), u32::MAX);
-    let (pane, cx) = cx.add_window_view(|window, cx| {
+    let (pane, mut cx) = cx.add_window_view(|window, cx| {
         TerminalPane::awaiting(TerminalEndpoint::local(paths), window, cx)
     });
+    let cx = &mut cx;
     cx.update(|window, cx| window.focus(&pane.focus_handle(cx), cx));
-    cx.run_until_parked();
+    cx.run_until_parked_with_frame();
     cx.simulate_keystrokes("a");
     pane.update(cx, |pane, cx| {
         assert!(pane.has_ahead());
@@ -740,12 +763,13 @@ fn typing_while_cut_off_goes_to_the_next_connection(cx: &mut TestAppContext) {
     let (viewer, mut socket) = serve(Features::ALL, |connector, wake| {
         Viewer::attach(target.clone(), connector, wake)
     });
-    let (pane, cx) = cx.add_window_view(|window, cx| {
+    let (pane, mut cx) = cx.add_window_view(|window, cx| {
         let pump = gpui::Task::ready(());
         TerminalPane::with_viewer(endpoint, id, RunSeq(1), Some(viewer), pump, window, cx)
     });
+    let cx = &mut cx;
     cx.update(|window, cx| window.focus(&pane.focus_handle(cx), cx));
-    cx.run_until_parked();
+    cx.run_until_parked_with_frame();
     // Reads the input up to and including the paste of `last`.
     let read = |socket: &mut IpcStream, taken: Option<u64>, last: &str| {
         let mut got = Vec::new();
@@ -846,13 +870,14 @@ fn scroll_keys_move_through_the_scrollback_or_go_to_the_program(cx: &mut TestApp
     let endpoint = TerminalEndpoint::remote(config).unwrap();
     let id = format!("{:026}", 7).parse().unwrap();
     let (viewer, mut socket) = attach(Target::for_channel("stable", id, RunSeq(1)));
-    let (pane, cx) = cx.add_window_view(|window, cx| {
+    let (pane, mut cx) = cx.add_window_view(|window, cx| {
         let pump = gpui::Task::ready(());
         TerminalPane::with_viewer(endpoint, id, RunSeq(1), Some(viewer), pump, window, cx)
     });
+    let cx = &mut cx;
     pane.update(cx, TerminalPane::pump);
     cx.update(|window, cx| window.focus(&pane.focus_handle(cx), cx));
-    cx.run_until_parked();
+    cx.run_until_parked_with_frame();
 
     let view = pane.read_with(cx, |pane, _| pane.view.clone());
     let mut core = Core::new(20, 5);
@@ -864,7 +889,7 @@ fn scroll_keys_move_through_the_scrollback_or_go_to_the_program(cx: &mut TestApp
             .frame(&Snapshot::of(&mut core), || rev)
             .unwrap();
         view.update(cx, |view, cx| view.apply_frame(&frame, cx).unwrap());
-        cx.run_until_parked();
+        cx.run_until_parked_with_frame();
     };
     let at = |cx: &mut VisualTestContext| view.read_with(cx, |view, _| view.scroll.position);
     // The keys the program got until `x`, typed to mark the end.

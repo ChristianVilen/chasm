@@ -14,12 +14,12 @@ fn stop_turn_of(shell: &Entity<Shell>, cx: &mut VisualTestContext, n: u8) {
     shell.update(cx, |shell, cx| {
         shell.run_on_session(id(n), Cmd::StopTurn, cx)
     });
-    cx.run_until_parked();
+    cx.run_until_parked_with_frame();
 }
 
 fn frame(cx: &mut VisualTestContext) {
     cx.update(|window, _| window.refresh());
-    cx.run_until_parked();
+    cx.run_until_parked_with_frame();
 }
 
 fn failed(shell: &Entity<Shell>, cx: &mut VisualTestContext) -> Option<String> {
@@ -40,7 +40,8 @@ fn interrupted(cx: &mut VisualTestContext) -> bool {
 
 #[gpui::test]
 fn stop_turn_stops_the_turn_once_its_chat_is_up(cx: &mut TestAppContext) {
-    let (shell, cx) = shown(cx);
+    let (shell, mut cx) = shown(cx);
+    let cx = &mut cx;
     stop_turn_of(&shell, cx, 1);
     serve_chats_with(cx, running_live());
     frame(cx);
@@ -50,7 +51,8 @@ fn stop_turn_stops_the_turn_once_its_chat_is_up(cx: &mut TestAppContext) {
 
 #[gpui::test]
 fn stop_turn_gives_up_once_its_chat_shows_the_turn_over(cx: &mut TestAppContext) {
-    let (shell, cx) = shown(cx);
+    let (shell, mut cx) = shown(cx);
+    let cx = &mut cx;
     stop_turn_of(&shell, cx, 1);
     serve_chats_with(cx, live(1, ""));
     frame(cx);
@@ -61,19 +63,20 @@ fn stop_turn_gives_up_once_its_chat_shows_the_turn_over(cx: &mut TestAppContext)
 
 #[gpui::test]
 fn a_command_whose_chat_never_comes_gives_up_in_time(cx: &mut TestAppContext) {
-    let (shell, cx) = shown(cx);
+    let (shell, mut cx) = shown(cx);
+    let cx = &mut cx;
     stop_turn_of(&shell, cx, 1);
     assert!(waiting(&shell, cx));
-    cx.executor()
-        .advance_clock(menu_commands::PENDING + Duration::from_millis(1));
-    cx.run_until_parked();
+    cx.advance_clock(menu_commands::PENDING + Duration::from_millis(1));
+    cx.run_until_parked_with_frame();
     assert!(!waiting(&shell, cx));
     assert!(failed(&shell, cx).is_some());
 }
 
 #[gpui::test]
 fn a_worktree_without_an_agent_gets_one_that_is_asked_to_commit(cx: &mut TestAppContext) {
-    let (shell, cx) = super::subagent_tests::shown(cx);
+    let (shell, mut cx) = super::subagent_tests::shown(cx);
+    let cx = &mut cx;
     super::tests::serve_chats(cx);
     let repo = super::worktree_tests::repo();
     let acted = |cx: &mut VisualTestContext, kind: fn(&Action) -> bool| {
@@ -83,7 +86,7 @@ fn a_worktree_without_an_agent_gets_one_that_is_asked_to_commit(cx: &mut TestApp
     };
     let start = |cx: &mut VisualTestContext| {
         shell.update(cx, |shell, cx| shell.start_to_commit(repo.clone(), cx));
-        cx.run_until_parked();
+        cx.run_until_parked_with_frame();
         acted(cx, |a| matches!(a, Action::NewSession { .. }))
     };
     let asked = |cx: &mut VisualTestContext| {

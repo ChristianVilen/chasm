@@ -6,7 +6,8 @@ use super::*;
 /// interrupts.
 #[gpui::test]
 fn stop_before_the_turn_starts_stops_the_prompt_on_its_way(cx: &mut TestAppContext) {
-    let (_chat, cx) = asked(cx, live(1, ""));
+    let (_chat, mut cx) = asked(cx, live(1, ""));
+    let cx = &mut cx;
     let hub = cx.update(|_, cx| SyncHub::global(cx));
     let ack = |cx: &mut VisualTestContext, action_id, draft_rev| {
         let result = chasm_protocol::ActResult::Done {
@@ -16,7 +17,7 @@ fn stop_before_the_turn_starts_stops_the_prompt_on_its_way(cx: &mut TestAppConte
         hub.update(cx, |hub, cx| {
             hub.apply_events(vec![chasm_client::Event::Ack { action_id, result }], cx)
         });
-        cx.run_until_parked();
+        cx.run_until_parked_with_frame();
     };
     let stops = |cx: &mut VisualTestContext| {
         hub.read_with(cx, |hub, _| {
@@ -77,7 +78,8 @@ fn stop_before_the_turn_starts_stops_the_prompt_on_its_way(cx: &mut TestAppConte
 
 #[gpui::test]
 fn esc_closes_the_completion_menu_before_stopping(cx: &mut TestAppContext) {
-    let (chat, cx) = asked(cx, running_live());
+    let (chat, mut cx) = asked(cx, running_live());
+    let cx = &mut cx;
     cx.simulate_input("/");
     assert!(chat.read_with(cx, |c, _| c.completing.showing()));
     cx.simulate_keystrokes("escape");

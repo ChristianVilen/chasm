@@ -35,21 +35,22 @@ fn story() -> Story {
     std::mem::take(&mut scribe.story)
 }
 
-fn live(cx: &mut TestAppContext) -> (Shim, Entity<DevicePane>, &mut VisualTestContext) {
+fn live(cx: &mut TestAppContext) -> (Shim, Entity<DevicePane>, VisualTestContext) {
     let shim = Shim::start();
-    let (pane, cx) = mount(&shim.paths, cx);
+    let (pane, mut window_cx) = mount(&shim.paths, cx);
+    let cx = &mut window_cx;
     go_live(&pane, cx);
     pane.update(cx, |p, cx| {
         p.timeline.stop_reading();
         p.found(Found::Story(Arc::new(story())), cx);
     });
-    cx.run_until_parked();
-    (shim, pane, cx)
+    cx.run_until_parked_with_frame();
+    (shim, pane, window_cx)
 }
 
 fn look(pane: &Entity<DevicePane>, second: u64, cx: &mut VisualTestContext) {
     pane.update(cx, |p, cx| p.look_at(second * SECOND, cx));
-    cx.run_until_parked();
+    cx.run_until_parked_with_frame();
 }
 
 /// The decoder has the picture that is looked at, of a device on its side.
@@ -73,7 +74,7 @@ fn decode_at(pane: &Entity<DevicePane>, before: usize, cx: &mut VisualTestContex
         });
         cx.notify();
     });
-    cx.run_until_parked();
+    cx.run_until_parked_with_frame();
 }
 
 /// What is on the screen, and whether that is drawn on its side.
@@ -94,7 +95,8 @@ fn screen(pane: &Entity<DevicePane>, cx: &mut VisualTestContext) -> (&'static st
 
 #[gpui::test]
 fn nothing_stays_over_what_was_kept_out(cx: &mut TestAppContext) {
-    let (_shim, pane, cx) = live(cx);
+    let (_shim, pane, mut cx) = live(cx);
+    let cx = &mut cx;
     // The password lies between now and then.
     look(&pane, 15, cx);
     assert_eq!(screen(&pane, cx).0, "black");
@@ -109,17 +111,18 @@ fn nothing_stays_over_what_was_kept_out(cx: &mut TestAppContext) {
 
 #[gpui::test]
 fn what_is_inspected_is_the_screen_of_now(cx: &mut TestAppContext) {
-    let (_shim, pane, cx) = live(cx);
+    let (_shim, pane, mut cx) = live(cx);
+    let cx = &mut cx;
     look(&pane, 30, cx);
     decode(&pane, cx);
     cx.update(|window, cx| pane.update(cx, |p, cx| p.toggle_inspecting(window, cx)));
-    cx.run_until_parked();
+    cx.run_until_parked_with_frame();
     pane.read_with(cx, |p, _| assert!(!p.inspecting()));
     pane.update(cx, |p, cx| {
         p.frames.fake(810, 1620);
         cx.notify();
     });
-    cx.run_until_parked();
+    cx.run_until_parked_with_frame();
     pane.read_with(cx, |p, _| {
         assert!(p.inspecting());
         assert_eq!(p.inspector.size(), Some((810, 1620)));

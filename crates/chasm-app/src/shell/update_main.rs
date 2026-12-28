@@ -283,8 +283,9 @@ mod tests {
     fn shown(
         cx: &mut TestAppContext,
         upstream: Option<UpstreamRow>,
-    ) -> (Entity<Shell>, Entity<SyncHub>, &mut VisualTestContext) {
-        let (shell, cx) = mount(cx);
+    ) -> (Entity<Shell>, Entity<SyncHub>, VisualTestContext) {
+        let (shell, mut window_cx) = mount(cx);
+        let cx = &mut window_cx;
         let hub = cx.update(|_, cx| SyncHub::global(cx));
         let workspace = crate::shell::tests::workspace_events(cx, 0, vec![]);
         hub.update(cx, |hub, cx| {
@@ -293,13 +294,13 @@ mod tests {
             hub.apply_events(index_events(handle, true, 0, rows), cx);
             hub.apply_events(workspace, cx);
         });
-        cx.run_until_parked();
+        cx.run_until_parked_with_frame();
         shell.update(cx, |s, cx| {
             s.worktree = Some(main());
             cx.notify();
         });
-        cx.run_until_parked();
-        (shell, hub, cx)
+        cx.run_until_parked_with_frame();
+        (shell, hub, window_cx)
     }
 
     fn tell(hub: &Entity<SyncHub>, upstream: Option<UpstreamRow>, cx: &mut VisualTestContext) {
@@ -310,7 +311,7 @@ mod tests {
                 .collect();
             hub.apply_events(index_events(handle, false, 1, rows), cx);
         });
-        cx.run_until_parked();
+        cx.run_until_parked_with_frame();
     }
 
     /// The updates sent, each with whether an agent at work is no reason
@@ -340,13 +341,13 @@ mod tests {
             };
             hub.apply_events(vec![ack], cx);
         });
-        cx.run_until_parked();
+        cx.run_until_parked_with_frame();
     }
 
     fn click(selector: &'static str, cx: &mut VisualTestContext) {
         let at = cx.debug_bounds(selector).expect(selector).center();
         cx.simulate_click(at, gpui::Modifiers::default());
-        cx.run_until_parked();
+        cx.run_until_parked_with_frame();
     }
 
     fn updated(commits: u64) -> ActResult {
@@ -372,7 +373,8 @@ mod tests {
 
     #[gpui::test]
     fn a_click_updates_once_and_says_what_came(cx: &mut TestAppContext) {
-        let (shell, hub, cx) = shown(cx, behind(3));
+        let (shell, hub, mut cx) = shown(cx, behind(3));
+        let cx = &mut cx;
         click(COUNT, cx);
         let sent = updates(&hub, cx);
         assert!(matches!(sent[..], [(_, false)]));
@@ -394,7 +396,8 @@ mod tests {
 
     #[gpui::test]
     fn the_command_updates_the_main_checkout_from_any_worktree(cx: &mut TestAppContext) {
-        let (shell, hub, cx) = shown(cx, behind(0));
+        let (shell, hub, mut cx) = shown(cx, behind(0));
+        let cx = &mut cx;
         let linked = WorktreeRef {
             path: "/w/1".into(),
             ..main()
@@ -421,7 +424,8 @@ mod tests {
 
     #[gpui::test]
     fn an_agent_at_work_is_asked_about_before_its_files_change(cx: &mut TestAppContext) {
-        let (shell, hub, cx) = shown(cx, behind(3));
+        let (shell, hub, mut cx) = shown(cx, behind(3));
+        let cx = &mut cx;
         click(COUNT, cx);
         let id = updates(&hub, cx)[0].0;
         let agent = shell.read_with(cx, |s, _| s.model.agents().next().unwrap().id);
@@ -452,7 +456,8 @@ mod tests {
     fn a_server_s_count_updates_there_and_names_it(cx: &mut TestAppContext) {
         use crate::hosts::HostId;
         use crate::shell::machines_tests::{chats, mount, server};
-        let (m, cx) = mount(&["build-box"], cx);
+        let (m, mut cx) = mount(&["build-box"], cx);
+        let cx = &mut cx;
         let box_ = server("build-box");
         let mut rows = chats(&[1]);
         for row in &mut rows {
@@ -471,7 +476,7 @@ mod tests {
             let event = SidebarEvent::UpdateMain(there.clone());
             r.handle_hosted_sidebar_event(box_.clone(), event, window, cx);
         });
-        cx.run_until_parked();
+        cx.run_until_parked_with_frame();
         assert!(m.root.read_with(cx, |r, _| r.active_host == box_));
         let mut sent = |host: &HostId| {
             m.hub(host, cx).read_with(cx, |h, _| {

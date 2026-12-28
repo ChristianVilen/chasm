@@ -46,8 +46,9 @@ fn unread(mut row: Row) -> Row {
 /// Agent 1 leads workers 2 and 3, in `/w` and `/x`. Agents 4 and 5 share
 /// `/shared`, 6 is in the main checkout and 7 works in `/busy`. `/quiet`
 /// has no agent and shows, its project's fold open. The lead's worktree is in view, and the lead is shown.
-fn shown(cx: &mut TestAppContext) -> (Entity<Shell>, &mut VisualTestContext) {
-    let (shell, cx) = mount(cx);
+fn shown(cx: &mut TestAppContext) -> (Entity<Shell>, VisualTestContext) {
+    let (shell, mut window_cx) = mount(cx);
+    let cx = &mut window_cx;
     cx.update(|_, cx| {
         crate::shell::init(cx);
         chasm_ui::menu::init(cx);
@@ -78,14 +79,14 @@ fn shown(cx: &mut TestAppContext) -> (Entity<Shell>, &mut VisualTestContext) {
         hub.apply_events(index_events(index, true, 0, rows), cx);
         hub.apply_events(workspace, cx);
     });
-    cx.run_until_parked();
+    cx.run_until_parked_with_frame();
     shell.update(cx, |s, cx| {
         s.worktree = Some(at("/lead"));
         s.folds.toggle_quiet(&ProjectId("p".into()));
         cx.notify();
     });
-    cx.run_until_parked();
-    (shell, cx)
+    cx.run_until_parked_with_frame();
+    (shell, window_cx)
 }
 
 fn choose(shell: &Entity<Shell>, ids: &[u8], cx: &mut VisualTestContext) {
@@ -96,7 +97,7 @@ fn choose(shell: &Entity<Shell>, ids: &[u8], cx: &mut VisualTestContext) {
         }
         cx.notify();
     });
-    cx.run_until_parked();
+    cx.run_until_parked_with_frame();
 }
 
 fn choose_worktrees(shell: &Entity<Shell>, paths: &[&str], cx: &mut VisualTestContext) {
@@ -106,7 +107,7 @@ fn choose_worktrees(shell: &Entity<Shell>, paths: &[&str], cx: &mut VisualTestCo
             s.sidebar_event(SidebarEvent::ChooseWorktree(at(path), ChooseBy::Toggle), cx);
         }
     });
-    cx.run_until_parked();
+    cx.run_until_parked_with_frame();
 }
 
 fn run(shell: &Entity<Shell>, cmd: Cmd, cx: &mut VisualTestContext) {
@@ -150,7 +151,7 @@ type Items = Vec<chasm_ui::menu::MenuItem<menu::Pick>>;
 fn right_click(shell: &Entity<Shell>, row: String, cx: &mut VisualTestContext) -> Items {
     let row = cx.debug_bounds(Box::leak(row.into_boxed_str())).unwrap();
     cx.simulate_mouse_down(row.center(), MouseButton::Right, Modifiers::none());
-    cx.run_until_parked();
+    cx.run_until_parked_with_frame();
     shell.update(cx, |s, cx| {
         s.menu_items(s.menu.as_ref().expect("a menu opens"), cx)
             .unwrap()
@@ -163,7 +164,8 @@ fn agent_row(n: u8) -> String {
 
 #[gpui::test]
 fn remove_takes_the_chosen_worktrees_not_the_one_in_view(cx: &mut TestAppContext) {
-    let (shell, cx) = shown(cx);
+    let (shell, mut cx) = shown(cx);
+    let cx = &mut cx;
     assert_eq!(removes(&shell, cx), Ok(vec![at("/lead")]), "none chosen");
 
     choose_worktrees(&shell, &["/quiet", "/shared"], cx);
@@ -181,7 +183,8 @@ fn remove_takes_the_chosen_worktrees_not_the_one_in_view(cx: &mut TestAppContext
 
 #[gpui::test]
 fn remove_takes_the_worktrees_of_the_chosen_sessions_once_each(cx: &mut TestAppContext) {
-    let (shell, cx) = shown(cx);
+    let (shell, mut cx) = shown(cx);
+    let cx = &mut cx;
     choose(&shell, &[2, 3], cx);
     assert_eq!(removes(&shell, cx), Ok(vec![at("/w"), at("/x")]));
     choose(&shell, &[4, 5], cx);
@@ -194,7 +197,8 @@ fn remove_takes_the_worktrees_of_the_chosen_sessions_once_each(cx: &mut TestAppC
 
 #[gpui::test]
 fn remove_says_why_when_nothing_chosen_can_go(cx: &mut TestAppContext) {
-    let (shell, cx) = shown(cx);
+    let (shell, mut cx) = shown(cx);
+    let cx = &mut cx;
     let only_main = "Nothing chosen can be removed, only 1 main checkout.";
     choose_worktrees(&shell, &["/repo"], cx);
     assert_eq!(removes(&shell, cx), Err(only_main.into()));
@@ -224,7 +228,8 @@ fn remove_says_why_when_nothing_chosen_can_go(cx: &mut TestAppContext) {
 /// lets go of them.
 #[gpui::test]
 fn the_prefix_and_the_palette_keep_the_rows_chosen(cx: &mut TestAppContext) {
-    let (shell, cx) = shown(cx);
+    let (shell, mut cx) = shown(cx);
+    let cx = &mut cx;
     let alt = Modifiers {
         alt: true,
         ..Default::default()
@@ -234,7 +239,7 @@ fn the_prefix_and_the_palette_keep_the_rows_chosen(cx: &mut TestAppContext) {
             let row = Box::leak(agent_row(n).into_boxed_str());
             let at = cx.debug_bounds(row).unwrap().center();
             cx.simulate_click(at, alt);
-            cx.run_until_parked();
+            cx.run_until_parked_with_frame();
         }
     };
     let inspected = |cx: &mut VisualTestContext| {
@@ -248,21 +253,21 @@ fn the_prefix_and_the_palette_keep_the_rows_chosen(cx: &mut TestAppContext) {
     let both = ActsOn::Sessions(vec![id(2), id(3)]);
     assert_eq!(shell.read_with(cx, |s, cx| s.acts_on(cx)), both);
     cx.simulate_keystrokes("ctrl-x");
-    cx.run_until_parked();
+    cx.run_until_parked_with_frame();
     shell.read_with(cx, |s, _| {
         assert!(s.cleanup.is_some() && s.background_removals.is_empty());
     });
     assert!(!inspected(cx), "nothing goes before the sheet is answered");
     cx.simulate_keystrokes("escape");
-    cx.run_until_parked();
+    cx.run_until_parked_with_frame();
 
     click(cx);
     run(&shell, Cmd::CommandPalette, cx);
-    cx.run_until_parked();
+    cx.run_until_parked_with_frame();
     assert_eq!(shell.read_with(cx, |s, cx| s.acts_on(cx)), both);
     cx.simulate_input("remove 2 worktrees");
     cx.simulate_keystrokes("enter");
-    cx.run_until_parked();
+    cx.run_until_parked_with_frame();
     assert!(shell.read_with(cx, |s, _| s.cleanup.is_some()));
 }
 
@@ -277,11 +282,12 @@ fn archived(cx: &mut VisualTestContext) -> Vec<(ActionId, SessionId)> {
 
 #[gpui::test]
 fn archive_takes_every_session_chosen_with_one_undo(cx: &mut TestAppContext) {
-    let (shell, cx) = shown(cx);
+    let (shell, mut cx) = shown(cx);
+    let cx = &mut cx;
     // The working one stays, as the menu says.
     choose(&shell, &[2, 3, 7], cx);
     run(&shell, Cmd::ArchiveSession, cx);
-    cx.run_until_parked();
+    cx.run_until_parked_with_frame();
     let sent = archived(cx);
     let mut sessions: Vec<_> = sent.iter().map(|(_, s)| *s).collect();
     sessions.sort();
@@ -309,7 +315,8 @@ fn archive_takes_every_session_chosen_with_one_undo(cx: &mut TestAppContext) {
 
 #[gpui::test]
 fn a_workers_menu_removes_its_worktree(cx: &mut TestAppContext) {
-    let (shell, cx) = shown(cx);
+    let (shell, mut cx) = shown(cx);
+    let cx = &mut cx;
     let items = right_click(&shell, agent_row(2), cx);
     let [.., archive, remove] = &items[..] else {
         panic!("{} items", items.len())
@@ -319,7 +326,7 @@ fn a_workers_menu_removes_its_worktree(cx: &mut TestAppContext) {
     // The last item, by the keys: its own worktree's removal, not that of
     // the one in view.
     cx.simulate_keystrokes("up enter");
-    cx.run_until_parked();
+    cx.run_until_parked_with_frame();
     shell.read_with(cx, |s, _| {
         let removing: Vec<_> = s.background_removals.keys().cloned().collect();
         assert_eq!(removing, [at("/w")]);
@@ -331,7 +338,8 @@ fn a_workers_menu_removes_its_worktree(cx: &mut TestAppContext) {
 
 #[gpui::test]
 fn the_menu_of_workers_chosen_together_removes_their_worktrees(cx: &mut TestAppContext) {
-    let (shell, cx) = shown(cx);
+    let (shell, mut cx) = shown(cx);
+    let cx = &mut cx;
     choose(&shell, &[2, 3], cx);
     let items = right_click(&shell, agent_row(3), cx);
     assert_eq!(items[0].label.as_ref(), "2 workers");
@@ -345,11 +353,11 @@ fn the_menu_of_workers_chosen_together_removes_their_worktrees(cx: &mut TestAppC
         Some(menu::Pick::RemoveWorktrees(vec![at("/w"), at("/x")]))
     );
     cx.simulate_keystrokes("up enter");
-    cx.run_until_parked();
+    cx.run_until_parked_with_frame();
     assert!(shell.read_with(cx, |s, _| s.cleanup.is_some()));
     assert!(!anything_chosen(&shell, cx));
     cx.simulate_keystrokes("escape");
-    cx.run_until_parked();
+    cx.run_until_parked_with_frame();
 
     // With another session, the menu and the command take the same ones.
     choose(&shell, &[2, 4, 6], cx);
@@ -371,7 +379,8 @@ fn the_menu_of_workers_chosen_together_removes_their_worktrees(cx: &mut TestAppC
 
 #[gpui::test]
 fn hiding_the_sidebar_lets_go_of_the_rows(cx: &mut TestAppContext) {
-    let (shell, cx) = shown(cx);
+    let (shell, mut cx) = shown(cx);
+    let cx = &mut cx;
     choose(&shell, &[2, 3], cx);
     run(&shell, Cmd::ToggleSidebar, cx);
     assert!(!anything_chosen(&shell, cx));
@@ -414,7 +423,7 @@ fn to_field(shell: &Entity<Shell>, cx: &mut VisualTestContext) {
         cx.simulate_keystrokes("down");
     }
     cx.simulate_keystrokes("enter");
-    cx.run_until_parked();
+    cx.run_until_parked_with_frame();
     assert!(asks(shell, cx));
 }
 
@@ -438,7 +447,8 @@ fn no(text: &str) -> (String, bool) {
 
 #[gpui::test]
 fn a_snooze_takes_a_typed_time_and_can_be_undone(cx: &mut TestAppContext) {
-    let (shell, cx) = shown(cx);
+    let (shell, mut cx) = shown(cx);
+    let cx = &mut cx;
     // A worker's row offers it as any other.
     right_click(&shell, agent_row(2), cx);
     to_field(&shell, cx);
@@ -448,10 +458,10 @@ fn a_snooze_takes_a_typed_time_and_can_be_undone(cx: &mut TestAppContext) {
 
     let before = crate::sidebar::now_ms();
     cx.simulate_keystrokes("9 0 space m");
-    cx.run_until_parked();
+    cx.run_until_parked_with_frame();
     assert!(said(&shell, cx).1);
     cx.simulate_keystrokes("enter");
-    cx.run_until_parked();
+    cx.run_until_parked_with_frame();
     assert!(shell.read_with(cx, |s, _| s.menu.is_none()));
     let asked = snoozes(cx);
     let [(action, session, at)] = asked[..] else {
@@ -471,20 +481,21 @@ fn a_snooze_takes_a_typed_time_and_can_be_undone(cx: &mut TestAppContext) {
         actions.focus().undo_offer().unwrap().token()
     });
     shell.update(cx, |s, cx| s.undo_focus(session, offer, cx));
-    cx.run_until_parked();
+    cx.run_until_parked_with_frame();
     let undone = |a: &Action| matches!(a, Action::UndoSnooze { snooze, .. } if *snooze == action);
     assert!(acted(cx).iter().any(|(_, a)| undone(a)));
 }
 
 #[gpui::test]
 fn a_typed_time_snoozes_every_session_chosen(cx: &mut TestAppContext) {
-    let (shell, cx) = shown(cx);
+    let (shell, mut cx) = shown(cx);
+    let cx = &mut cx;
     choose(&shell, &[2, 3, 4], cx);
     run(&shell, Cmd::SnoozeSession, cx);
-    cx.run_until_parked();
+    cx.run_until_parked_with_frame();
     to_field(&shell, cx);
     cx.simulate_keystrokes("t o m o r r o w space 1 4 enter");
-    cx.run_until_parked();
+    cx.run_until_parked_with_frame();
     let asked = snoozes(cx);
     let mut ids: Vec<_> = asked.iter().map(|(_, id, _)| *id).collect();
     ids.sort();

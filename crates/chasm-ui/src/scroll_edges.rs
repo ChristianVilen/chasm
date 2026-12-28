@@ -206,14 +206,6 @@ impl ScrollEdges {
     }
 }
 
-impl IntoElement for ScrollEdges {
-    type Element = Self;
-
-    fn into_element(self) -> Self {
-        self
-    }
-}
-
 impl Element for ScrollEdges {
     type RequestLayoutState = ();
     type PrepaintState = ();
@@ -312,14 +304,6 @@ impl Shaded {
     /// where a shadow would read as a divider.
     pub fn fading_into(mut self, background: Hsla) -> Self {
         self.ink = Ink::Fade(background);
-        self
-    }
-}
-
-impl IntoElement for Shaded {
-    type Element = Self;
-
-    fn into_element(self) -> Self {
         self
     }
 }

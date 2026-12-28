@@ -12,11 +12,9 @@ use crate::keymap::Keymap;
 pub(super) const EDITOR: &str = "shift-cmd-o";
 
 /// The shell on a worktree at `root`, with macOS's keys on every platform.
-pub(super) fn start<'a>(
-    root: &Path,
-    cx: &'a mut TestAppContext,
-) -> (Entity<Shell>, &'a mut VisualTestContext) {
-    let (shell, cx) = shown_at(root.to_str().unwrap(), cx);
+pub(super) fn start(root: &Path, cx: &mut TestAppContext) -> (Entity<Shell>, VisualTestContext) {
+    let (shell, mut window_cx) = shown_at(root.to_str().unwrap(), cx);
+    let cx = &mut window_cx;
     let parsed = chasm_config::parse(
         &format!(
             "keys:\n  direct:\n    cmd-e: open-file\n    shift-cmd-f: search-files\n    {EDITOR}: open-in-editor\n"
@@ -37,8 +35,8 @@ pub(super) fn start<'a>(
         shell.loose = None;
         cx.notify();
     });
-    cx.run_until_parked();
-    (shell, cx)
+    cx.run_until_parked_with_frame();
+    (shell, window_cx)
 }
 
 fn folder(files: &[&str]) -> tempfile::TempDir {
@@ -53,7 +51,7 @@ fn folder(files: &[&str]) -> tempfile::TempDir {
 
 pub(super) fn press(key: &str, cx: &mut VisualTestContext) {
     cx.simulate_keystrokes(key);
-    cx.run_until_parked();
+    cx.run_until_parked_with_frame();
 }
 
 fn open(shell: &Entity<Shell>, cx: &mut VisualTestContext) {
@@ -77,7 +75,8 @@ pub(super) fn in_view(
 fn enter_views_a_file_at_its_line_and_the_editors_key_edits_it(cx: &mut TestAppContext) {
     let dir = folder(&["chat/dock.rs", "chat/subagent_dock.rs", "README.md"]);
     let root = std::fs::canonicalize(dir.path()).unwrap();
-    let (shell, cx) = start(&root, cx);
+    let (shell, mut cx) = start(&root, cx);
+    let cx = &mut cx;
     open(&shell, cx);
     cx.simulate_input("dock.rs:200");
     press("enter", cx);
@@ -111,7 +110,8 @@ fn enter_views_a_file_at_its_line_and_the_editors_key_edits_it(cx: &mut TestAppC
 fn untyped_enter_goes_back_to_the_file_before(cx: &mut TestAppContext) {
     let dir = folder(&["a.rs", "b.rs"]);
     let root = std::fs::canonicalize(dir.path()).unwrap();
-    let (shell, cx) = start(&root, cx);
+    let (shell, mut cx) = start(&root, cx);
+    let cx = &mut cx;
     for name in ["a.rs", "b.rs"] {
         open(&shell, cx);
         cx.simulate_input(name);
@@ -126,11 +126,12 @@ fn untyped_enter_goes_back_to_the_file_before(cx: &mut TestAppContext) {
 #[gpui::test]
 fn nothing_matching_stays_open_and_escape_gives_the_focus_back(cx: &mut TestAppContext) {
     let dir = folder(&["a.rs"]);
-    let (shell, cx) = start(dir.path(), cx);
+    let (shell, mut cx) = start(dir.path(), cx);
+    let cx = &mut cx;
     let before = cx.update(|window, cx| window.focused(cx));
     open(&shell, cx);
     cx.simulate_input("zebra");
-    cx.run_until_parked();
+    cx.run_until_parked_with_frame();
     assert!(cx.debug_bounds("file-picker-status").is_some());
     press("enter", cx);
     assert!(shell.read_with(cx, |s, _| s.chooser.is_some()));

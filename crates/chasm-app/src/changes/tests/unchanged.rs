@@ -59,16 +59,17 @@ const TWO: &[(u32, &[&str])] = &[(50, &["new 50", "extra"]), (120, &["new 120"])
 /// Answers the patch asked for with `patch`.
 #[track_caller]
 fn told(view: &Entity<ChangesView>, patch: FilePatch, cx: &mut VisualTestContext) {
-    cx.run_until_parked();
+    cx.run_until_parked_with_frame();
     let req = view.read_with(cx, |view, _| view.asked.first().map(|a| a.id));
     let body = Ok(FetchBody::ChangedFile { patch });
     answer(view, req.expect("the patch asked for"), body, cx);
 }
 
-fn panel(cx: &mut TestAppContext) -> (Entity<ChangesView>, &mut VisualTestContext) {
-    let (view, cx) = tree_panel(&["a.txt"], cx);
+fn panel(cx: &mut TestAppContext) -> (Entity<ChangesView>, VisualTestContext) {
+    let (view, mut window_cx) = tree_panel(&["a.txt"], cx);
+    let cx = &mut window_cx;
     told(&view, patch_of(TWO, NEW), cx);
-    (view, cx)
+    (view, window_cx)
 }
 
 /// The unchanged lines asked for and not answered: the first and how many.
@@ -76,7 +77,7 @@ fn asked_for(
     view: &Entity<ChangesView>,
     cx: &mut VisualTestContext,
 ) -> Option<(FetchId, u32, u32)> {
-    cx.run_until_parked();
+    cx.run_until_parked_with_frame();
     let out: Vec<FetchId> = view.read_with(cx, |view, _| {
         view.showing_more.iter().map(|a| a.id()).collect()
     });
@@ -156,7 +157,8 @@ fn click(view: &Entity<ChangesView>, text: &str, cx: &mut VisualTestContext) {
 
 #[gpui::test]
 fn a_click_shows_twenty_more_lines_and_the_view_stays(cx: &mut TestAppContext) {
-    let (view, cx) = panel(cx);
+    let (view, mut cx) = panel(cx);
+    let cx = &mut cx;
     assert_eq!(hidden(&view, cx), ["⋯ 46", "⋯ 63", "⋯ 77"]);
     // Between two changes: the lines over the second, under the row.
     let above = bounds(&view, "49 49 line 49", cx).top();
@@ -187,7 +189,7 @@ fn a_click_shows_twenty_more_lines_and_the_view_stays(cx: &mut TestAppContext) {
         });
         cx.notify();
     });
-    cx.run_until_parked();
+    cx.run_until_parked_with_frame();
     click(&view, "⋯ 77", cx);
     assert_eq!(lines_told(&view, cx), (124, 20));
     assert_eq!(hidden(&view, cx), ["⋯ 26", "⋯ 43", "⋯ 57"]);
@@ -195,7 +197,8 @@ fn a_click_shows_twenty_more_lines_and_the_view_stays(cx: &mut TestAppContext) {
 
 #[gpui::test]
 fn what_is_shown_stays_as_the_file_changes_elsewhere(cx: &mut TestAppContext) {
-    let (view, cx) = panel(cx);
+    let (view, mut cx) = panel(cx);
+    let cx = &mut cx;
     click(&view, "⋯ 63", cx);
     lines_told(&view, cx);
     let before = rows(&view, cx);
@@ -248,7 +251,8 @@ fn what_is_shown_stays_as_the_file_changes_elsewhere(cx: &mut TestAppContext) {
 
 #[gpui::test]
 fn lines_of_a_version_no_longer_shown_are_dropped(cx: &mut TestAppContext) {
-    let (view, cx) = panel(cx);
+    let (view, mut cx) = panel(cx);
+    let cx = &mut cx;
     click(&view, "⋯ 63", cx);
     let (id, ..) = asked_for(&view, cx).unwrap();
     // It is read against another version before the lines come.
@@ -270,7 +274,8 @@ fn lines_of_a_version_no_longer_shown_are_dropped(cx: &mut TestAppContext) {
 
 #[gpui::test]
 fn a_comment_on_lines_shown_stays_with_them(cx: &mut TestAppContext) {
-    let (view, cx) = panel(cx);
+    let (view, mut cx) = panel(cx);
+    let cx = &mut cx;
     click(&view, "⋯ 63", cx);
     lines_told(&view, cx);
     let row = (rows(&view, cx).iter())
@@ -323,7 +328,8 @@ fn a_comment_on_lines_shown_stays_with_them(cx: &mut TestAppContext) {
 
 #[gpui::test]
 fn a_hunk_that_can_be_discarded_keeps_its_line(cx: &mut TestAppContext) {
-    let (view, cx) = panel(cx);
+    let (view, mut cx) = panel(cx);
+    let cx = &mut cx;
     // As the panel lists it where hunks can be discarded.
     let bars = |view: &ChangesView| {
         let source = crate::changes::acting::Source::of(&patch_of(TWO, NEW), None);

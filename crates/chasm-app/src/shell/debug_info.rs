@@ -18,7 +18,10 @@ impl Shell {
     /// it later.
     pub(super) fn copy_session_link(&mut self, session: SessionId, cx: &mut Context<Self>) {
         let link = crate::links::whole_session(session);
-        cx.write_to_clipboard(ClipboardItem::new_string(link));
+        cx.write_clipboard(
+            gpui::ClipboardKind::Standard,
+            ClipboardItem::new_string(link),
+        );
         self.toast("Session link copied", None, cx);
     }
 
@@ -68,7 +71,10 @@ impl Shell {
         self.debug_info = None;
         match &body {
             Ok(FetchBody::SessionInfo { info }) => {
-                cx.write_to_clipboard(ClipboardItem::new_string(info.to_lines()));
+                cx.write_clipboard(
+                    gpui::ClipboardKind::Standard,
+                    ClipboardItem::new_string(info.to_lines()),
+                );
                 self.toast("Copied debug info", None, cx);
             }
             Ok(_) => self.hint("chasmd answered something else.", cx),

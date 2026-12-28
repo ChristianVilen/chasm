@@ -114,11 +114,11 @@ fn rows(automation: AutomationRow, runs: &[u8]) -> Vec<Row> {
 
 fn click(target: &str, cx: &mut VisualTestContext) {
     cx.update(|window, _| window.refresh());
-    cx.run_until_parked();
+    cx.run_until_parked_with_frame();
     let at = (cx.debug_bounds(Box::leak(target.to_owned().into_boxed_str())))
         .unwrap_or_else(|| panic!("no {target}"));
     cx.simulate_click(at.center(), Modifiers::none());
-    cx.run_until_parked();
+    cx.run_until_parked_with_frame();
 }
 
 fn click_row(cx: &mut VisualTestContext) {
@@ -127,12 +127,12 @@ fn click_row(cx: &mut VisualTestContext) {
 
 fn keys(keys: &str, cx: &mut VisualTestContext) {
     cx.simulate_keystrokes(keys);
-    cx.run_until_parked();
+    cx.run_until_parked_with_frame();
 }
 
 fn has(target: &'static str, cx: &mut VisualTestContext) -> bool {
     cx.update(|window, _| window.refresh());
-    cx.run_until_parked();
+    cx.run_until_parked_with_frame();
     cx.debug_bounds(target).is_some()
 }
 
@@ -157,7 +157,8 @@ fn told_seen(m: &Machines, cx: &mut VisualTestContext) -> Vec<AutomationRunId> {
 
 #[gpui::test]
 fn a_run_counts_as_seen_once_it_ended_on_screen(cx: &mut TestAppContext) {
-    let (m, cx) = mount(&[], cx);
+    let (m, mut cx) = mount(&[], cx);
+    let cx = &mut cx;
     let shell = m.shell(&LOCAL, cx);
     shell.update(cx, |s, _| {
         s.show_window_for_tests();
@@ -172,7 +173,8 @@ fn a_run_counts_as_seen_once_it_ended_on_screen(cx: &mut TestAppContext) {
 
 #[gpui::test]
 fn one_deleted_by_an_agent_closes_its_page_and_undo_opens_it(cx: &mut TestAppContext) {
-    let (m, cx) = mount(&[], cx);
+    let (m, mut cx) = mount(&[], cx);
+    let cx = &mut cx;
     let with = rows(automation(Some(run(3, found()))), &[3]);
     m.connect(&LOCAL, with.clone(), 1, cx);
     m.go(&LOCAL, 2, cx);
@@ -202,7 +204,7 @@ fn answer_act(
         let action_id = asked.expect("nothing was asked").0;
         hub.apply_events(vec![Event::Ack { action_id, result }], cx);
     });
-    cx.run_until_parked();
+    cx.run_until_parked_with_frame();
 }
 
 fn done(created: Option<Created>) -> ActResult {
@@ -270,7 +272,8 @@ const SAVE: &str = chasm_editor::secondary!("enter");
 
 #[gpui::test]
 fn what_is_unsaved_waits_while_another_page_shows(cx: &mut TestAppContext) {
-    let (m, cx) = mount(&[], cx);
+    let (m, mut cx) = mount(&[], cx);
+    let cx = &mut cx;
     edit(&m, cx);
     // Nothing changed, so there is nothing to save.
     keys(SAVE, cx);
@@ -304,7 +307,8 @@ fn asks(m: &Machines, cx: &mut VisualTestContext) -> bool {
 
 #[gpui::test]
 fn esc_asks_before_it_drops_what_is_unsaved(cx: &mut TestAppContext) {
-    let (m, cx) = mount(&[], cx);
+    let (m, mut cx) = mount(&[], cx);
+    let cx = &mut cx;
     edit(&m, cx);
     keys("escape", cx);
     assert!(!has("automation-editor", cx));
@@ -334,7 +338,8 @@ fn esc_asks_before_it_drops_what_is_unsaved(cx: &mut TestAppContext) {
 /// it then.
 #[gpui::test]
 fn a_refused_change_is_kept_and_saves_over_what_is_there_now(cx: &mut TestAppContext) {
-    let (m, cx) = mount(&[], cx);
+    let (m, mut cx) = mount(&[], cx);
+    let cx = &mut cx;
     edit(&m, cx);
     keys("end", cx);
     cx.simulate_input("!");
@@ -354,7 +359,8 @@ fn a_refused_change_is_kept_and_saves_over_what_is_there_now(cx: &mut TestAppCon
 
 #[gpui::test]
 fn one_deleted_under_unsaved_changes_keeps_them_until_closed(cx: &mut TestAppContext) {
-    let (m, cx) = mount(&[], cx);
+    let (m, mut cx) = mount(&[], cx);
+    let cx = &mut cx;
     edit(&m, cx);
     cx.simulate_input("x");
     let gone = Key::Automation {
@@ -379,7 +385,8 @@ fn one_deleted_under_unsaved_changes_keeps_them_until_closed(cx: &mut TestAppCon
 #[gpui::test]
 fn the_next_window_has_what_was_unsaved(cx: &mut TestAppContext) {
     let dir = tempfile::tempdir().unwrap();
-    let (m, cx) = mount(&[], cx);
+    let (m, mut cx) = mount(&[], cx);
+    let cx = &mut cx;
     cx.update(|_, cx| crate::kept::init(dir.path(), cx));
     edit(&m, cx);
     keys("end", cx);
@@ -387,7 +394,8 @@ fn the_next_window_has_what_was_unsaved(cx: &mut TestAppContext) {
     cx.update(|window, cx| super::relaunch::leave_typed(window, cx));
 
     let mut app = cx.new_app();
-    let (m, cx) = mount(&[], &mut app);
+    let (m, mut cx) = mount(&[], &mut app);
+    let cx = &mut cx;
     cx.update(|_, cx| crate::kept::init(dir.path(), cx));
     // Changed meanwhile, which is taken in under what was typed.
     m.connect(&LOCAL, rows(changed(2), &[3]), 1, cx);
@@ -406,7 +414,8 @@ fn the_next_window_has_what_was_unsaved(cx: &mut TestAppContext) {
 /// without any.
 #[gpui::test]
 fn next_attention_counts_and_visits_the_runs(cx: &mut TestAppContext) {
-    let (m, cx) = mount(&[], cx);
+    let (m, mut cx) = mount(&[], cx);
+    let cx = &mut cx;
     let failed = AutomationRunRow {
         session: None,
         ..run(
@@ -495,12 +504,13 @@ fn answer_runs(
 /// where chasmd can't tell.
 #[gpui::test]
 fn the_runs_are_asked_for_again_only_as_they_change(cx: &mut TestAppContext) {
-    let (m, cx) = mount(&[], cx);
+    let (m, mut cx) = mount(&[], cx);
+    let cx = &mut cx;
     let mut row = automation(Some(run(5, found())));
     m.connect(&LOCAL, rows(row.clone(), &[4, 5]), 1, cx);
     click_row(cx);
     let asked = |m: &Machines, cx: &mut VisualTestContext| {
-        cx.run_until_parked();
+        cx.run_until_parked_with_frame();
         m.hub(&LOCAL, cx).read_with(cx, |hub, _| {
             (hub.asked().iter())
                 .filter(|(_, what)| matches!(what, FetchReq::Automation { .. }))
@@ -538,7 +548,8 @@ fn acted(m: &Machines, what: impl Fn(&Action) -> bool, cx: &mut VisualTestContex
 /// long as chasmd has it, and nothing else says that it went.
 #[gpui::test]
 fn a_removed_worktree_is_restored_from_its_run_s_page(cx: &mut TestAppContext) {
-    let (m, cx) = mount(&[], cx);
+    let (m, mut cx) = mount(&[], cx);
+    let cx = &mut cx;
     let mut stopped = run(3, Some(AutomationOutcome::Stopped {}));
     stopped.worktree = Some("/w/3".into());
     (stopped.gone, stopped.removed) = (true, true);
@@ -579,7 +590,8 @@ fn w3() -> WorktreeRef {
 #[gpui::test]
 fn a_server_s_automation_opens_and_runs_there(cx: &mut TestAppContext) {
     let build = server("build");
-    let (m, cx) = mount(&["build"], cx);
+    let (m, mut cx) = mount(&["build"], cx);
+    let cx = &mut cx;
     m.connect(&LOCAL, chats(&[1]), 1, cx);
     m.connect(&build, rows(automation(None), &[]), 1, cx);
     m.shell(&LOCAL, cx).update(cx, |s, cx| {
@@ -589,13 +601,13 @@ fn a_server_s_automation_opens_and_runs_there(cx: &mut TestAppContext) {
             Box::new(SidebarEvent::Select(at(None))),
         )));
     });
-    cx.run_until_parked();
+    cx.run_until_parked_with_frame();
     assert_eq!(m.shown(cx), (build.clone(), Some(at(None))));
 
     // It unfolded the section, whose row does the same.
     m.root
         .update_in(cx, |r, window, cx| r.activate_host(LOCAL, window, cx));
-    cx.run_until_parked();
+    cx.run_until_parked_with_frame();
     assert_eq!(m.shown(cx).0, LOCAL);
     click_row(cx);
     assert_eq!(m.shown(cx), (build.clone(), Some(at(None))));
@@ -605,7 +617,7 @@ fn a_server_s_automation_opens_and_runs_there(cx: &mut TestAppContext) {
     m.root.update_in(cx, |r, window, cx| {
         r.handle_hosted_sidebar_event(server("build"), run, window, cx)
     });
-    cx.run_until_parked();
+    cx.run_until_parked_with_frame();
     let runs = |host: &HostId, cx: &mut VisualTestContext| {
         m.hub(host, cx).read_with(cx, |hub, _| {
             (hub.acted().iter())
@@ -618,8 +630,9 @@ fn a_server_s_automation_opens_and_runs_there(cx: &mut TestAppContext) {
 
 /// This machine and `dev`, which has the same project by another ID after
 /// another one, are connected, and `off` is not.
-fn two_machines(cx: &mut TestAppContext) -> (Machines, HostId, &mut VisualTestContext) {
-    let (m, cx) = mount(&["dev", "off"], cx);
+fn two_machines(cx: &mut TestAppContext) -> (Machines, HostId, VisualTestContext) {
+    let (m, mut window_cx) = mount(&["dev", "off"], cx);
+    let cx = &mut window_cx;
     let dev = server("dev");
     let mut there = vec![
         project("a", "Another", "/a"),
@@ -636,7 +649,7 @@ fn two_machines(cx: &mut TestAppContext) -> (Machines, HostId, &mut VisualTestCo
     ];
     there.push(titled(9, "there"));
     m.connect(&dev, there, 9, cx);
-    (m, dev, cx)
+    (m, dev, window_cx)
 }
 
 /// An automation with the ID `n`.
@@ -651,7 +664,8 @@ fn numbered(n: u128) -> AutomationRow {
 /// is refused there goes on here, and the editor stays.
 #[gpui::test]
 fn the_editor_moves_it_to_the_same_project_of_another_machine(cx: &mut TestAppContext) {
-    let (m, dev, cx) = two_machines(cx);
+    let (m, dev, mut cx) = two_machines(cx);
+    let cx = &mut cx;
     edit(&m, cx);
     click("automation-machine", cx);
     click("menu-item-1", cx);

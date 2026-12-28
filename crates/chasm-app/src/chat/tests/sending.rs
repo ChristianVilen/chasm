@@ -5,8 +5,9 @@ use super::*;
 #[gpui::test]
 fn a_click_across_the_end_of_the_button_s_fade_counts(cx: &mut TestAppContext) {
     for held in [true, false] {
-        let (chat, cx) = asked(cx, running_live());
-        cx.executor().advance_clock(composer::SETTLING);
+        let (chat, mut cx) = asked(cx, running_live());
+        let cx = &mut cx;
+        cx.advance_clock(composer::SETTLING);
         let click = |label: &'static str, stops: bool, cx: &mut VisualTestContext| {
             let fades = |cx: &mut VisualTestContext| {
                 cx.update(|_, cx| chat.read_with(cx, |c, cx| c.action_swap(stops, cx).is_some()))
@@ -14,7 +15,7 @@ fn a_click_across_the_end_of_the_button_s_fade_counts(cx: &mut TestAppContext) {
             assert!(fades(cx), "{label} doesn't fade in");
             let position = cx.debug_bounds(label).expect(label).center();
             if !held {
-                cx.executor().advance_clock(style::motion::SWAP);
+                cx.advance_clock(style::motion::SWAP);
             }
             cx.simulate_event(gpui::MouseDownEvent {
                 position,
@@ -22,7 +23,7 @@ fn a_click_across_the_end_of_the_button_s_fade_counts(cx: &mut TestAppContext) {
                 ..Default::default()
             });
             if held {
-                cx.executor().advance_clock(style::motion::SWAP);
+                cx.advance_clock(style::motion::SWAP);
                 find::tests::frames(cx);
             }
             assert!(!fades(cx), "{label} still fades");
@@ -31,7 +32,7 @@ fn a_click_across_the_end_of_the_button_s_fade_counts(cx: &mut TestAppContext) {
                 click_count: 1,
                 ..Default::default()
             });
-            cx.run_until_parked();
+            cx.run_until_parked_with_frame();
         };
         cx.simulate_input("go on");
         click("Steer", false, cx);
@@ -54,18 +55,19 @@ fn try_again_resends_a_failed_turn_s_prompt_once(cx: &mut TestAppContext) {
         n: 1,
     };
     let (l, rows) = errored(failed, Some(turn));
-    let (chat, cx) = transcript(cx, l.clone(), rows);
+    let (chat, mut cx) = transcript(cx, l.clone(), rows);
+    let cx = &mut cx;
     let again = cx
         .debug_bounds("retry")
         .expect("Try again on a failed turn");
     cx.simulate_click(again.center(), Default::default());
-    cx.run_until_parked();
+    cx.run_until_parked_with_frame();
     assert_eq!(sends(cx), ["fix the lexer"]);
     // Pressed again while the resend is on its way.
     let press = |cx: &mut VisualTestContext| {
         if let Some(again) = cx.debug_bounds("retry") {
             cx.simulate_click(again.center(), Default::default());
-            cx.run_until_parked();
+            cx.run_until_parked_with_frame();
         }
     };
     press(cx);
@@ -121,7 +123,8 @@ fn try_again_is_only_for_a_failed_turn(cx: &mut TestAppContext) {
     };
     // Reported while idle, after the turn completed.
     let (l, rows) = errored(chasm_model::TurnOutcome::Completed {}, None);
-    let (_, cx) = transcript(cx, l, rows);
+    let (_, mut cx) = transcript(cx, l, rows);
+    let cx = &mut cx;
     assert!(cx.debug_bounds("retry").is_none(), "offered while idle");
     // Reported during a turn that then completed.
     let (l, rows) = errored(chasm_model::TurnOutcome::Completed {}, Some(turn));
@@ -140,7 +143,8 @@ fn a_first_agent_is_set_up_from_the_composer(cx: &mut TestAppContext) {
     use super::super::agent_setup::Step;
     use chasm_model::Harness;
     use chasm_protocol::{Action, Availability, HarnessRow};
-    let (chat, cx) = asked(cx, live(1, "fix the lexer"));
+    let (chat, mut cx) = asked(cx, live(1, "fix the lexer"));
+    let cx = &mut cx;
     let installs = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
     let sign_ins = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
     chat.update(cx, |_, cx| {
@@ -181,11 +185,11 @@ fn a_first_agent_is_set_up_from_the_composer(cx: &mut TestAppContext) {
             chat.follow_setup(cx);
             cx.notify();
         });
-        cx.run_until_parked();
+        cx.run_until_parked_with_frame();
     };
     let take = |harness, step: Step, cx: &mut VisualTestContext| {
         chat.update(cx, |chat, cx| chat.take_setup_step(harness, &step, cx));
-        cx.run_until_parked();
+        cx.run_until_parked_with_frame();
     };
     let rechecks = |cx: &mut VisualTestContext| {
         cx.update(|_, cx| {
@@ -197,7 +201,7 @@ fn a_first_agent_is_set_up_from_the_composer(cx: &mut TestAppContext) {
     let come_back = |cx: &mut VisualTestContext| {
         cx.deactivate_window();
         cx.update(|window, _| window.activate_window());
-        cx.run_until_parked();
+        cx.run_until_parked_with_frame();
     };
     set(Availability::SignedOut {}, true, cx);
     assert!(chat.read_with(cx, |chat, cx| chat.needs_agent(cx)));
@@ -223,7 +227,9 @@ fn a_first_agent_is_set_up_from_the_composer(cx: &mut TestAppContext) {
     take(Harness::Pi, Step::Install, cx);
     assert_eq!(installs.borrow().len(), 1);
     assert_eq!(
-        cx.read_from_clipboard().and_then(|c| c.text()).as_deref(),
+        cx.read(|cx| cx.read_clipboard(gpui::ClipboardKind::Standard))
+            .and_then(|c| c.text())
+            .as_deref(),
         Some(crate::harness::install_command(Harness::Pi))
     );
 
@@ -254,7 +260,8 @@ fn a_first_agent_is_set_up_from_the_composer(cx: &mut TestAppContext) {
 fn login_signs_in_to_the_agent_instead_of_sending(cx: &mut TestAppContext) {
     use chasm_model::Harness;
     use chasm_protocol::{Availability, HarnessRow};
-    let (chat, cx) = asked(cx, live(1, "/login"));
+    let (chat, mut cx) = asked(cx, live(1, "/login"));
+    let cx = &mut cx;
     let asked = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
     chat.update(cx, |chat, cx| {
         let mut facts = facts(Harness::Claude, "/repo/sub".into());
@@ -281,10 +288,10 @@ fn login_signs_in_to_the_agent_instead_of_sending(cx: &mut TestAppContext) {
         .detach();
         cx.notify();
     });
-    cx.run_until_parked();
+    cx.run_until_parked_with_frame();
     assert!(chat.read_with(cx, |chat, cx| chat.harness_cant_start(cx)));
     cx.simulate_keystrokes("enter");
-    cx.run_until_parked();
+    cx.run_until_parked_with_frame();
     assert_eq!(sends(cx), Vec::<String>::new());
     assert_eq!(
         *asked.borrow(),
@@ -301,7 +308,8 @@ fn login_signs_in_to_the_agent_instead_of_sending(cx: &mut TestAppContext) {
 fn enter_while_the_chat_loads_sends_once_it_has(cx: &mut TestAppContext) {
     for edited in [false, true] {
         let mut cx = cx.new_app();
-        let (chats, cx) = mount_split(&mut cx);
+        let (chats, mut cx) = mount_split(&mut cx);
+        let cx = &mut cx;
         let lives = (1..=3).map(|n| (n, live(1, ""))).collect();
         serve_live(cx, lives, 0);
         let chat = chats[0].clone();

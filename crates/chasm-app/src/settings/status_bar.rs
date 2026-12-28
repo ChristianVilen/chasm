@@ -921,16 +921,12 @@ mod tests {
             ];
             hub.apply_events(events, cx);
         });
-        cx.run_until_parked();
+        cx.run_until_parked_with_frame();
     }
 
     fn shown(
         cx: &mut TestAppContext,
-    ) -> (
-        Entity<SettingsPage>,
-        Entity<SyncHub>,
-        &mut VisualTestContext,
-    ) {
+    ) -> (Entity<SettingsPage>, Entity<SyncHub>, VisualTestContext) {
         cx.update(|cx| {
             chasm_ui::theme::init(cx);
             chasm_ui::menu::init(cx);
@@ -938,16 +934,17 @@ mod tests {
             super::super::init(cx);
         });
         let hub = cx.update(|cx| SyncHub::global(cx));
-        let (page, cx) =
+        let (page, mut window_cx) =
             cx.add_window_view(|window, cx| SettingsPage::new(hub.clone(), window, cx));
+        let cx = &mut window_cx;
         publish_config(&hub, "", 1, cx);
-        (page, hub, cx)
+        (page, hub, window_cx)
     }
 
     fn click(id: &'static str, cx: &mut VisualTestContext) {
         let at = cx.debug_bounds(id).expect(id).center();
         cx.simulate_click(at, Modifiers::default());
-        cx.run_until_parked();
+        cx.run_until_parked_with_frame();
     }
 
     fn answer(hub: &Entity<SyncHub>, result: ActResult, cx: &mut VisualTestContext) {
@@ -955,7 +952,7 @@ mod tests {
             let action_id = hub.acted().last().unwrap().0;
             hub.apply_events(vec![Event::Ack { action_id, result }], cx);
         });
-        cx.run_until_parked();
+        cx.run_until_parked_with_frame();
     }
 
     const DONE: ActResult = ActResult::Done {
@@ -969,9 +966,10 @@ mod tests {
 
     #[gpui::test]
     fn the_items_are_held_only_while_their_section_shows(cx: &mut TestAppContext) {
-        let (page, hub, cx) = shown(cx);
+        let (page, hub, mut cx) = shown(cx);
+        let cx = &mut cx;
         let holders = |cx: &mut VisualTestContext| {
-            cx.run_until_parked();
+            cx.run_until_parked_with_frame();
             hub.read_with(cx, |hub, _| hub.holders(&Topic::StatusBar {}))
         };
         assert_eq!(holders(cx), 0);
@@ -1016,7 +1014,8 @@ mod tests {
     #[gpui::test]
     fn quick_switching_ends_as_the_last_click_said(cx: &mut TestAppContext) {
         const SWITCH: &str = "settings-bar-switch-disk.py";
-        let (page, hub, cx) = shown(cx);
+        let (page, hub, mut cx) = shown(cx);
+        let cx = &mut cx;
         publish_config(&hub, WITH_DISK, 2, cx);
         page.update(cx, |page, cx| page.show(Section::StatusBar, cx));
         publish(&hub, 900, &[("disk.py", on())], cx);
@@ -1050,7 +1049,8 @@ mod tests {
     #[gpui::test]
     fn a_refused_move_goes_back_and_says_why(cx: &mut TestAppContext) {
         const SWITCH: &str = "settings-bar-switch-disk.py";
-        let (page, hub, cx) = shown(cx);
+        let (page, hub, mut cx) = shown(cx);
+        let cx = &mut cx;
         publish_config(&hub, "status_bar:\n  left: []\n  right: [disk.py]\n", 2, cx);
         page.update(cx, |page, cx| page.show(Section::StatusBar, cx));
         publish(&hub, 900, &[("disk.py", on())], cx);

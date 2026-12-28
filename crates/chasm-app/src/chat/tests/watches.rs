@@ -50,15 +50,16 @@ fn watch_actions(cx: &mut VisualTestContext) -> Vec<String> {
         .collect()
 }
 
-fn mounted(cx: &mut TestAppContext) -> (Vec<Entity<ChatView>>, &mut VisualTestContext) {
-    let (chats, cx) = mount_split(cx);
+fn mounted(cx: &mut TestAppContext) -> (Vec<Entity<ChatView>>, VisualTestContext) {
+    let (chats, mut window_cx) = mount_split(cx);
+    let cx = &mut window_cx;
     serve_live(cx, (1..=3).map(|n| (n, live(1, ""))).collect(), 0);
     for n in 1..=3 {
         serve_timeline(cx, n, vec![reply(1, "reply", ItemStatus::Complete)]);
     }
     cx.update(|window, _| window.activate_window());
     find::tests::frames(cx);
-    (chats, cx)
+    (chats, window_cx)
 }
 
 /// Lists `watch` in the first chat, as its `sub`th snapshot.
@@ -85,7 +86,8 @@ fn ack_last(cx: &mut VisualTestContext) {
 
 #[gpui::test]
 fn a_running_watch_shows_what_it_runs_until_it_ends(cx: &mut TestAppContext) {
-    let (_, cx) = mounted(cx);
+    let (_, mut cx) = mounted(cx);
+    let cx = &mut cx;
     let mut watch = summary("w1", WatchState::Active {});
     list(cx, &watch, 1);
     // The card shows at once, and asks for what the watch runs.
@@ -125,7 +127,8 @@ fn a_running_watch_shows_what_it_runs_until_it_ends(cx: &mut TestAppContext) {
 
 #[gpui::test]
 fn a_watch_whose_spec_fails_to_load_can_still_be_stopped(cx: &mut TestAppContext) {
-    let (_, cx) = mounted(cx);
+    let (_, mut cx) = mounted(cx);
+    let cx = &mut cx;
     list(cx, &summary("w1", WatchState::Active {}), 1);
     let asked = watch_fetches(cx);
     let hub = cx.update(|_, cx| SyncHub::global(cx));

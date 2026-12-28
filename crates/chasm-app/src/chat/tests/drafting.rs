@@ -4,7 +4,8 @@ use super::*;
 fn files_dropped_on_the_transcript_go_into_the_composer(cx: &mut TestAppContext) {
     use gpui::{FileDropEvent, point};
 
-    let (chat, cx) = asked(cx, live(1, ""));
+    let (chat, mut cx) = asked(cx, live(1, ""));
+    let cx = &mut cx;
     let (home, _paths) = store(cx);
     let png = home.path().join("shot.png");
     image::RgbImage::from_pixel(4, 3, image::Rgb([9, 8, 7]))
@@ -20,7 +21,7 @@ fn files_dropped_on_the_transcript_go_into_the_composer(cx: &mut TestAppContext)
     });
     assert!(drop_over(cx), "the composer doesn't show it takes the drop");
     cx.simulate_event(FileDropEvent::Submit { position: at });
-    cx.run_until_parked();
+    cx.run_until_parked_with_frame();
     assert!(!drop_over(cx));
     assert!(matches!(
         &chips(&chat, cx)[..],
@@ -41,14 +42,15 @@ fn files_dropped_on_the_transcript_go_into_the_composer(cx: &mut TestAppContext)
     });
     assert!(!drop_over(cx));
     cx.simulate_event(FileDropEvent::Submit { position: beside });
-    cx.run_until_parked();
+    cx.run_until_parked_with_frame();
     assert_eq!(chips(&chat, cx).len(), 1);
     assert_eq!(text(&chat, cx), "@/tmp/notes.txt ");
 }
 
 #[gpui::test]
 fn backspace_at_the_start_picks_a_chip_then_removes_it(cx: &mut TestAppContext) {
-    let (chat, cx) = asked(cx, live(1, ""));
+    let (chat, mut cx) = asked(cx, live(1, ""));
+    let cx = &mut cx;
     let (_home, [one, two]) = two_chips(&chat, cx);
     cx.simulate_input("hi");
     // Mid-text, Backspace deletes text and leaves the chips be.
@@ -77,7 +79,8 @@ fn backspace_at_the_start_picks_a_chip_then_removes_it(cx: &mut TestAppContext) 
 
 #[gpui::test]
 fn the_pick_goes_through_the_attachments_as_they_show(cx: &mut TestAppContext) {
-    let (chat, cx) = asked(cx, live(1, ""));
+    let (chat, mut cx) = asked(cx, live(1, ""));
+    let cx = &mut cx;
     let (_home, paths) = store(cx);
     let clip = chasm_model::Attachment::Video {
         path: "/tmp/clip.mp4".into(),
@@ -114,7 +117,8 @@ fn the_pick_goes_through_the_attachments_as_they_show(cx: &mut TestAppContext) {
 fn a_pasted_text_s_tile_opens_it_whole_to_copy_or_insert(cx: &mut TestAppContext) {
     use find::tests::frames;
 
-    let (chat, cx) = asked(cx, live(1, ""));
+    let (chat, mut cx) = asked(cx, live(1, ""));
+    let cx = &mut cx;
     let (_home, paths) = store(cx);
     let pasted =
         attachments::import(&paths, attachments::Pending::Text("one\ntwo".into())).unwrap();
@@ -148,7 +152,10 @@ fn a_pasted_text_s_tile_opens_it_whole_to_copy_or_insert(cx: &mut TestAppContext
 
     click("attachment-0", cx);
     click("pasted-copy", cx);
-    let copied = cx.update(|_, cx| cx.read_from_clipboard().and_then(|c| c.text()));
+    let copied = cx.update(|_, cx| {
+        cx.read_clipboard(gpui::ClipboardKind::Standard)
+            .and_then(|c| c.text())
+    });
     assert_eq!(copied.as_deref(), Some("one\ntwo"));
     assert!(open(cx));
     click("pasted-insert", cx);
@@ -162,14 +169,15 @@ fn a_pasted_text_s_tile_opens_it_whole_to_copy_or_insert(cx: &mut TestAppContext
 
 #[gpui::test]
 fn a_long_paste_is_a_chip_unless_pasted_as_text(cx: &mut TestAppContext) {
-    let (chat, cx) = asked(cx, live(1, ""));
+    let (chat, mut cx) = asked(cx, live(1, ""));
+    let cx = &mut cx;
     let (_home, _paths) = store(cx);
     let long = "a line of a long paste\n".repeat(attachments::LARGE_PASTE / 10);
     let paste = |keys: &str, cx: &mut VisualTestContext| {
         let item = gpui::ClipboardItem::new_string(long.clone());
         cx.update(|_, cx| cx.set_global(chasm_editor::ClipboardOverride(Some(item))));
         cx.simulate_keystrokes(keys);
-        cx.run_until_parked();
+        cx.run_until_parked_with_frame();
     };
 
     cx.simulate_input("before");
@@ -194,7 +202,8 @@ fn a_long_paste_is_a_chip_unless_pasted_as_text(cx: &mut TestAppContext) {
 
 #[gpui::test]
 fn cmd_s_stashes_the_draft_and_the_stash_tab_restores_it(cx: &mut TestAppContext) {
-    let (chat, cx) = asked(cx, live(1, ""));
+    let (chat, mut cx) = asked(cx, live(1, ""));
+    let cx = &mut cx;
     let notice = |cx: &mut VisualTestContext| {
         cx.update(|_, cx| {
             Actions::global(cx)
@@ -235,8 +244,10 @@ fn cmd_s_stashes_the_draft_and_the_stash_tab_restores_it(cx: &mut TestAppContext
     let tab = cx.debug_bounds("stash-tab").expect("the stash tab");
     assert!(cx.debug_bounds("stash-drawer").is_none());
     cx.simulate_click(tab.center(), gpui::Modifiers::none());
+    cx.run_until_parked_with_frame();
     assert!(cx.debug_bounds("stash-drawer").is_some());
     cx.simulate_keystrokes("escape");
+    cx.run_until_parked_with_frame();
     assert!(cx.debug_bounds("stash-drawer").is_none());
 }
 
@@ -252,15 +263,17 @@ fn a_stashed_row_restores_though_a_frame_comes_between_press_and_release(cx: &mu
         }],
         ..live(1, "")
     };
-    let (_chat, cx) = asked(cx, stashed);
+    let (_chat, mut cx) = asked(cx, stashed);
+    let cx = &mut cx;
     let tab = cx.debug_bounds("stash-tab").expect("the stash tab");
     cx.simulate_click(tab.center(), gpui::Modifiers::none());
+    cx.run_until_parked_with_frame();
     let drawer = cx.debug_bounds("stash-drawer").expect("the drawer");
     let row = gpui::point(drawer.center().x, drawer.bottom() - gpui::px(16.));
     cx.simulate_mouse_down(row, gpui::MouseButton::Left, gpui::Modifiers::none());
-    cx.run_until_parked();
+    cx.run_until_parked_with_frame();
     cx.simulate_mouse_up(row, gpui::MouseButton::Left, gpui::Modifiers::none());
-    cx.run_until_parked();
+    cx.run_until_parked_with_frame();
     assert!(cx.update(|_, cx| {
         Actions::global(cx)
             .read(cx)
@@ -271,7 +284,8 @@ fn a_stashed_row_restores_though_a_frame_comes_between_press_and_release(cx: &mu
 
 #[gpui::test]
 fn escape_closes_the_menu_until_the_word_is_left(cx: &mut TestAppContext) {
-    let (chat, cx) = asked(cx, commanding());
+    let (chat, mut cx) = asked(cx, commanding());
+    let cx = &mut cx;
     cx.simulate_input("/c");
     cx.simulate_keystrokes("escape");
     assert_eq!(menu(&chat, cx), Vec::<String>::new());

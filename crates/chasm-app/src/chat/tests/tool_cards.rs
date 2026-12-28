@@ -7,7 +7,8 @@ use super::*;
 fn a_long_command_scrolls_in_its_well(cx: &mut TestAppContext) {
     use chasm_model::{ItemStatus, ToolKind, ToolOutcome, ToolResult};
     use gpui::TouchPhase::{Ended, Moved, Started};
-    let (chats, cx) = mount_split(cx);
+    let (chats, mut cx) = mount_split(cx);
+    let cx = &mut cx;
     serve_live(cx, (1..=3).map(|n| (n, live(1, ""))).collect(), 0);
     let chat = chats[0].clone();
     let command: String = (1..=50).map(|n| format!("echo {n}\n")).collect();
@@ -155,7 +156,8 @@ fn tool_cards_draw_the_paragraphs_find_searches(cx: &mut TestAppContext) {
         ("failed edit", call(ToolKind::Edit, "Edit", edit, failed)),
         ("running", running),
     ];
-    let (chats, cx) = mount_split(cx);
+    let (chats, mut cx) = mount_split(cx);
+    let cx = &mut cx;
     serve_live(cx, (1..=3).map(|n| (n, live(1, ""))).collect(), 0);
     let chat = chats[0].clone();
     for (round, (what, body)) in calls.into_iter().enumerate() {
@@ -345,7 +347,8 @@ fn tapped_and_told() -> (chasm_protocol::TimelineRow, chasm_protocol::TimelineRo
 fn a_chat_on_a_server_leads_to_no_device_here(cx: &mut TestAppContext) {
     let (call, last) = tapped_and_told();
     let (run, said) = (call.item.id.clone(), last.item.clone());
-    let (there, cx) = super::remote_files::fixture_with(live(1, ""), vec![call, last], cx);
+    let (there, mut cx) = super::remote_files::fixture_with(live(1, ""), vec![call, last], cx);
+    let cx = &mut cx;
     // Something else here follows them, and they are on.
     let hub = cx.update(|_, cx| SyncHub::global(cx));
     let _here = hub.update(cx, |hub, cx| {

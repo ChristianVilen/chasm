@@ -49,7 +49,8 @@ fn keys(chat: &Entity<ChatView>, cx: &mut VisualTestContext) -> Vec<String> {
 
 #[gpui::test]
 fn a_card_arriving_mid_reply_keeps_its_place_by_time(cx: &mut TestAppContext) {
-    let (chats, cx) = mount_split(cx);
+    let (chats, mut cx) = mount_split(cx);
+    let cx = &mut cx;
     serve_live(cx, vec![(1, running_live())], 0);
     let reply_at = |text: &str, status, n| {
         let mut row = at(reply(2, text, status), 200);
@@ -84,7 +85,8 @@ fn a_card_arriving_mid_reply_keeps_its_place_by_time(cx: &mut TestAppContext) {
 
 #[gpui::test]
 fn older_cards_page_in_while_the_transcript_reaches_them(cx: &mut TestAppContext) {
-    let (chats, cx) = mount_split(cx);
+    let (chats, mut cx) = mount_split(cx);
+    let cx = &mut cx;
     let mut l = live(1, "");
     l.findings = vec![card(10, 300, 3), card(11, 400, 1)];
     l.findings_older = true;
@@ -119,7 +121,8 @@ fn older_cards_page_in_while_the_transcript_reaches_them(cx: &mut TestAppContext
 
 #[gpui::test]
 fn and_n_more_opens_the_card_with_every_item(cx: &mut TestAppContext) {
-    let (chats, cx) = mount_split(cx);
+    let (chats, mut cx) = mount_split(cx);
+    let cx = &mut cx;
     let mut trimmed = card(1, 100, 3);
     trimmed.more = 2;
     let mut l = live(1, "");

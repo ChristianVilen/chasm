@@ -1251,8 +1251,8 @@ mod tests {
 
     fn frames(cx: &mut VisualTestContext) {
         for _ in 0..8 {
-            cx.run_until_parked();
-            if cx.update(|window, cx| window.simulate_next_frame(cx)) == 0 {
+            cx.run_until_parked_with_frame();
+            if !cx.run_frame() {
                 break;
             }
         }
@@ -1262,7 +1262,7 @@ mod tests {
         cx.debug_bounds(selector).is_some()
     }
 
-    fn mount(cx: &mut TestAppContext, prompts: usize) -> (Entity<Rewind>, &mut VisualTestContext) {
+    fn mount(cx: &mut TestAppContext, prompts: usize) -> (Entity<Rewind>, VisualTestContext) {
         mount_at(cx, prompts, Some(prompt(prompts).id))
     }
 
@@ -1270,7 +1270,7 @@ mod tests {
         cx: &mut TestAppContext,
         prompts: usize,
         to: Option<ItemId>,
-    ) -> (Entity<Rewind>, &mut VisualTestContext) {
+    ) -> (Entity<Rewind>, VisualTestContext) {
         let prompts: Vec<Prompt> = (1..=prompts).map(prompt).collect();
         cx.update(|cx| {
             SyncHub::init_offline(cx);
@@ -1337,7 +1337,8 @@ mod tests {
     /// Moving on meanwhile drops it.
     #[gpui::test]
     fn shift_enter_before_the_preview_waits_for_it(cx: &mut TestAppContext) {
-        let (dock, cx) = mount(cx, 2);
+        let (dock, mut cx) = mount(cx, 2);
+        let cx = &mut cx;
         let error = |cx: &mut VisualTestContext| dock.read_with(cx, |d, _| d.error.clone());
         frames(cx);
         cx.simulate_keystrokes("shift-enter");
@@ -1348,8 +1349,8 @@ mod tests {
         assert_eq!(error(cx).as_deref(), Some("chasmd isn't connected."));
 
         cx.simulate_keystrokes("up");
-        cx.executor().advance_clock(PREVIEW_DEBOUNCE);
-        cx.run_until_parked();
+        cx.advance_clock(PREVIEW_DEBOUNCE);
+        cx.run_until_parked_with_frame();
         cx.simulate_keystrokes("shift-enter");
         assert!(dock.read_with(cx, |d, _| d.queued));
         cx.simulate_keystrokes("down");
@@ -1361,7 +1362,8 @@ mod tests {
     /// prompt, and one down is back at now.
     #[gpui::test]
     fn now_rewinds_nothing_and_one_up_chooses_the_latest_prompt(cx: &mut TestAppContext) {
-        let (dock, cx) = mount_at(cx, 3, None);
+        let (dock, mut cx) = mount_at(cx, 3, None);
+        let cx = &mut cx;
         let seen = events(&dock, cx);
         frames(cx);
         assert!(shows(cx, "rewind-at-now"));
@@ -1396,7 +1398,8 @@ mod tests {
 
     #[gpui::test]
     fn shared_worktree_warning_follows_restore_choice(cx: &mut TestAppContext) {
-        let (dock, cx) = mount(cx, 1);
+        let (dock, mut cx) = mount(cx, 1);
+        let cx = &mut cx;
         let mut p = changed(2);
         if let RewindFiles::Available { sharing, .. } = &mut p.files {
             sharing.push("Other session".into());
@@ -1415,7 +1418,8 @@ mod tests {
     /// Moving to another prompt doesn't carry the choice to restore files.
     #[gpui::test]
     fn moving_unchooses_restoring_files(cx: &mut TestAppContext) {
-        let (dock, cx) = mount(cx, 2);
+        let (dock, mut cx) = mount(cx, 2);
+        let cx = &mut cx;
         answer(&dock, changed(2), cx);
         cx.simulate_keystrokes("tab");
         assert!(dock.read_with(cx, |d, _| d.files));
@@ -1429,7 +1433,8 @@ mod tests {
     /// chasmd isn't connected).
     #[gpui::test]
     fn shift_enter_rewinds_only_if_files_can_be_restored(cx: &mut TestAppContext) {
-        let (dock, cx) = mount(cx, 1);
+        let (dock, mut cx) = mount(cx, 1);
+        let cx = &mut cx;
         let error = |cx: &mut VisualTestContext| dock.read_with(cx, |d, _| d.error.clone());
         let mut p = preview(None);
         p.files = RewindFiles::Unavailable {

@@ -119,14 +119,6 @@ pub struct MenuMark {
     shadows: Vec<gpui::BoxShadow>,
 }
 
-impl IntoElement for MenuMark {
-    type Element = Self;
-
-    fn into_element(self) -> Self {
-        self
-    }
-}
-
 impl Element for MenuMark {
     type RequestLayoutState = ();
     type PrepaintState = ();
@@ -305,14 +297,6 @@ struct PlacedElement {
     tooltip: AnyElement,
     anchor: Bounds<Pixels>,
     side: Side,
-}
-
-impl IntoElement for PlacedElement {
-    type Element = Self;
-
-    fn into_element(self) -> Self {
-        self
-    }
 }
 
 impl Element for PlacedElement {
@@ -551,13 +535,14 @@ mod tests {
     fn a_menu_stays_marked_while_drawn_from_a_view_s_cache(cx: &mut gpui::TestAppContext) {
         let marked = || MENUS.with_borrow(Vec::len);
         let renders = Rc::new(Cell::new(0));
-        let (outer, cx) = cx.add_window_view(|_, cx| Outer {
+        let (outer, mut cx) = cx.add_window_view(|_, cx| Outer {
             inner: cx.new(|_| Inner {
                 open: true,
                 renders: renders.clone(),
             }),
             ticks: 0,
         });
+        let cx = &mut cx;
         let draw = |cx: &mut gpui::VisualTestContext| cx.update(|w, cx| w.draw(cx).clear(cx));
         draw(cx);
         assert_eq!(marked(), 1);
@@ -617,13 +602,14 @@ mod tests {
 
     #[gpui::test]
     fn a_press_keeps_the_tip_away_until_the_pointer_leaves(cx: &mut gpui::TestAppContext) {
-        let (_, cx) = cx.add_window_view(|_, _| Buttons { clicked: false });
+        let (_, mut cx) = cx.add_window_view(|_, _| Buttons { clicked: false });
+        let cx = &mut cx;
         let none = gpui::Modifiers::none();
         let rest = |x: f32, cx: &mut gpui::VisualTestContext| {
             cx.simulate_mouse_move(point(px(x), px(20.)), None, none);
-            cx.executor()
-                .advance_clock(std::time::Duration::from_secs(1));
-            cx.run_until_parked();
+            cx.run_frame();
+            cx.advance_clock(std::time::Duration::from_secs(1));
+            cx.run_until_parked_with_frame();
             ["tip of do", "tip of undo", "tip of other"]
                 .into_iter()
                 .find(|tip| cx.debug_bounds(tip).is_some())

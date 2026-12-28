@@ -715,7 +715,10 @@ impl Shell {
                         }
                         menu::Pick::Copy(text) => this.copy(text, cx),
                         menu::Pick::CopyMessage(text) => {
-                            cx.write_to_clipboard(ClipboardItem::new_string(text));
+                            cx.write_clipboard(
+                                gpui::ClipboardKind::Standard,
+                                ClipboardItem::new_string(text),
+                            );
                             this.hint("Copied the message", cx);
                         }
                         menu::Pick::Refer(reference) => window.dispatch_action(
@@ -757,7 +760,10 @@ impl Shell {
                             }
                         }
                         menu::Pick::CopyDiff(diff) => {
-                            cx.write_to_clipboard(ClipboardItem::new_string(diff));
+                            cx.write_clipboard(
+                                gpui::ClipboardKind::Standard,
+                                ClipboardItem::new_string(diff),
+                            );
                             this.hint("Copied diff", cx);
                         }
                         menu::Pick::CopyImage(path) => this.copy_image(path, cx),
@@ -879,7 +885,10 @@ impl Shell {
             let result = text.await;
             let _ = this.update(cx, |this, cx| match result {
                 Ok(text) => {
-                    cx.write_to_clipboard(gpui::ClipboardItem::new_string(text));
+                    cx.write_clipboard(
+                        gpui::ClipboardKind::Standard,
+                        gpui::ClipboardItem::new_string(text),
+                    );
                     this.hint("Copied recent terminal context", cx);
                 }
                 Err(error) => this.hint(format!("Could not copy terminal context: {error}"), cx),
@@ -929,10 +938,11 @@ mod tests {
 
     /// The menu opened as the palette and its key open it, over 40
     /// archived sessions, "task 1" archived last.
-    fn archived_menu(cx: &mut TestAppContext) -> (Entity<Shell>, &mut VisualTestContext) {
+    fn archived_menu(cx: &mut TestAppContext) -> (Entity<Shell>, VisualTestContext) {
         use crate::shell::sidebar_view::tests::index_events;
         use crate::sidebar::model::tests::session;
-        let (shell, cx) = mount(cx);
+        let (shell, mut window_cx) = mount(cx);
+        let cx = &mut window_cx;
         let hub = cx.update(|_, cx| SyncHub::global(cx));
         let mut rows = vec![project("p", "acme", "/p")];
         rows.extend((1..=40).map(|n| {
@@ -952,25 +962,26 @@ mod tests {
             hub.apply_events(index_events(handle, true, 0, rows), cx);
             hub.apply_events(workspace, cx);
         });
-        cx.run_until_parked();
+        cx.run_until_parked_with_frame();
         shell.update_in(cx, |shell, window, cx| {
             shell.run(Cmd::RestoreSession, window, cx)
         });
-        cx.run_until_parked();
+        cx.run_until_parked_with_frame();
         assert!(cx.debug_bounds("menu-panel").is_some());
-        (shell, cx)
+        (shell, window_cx)
     }
 
     #[gpui::test]
     fn typing_restores_an_archived_session_the_menu_did_not_show(cx: &mut TestAppContext) {
-        let (shell, cx) = archived_menu(cx);
+        let (shell, mut cx) = archived_menu(cx);
+        let cx = &mut cx;
         let hub = cx.update(|_, cx| SyncHub::global(cx));
         let id = shell.read_with(cx, |s, _| {
             let archived = &s.model.archived;
             archived.iter().find(|a| a.title == "task 37").unwrap().id
         });
         cx.simulate_keystrokes("3 7 enter");
-        cx.run_until_parked();
+        cx.run_until_parked_with_frame();
         assert!(cx.debug_bounds("menu-panel").is_none());
         hub.read_with(cx, |hub, _| {
             let restored =
@@ -989,7 +1000,8 @@ mod tests {
     }
 
     fn open_from_empty(cx: &mut TestAppContext, button: &'static str, expected: Opens) {
-        let (shell, cx) = mount_quiet(cx);
+        let (shell, mut cx) = mount_quiet(cx);
+        let cx = &mut cx;
         let hub = cx.update(|_, cx| SyncHub::global(cx));
         let topic = WorktreeRef {
             project: ProjectId("p".into()),
@@ -1005,7 +1017,7 @@ mod tests {
             let before = hub.read_with(cx, |hub, _| hub.acted().len());
             let at = cx.debug_bounds("worktree-/topic").unwrap().center();
             cx.simulate_click(at, gpui::Modifiers::none());
-            cx.run_until_parked();
+            cx.run_until_parked_with_frame();
             let action_id = hub.read_with(cx, |hub, _| {
                 let edits: Vec<_> = hub.acted()[before..]
                     .iter()
@@ -1032,7 +1044,7 @@ mod tests {
                 },
             });
             hub.update(cx, |hub, cx| hub.apply_events(events, cx));
-            cx.run_until_parked();
+            cx.run_until_parked_with_frame();
             shell.read_with(cx, |shell, _| {
                 assert_eq!(shell.shown_worktree(), Some(&topic));
                 assert!(shell.tab.is_none());
@@ -1042,7 +1054,7 @@ mod tests {
         let before = hub.read_with(cx, |hub, _| hub.acted().len());
         let at = cx.debug_bounds(button).unwrap().center();
         cx.simulate_click(at, gpui::Modifiers::none());
-        cx.run_until_parked();
+        cx.run_until_parked_with_frame();
         hub.read_with(cx, |hub, _| {
             assert_launch(&hub.acted()[before..], expected, true)
         });
@@ -1053,10 +1065,11 @@ mod tests {
         launch_from_row(cx, Some("new-shell-/topic"), Opens::Shell);
     }
 
-    fn mount_quiet(cx: &mut TestAppContext) -> (Entity<Shell>, &mut VisualTestContext) {
+    fn mount_quiet(cx: &mut TestAppContext) -> (Entity<Shell>, VisualTestContext) {
         use crate::shell::sidebar_view::tests::{index_events, rows};
 
-        let (shell, cx) = mount(cx);
+        let (shell, mut window_cx) = mount(cx);
+        let cx = &mut window_cx;
         cx.update(|_, cx| chasm_ui::menu::init(cx));
         let hub = cx.update(|_, cx| SyncHub::global(cx));
         let mut listed = rows(1, 0);
@@ -1078,34 +1091,35 @@ mod tests {
             hub.apply_events(index_events(handle, true, 0, listed), cx);
             hub.apply_events(workspace, cx);
         });
-        cx.run_until_parked();
+        cx.run_until_parked_with_frame();
         // It shows once the line over the quiet worktrees is clicked.
         assert!(cx.debug_bounds("worktree-/topic").is_none());
         let at = cx.debug_bounds("quiet-p").unwrap().center();
         cx.simulate_click(at, gpui::Modifiers::none());
-        cx.run_until_parked();
-        (shell, cx)
+        cx.run_until_parked_with_frame();
+        (shell, window_cx)
     }
 
     fn launch_from_row(cx: &mut TestAppContext, button: Option<&'static str>, expected: Opens) {
-        let (_shell, cx) = mount_quiet(cx);
+        let (_shell, mut cx) = mount_quiet(cx);
+        let cx = &mut cx;
         let hub = cx.update(|_, cx| SyncHub::global(cx));
         let at = cx
             .debug_bounds("worktree-/topic")
             .expect("quiet row")
             .center();
         cx.simulate_mouse_move(at, None, gpui::Modifiers::none());
-        cx.run_until_parked();
+        cx.run_until_parked_with_frame();
         if let Some(button) = button {
             let at = cx.debug_bounds(button).expect("worktree button").center();
             cx.simulate_mouse_move(at, None, gpui::Modifiers::none());
             cx.simulate_click(at, gpui::Modifiers::none());
         } else {
             cx.simulate_mouse_down(at, MouseButton::Right, gpui::Modifiers::none());
-            cx.run_until_parked();
+            cx.run_until_parked_with_frame();
             cx.simulate_keystrokes("down enter");
         }
-        cx.run_until_parked();
+        cx.run_until_parked_with_frame();
         hub.read_with(cx, |hub, _| assert_launch(hub.acted(), expected, false));
     }
 
@@ -1153,7 +1167,8 @@ mod tests {
         use chasm_protocol::layout::{Axis, LayoutRev, Side, WorktreeLayout};
         use chasm_protocol::{Disposition, SessionStatus, SnoozeUntil, TerminalKind};
 
-        let (shell, cx) = mount(cx);
+        let (shell, mut cx) = mount(cx);
+        let cx = &mut cx;
         cx.update(|_, cx| {
             chasm_ui::menu::init(cx);
             crate::close_project::init(cx);
@@ -1237,7 +1252,7 @@ mod tests {
             );
             hub.apply_events(workspace, cx);
         });
-        cx.run_until_parked();
+        cx.run_until_parked_with_frame();
 
         for (project, key) in [(id.clone(), 1), (ProjectId("empty".into()), 2)] {
             shell.update(cx, |shell, cx| {
@@ -1253,13 +1268,13 @@ mod tests {
                 });
                 cx.notify();
             });
-            cx.run_until_parked();
+            cx.run_until_parked_with_frame();
             cx.simulate_keystrokes("up enter");
-            cx.run_until_parked();
+            cx.run_until_parked_with_frame();
             if key == 1 {
                 shell.read_with(cx, |shell, _| assert!(shell.sheet.is_some()));
                 cx.simulate_keystrokes("enter");
-                cx.run_until_parked();
+                cx.run_until_parked_with_frame();
                 hub.read_with(cx, |hub, _| {
                     assert!(hub.acted().iter().any(|(_, action)| matches!(
                         action, Action::CloseProject { project, plan } if *project == id

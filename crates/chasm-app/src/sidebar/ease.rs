@@ -63,14 +63,6 @@ impl Room {
     }
 }
 
-impl IntoElement for Room {
-    type Element = Self;
-
-    fn into_element(self) -> Self {
-        self
-    }
-}
-
 impl Element for Room {
     type RequestLayoutState = ();
     type PrepaintState = ();
@@ -194,14 +186,6 @@ impl Turn {
             from: self.down(now).unwrap_or(Self::rest(self.open).from),
             at: Some(now),
         }
-    }
-}
-
-impl IntoElement for Chevron {
-    type Element = Self;
-
-    fn into_element(self) -> Self {
-        self
     }
 }
 

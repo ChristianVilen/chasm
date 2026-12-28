@@ -370,8 +370,9 @@ mod tests {
     }
 
     /// The first chat with two checks of one item in a finished turn.
-    fn shown(cx: &mut TestAppContext) -> (Entity<ChatView>, &mut VisualTestContext) {
-        let (host, cx) = mount(cx);
+    fn shown(cx: &mut TestAppContext) -> (Entity<ChatView>, VisualTestContext) {
+        let (host, mut window_cx) = mount(cx);
+        let cx = &mut window_cx;
         let chat = host.read_with(cx, |host, _| host.left.clone());
         serve_live(cx, vec![(1, live(1, "")), (2, live(1, ""))], 0);
         serve_timeline(cx, 2, vec![]);
@@ -383,7 +384,7 @@ mod tests {
         end.item.turn = Some(turn);
         serve_timeline(cx, 1, vec![checked(1, turn), checked(2, turn), end]);
         frames(cx);
-        (chat, cx)
+        (chat, window_cx)
     }
 
     fn hub(cx: &mut VisualTestContext) -> Entity<SyncHub> {
@@ -435,7 +436,8 @@ mod tests {
 
     #[gpui::test]
     fn remove_asks_once_and_a_refusal_offers_it_again(cx: &mut TestAppContext) {
-        let (chat, cx) = shown(cx);
+        let (chat, mut cx) = shown(cx);
+        let cx = &mut cx;
         let hub = hub(cx);
         let _bar = hold(cx);
         publish(cx, 900, &["disk.py"]);

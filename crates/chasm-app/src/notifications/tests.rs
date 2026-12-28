@@ -72,7 +72,7 @@ impl Fixture {
             Notifier::global(cx).update(cx, |this, cx| this.set_enabled(true, cx));
             given
         });
-        cx.run_until_parked();
+        cx.run_until_parked_with_frame();
         let snapshot: serde_json::Value = serde_json::from_str(include_str!(
             "../../../chasm-protocol/fixtures/server/snapshot-workspace-config.json"
         ))
@@ -126,7 +126,7 @@ impl Fixture {
                 hub.apply_events(events, cx);
             })
         });
-        cx.run_until_parked();
+        cx.run_until_parked_with_frame();
     }
 
     fn rows(&mut self, rows: Vec<Row>, cx: &mut TestAppContext) {
@@ -178,9 +178,8 @@ impl Fixture {
                 this.edges(&HostId::Local, &AttentionEdges(vec![edge]), cx);
             })
         });
-        cx.executor()
-            .advance_clock(policy::COALESCE + Duration::from_millis(20));
-        cx.run_until_parked();
+        cx.advance_clock(policy::COALESCE + Duration::from_millis(20));
+        cx.run_until_parked_with_frame();
         cx.update(|cx| {
             self.notifier.update(cx, |this, cx| {
                 this.post_due(&HostId::Local, cx);
@@ -327,8 +326,8 @@ fn automation(notices: Vec<AutomationNotice>) -> Row {
 impl Fixture {
     /// Waits until the notices published last are told.
     fn tell(cx: &mut TestAppContext) {
-        (cx.executor()).advance_clock(policy::COALESCE + Duration::from_millis(20));
-        cx.run_until_parked();
+        cx.advance_clock(policy::COALESCE + Duration::from_millis(20));
+        cx.run_until_parked_with_frame();
     }
 
     /// The notices chasmd was told of as told, in order.
@@ -397,7 +396,7 @@ impl Fixture {
             let body = Err(chasm_protocol::FetchError::NotFound {});
             hub.apply_events(vec![Event::Fetched { req, body }], cx);
         });
-        cx.run_until_parked();
+        cx.run_until_parked_with_frame();
     }
 }
 

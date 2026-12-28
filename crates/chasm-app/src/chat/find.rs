@@ -1171,7 +1171,7 @@ pub(super) mod tests {
             },
         ];
         hub.update(cx, |hub, cx| hub.apply_events(events, cx));
-        cx.run_until_parked();
+        cx.run_until_parked_with_frame();
     }
 
     fn cursor(before: u64) -> PageCursor {
@@ -1197,12 +1197,12 @@ pub(super) mod tests {
     /// Draws frames until the chat stops asking for them.
     pub(in crate::chat) fn frames(cx: &mut VisualTestContext) {
         for _ in 0..8 {
-            cx.run_until_parked();
-            if cx.update(|window, cx| window.simulate_next_frame(cx)) == 0 {
+            cx.run_until_parked_with_frame();
+            if !cx.run_frame() {
                 break;
             }
         }
-        cx.run_until_parked();
+        cx.run_until_parked_with_frame();
     }
 
     /// The matches' rows, the current one's index, and whether more may
@@ -1231,7 +1231,8 @@ pub(super) mod tests {
 
     #[gpui::test]
     fn finds_across_a_long_transcript_and_jumps_out_of_view(cx: &mut TestAppContext) {
-        let (chats, cx) = mount_split(cx);
+        let (chats, mut cx) = mount_split(cx);
+        let cx = &mut cx;
         serve_live(cx, (1..=3).map(|n| (n, live(1, ""))).collect(), 0);
         serve(cx, turns(0, 150, &[3, 149]), None);
         let chat = &chats[0];
@@ -1308,7 +1309,8 @@ pub(super) mod tests {
 
     #[gpui::test]
     fn a_first_match_on_an_earlier_page_is_gone_to(cx: &mut TestAppContext) {
-        let (chats, cx) = mount_split(cx);
+        let (chats, mut cx) = mount_split(cx);
+        let cx = &mut cx;
         serve_live(cx, (1..=3).map(|n| (n, live(1, ""))).collect(), 0);
         // The latest 20 turns show; 10 earlier ones are on a page.
         serve(cx, turns(10, 30, &[]), Some(20));
@@ -1326,7 +1328,8 @@ pub(super) mod tests {
 
     #[gpui::test]
     fn a_folded_report_is_searched_whole_and_a_match_opens_it(cx: &mut TestAppContext) {
-        let (chats, cx) = mount_split(cx);
+        let (chats, mut cx) = mount_split(cx);
+        let cx = &mut cx;
         serve_live(cx, (1..=3).map(|n| (n, live(1, ""))).collect(), 0);
         let mut report = prompt(
             6,
@@ -1346,7 +1349,7 @@ pub(super) mod tests {
         rows.push(report);
         serve(cx, rows, None);
         let chat = &chats[0];
-        cx.run_until_parked();
+        cx.run_until_parked_with_frame();
         // Folded, it shows its header and gist, not its text.
         assert!(cx.debug_bounds("agent-report").is_some());
         let key = chat.read_with(cx, |c, _| c.rows.last().unwrap().key.clone());
@@ -1363,7 +1366,7 @@ pub(super) mod tests {
         assert!(chat.read_with(cx, |c, _| c.model.is_open(&key)));
 
         // Its link folds it again.
-        cx.run_until_parked();
+        cx.run_until_parked_with_frame();
         let link = cx.debug_bounds("agent-report-read").unwrap().center();
         cx.simulate_click(link, gpui::Modifiers::none());
         assert!(!chat.read_with(cx, |c, _| c.model.is_open(&key)));
@@ -1371,7 +1374,8 @@ pub(super) mod tests {
 
     #[gpui::test]
     fn a_prompt_is_searched_as_its_bubble_shows_it(cx: &mut TestAppContext) {
-        let (chats, cx) = mount_split(cx);
+        let (chats, mut cx) = mount_split(cx);
+        let cx = &mut cx;
         serve_live(cx, (1..=3).map(|n| (n, live(1, ""))).collect(), 0);
         let mut rows = turns(0, 3, &[]);
         rows.push(prompt(6, "look:\n```sh\nzebra *.rs\n```\n**bold** zebra"));
@@ -1448,7 +1452,8 @@ pub(super) mod tests {
     fn a_changed_call_invalidates_a_closed_runs_miss(cx: &mut TestAppContext) {
         use chasm_client::Event;
         use chasm_protocol::{Op, Row, ServerMsg, SubId};
-        let (chats, cx) = mount_split(cx);
+        let (chats, mut cx) = mount_split(cx);
+        let cx = &mut cx;
         serve_live(cx, (1..=3).map(|n| (n, live(1, ""))).collect(), 0);
         let chat = &chats[0];
         serve(
@@ -1489,7 +1494,8 @@ pub(super) mod tests {
 
     #[gpui::test]
     fn finds_in_the_output_of_a_call_in_a_closed_run_and_opens_it(cx: &mut TestAppContext) {
-        let (chats, cx) = mount_split(cx);
+        let (chats, mut cx) = mount_split(cx);
+        let cx = &mut cx;
         serve_live(cx, (1..=3).map(|n| (n, live(1, ""))).collect(), 0);
         let mut rows = turns(0, 3, &[]);
         rows.push(command(6, "ls", "a\nb", false));
@@ -1520,7 +1526,8 @@ pub(super) mod tests {
 
     #[gpui::test]
     fn output_not_read_whole_is_searched_as_far_as_it_was(cx: &mut TestAppContext) {
-        let (chats, cx) = mount_split(cx);
+        let (chats, mut cx) = mount_split(cx);
+        let cx = &mut cx;
         serve_live(cx, (1..=3).map(|n| (n, live(1, ""))).collect(), 0);
         let mut rows = turns(0, 3, &[]);
         let call = command(6, "make", "building zebra", true);

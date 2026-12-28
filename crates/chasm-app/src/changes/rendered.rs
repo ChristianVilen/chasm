@@ -22,16 +22,43 @@
 use std::cell::RefCell;
 use std::path::{Component, Path, PathBuf};
 use std::rc::Rc;
+use std::sync::Arc;
 
 use chasm_markup_view::{Disclosure, ExplicitLink, Fold, MarkupStyle, Part, Preview, SelectBody};
 use chasm_ui::inline_text::{Link, LinkAction};
-use gpui::{ImgResourceLoader, ObjectFit, Resource, WeakEntity, img};
+use gpui::{Asset, ImageDecodeLimits, ObjectFit, RenderImage, WeakEntity, img};
 use markup::{Block, Length, Picture};
 
 use super::*;
 use crate::chat::quote::{QuoteUi, is_quote_key};
 use crate::hosts::HostId;
 use crate::server_files::{ServerFiles, Shown};
+
+/// The picture in a file. GPUI's own loader for a path also reads the files
+/// an SVG links to, which one shown here must not: it could name any file, or
+/// one on a share. Only the pictures it holds are drawn.
+pub(super) struct Drawing;
+
+impl Asset for Drawing {
+    type Source = Arc<Path>;
+    type Output = Option<Arc<RenderImage>>;
+
+    fn load(
+        path: Self::Source,
+        cx: &mut App,
+    ) -> impl Future<Output = Self::Output> + Send + 'static {
+        let decoder = cx.image_decoder().clone();
+        let svg = cx.svg_renderer();
+        async move {
+            let bytes = std::fs::read(path).ok()?;
+            match decoder.decode(&bytes, None, ImageDecodeLimits::default()) {
+                Ok(Some(image)) => Some(Arc::new(image)),
+                Ok(None) => svg.render_single_frame(&bytes, 1.).ok(),
+                Err(_) => None,
+            }
+        }
+    }
+}
 
 /// A Markdown file as read.
 #[derive(Default)]
@@ -641,10 +668,9 @@ fn image(
             None if !path.is_file() => return None,
             None => path,
         };
-        let file = Resource::Path(path.clone().into());
-        let read = match window.use_asset::<ImgResourceLoader>(&file, cx) {
+        let read = match window.use_asset::<Drawing>(&path.into(), cx) {
             None => return shown(div()),
-            Some(read) => read.ok()?,
+            Some(read) => read?,
         };
         // GPUI draws an SVG at twice its size.
         let scale = if svg {
@@ -658,7 +684,7 @@ fn image(
             (drawn.height.0 as f32 / scale).max(1.),
         );
         let shape = own.0 / own.1;
-        let picture = img(path).size_full().object_fit(ObjectFit::Contain);
+        let picture = img(read).size_full().object_fit(ObjectFit::Contain);
         let across = match (width, height) {
             (Some(Length::Percent(n)), _) => {
                 let part = relative(f32::from(n) / 100.);

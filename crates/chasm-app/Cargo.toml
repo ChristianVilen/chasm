@@ -12,7 +12,7 @@ dev-control = []
 # Lets the dev control socket save the window's frame offscreen
 # (`capture`), for `scripts/demo-app shot` and `shoot`. Needs gpui's test
 # support for `Window::render_to_image`.
-demo-capture = ["gpui/test-support", "gpui_platform/test-support", "dep:gpui_wgpu", "dep:signal-hook"]
+demo-capture = ["gpui/test-support", "gpui_platform/test-support", "dep:gpui_renderer_wgpu", "dep:signal-hook"]
 # Lets CHASM_UPDATE_PUBKEY and CHASM_UPDATE_CODESIGN_REQUIREMENT replace the
 # updater's trust roots, for end-to-end tests against a local feed. Never
 # part of a published release.
@@ -52,8 +52,6 @@ grep-regex = "0.1"
 grep-searcher = "0.1"
 gpui_platform = { workspace = true, features = ["font-kit"] }
 image = { workspace = true, features = ["png", "jpeg", "gif", "webp", "tiff", "bmp", "ico"] }
-# The version gpui draws paths with: names the ends of a line.
-lyon = "1.0"
 memchr.workspace = true
 png = "0.18"
 regex-syntax = "0.8"
@@ -83,7 +81,7 @@ wayland-backend = { version = "0.3", features = ["client_system"] }
 wayland-client = "0.31"
 wayland-protocols = { version = "0.32", features = ["client", "staging"] }
 x11rb = { version = "0.13", features = ["allow-unsafe-code"] }
-gpui_wgpu = { workspace = true, optional = true }
+gpui_renderer_wgpu = { workspace = true, optional = true }
 signal-hook = { version = "0.4", default-features = false, optional = true }
 
 [target.'cfg(target_os = "macos")'.dependencies]
@@ -113,6 +111,10 @@ chasm-terminal-view = { path = "../chasm-terminal-view", features = ["test-suppo
 chasm-ui = { path = "../chasm-ui", features = ["test-support"] }
 gpui = { workspace = true, features = ["test-support"] }
 minisign.workspace = true
+
+[target.'cfg(target_os = "macos")'.dev-dependencies]
+gpui_platform = { workspace = true, features = ["headless-renderer"] }
+objc2-metal = { version = "0.3.2", default-features = false, features = ["std", "MTLDevice"] }
 
 # chasm-build embeds the Windows icon and gives the Linux page helper the
 # build ID the other binaries report.

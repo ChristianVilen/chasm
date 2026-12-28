@@ -63,7 +63,10 @@ impl ChatView {
         });
         let sought = match (found, view) {
             (Some(command), _) => {
-                cx.write_to_clipboard(ClipboardItem::new_string(command.clone()));
+                cx.write_clipboard(
+                    gpui::ClipboardKind::Standard,
+                    ClipboardItem::new_string(command.clone()),
+                );
                 CommandSought::Copied(command)
             }
             (None, Some(view)) if view.older.is_none() => CommandSought::Missing,

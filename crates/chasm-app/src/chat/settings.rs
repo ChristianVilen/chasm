@@ -1646,7 +1646,8 @@ pub(super) mod tests {
                 description: "2x speed".into(),
             }],
         });
-        let (chat, cx) = asked(cx, snapshot);
+        let (chat, mut cx) = asked(cx, snapshot);
+        let cx = &mut cx;
         chat.update(cx, |chat, cx| {
             let mut session = facts(Harness::Codex, "/".into());
             session.model = Some("unknown".into());
@@ -1690,14 +1691,15 @@ pub(super) mod tests {
             default_effort: Some("some".into()),
             speeds: Vec::new(),
         });
-        let (chat, cx) = asked(cx, snapshot);
+        let (chat, mut cx) = asked(cx, snapshot);
+        let cx = &mut cx;
         cx.update(|_, cx| keymap::apply(&Keymap::default(), cx));
         chat.update(cx, |chat, cx| {
             chat.facts = Some(facts(Harness::Codex, "/".into()));
             chat.editor.update(cx, |e, cx| e.select_range(5..9, cx));
             cx.notify();
         });
-        cx.run_until_parked();
+        cx.run_until_parked_with_frame();
         cx.simulate_keystrokes("alt-up alt-up alt-up");
         assert_eq!(effort_actions(cx), ["more", "most"]);
         cx.simulate_keystrokes("alt-down alt-down alt-down alt-down");
@@ -1712,7 +1714,7 @@ pub(super) mod tests {
             assert_eq!(editor.selected_range(), 5..9);
             window.focus(&chat.selection.focus_handle(cx), cx);
         });
-        cx.run_until_parked();
+        cx.run_until_parked_with_frame();
         cx.simulate_keystrokes("alt-up");
         assert_eq!(effort_actions(cx).len(), 5);
     }
@@ -1793,7 +1795,7 @@ pub(super) mod tests {
         events
             .extend((acks.into_iter()).map(|(action_id, result)| Event::Ack { action_id, result }));
         hub.update(cx, |hub, cx| hub.apply_events(events, cx));
-        cx.run_until_parked();
+        cx.run_until_parked_with_frame();
     }
 
     #[gpui::test]
@@ -1801,7 +1803,8 @@ pub(super) mod tests {
         use chasm_protocol::{
             ActResult, Availability, DaemonPhase, DaemonRow, HarnessRow, Row, SessionStatus,
         };
-        let (chat, cx) = asked(cx, live(1, ""));
+        let (chat, mut cx) = asked(cx, live(1, ""));
+        let cx = &mut cx;
         let blank = |harness: Harness| {
             let mut row = indexed("high", "a");
             row.harness = harness;
@@ -1905,7 +1908,8 @@ pub(super) mod tests {
 
     #[gpui::test]
     fn a_chosen_effort_shows_until_chasmd_answers_it(cx: &mut TestAppContext) {
-        let (chat, cx) = asked(cx, live(1, ""));
+        let (chat, mut cx) = asked(cx, live(1, ""));
+        let cx = &mut cx;
         let label = |cx: &mut VisualTestContext| {
             chat.read_with(cx, |chat, cx| chat.effort_text(cx).unwrap().label)
         };
@@ -1923,7 +1927,7 @@ pub(super) mod tests {
         assert_eq!(label(cx), "High effort");
 
         chat.update(cx, |chat, cx| chat.set_effort("xhigh".into(), cx));
-        cx.run_until_parked();
+        cx.run_until_parked_with_frame();
         let chosen = last_action(cx);
         assert_eq!(label(cx), "Extra-high effort");
         // An update from before chasmd took the choice leaves it shown.
@@ -1935,7 +1939,7 @@ pub(super) mod tests {
 
         // A refused choice gives way to the Index's, and says why.
         chat.update(cx, |chat, cx| chat.set_effort("max".into(), cx));
-        cx.run_until_parked();
+        cx.run_until_parked_with_frame();
         let refused = last_action(cx);
         serve_index(cx, 4, indexed("xhigh", "c"), Vec::new());
         assert_eq!(label(cx), "Max effort");
@@ -1999,7 +2003,8 @@ pub(super) mod tests {
             run: chasm_model::RunSeq(1),
         };
         snapshot.state.mode = Some(BYPASS.into());
-        let (chat, cx) = asked(cx, snapshot);
+        let (chat, mut cx) = asked(cx, snapshot);
+        let cx = &mut cx;
         chat.update(cx, |chat, cx| {
             chat.facts = Some(facts(Harness::Codex, "/".into()));
             chat.set_agent_mode(AgentMode::Default, cx);

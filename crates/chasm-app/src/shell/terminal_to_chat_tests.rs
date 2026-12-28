@@ -40,7 +40,7 @@ fn add(shell: &Entity<Shell>, cx: &mut VisualTestContext, text: &str, to: AddTo)
     shell.update(cx, |shell, cx| {
         shell.add_text(id(TERMINAL), selected(text), to, cx)
     });
-    cx.run_until_parked();
+    cx.run_until_parked_with_frame();
 }
 
 fn draft(cx: &mut VisualTestContext, n: u8) -> (String, Vec<Attachment>) {
@@ -87,7 +87,8 @@ fn index(cx: &mut VisualTestContext, seq: u64, agents: &[u8]) {
 
 #[gpui::test]
 fn the_chat_is_the_one_beside_used_last(cx: &mut TestAppContext) {
-    let (shell, cx) = shown(cx, 1, &[]);
+    let (shell, mut cx) = shown(cx, 1, &[]);
+    let cx = &mut cx;
     select(cx, 1, 3, false);
     assert_eq!(beside(&shell, cx), Some(id(0)));
     select(cx, 2, 2, false);
@@ -97,7 +98,8 @@ fn the_chat_is_the_one_beside_used_last(cx: &mut TestAppContext) {
 
 #[gpui::test]
 fn a_chat_beside_comes_before_others_in_the_worktree(cx: &mut TestAppContext) {
-    let (shell, cx) = shown(cx, 1, &[]);
+    let (shell, mut cx) = shown(cx, 1, &[]);
+    let cx = &mut cx;
     // Agent 0 was used last, and has no pane now.
     beside_one_agent(cx, 1);
     assert_eq!(beside(&shell, cx), Some(id(1)));
@@ -115,7 +117,8 @@ fn a_chat_beside_comes_before_others_in_the_worktree(cx: &mut TestAppContext) {
 
 #[gpui::test]
 fn of_chats_not_used_the_one_active_last_is_chosen(cx: &mut TestAppContext) {
-    let (shell, cx) = shown(cx, 3, &[]);
+    let (shell, mut cx) = shown(cx, 3, &[]);
+    let cx = &mut cx;
     index(cx, 1, &[1, 0]);
     assert_eq!(beside(&shell, cx), Some(id(0)));
     index(cx, 2, &[0, 1]);
@@ -124,7 +127,8 @@ fn of_chats_not_used_the_one_active_last_is_chosen(cx: &mut TestAppContext) {
 
 #[gpui::test]
 fn the_text_joins_the_draft_and_nothing_is_sent(cx: &mut TestAppContext) {
-    let (shell, cx) = shown(cx, 3, &[]);
+    let (shell, mut cx) = shown(cx, 3, &[]);
+    let cx = &mut cx;
     let _home = store(cx);
     cx.update(|_, cx| {
         Actions::global(cx).update(cx, |a, cx| a.edited(id(1), "why does", cx));
@@ -157,7 +161,8 @@ fn the_text_joins_the_draft_and_nothing_is_sent(cx: &mut TestAppContext) {
 
 #[gpui::test]
 fn a_chat_that_closed_meanwhile_isnt_replaced(cx: &mut TestAppContext) {
-    let (shell, cx) = shown(cx, 3, &[]);
+    let (shell, mut cx) = shown(cx, 3, &[]);
+    let cx = &mut cx;
     let _home = store(cx);
     let to = shell.read_with(cx, |shell, _| shell.chat_beside(id(TERMINAL)));
     let AddTo::Chat { session, .. } = &to else {
@@ -177,7 +182,8 @@ fn a_chat_that_closed_meanwhile_isnt_replaced(cx: &mut TestAppContext) {
 
 #[gpui::test]
 fn adding_answers_no_open_request(cx: &mut TestAppContext) {
-    let (shell, cx) = shown(cx, 3, &[1]);
+    let (shell, mut cx) = shown(cx, 3, &[1]);
+    let cx = &mut cx;
     let _home = store(cx);
     add(&shell, cx, "error", chat(1, "Fix login"));
     select(cx, 1, 2, false);
@@ -194,7 +200,8 @@ fn adding_answers_no_open_request(cx: &mut TestAppContext) {
 
 #[gpui::test]
 fn without_a_chat_a_new_one_gets_the_text(cx: &mut TestAppContext) {
-    let (shell, cx) = shown(cx, 3, &[]);
+    let (shell, mut cx) = shown(cx, 3, &[]);
+    let cx = &mut cx;
     let _home = store(cx);
     index(cx, 1, &[]);
     let to = shell.read_with(cx, |shell, _| shell.chat_beside(id(TERMINAL)));
@@ -229,7 +236,7 @@ fn select_text(shell: &Entity<Shell>, cx: &mut VisualTestContext, text: &str, lo
         pane.update(cx, |pane, cx| pane.show_selected(text, lost, cx));
         window.focus(&pane.focus_handle(cx), cx);
     });
-    cx.run_until_parked();
+    cx.run_until_parked_with_frame();
 }
 
 fn selects(shell: &Entity<Shell>, cx: &mut VisualTestContext) -> bool {
@@ -246,7 +253,7 @@ fn press_send(cx: &mut VisualTestContext) {
     cx.simulate_keystrokes(SEND_KEY);
     let keystroke = Keystroke::parse(SEND_KEY).unwrap();
     cx.simulate_event(gpui::KeyUpEvent { keystroke });
-    cx.run_until_parked();
+    cx.run_until_parked_with_frame();
 }
 
 /// The prompts sent: to whom, their text, what is attached and how.
@@ -293,7 +300,8 @@ fn hint_of(shell: &Entity<Shell>, cx: &mut VisualTestContext) -> Option<String> 
 
 #[gpui::test]
 fn the_key_sends_to_the_chat_beside_and_leaves_its_draft(cx: &mut TestAppContext) {
-    let (shell, cx) = shown(cx, 1, &[]);
+    let (shell, mut cx) = shown(cx, 1, &[]);
+    let cx = &mut cx;
     let _home = store(cx);
     index(cx, 1, &[0, 1]);
     // Agent 0 was used last.
@@ -338,7 +346,8 @@ fn to_name(shell: &Shell, n: u8) -> String {
 /// Sends to agent 1, in a turn and with a question open. Gives how it went and
 /// the toast up to the chat's name.
 fn send_to_working(cx: &mut TestAppContext) -> (SendMode, String) {
-    let (shell, cx) = shown(cx, 3, &[]);
+    let (shell, mut cx) = shown(cx, 3, &[]);
+    let cx = &mut cx;
     let _home = store(cx);
     index(cx, 1, &[0, 1]);
     let mut row = session(1, "/repo", Some("p"), SessionStatus::Idle {});
@@ -377,7 +386,8 @@ fn an_agent_with_a_question_open_is_steered(cx: &mut TestAppContext) {
 
 #[gpui::test]
 fn without_a_selection_the_key_goes_on_to_the_program(cx: &mut TestAppContext) {
-    let (shell, cx) = shown(cx, 3, &[]);
+    let (shell, mut cx) = shown(cx, 3, &[]);
+    let cx = &mut cx;
     let _home = store(cx);
     index(cx, 1, &[0, 1]);
     select_text(&shell, cx, "error: no", false);
@@ -398,7 +408,8 @@ fn without_a_selection_the_key_goes_on_to_the_program(cx: &mut TestAppContext) {
 
 #[gpui::test]
 fn a_chat_out_of_view_gets_it_in_its_draft(cx: &mut TestAppContext) {
-    let (shell, cx) = shown(cx, 3, &[]);
+    let (shell, mut cx) = shown(cx, 3, &[]);
+    let cx = &mut cx;
     let _home = store(cx);
     index(cx, 1, &[0, 1]);
     // The terminal alone is on screen.
@@ -417,7 +428,8 @@ fn a_chat_out_of_view_gets_it_in_its_draft(cx: &mut TestAppContext) {
 
 #[gpui::test]
 fn a_refused_selection_stays_and_says_why(cx: &mut TestAppContext) {
-    let (shell, cx) = shown(cx, 3, &[]);
+    let (shell, mut cx) = shown(cx, 3, &[]);
+    let cx = &mut cx;
     let _home = store(cx);
     index(cx, 1, &[0, 1]);
     select_text(&shell, cx, "error: no", false);
@@ -438,7 +450,8 @@ fn a_refused_selection_stays_and_says_why(cx: &mut TestAppContext) {
 
 #[gpui::test]
 fn a_part_left_in_the_scrollback_is_added_and_not_sent(cx: &mut TestAppContext) {
-    let (shell, cx) = shown(cx, 3, &[]);
+    let (shell, mut cx) = shown(cx, 3, &[]);
+    let cx = &mut cx;
     let _home = store(cx);
     index(cx, 1, &[0, 1]);
     select_text(&shell, cx, "error: no", true);
@@ -455,14 +468,15 @@ fn a_part_left_in_the_scrollback_is_added_and_not_sent(cx: &mut TestAppContext) 
 
 #[gpui::test]
 fn an_agent_that_takes_no_messages_says_why(cx: &mut TestAppContext) {
-    let (shell, cx) = shown(cx, 3, &[]);
+    let (shell, mut cx) = shown(cx, 3, &[]);
+    let cx = &mut cx;
     let _home = store(cx);
     index(cx, 1, &[0, 1]);
     select_text(&shell, cx, "error: no", false);
     let chat = shell.read_with(cx, |shell, _| shell.slots[&id(2)].chat.clone().unwrap());
     chat.update(cx, |chat, cx| chat.set_checkout_missing(true, cx));
     shell.update(cx, |shell, cx| shell.send_shown_selection(cx));
-    cx.run_until_parked();
+    cx.run_until_parked_with_frame();
     assert!(hint_of(&shell, cx).unwrap().contains("directory is gone"));
     assert_eq!(sent(cx), []);
     assert!(selects(&shell, cx));
@@ -470,12 +484,12 @@ fn an_agent_that_takes_no_messages_says_why(cx: &mut TestAppContext) {
 
 #[gpui::test]
 fn held_down_the_key_sends_once_and_types_nothing(cx: &mut TestAppContext) {
-    let (shell, cx) = shown(cx, 3, &[]);
+    let (shell, mut cx) = shown(cx, 3, &[]);
+    let cx = &mut cx;
     let _home = store(cx);
     index(cx, 1, &[0, 1]);
     select_text(&shell, cx, "error: no", false);
-    cx.simulate_keystrokes(SEND_KEY);
-    cx.run_until_parked();
+    crate::chat::tests::hold(cx, SEND_KEY);
     answer(cx, done());
     assert!(!selects(&shell, cx));
     // Its repeats are swallowed until it is let go of.
@@ -488,7 +502,8 @@ fn held_down_the_key_sends_once_and_types_nothing(cx: &mut TestAppContext) {
 
 #[gpui::test]
 fn while_chasmd_is_away_nothing_is_sent(cx: &mut TestAppContext) {
-    let (shell, cx) = shown(cx, 3, &[]);
+    let (shell, mut cx) = shown(cx, 3, &[]);
+    let cx = &mut cx;
     let _home = store(cx);
     index(cx, 1, &[0, 1]);
     select_text(&shell, cx, "error: no", false);
@@ -512,7 +527,8 @@ fn while_chasmd_is_away_nothing_is_sent(cx: &mut TestAppContext) {
 #[gpui::test]
 fn on_a_server_the_text_goes_there_before_the_message(cx: &mut TestAppContext) {
     let host = server("a");
-    let (m, cx) = machines(&["a"], cx);
+    let (m, mut cx) = machines(&["a"], cx);
+    let cx = &mut cx;
     let _home = store(cx);
     let there = std::sync::Arc::new(crate::remote_ports::tests::FakeForwards::default());
     m.reg.update(cx, |reg, _| {
@@ -533,7 +549,7 @@ fn on_a_server_the_text_goes_there_before_the_message(cx: &mut TestAppContext) {
             })
             .detach();
         });
-        cx.run_until_parked();
+        cx.run_until_parked_with_frame();
         went
     };
     let prompts = |cx: &mut VisualTestContext| {
@@ -566,7 +582,7 @@ fn on_a_server_the_text_goes_there_before_the_message(cx: &mut TestAppContext) {
     hub.update(cx, |hub, cx| {
         hub.apply_events(vec![chasm_client::Event::Ack { action_id, result }], cx)
     });
-    cx.run_until_parked();
+    cx.run_until_parked_with_frame();
     assert_eq!(sending.try_recv().unwrap(), Ok(false));
     assert_eq!(sent(cx), [], "this machine's chasmd isn't asked");
 }

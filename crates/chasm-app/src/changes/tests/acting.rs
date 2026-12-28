@@ -122,8 +122,9 @@ type Heard = Rc<RefCell<Vec<ChangesEvent>>>;
 
 /// A panel on the uncommitted changes of a branch of two commits: a.txt
 /// with two hunks, and b.txt that was c.txt.
-fn uncommitted(cx: &mut TestAppContext) -> (Entity<ChangesView>, Heard, &mut VisualTestContext) {
-    let (view, cx) = panel(history(2, 2), cx);
+fn uncommitted(cx: &mut TestAppContext) -> (Entity<ChangesView>, Heard, VisualTestContext) {
+    let (view, mut window_cx) = panel(history(2, 2), cx);
+    let cx = &mut window_cx;
     view.update(cx, |view, cx| {
         view.set_all_files(true, cx);
         view.choose(Row::Work, false, cx);
@@ -156,12 +157,12 @@ fn uncommitted(cx: &mut TestAppContext) -> (Entity<ChangesView>, Heard, &mut Vis
         })
         .detach();
     });
-    (view, heard, cx)
+    (view, heard, window_cx)
 }
 
 /// Answers the patch asked for of `path` with a hunk in each of `within`.
 fn hunks(view: &Entity<ChangesView>, path: &str, within: &[&str], cx: &mut VisualTestContext) {
-    cx.run_until_parked();
+    cx.run_until_parked_with_frame();
     // The others asked for keep it waiting its turn.
     for _ in 0..4 {
         let other = view.read_with(cx, |view, _| {
@@ -214,7 +215,7 @@ fn ack(view: &Entity<ChangesView>, result: ActResult, cx: &mut VisualTestContext
     hub.update(cx, |hub, cx| {
         hub.apply_events(vec![chasm_client::Event::Ack { action_id, result }], cx)
     });
-    cx.run_until_parked();
+    cx.run_until_parked_with_frame();
 }
 
 fn done(done: GitDone) -> ActResult {
@@ -241,7 +242,8 @@ fn said(heard: &Heard) -> (String, Option<GitUndo>) {
 
 #[gpui::test]
 fn a_file_is_discarded_as_it_was_seen_and_undone(cx: &mut TestAppContext) {
-    let (view, heard, cx) = uncommitted(cx);
+    let (view, heard, mut cx) = uncommitted(cx);
+    let cx = &mut cx;
     view.update(cx, |view, cx| view.discard_file(&worktree(), "b.txt", cx));
     // Both its paths, and nothing else goes on meanwhile.
     let (id, act) = last_act(&view, cx);
@@ -276,7 +278,8 @@ fn a_file_is_discarded_as_it_was_seen_and_undone(cx: &mut TestAppContext) {
 /// write may name never are.
 #[gpui::test]
 fn only_the_files_of_commits_are_read_without_the_state(cx: &mut TestAppContext) {
-    let (view, heard, cx) = uncommitted(cx);
+    let (view, heard, mut cx) = uncommitted(cx);
+    let cx = &mut cx;
     let files = |view: &Entity<ChangesView>, path: &str, cx: &mut VisualTestContext| {
         let req = view.read_with(cx, |view, _| view.listing_req.as_ref().unwrap().0);
         let changes = Changes {
@@ -338,7 +341,8 @@ fn only_the_files_of_commits_are_read_without_the_state(cx: &mut TestAppContext)
 
 #[gpui::test]
 fn a_hunk_is_discarded_from_the_patch_it_was_read_in(cx: &mut TestAppContext) {
-    let (view, heard, cx) = uncommitted(cx);
+    let (view, heard, mut cx) = uncommitted(cx);
+    let cx = &mut cx;
     let bars = |view: &Entity<ChangesView>, cx: &mut VisualTestContext| {
         view.read_with(cx, |view, _| {
             let bars = view.items.iter().filter(|i| matches!(i, Item::Hunk(0, _)));
@@ -386,7 +390,7 @@ fn a_hunk_is_discarded_from_the_patch_it_was_read_in(cx: &mut TestAppContext) {
 
     // Whitespace hidden, the hunks aren't the file's.
     view.update(cx, |view, cx| view.set_whitespace(true, cx));
-    cx.run_until_parked();
+    cx.run_until_parked_with_frame();
     known(&view, &later, cx);
     let req = view.read_with(cx, |view, _| view.listing_req.as_ref().unwrap().0);
     let changes = Changes {
@@ -405,7 +409,8 @@ fn a_hunk_is_discarded_from_the_patch_it_was_read_in(cx: &mut TestAppContext) {
 
 #[gpui::test]
 fn only_uncommitted_changes_of_an_idle_worktree_are_discarded(cx: &mut TestAppContext) {
-    let (view, _, cx) = uncommitted(cx);
+    let (view, _, mut cx) = uncommitted(cx);
+    let cx = &mut cx;
     let why = |view: &Entity<ChangesView>, cx: &mut VisualTestContext| {
         view.read_with(cx, |view, _| view.discard_blocked(0).map(|b| b.tip))
     };
@@ -441,7 +446,8 @@ fn only_uncommitted_changes_of_an_idle_worktree_are_discarded(cx: &mut TestAppCo
 
 #[gpui::test]
 fn everything_uncommitted_goes_by_the_version_seen(cx: &mut TestAppContext) {
-    let (view, heard, cx) = uncommitted(cx);
+    let (view, heard, mut cx) = uncommitted(cx);
+    let cx = &mut cx;
     view.update(cx, |view, cx| view.discard_all(&worktree(), cx));
     let GitAct::Discard { what, .. } = last_act(&view, cx).1 else {
         panic!("not a discard");
@@ -454,7 +460,8 @@ fn everything_uncommitted_goes_by_the_version_seen(cx: &mut TestAppContext) {
 
 #[gpui::test]
 fn the_undo_key_takes_what_was_done_here_last(cx: &mut TestAppContext) {
-    let (view, _, cx) = uncommitted(cx);
+    let (view, _, mut cx) = uncommitted(cx);
+    let cx = &mut cx;
     let press = |view: &Entity<ChangesView>, cx: &mut VisualTestContext| {
         view.update_in(cx, |view, window, cx| view.undo_key(window, cx))
     };
@@ -491,7 +498,8 @@ fn the_undo_key_takes_what_was_done_here_last(cx: &mut TestAppContext) {
 
 #[gpui::test]
 fn an_undo_that_left_changes_aside_says_what_it_did(cx: &mut TestAppContext) {
-    let (view, heard, cx) = uncommitted(cx);
+    let (view, heard, mut cx) = uncommitted(cx);
+    let cx = &mut cx;
     let undo = |set_aside, cx: &mut VisualTestContext| {
         let now = GitState {
             rebase: Some(action(6)),
@@ -520,7 +528,8 @@ fn an_undo_that_left_changes_aside_says_what_it_did(cx: &mut TestAppContext) {
 
 #[gpui::test]
 fn the_base_row_offers_what_comes_next(cx: &mut TestAppContext) {
-    let (view, heard, cx) = uncommitted(cx);
+    let (view, heard, mut cx) = uncommitted(cx);
+    let cx = &mut cx;
     let toward = |view: &Entity<ChangesView>, cx: &mut VisualTestContext| {
         view.read_with(cx, |view, _| {
             view.toward_base().map(|(t, why)| (t, why.map(|w| w.short)))
@@ -576,7 +585,8 @@ fn the_base_row_offers_what_comes_next(cx: &mut TestAppContext) {
 
 #[gpui::test]
 fn a_push_names_the_commit_it_replaces(cx: &mut TestAppContext) {
-    let (view, heard, cx) = uncommitted(cx);
+    let (view, heard, mut cx) = uncommitted(cx);
+    let cx = &mut cx;
     let offer = |view: &Entity<ChangesView>, cx: &mut VisualTestContext| {
         view.read_with(cx, |view, _| view.push_offer())
     };
@@ -640,7 +650,8 @@ fn a_push_names_the_commit_it_replaces(cx: &mut TestAppContext) {
 
 #[gpui::test]
 fn changes_set_aside_show_until_they_are_back(cx: &mut TestAppContext) {
-    let (view, heard, cx) = uncommitted(cx);
+    let (view, heard, mut cx) = uncommitted(cx);
+    let cx = &mut cx;
     let mut aside = state(&[]);
     aside.rebase = Some(action(3));
     aside.set_aside = vec![SetAside {
@@ -692,7 +703,8 @@ fn stopped(resolved: bool) -> WorktreeHistory {
 
 #[gpui::test]
 fn a_rebase_carried_on_says_so_with_its_undo(cx: &mut TestAppContext) {
-    let (view, heard, cx) = uncommitted(cx);
+    let (view, heard, mut cx) = uncommitted(cx);
+    let cx = &mut cx;
     let mut now = state(&["a.txt"]);
     now.branch = None;
     let a = || vec![file("a.txt", 'M', None)];
@@ -756,7 +768,7 @@ pub(super) fn tells_of(
             hub.apply_events(events, cx)
         })
     });
-    cx.run_until_parked();
+    cx.run_until_parked_with_frame();
 }
 
 /// What the Commit button says, if it shows.
@@ -793,7 +805,8 @@ fn in_turn(n: u32, action: Option<ActionId>) -> chasm_protocol::LiveSnapshot {
 
 #[gpui::test]
 fn the_agent_is_asked_to_commit_once(cx: &mut TestAppContext) {
-    let (view, heard, cx) = uncommitted(cx);
+    let (view, heard, mut cx) = uncommitted(cx);
+    let cx = &mut cx;
     let a = || vec![file("a.txt", 'M', None)];
     let dirty = state(&["a.txt"]);
     view.update(cx, |view, cx| {
@@ -839,7 +852,8 @@ fn the_agent_is_asked_to_commit_once(cx: &mut TestAppContext) {
 
 #[gpui::test]
 fn a_refused_or_removed_prompt_isnt_asked(cx: &mut TestAppContext) {
-    let (view, _, cx) = uncommitted(cx);
+    let (view, _, mut cx) = uncommitted(cx);
+    let cx = &mut cx;
     let a = || vec![file("a.txt", 'M', None)];
     view.update(cx, |view, cx| {
         view.set_target(Some(worktree()), Some(recipient(true)), cx)

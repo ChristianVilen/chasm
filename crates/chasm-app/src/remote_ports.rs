@@ -425,7 +425,7 @@ pub mod tests {
             cx: &mut gpui::VisualTestContext,
         ) {
             use chasm_protocol::FetchReq;
-            cx.run_until_parked();
+            cx.run_until_parked_with_frame();
             loop {
                 let mut told = self.told.lock().unwrap();
                 let next = hub.read_with(cx, |hub, _| hub.asked().get(*told).cloned());
@@ -440,7 +440,7 @@ pub mod tests {
                         false => Ok(self.facts(&paths)),
                     };
                     hub.update(cx, |hub, cx| hub.answer(req, body, cx));
-                    cx.run_until_parked();
+                    cx.run_until_parked_with_frame();
                 }
             }
         }

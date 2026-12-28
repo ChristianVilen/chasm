@@ -946,7 +946,7 @@ mod tests {
         let start = |cx: &mut gpui::TestAppContext| {
             reg.update(cx, |r, cx| r.uninstall_remote(&id, cx)).unwrap();
             reg.read_with(cx, |r, _| assert!(r.remotes[&id].uninstall().is_running()));
-            cx.run_until_parked();
+            cx.run_until_parked_with_frame();
         };
         start(cx);
         reg.read_with(cx, |r, _| {
@@ -969,7 +969,7 @@ mod tests {
             assert!(!r.can_uninstall(&id));
             assert!(r.uninstall_remote(&id, cx).is_err());
         });
-        cx.run_until_parked();
+        cx.run_until_parked_with_frame();
         assert!(server.calls().is_empty());
         reg.read_with(cx, |r, _| assert_eq!(r.remotes.len(), 1));
     }
@@ -1003,7 +1003,7 @@ mod tests {
         fn set_conn(&self, cx: &mut gpui::TestAppContext, conn: ConnState) {
             self.hub
                 .update(cx, |h, cx| h.apply_events(vec![Event::State(conn)], cx));
-            cx.run_until_parked();
+            cx.run_until_parked_with_frame();
         }
 
         fn refuse(&self, cx: &mut gpui::TestAppContext) {
@@ -1079,7 +1079,7 @@ mod tests {
         f.welcome(cx, &server);
         assert!(f.update(cx).is_busy());
         assert!(f.status(cx).is_ready(), "the check holds nothing up");
-        cx.run_until_parked();
+        cx.run_until_parked_with_frame();
         assert_eq!(
             server.calls(),
             vec!["preflight", "copy", "start", "verify", "cleanup"]
@@ -1089,7 +1089,7 @@ mod tests {
         // One that is still of that build isn't checked or updated again.
         f.set_conn(cx, ConnState::Connecting);
         f.welcome(cx, &server);
-        cx.run_until_parked();
+        cx.run_until_parked_with_frame();
         assert_eq!(server.calls().len(), 5);
     }
 
@@ -1099,7 +1099,7 @@ mod tests {
         *server.fail_install.lock().unwrap() = true;
         let f = fixture(cx, &server, record());
         f.welcome(cx, &server);
-        cx.run_until_parked();
+        cx.run_until_parked_with_frame();
         assert_eq!(server.installs(), 1);
 
         *server.stopped.lock().unwrap() = true;
@@ -1110,19 +1110,19 @@ mod tests {
         };
         assert_eq!(shown(cx), "Update failed");
         f.reg.update(cx, |r, cx| r.update_remote(&f.id, cx));
-        cx.run_until_parked();
+        cx.run_until_parked_with_frame();
         assert_eq!(server.installs(), 2);
         assert_eq!(shown(cx), "Update failed");
 
         *server.fail_install.lock().unwrap() = false;
         f.reg.update(cx, |r, cx| r.update_remote(&f.id, cx));
-        cx.run_until_parked();
+        cx.run_until_parked_with_frame();
         assert_eq!(server.installs(), 3);
         assert_eq!(f.update(cx).phase(), &RemoteUpdatePhase::Idle);
 
         // Without a failed install, a stopped server is left alone.
         f.reg.update(cx, |r, cx| r.update_remote(&f.id, cx));
-        cx.run_until_parked();
+        cx.run_until_parked_with_frame();
         assert_eq!(server.installs(), 3);
     }
 
@@ -1142,7 +1142,7 @@ mod tests {
             let server = talking(theirs, Some(true), ours);
             let f = fixture(cx, &server, record());
             f.welcome(cx, &server);
-            cx.run_until_parked();
+            cx.run_until_parked_with_frame();
             assert!(server.calls().is_empty(), "{theirs}");
         }
     }
@@ -1167,7 +1167,7 @@ mod tests {
 
         *server.fail_install.lock().unwrap() = false;
         f.reg.update(cx, |r, cx| r.update_remote(&f.id, cx));
-        cx.run_until_parked();
+        cx.run_until_parked_with_frame();
         assert_eq!(server.installs(), 2);
         assert_eq!(f.update(cx).phase(), &RemoteUpdatePhase::Idle);
     }
@@ -1180,7 +1180,7 @@ mod tests {
         f.refuse(cx);
         assert_eq!(f.update(cx).hint(), UpdateHint::RemoteDesktop);
         f.reg.update(cx, |r, cx| r.update_remote(&f.id, cx));
-        cx.run_until_parked();
+        cx.run_until_parked_with_frame();
         // A refusal offers no Retry.
         assert_eq!(f.update(cx).hint(), UpdateHint::RemoteDesktop);
         assert_eq!(server.installs(), 0);
@@ -1228,7 +1228,7 @@ mod tests {
         let f = fixture(cx, &server, rec);
         f.refuse(cx);
         f.reg.update(cx, |r, cx| r.update_remote(&f.id, cx));
-        cx.run_until_parked();
+        cx.run_until_parked_with_frame();
         assert!(server.calls().is_empty());
     }
 }

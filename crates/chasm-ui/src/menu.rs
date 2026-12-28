@@ -1738,11 +1738,12 @@ mod tests {
     #[gpui::test]
     fn a_menu_opens_on_its_checked_row(cx: &mut gpui::TestAppContext) {
         cx.update(super::init);
-        let (view, cx) = cx.add_window_view(|_, _| Levels {
+        let (view, mut cx) = cx.add_window_view(|_, _| Levels {
             deeper: true,
             ..Default::default()
         });
-        cx.run_until_parked();
+        let cx = &mut cx;
+        cx.run_until_parked_with_frame();
         cx.simulate_keystrokes("enter");
         assert_eq!(view.read_with(cx, |v, _| v.picked.clone()), ["chosen"]);
     }
@@ -1750,18 +1751,19 @@ mod tests {
     #[gpui::test]
     fn keys_go_a_level_deeper_and_back_before_they_close(cx: &mut gpui::TestAppContext) {
         cx.update(super::init);
-        let (view, cx) = cx.add_window_view(|_, _| Levels::default());
-        cx.run_until_parked();
+        let (view, mut cx) = cx.add_window_view(|_, _| Levels::default());
+        let cx = &mut cx;
+        cx.run_until_parked_with_frame();
         // Neither does anything on a row that leads nowhere.
         cx.simulate_keystrokes("down right left");
         assert!(view.read_with(cx, |v, _| v.picked.is_empty() && !v.closed));
         cx.simulate_keystrokes("down right");
-        cx.run_until_parked();
+        cx.run_until_parked_with_frame();
         assert!(view.read_with(cx, |v, _| v.deeper));
         // Back on the row that led there, which leads there again.
         for keys in ["left", "right", "escape", "enter", "escape"] {
             cx.simulate_keystrokes(keys);
-            cx.run_until_parked();
+            cx.run_until_parked_with_frame();
         }
         view.read_with(cx, |v, _| {
             assert_eq!(v.picked, ["in", "back", "in", "back", "in", "back"]);
@@ -1774,8 +1776,9 @@ mod tests {
     #[gpui::test]
     fn a_double_click_goes_one_level(cx: &mut gpui::TestAppContext) {
         cx.update(super::init);
-        let (view, cx) = cx.add_window_view(|_, _| Levels::default());
-        cx.run_until_parked();
+        let (view, mut cx) = cx.add_window_view(|_, _| Levels::default());
+        let cx = &mut cx;
+        cx.run_until_parked_with_frame();
         let at = cx.debug_bounds("menu-item-1").unwrap().center();
         let none = gpui::Modifiers::none();
         for click_count in [1, 2] {
@@ -1792,7 +1795,7 @@ mod tests {
                 button: gpui::MouseButton::Left,
                 click_count,
             });
-            cx.run_until_parked();
+            cx.run_until_parked_with_frame();
         }
         assert_eq!(view.read_with(cx, |v, _| v.picked.clone()), ["in"]);
         cx.simulate_click(at, none);
@@ -1805,8 +1808,9 @@ mod tests {
     #[gpui::test]
     fn the_keyboard_tells_each_item_it_selects(cx: &mut gpui::TestAppContext) {
         cx.update(super::init);
-        let (view, cx) = cx.add_window_view(|_, _| Selecting(Vec::new()));
-        cx.run_until_parked();
+        let (view, mut cx) = cx.add_window_view(|_, _| Selecting(Vec::new()));
+        let cx = &mut cx;
+        cx.run_until_parked_with_frame();
         // Down wraps from the last item to the first, past the heading.
         cx.simulate_keystrokes("down down down down up");
         assert_eq!(
@@ -1817,16 +1821,17 @@ mod tests {
 
     fn five_rows(
         cx: &mut gpui::TestAppContext,
-    ) -> (gpui::Entity<Filtered>, &mut gpui::VisualTestContext) {
+    ) -> (gpui::Entity<Filtered>, gpui::VisualTestContext) {
         use gpui::{px, size};
         cx.update(super::init);
-        let (view, cx) = cx.add_window_view(|_, _| Filtered(None));
+        let (view, mut window_cx) = cx.add_window_view(|_, _| Filtered(None));
+        let cx = &mut window_cx;
         // The filter field and five rows.
         let height = px(6. * ROW_HEIGHT + 2. * INSET);
         cx.simulate_resize(size(px(400.), height + super::WINDOW_MARGIN * 2.));
-        cx.run_until_parked();
+        cx.run_until_parked_with_frame();
         assert_eq!(cx.debug_bounds("menu-panel").unwrap().size.height, height);
-        (view, cx)
+        (view, window_cx)
     }
 
     fn assert_visible(cx: &mut gpui::VisualTestContext, selector: &'static str) {
@@ -1838,7 +1843,8 @@ mod tests {
 
     #[gpui::test]
     fn filtering_reveals_the_best_match_and_enter_picks_it(cx: &mut gpui::TestAppContext) {
-        let (view, cx) = five_rows(cx);
+        let (view, mut cx) = five_rows(cx);
+        let cx = &mut cx;
         cx.simulate_keystrokes("i t e");
         let panel = cx.debug_bounds("menu-panel").unwrap();
         assert!(cx.debug_bounds("menu-item-33").unwrap().top() > panel.bottom());
@@ -1857,7 +1863,8 @@ mod tests {
 
     #[gpui::test]
     fn no_matches_ignore_enter_and_backspace_restores_navigation(cx: &mut gpui::TestAppContext) {
-        let (view, cx) = five_rows(cx);
+        let (view, mut cx) = five_rows(cx);
+        let cx = &mut cx;
         cx.simulate_keystrokes("i t e m x enter down enter up enter");
         assert!(cx.debug_bounds("menu-item-2").is_none());
         assert!(cx.debug_bounds("menu-item-33").is_none());
@@ -1901,13 +1908,14 @@ mod tests {
     fn a_filterable_menu_opens_with_its_checked_row_in_view(cx: &mut gpui::TestAppContext) {
         use gpui::{px, size};
         cx.update(super::init);
-        let (view, cx) = cx.add_window_view(|_, _| Checked(false));
+        let (view, mut cx) = cx.add_window_view(|_, _| Checked(false));
+        let cx = &mut cx;
         cx.simulate_resize(size(px(400.), px(200.)));
         view.update(cx, |view, cx| {
             view.0 = true;
             cx.notify();
         });
-        cx.run_until_parked();
+        cx.run_until_parked_with_frame();
         assert!(cx.debug_bounds("menu-item-30").is_none());
         assert_visible(cx, "menu-item-31");
     }
@@ -1940,10 +1948,11 @@ mod tests {
     fn keyboard_navigation_keeps_the_selected_row_in_view(cx: &mut gpui::TestAppContext) {
         use gpui::{px, size};
         cx.update(super::init);
-        let (_, cx) = cx.add_window_view(|_, _| Long(12));
+        let (_, mut cx) = cx.add_window_view(|_, _| Long(12));
+        let cx = &mut cx;
         let height = px(5. * ROW_HEIGHT + 2. * INSET);
         cx.simulate_resize(size(px(400.), height + super::WINDOW_MARGIN * 2.));
-        cx.run_until_parked();
+        cx.run_until_parked_with_frame();
         assert_eq!(cx.debug_bounds("menu-panel").unwrap().size.height, height);
         let shown = |cx: &mut gpui::VisualTestContext, ix: usize| {
             let panel = cx.debug_bounds("menu-panel").expect("the menu is drawn");
@@ -1970,7 +1979,7 @@ mod tests {
             delta: gpui::ScrollDelta::Pixels(gpui::point(gpui::px(0.), gpui::px(-dy))),
             ..Default::default()
         });
-        cx.run_until_parked();
+        cx.run_until_parked_with_frame();
     }
 
     /// A menu that finds its rows itself among 100, three at most, with one
@@ -2016,8 +2025,9 @@ mod tests {
     #[gpui::test]
     fn a_searching_menu_picks_from_the_rows_its_caller_found(cx: &mut gpui::TestAppContext) {
         cx.update(super::init);
-        let (view, cx) = cx.add_window_view(|_, _| Searched(String::new(), None));
-        cx.run_until_parked();
+        let (view, mut cx) = cx.add_window_view(|_, _| Searched(String::new(), None));
+        let cx = &mut cx;
+        cx.run_until_parked_with_frame();
         let open = cx.debug_bounds("menu-panel").unwrap();
         // Its field stays put as the rows narrow.
         cx.simulate_keystrokes("7 7");
@@ -2034,7 +2044,8 @@ mod tests {
     #[gpui::test]
     fn a_searching_menu_with_nothing_found_keeps_its_last_row(cx: &mut gpui::TestAppContext) {
         cx.update(super::init);
-        let (view, cx) = cx.add_window_view(|_, _| Searched(String::new(), None));
+        let (view, mut cx) = cx.add_window_view(|_, _| Searched(String::new(), None));
+        let cx = &mut cx;
         cx.simulate_keystrokes("x enter");
         assert_eq!(view.read_with(cx, |v, _| v.1), None);
         cx.simulate_keystrokes("down enter");
@@ -2062,8 +2073,9 @@ mod tests {
     #[gpui::test]
     fn a_long_menu_builds_only_the_rows_in_view(cx: &mut gpui::TestAppContext) {
         cx.update(super::init);
-        let (_, cx) = cx.add_window_view(|_, _| Wide);
-        cx.run_until_parked();
+        let (_, mut cx) = cx.add_window_view(|_, _| Wide);
+        let cx = &mut cx;
+        cx.run_until_parked_with_frame();
         let panel = cx.debug_bounds("menu-panel").expect("the menu is drawn");
         let first = cx.debug_bounds("menu-item-1").expect("the row is drawn");
         assert_eq!(first.size.width, panel.size.width - gpui::px(2. * INSET));
@@ -2133,7 +2145,7 @@ mod tests {
 
         cx.update(super::init);
         let viewport = size(px(400.), px(300.));
-        let (host, cx) = cx.add_window_view(|window, cx| {
+        let (host, mut cx) = cx.add_window_view(|window, cx| {
             let focus = cx.focus_handle();
             window.focus(&focus, cx);
             Host {
@@ -2144,8 +2156,9 @@ mod tests {
                 picked: None,
             }
         });
+        let cx = &mut cx;
         cx.simulate_resize(viewport);
-        cx.run_until_parked();
+        cx.run_until_parked_with_frame();
         let bounds = cx.debug_bounds("menu-panel").expect("menu painted");
         assert!(bounds.left() >= super::WINDOW_MARGIN);
         assert!(bounds.top() >= super::WINDOW_MARGIN);
@@ -2154,7 +2167,7 @@ mod tests {
 
         // Escape dismisses and restores focus.
         cx.simulate_keystrokes("escape");
-        cx.run_until_parked();
+        cx.run_until_parked_with_frame();
         assert!(cx.debug_bounds("menu-panel").is_none());
         let focused = |cx: &mut gpui::VisualTestContext| {
             cx.update(|window, cx| host.read(cx).focus.is_focused(window))
@@ -2166,10 +2179,10 @@ mod tests {
             h.open = true;
             cx.notify();
         });
-        cx.run_until_parked();
+        cx.run_until_parked_with_frame();
         assert!(cx.debug_bounds("menu-panel").is_some());
         cx.simulate_click(point(px(4.), px(4.)), Modifiers::default());
-        cx.run_until_parked();
+        cx.run_until_parked_with_frame();
         assert!(cx.debug_bounds("menu-panel").is_none());
         assert!(focused(cx), "focus restored after outside click");
 
@@ -2178,9 +2191,9 @@ mod tests {
             h.open = true;
             cx.notify();
         });
-        cx.run_until_parked();
+        cx.run_until_parked_with_frame();
         cx.simulate_keystrokes("down down enter");
-        cx.run_until_parked();
+        cx.run_until_parked_with_frame();
         assert_eq!(host.read_with(cx, |h, _| h.picked), Some(2));
         assert!(cx.debug_bounds("menu-panel").is_none());
         assert!(focused(cx), "focus restored after keyboard confirm");

@@ -33,16 +33,16 @@ fn reopen_by(
         window.remove_window();
     });
     let app: &mut TestAppContext = cx;
-    app.run_until_parked();
+    app.run_until_parked_with_frame();
     #[cfg(target_os = "linux")]
     {
         // Off until the user asks for banners.
         app.update(Notifier::toggle);
-        app.run_until_parked();
+        app.run_until_parked_with_frame();
     }
     app.update(|cx| {
         app_window::init(
-            move |cx| {
+            move |_, cx| {
                 let paths = paths.clone();
                 cx.open_window(Default::default(), |window, cx| {
                     cx.new(|cx| Root::new(paths, window, cx))
@@ -53,7 +53,7 @@ fn reopen_by(
         assert!(app_window::current(cx).is_none());
         open(cx);
     });
-    app.run_until_parked();
+    app.run_until_parked_with_frame();
     let root = app
         .update(|cx| app_window::current(cx))
         .expect("a window opened");
@@ -66,7 +66,7 @@ fn reopen_by(
 /// As a click on the Dock icon does.
 fn reopen(cx: &mut VisualTestContext) -> (Entity<Shell>, VisualTestContext) {
     reopen_by(cx, |cx| {
-        app_window::show(cx);
+        app_window::show(cx, |_, _| {});
     })
 }
 
@@ -91,7 +91,8 @@ fn assert_typing_in_chat(shell: &Entity<Shell>, cx: &mut VisualTestContext) {
 
 #[gpui::test]
 fn a_window_reopens_on_the_chat_and_its_draft(cx: &mut TestAppContext) {
-    let (shell, cx) = shown(cx, 1, &[]);
+    let (shell, mut cx) = shown(cx, 1, &[]);
+    let cx = &mut cx;
     let chat = shell.read_with(cx, |shell, _| shell.selected_chat().cloned().unwrap());
     cx.update(|window, cx| {
         let focus = chat.read(cx).composer_focus(cx).unwrap();
@@ -101,27 +102,31 @@ fn a_window_reopens_on_the_chat_and_its_draft(cx: &mut TestAppContext) {
     drop((shell, chat));
 
     let (shell, mut cx) = reopen(cx);
-    let chat = shell.read_with(&cx, |shell, _| shell.selected_chat().cloned().unwrap());
-    let text = chat.read_with(&cx, |chat, cx| {
+    let cx = &mut cx;
+    let chat = shell.read_with(cx, |shell, _| shell.selected_chat().cloned().unwrap());
+    let text = chat.read_with(cx, |chat, cx| {
         chat.composer_editor().read(cx).text().to_string()
     });
     assert_eq!(text, "hey");
-    assert_typing_in_chat(&shell, &mut cx);
+    assert_typing_in_chat(&shell, cx);
 }
 
 #[gpui::test]
 fn a_banner_or_a_link_opens_a_window_on_the_chat(cx: &mut TestAppContext) {
-    let (shell, cx) = shown(cx, 1, &[]);
+    let (shell, mut cx) = shown(cx, 1, &[]);
+    let cx = &mut cx;
     drop(shell);
     let session: SessionId = id(0);
     let (shell, mut cx) = reopen_by(cx, |cx| {
         let tag = Tag::new("test", session.to_string()).unwrap();
         Notifier::on_click(tag, None, cx)
     });
-    assert_typing_in_chat(&shell, &mut cx);
+    let cx = &mut cx;
+    assert_typing_in_chat(&shell, cx);
     drop(shell);
-    let (shell, mut cx) = reopen_by(&mut cx, |cx| {
+    let (shell, mut cx) = reopen_by(cx, |cx| {
         crate::instance::open_native(vec![format!("chasm://session/{session}")], cx)
     });
-    assert_typing_in_chat(&shell, &mut cx);
+    let cx = &mut cx;
+    assert_typing_in_chat(&shell, cx);
 }

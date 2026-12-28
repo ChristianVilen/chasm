@@ -279,7 +279,10 @@ impl ChatView {
             ),
         };
         let Some((worktree, _)) = facts.worktree.clone() else {
-            cx.write_to_clipboard(ClipboardItem::new_string(command));
+            cx.write_clipboard(
+                gpui::ClipboardKind::Standard,
+                ClipboardItem::new_string(command),
+            );
             self.setup_copied = Some(harness);
             return cx.notify();
         };

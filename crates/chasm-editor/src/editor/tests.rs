@@ -2,7 +2,8 @@ use super::*;
 
 #[gpui::test]
 fn empty_marked_paste_has_its_own_undo_step(cx: &mut gpui::TestAppContext) {
-    let (editor, cx) = cx.add_window_view(|_, cx| Editor::new("keep", cx));
+    let (editor, mut cx) = cx.add_window_view(|_, cx| Editor::new("keep", cx));
+    let cx = &mut cx;
     editor.update_in(cx, |editor, window, cx| {
         editor.select_range(0..4, cx);
         editor.paste_text_marked("", 1, window, cx);
@@ -15,7 +16,8 @@ fn empty_marked_paste_has_its_own_undo_step(cx: &mut gpui::TestAppContext) {
 
 #[gpui::test]
 fn deleting_a_chip_does_not_join_the_next_backspace(cx: &mut gpui::TestAppContext) {
-    let (editor, cx) = cx.add_window_view(|_, cx| Editor::new("a @chip", cx));
+    let (editor, mut cx) = cx.add_window_view(|_, cx| Editor::new("a @chip", cx));
+    let cx = &mut cx;
     editor.update_in(cx, |editor, window, cx| {
         let chip = Chip {
             range: 2..7,
@@ -69,14 +71,21 @@ fn mouse_selection_writes_primary_without_clobbering_on_select_all(cx: &mut gpui
     use gpui::{Modifiers, MouseButton};
 
     cx.update(init);
-    let (editor, cx) = cx.add_window_view(|_, cx| Editor::new("hello world", cx));
-    cx.run_until_parked();
+    let (editor, mut cx) = cx.add_window_view(|_, cx| Editor::new("hello world", cx));
+    let cx = &mut cx;
+    cx.run_until_parked_with_frame();
 
     let primary = |cx: &mut gpui::VisualTestContext| {
-        cx.update(|_, cx| cx.read_from_primary().and_then(|item| item.text()))
+        cx.update(|_, cx| {
+            cx.read_clipboard(gpui::ClipboardKind::Primary)
+                .and_then(|item| item.text())
+        })
     };
     let clipboard = |cx: &mut gpui::VisualTestContext| {
-        cx.update(|_, cx| cx.read_from_clipboard().and_then(|item| item.text()))
+        cx.update(|_, cx| {
+            cx.read_clipboard(gpui::ClipboardKind::Standard)
+                .and_then(|item| item.text())
+        })
     };
     let pos_at = |offset: usize, cx: &mut gpui::VisualTestContext| {
         editor.read_with(cx, |editor, _| {
@@ -90,7 +99,10 @@ fn mouse_selection_writes_primary_without_clobbering_on_select_all(cx: &mut gpui
     };
 
     cx.update(|_, cx| {
-        cx.write_to_clipboard(ClipboardItem::new_string("clipboard-kept".into()));
+        cx.write_clipboard(
+            gpui::ClipboardKind::Standard,
+            ClipboardItem::new_string("clipboard-kept".into()),
+        );
     });
 
     // Drag selects "hello" and writes PRIMARY without touching CLIPBOARD.
@@ -125,7 +137,10 @@ fn mouse_selection_writes_primary_without_clobbering_on_select_all(cx: &mut gpui
     // Unfocused select_all_on_focus_click (e.g. browser address bar) must NOT clobber PRIMARY.
     cx.update(|window, cx| {
         window.blur(cx);
-        cx.write_to_primary(ClipboardItem::new_string("user-primary".into()));
+        cx.write_clipboard(
+            gpui::ClipboardKind::Primary,
+            ClipboardItem::new_string("user-primary".into()),
+        );
     });
     editor.update(cx, |editor, _| editor.set_select_all_on_focus_click(true));
     cx.simulate_mouse_down(p5, MouseButton::Left, Modifiers::none());
@@ -140,8 +155,9 @@ fn middle_click_and_shift_insert_paste_primary(cx: &mut gpui::TestAppContext) {
     use gpui::{Modifiers, MouseButton};
 
     cx.update(init);
-    let (editor, cx) = cx.add_window_view(|_, cx| Editor::new("hello world", cx));
-    cx.run_until_parked();
+    let (editor, mut cx) = cx.add_window_view(|_, cx| Editor::new("hello world", cx));
+    let cx = &mut cx;
+    cx.run_until_parked_with_frame();
 
     let pos_at = |offset: usize, cx: &mut gpui::VisualTestContext| {
         editor.read_with(cx, |editor, _| {
@@ -162,8 +178,14 @@ fn middle_click_and_shift_insert_paste_primary(cx: &mut gpui::TestAppContext) {
     });
     cx.update(|window, cx| {
         window.blur(cx);
-        cx.write_to_primary(ClipboardItem::new_string("!".into()));
-        cx.write_to_clipboard(ClipboardItem::new_string("CLIP".into()));
+        cx.write_clipboard(
+            gpui::ClipboardKind::Primary,
+            ClipboardItem::new_string("!".into()),
+        );
+        cx.write_clipboard(
+            gpui::ClipboardKind::Standard,
+            ClipboardItem::new_string("CLIP".into()),
+        );
     });
     let p5 = pos_at(5, cx);
     cx.simulate_mouse_down(p5, MouseButton::Middle, Modifiers::none());
@@ -180,7 +202,10 @@ fn middle_click_and_shift_insert_paste_primary(cx: &mut gpui::TestAppContext) {
     // Shift+Insert pastes PRIMARY at current selection (replacing selected text).
     editor.update(cx, |editor, cx| editor.select_range(7..12, cx));
     cx.update(|_, cx| {
-        cx.write_to_primary(ClipboardItem::new_string("linux".into()));
+        cx.write_clipboard(
+            gpui::ClipboardKind::Primary,
+            ClipboardItem::new_string("linux".into()),
+        );
     });
     cx.simulate_keystrokes("shift-insert");
     assert_eq!(

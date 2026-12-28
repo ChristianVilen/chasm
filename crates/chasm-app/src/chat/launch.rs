@@ -3617,7 +3617,8 @@ mod tests {
             attachments: vec![],
             action: None,
         });
-        let (chat, cx) = asked(cx, sending);
+        let (chat, mut cx) = asked(cx, sending);
+        let cx = &mut cx;
         chat.update(cx, |chat, cx| {
             let mut session = facts(chasm_model::Harness::Claude, "/repo".into());
             session.blank = true;
@@ -3638,7 +3639,8 @@ mod tests {
     #[gpui::test]
     fn attachments_start_a_worktree_named_on_send(cx: &mut gpui::TestAppContext) {
         use crate::chat::tests::{asked, live};
-        let (chat, cx) = asked(cx, live(1, ""));
+        let (chat, mut cx) = asked(cx, live(1, ""));
+        let cx = &mut cx;
         let image = chasm_model::Attachment::Image {
             blob: "a".repeat(64).parse().unwrap(),
             media_type: "image/png".into(),
@@ -3702,7 +3704,8 @@ mod tests {
     #[gpui::test]
     fn a_picked_branch_is_checked_out_as_it_is_and_needs_no_prompt(cx: &mut gpui::TestAppContext) {
         use crate::chat::tests::{asked, live};
-        let (chat, cx) = asked(cx, live(1, ""));
+        let (chat, mut cx) = asked(cx, live(1, ""));
+        let cx = &mut cx;
         chat.update(cx, |chat, cx| {
             blank(chat, cx);
             // Nothing says what to start on yet.
@@ -3748,7 +3751,8 @@ mod tests {
     #[gpui::test]
     fn a_pull_requests_worktree_takes_the_chosen_model_and_effort(cx: &mut gpui::TestAppContext) {
         use crate::chat::tests::{asked, live};
-        let (chat, cx) = asked(cx, live(1, ""));
+        let (chat, mut cx) = asked(cx, live(1, ""));
+        let cx = &mut cx;
         chat.update(cx, |chat, cx| {
             blank(chat, cx);
             let facts = chat.facts.as_mut().expect("set by blank");
@@ -3779,7 +3783,8 @@ mod tests {
     #[gpui::test]
     fn a_prefill_waits_until_actions_can_go(cx: &mut gpui::TestAppContext) {
         use crate::chat::tests::{facts, live, mount_split, serve_live, serve_timeline};
-        let (chats, cx) = mount_split(cx);
+        let (chats, mut cx) = mount_split(cx);
+        let cx = &mut cx;
         let chat = chats[0].clone();
         serve_live(cx, (1..=3).map(|n| (n, live(1, ""))).collect(), 0);
         let prefill = Prefill {
@@ -3825,7 +3830,8 @@ mod tests {
     /// its own project.
     #[gpui::test]
     fn a_place_picked_in_the_list_replaces_the_form(cx: &mut gpui::TestAppContext) {
-        let (chat, _, _, cx) = beside_a_server(cx, false);
+        let (chat, _, _, mut cx) = beside_a_server(cx, false);
+        let cx = &mut cx;
         chat.update_in(cx, |chat, window, cx| {
             blank(chat, cx);
             assert!(chat.starts_worktree());
@@ -3843,7 +3849,8 @@ mod tests {
     #[gpui::test]
     fn destination_picker_is_only_available_on_unsent_blank_drafts(cx: &mut gpui::TestAppContext) {
         use crate::chat::tests::{asked, facts, live, serve_live};
-        let (chat, cx) = asked(cx, live(1, ""));
+        let (chat, mut cx) = asked(cx, live(1, ""));
+        let cx = &mut cx;
         chat.update(cx, |chat, cx| {
             let mut f = facts(chasm_model::Harness::Claude, "/repo".into());
             f.blank = true;
@@ -3906,7 +3913,8 @@ mod tests {
         let local_session: SessionId = "01JEB6Q8Z3M4N5P6Q7R8S9T702".parse().unwrap();
         let local_wt_session: SessionId = "01JEB6Q8Z3M4N5P6Q7R8S9T703".parse().unwrap();
 
-        let (chat, local_hub, _, cx) = beside_a_server(cx, true);
+        let (chat, local_hub, _, mut cx) = beside_a_server(cx, true);
+        let cx = &mut cx;
         let remote_session = chat.read_with(cx, |c, _| c.session);
         let switched = std::rc::Rc::new(std::cell::RefCell::new(Vec::<LocalDraftSwitched>::new()));
         let switched_c = switched.clone();
@@ -4002,7 +4010,7 @@ mod tests {
             },
             cx,
         );
-        cx.run_until_parked();
+        cx.run_until_parked_with_frame();
         chat.read_with(cx, |c, cx| {
             assert_eq!(c.draft_text(cx), "Keep this prompt");
             assert!(c.launch.remote_error.as_deref().unwrap().contains("boom"));
@@ -4054,7 +4062,7 @@ mod tests {
             },
             cx,
         );
-        cx.run_until_parked();
+        cx.run_until_parked_with_frame();
         let (send_id, send_action) =
             cx.update(|_, cx| local_hub.read(cx).acted().last().unwrap().clone());
         match send_action {
@@ -4078,7 +4086,7 @@ mod tests {
             },
             cx,
         );
-        cx.run_until_parked();
+        cx.run_until_parked_with_frame();
         assert_eq!(
             switched.borrow().as_slice(),
             &[LocalDraftSwitched::Session(local_session)]
@@ -4141,7 +4149,7 @@ mod tests {
             },
             cx,
         );
-        cx.run_until_parked();
+        cx.run_until_parked_with_frame();
         assert_eq!(
             switched.borrow().as_slice(),
             &[LocalDraftSwitched::Session(local_wt_session)]
@@ -4302,7 +4310,7 @@ mod tests {
         Entity<ChatView>,
         Entity<crate::sync::SyncHub>,
         Entity<crate::sync::SyncHub>,
-        &mut gpui::VisualTestContext,
+        gpui::VisualTestContext,
     ) {
         use crate::hosts::{HostId, HostRegistry, ServerId, ServerRecord};
         use chasm_client::{ConnState, Event};
@@ -4390,10 +4398,10 @@ mod tests {
         }
         let session = "01JEB6Q8Z3M4N5P6Q7R8S9T711".parse().unwrap();
         let handle = if on_server { &build } else { &local }.clone();
-        let (chat, cx) = cx.add_window_view(|window, cx| {
+        let (chat, window_cx) = cx.add_window_view(|window, cx| {
             ChatView::new_for_host(handle, session, Mode::Active, window, cx)
         });
-        (chat, local.hub().clone(), build.hub().clone(), cx)
+        (chat, local.hub().clone(), build.hub().clone(), window_cx)
     }
 
     /// Sends the draft `prompt` of a blank session in the worktree `/w`.
@@ -4409,7 +4417,7 @@ mod tests {
                 .update(cx, |a, cx| a.edited(session, prompt, cx));
             chat.send(SendMode::Queue, cx);
         });
-        cx.run_until_parked();
+        cx.run_until_parked_with_frame();
     }
 
     fn launches_on(
@@ -4444,7 +4452,7 @@ mod tests {
             result,
         };
         hub.update(cx, |h, cx| h.apply_events(vec![event], cx));
-        cx.run_until_parked();
+        cx.run_until_parked_with_frame();
     }
 
     fn on_build(target: CrossHostTarget) -> CrossHostDestination {
@@ -4463,7 +4471,8 @@ mod tests {
     #[gpui::test]
     fn sending_after_a_failed_launch_tries_the_same_place_again(cx: &mut gpui::TestAppContext) {
         use chasm_protocol::{LaunchStatus, LaunchTarget};
-        let (chat, local, build, cx) = beside_a_server(cx, false);
+        let (chat, local, build, mut cx) = beside_a_server(cx, false);
+        let cx = &mut cx;
         let place = CrossHostTarget::Existing {
             path: "/srv/ledger-docs".into(),
             branch: Some("docs".into()),
@@ -4539,7 +4548,8 @@ mod tests {
         use chasm_model::AgentMode;
         use chasm_protocol::{FetchBody, Op, Preset, Row, ServerMsg, StartDefaults, SubId, Topic};
         use gpui::VisualTestContext;
-        let (chat, local, build, cx) = beside_a_server(cx, false);
+        let (chat, local, build, mut cx) = beside_a_server(cx, false);
+        let cx = &mut cx;
         let set = |v: &str| Some(Preset::Set { value: v.into() });
         let mut row = crate::chat::settings::tests::indexed("", "");
         row.id = chat.read_with(cx, |c, _| c.session);
@@ -4559,7 +4569,7 @@ mod tests {
                 };
                 hub.apply_events(vec![chasm_client::Event::Topic { handle, msg }], cx);
             });
-            cx.run_until_parked();
+            cx.run_until_parked_with_frame();
         };
         serve(1, row.clone(), cx);
         let shown = |cx: &mut VisualTestContext| {
@@ -4589,7 +4599,7 @@ mod tests {
             c.launch.destination = Some(on_build(place));
             c.follow_destination(cx);
         });
-        cx.run_until_parked();
+        cx.run_until_parked_with_frame();
         // Not this machine's, while the server hasn't said.
         assert_eq!(shown(cx).1, "Default effort");
         let sent = asked(&build, cx);
@@ -4612,7 +4622,7 @@ mod tests {
             mode: Some(AgentMode::Plan),
         };
         build.update(cx, |h, cx| h.answer(sent[0].0, Ok(starts()), cx));
-        cx.run_until_parked();
+        cx.run_until_parked_with_frame();
         let there = ("Plan mode".to_owned(), "High effort".to_owned());
         assert_eq!(shown(cx), there);
         // The server lists the agent's models meanwhile.
@@ -4623,7 +4633,7 @@ mod tests {
             FetchReq::StartDefaults { wait: true, .. }
         ));
         build.update(cx, |h, cx| h.answer(sent[1].0, Ok(starts()), cx));
-        cx.run_until_parked();
+        cx.run_until_parked_with_frame();
         assert_eq!(shown(cx), there);
         assert_eq!(asked(&build, cx).len(), 2);
 
@@ -4639,7 +4649,7 @@ mod tests {
             c.launch.destination = None;
             c.follow_destination(cx);
         });
-        cx.run_until_parked();
+        cx.run_until_parked_with_frame();
         assert_eq!(shown(cx), here);
     }
 
@@ -4650,13 +4660,15 @@ mod tests {
         use crate::hosts::{HostId, HostRegistry, ServerId};
         use chasm_client::Event;
         use chasm_protocol::{ServerMsg, SubId, Topic, TopicSnapshot};
-        let (_, local, build, cx) = beside_a_server(cx, false);
+        let (_, local, build, mut cx) = beside_a_server(cx, false);
+        let cx = &mut cx;
         let id = HostId::Remote(ServerId::parse("srv-build").unwrap());
-        let (chat, cx) = cx.add_window_view(|window, cx| {
+        let (chat, mut cx) = cx.add_window_view(|window, cx| {
             let handle = HostRegistry::global(cx).read(cx).entry(&id).unwrap();
             let session = "01JEB6Q8Z3M4N5P6Q7R8S9T715".parse().unwrap();
             ChatView::new_for_host(handle.handle(), session, Mode::Active, window, cx)
         });
+        let cx = &mut cx;
         let before = local.read_with(cx, |h, _| h.acted().len());
         crate::shell::tests::serve_chats_of(&build, crate::chat::tests::live(1, ""), cx);
         build.update(cx, |h, cx| {
@@ -4702,7 +4714,8 @@ mod tests {
     #[gpui::test]
     fn a_failed_launch_of_another_project_isnt_the_drafts_form(cx: &mut gpui::TestAppContext) {
         use crate::hosts::{HostId, HostRegistry, ServerId};
-        let (_, _, build, cx) = beside_a_server(cx, false);
+        let (_, _, build, mut cx) = beside_a_server(cx, false);
+        let cx = &mut cx;
         let server = ServerId::parse("srv-build").unwrap();
         let place = CrossHostTarget::NewWorktree {
             start: None,
@@ -4736,11 +4749,12 @@ mod tests {
         }
         for (session, choice) in cases {
             let id = HostId::Remote(server.clone());
-            let (chat, cx) = cx.add_window_view(|window, cx| {
+            let (chat, mut cx) = cx.add_window_view(|window, cx| {
                 let handle = HostRegistry::global(cx).read(cx).entry(&id).unwrap();
                 let handle = handle.handle();
                 ChatView::new_for_host(handle, session.parse().unwrap(), Mode::Active, window, cx)
             });
+            let cx = &mut cx;
             chat.update(cx, |c, cx| {
                 let mut facts = crate::chat::tests::facts(Harness::Claude, "/srv/own".into());
                 facts.blank = true;
@@ -4762,7 +4776,8 @@ mod tests {
     #[gpui::test]
     fn attachments_go_to_the_server_before_the_launch(cx: &mut gpui::TestAppContext) {
         use chasm_client::{ConnState, Event};
-        let (chat, _, build, cx) = beside_a_server(cx, false);
+        let (chat, _, build, mut cx) = beside_a_server(cx, false);
+        let cx = &mut cx;
         let (_home, paths) = crate::chat::tests::store(cx);
         let server = std::sync::Arc::new(crate::remote_ports::tests::FakeForwards::default());
         cx.update(|_, cx| {
@@ -4833,7 +4848,7 @@ mod tests {
                 c.cancel(&launch.server_id, launch.request_id, cx)
             });
         });
-        cx.run_until_parked();
+        cx.run_until_parked_with_frame();
         assert_eq!(phase(cx), RemoteLaunchPhase::Canceled);
         assert!(launches_on(&build, cx).is_empty());
         assert_eq!(draft(cx), kept);
@@ -4860,7 +4875,8 @@ mod tests {
     /// names it; a path the user typed and a folder stay as they are.
     #[gpui::test]
     fn dropped_files_go_to_the_server_with_the_launch(cx: &mut gpui::TestAppContext) {
-        let (chat, _, build, cx) = beside_a_server(cx, false);
+        let (chat, _, build, mut cx) = beside_a_server(cx, false);
+        let cx = &mut cx;
         let (home, _) = crate::chat::tests::store(cx);
         let server = std::sync::Arc::new(crate::remote_ports::tests::FakeForwards::default());
         cx.update(|_, cx| {
@@ -4913,7 +4929,8 @@ mod tests {
         cx: &mut gpui::TestAppContext,
     ) {
         use chasm_protocol::LaunchStatus;
-        let (chat, local, build, cx) = beside_a_server(cx, false);
+        let (chat, local, build, mut cx) = beside_a_server(cx, false);
+        let cx = &mut cx;
         let files = CurrentFiles {
             token: chasm_protocol::TransferPreviewToken {
                 worktree_top: "/w".into(),

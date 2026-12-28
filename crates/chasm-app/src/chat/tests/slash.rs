@@ -2,7 +2,8 @@ use super::*;
 
 #[gpui::test]
 fn a_first_goal_is_sent_once_and_a_refusal_restores_the_draft(cx: &mut TestAppContext) {
-    let (chat, cx) = asked(cx, live(1, ""));
+    let (chat, mut cx) = asked(cx, live(1, ""));
+    let cx = &mut cx;
     chat.update(cx, |chat, _| {
         chat.facts = Some(facts(chasm_model::Harness::Codex, String::new()))
     });
@@ -35,13 +36,14 @@ fn a_first_goal_is_sent_once_and_a_refusal_restores_the_draft(cx: &mut TestAppCo
             cx,
         );
     });
-    cx.run_until_parked();
+    cx.run_until_parked_with_frame();
     assert_eq!(text(&chat, cx), "/goal Verify the build");
 }
 
 #[gpui::test]
 fn enter_chooses_what_changes_the_draft_and_tab_always_does(cx: &mut TestAppContext) {
-    let (chat, cx) = asked(cx, commanding());
+    let (chat, mut cx) = asked(cx, commanding());
+    let cx = &mut cx;
     // A partial name.
     cx.simulate_input("/com");
     assert_eq!(menu(&chat, cx), ["[/commit]", "/compact"]);

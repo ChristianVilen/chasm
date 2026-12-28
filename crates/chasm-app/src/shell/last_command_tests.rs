@@ -96,12 +96,17 @@ pub(super) fn serve(
 }
 
 fn copy(cx: &mut VisualTestContext) {
-    cx.write_to_clipboard(gpui::ClipboardItem::new_string("before".into()));
+    cx.read(|cx| {
+        cx.write_clipboard(
+            gpui::ClipboardKind::Standard,
+            gpui::ClipboardItem::new_string("before".into()),
+        )
+    });
     press(cx, "ctrl-y");
 }
 
 fn clipboard(cx: &mut VisualTestContext) -> String {
-    let item = cx.read_from_clipboard();
+    let item = cx.read(|cx| cx.read_clipboard(gpui::ClipboardKind::Standard));
     item.and_then(|item| item.text()).unwrap_or_default()
 }
 
@@ -113,7 +118,8 @@ fn hint(shell: &Entity<Shell>, cx: &mut VisualTestContext) -> String {
 
 #[gpui::test]
 fn from_the_composer_the_newest_reply_with_a_command_is_copied(cx: &mut TestAppContext) {
-    let (shell, cx) = shown(cx, 1, &[]);
+    let (shell, mut cx) = shown(cx, 1, &[]);
+    let cx = &mut cx;
     let unfinished = ItemBody::AssistantText {
         text: "```sh\nrm -rf bui".into(),
         resume_at: None,
@@ -137,7 +143,8 @@ fn from_the_composer_the_newest_reply_with_a_command_is_copied(cx: &mut TestAppC
 
 #[gpui::test]
 fn a_command_on_a_page_not_loaded_is_found(cx: &mut TestAppContext) {
-    let (shell, cx) = shown(cx, 1, &[]);
+    let (shell, mut cx) = shown(cx, 1, &[]);
+    let cx = &mut cx;
     serve(cx, 0, vec![reply(9, "Yes.")], Some(9));
     copy(cx);
     assert_eq!(clipboard(cx), "before");
@@ -158,7 +165,8 @@ fn a_command_on_a_page_not_loaded_is_found(cx: &mut TestAppContext) {
 
 #[gpui::test]
 fn from_a_terminal_the_only_agent_in_view_is_copied_from(cx: &mut TestAppContext) {
-    let (shell, cx) = shown(cx, 3, &[]);
+    let (shell, mut cx) = shown(cx, 3, &[]);
+    let cx = &mut cx;
     serve(cx, 0, vec![reply(0, &sh("zero"))], None);
     serve(cx, 1, vec![reply(0, &sh("one"))], None);
     copy(cx);
@@ -175,7 +183,8 @@ fn from_a_terminal_the_only_agent_in_view_is_copied_from(cx: &mut TestAppContext
 
 #[gpui::test]
 fn from_a_terminal_beside_one_agent_its_command_is_copied(cx: &mut TestAppContext) {
-    let (shell, cx) = shown(cx, 3, &[]);
+    let (shell, mut cx) = shown(cx, 3, &[]);
+    let cx = &mut cx;
     serve(cx, 1, vec![reply(0, &sh("one"))], None);
     beside_one_agent(cx, 1);
     settle(cx);

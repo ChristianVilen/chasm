@@ -799,7 +799,9 @@ impl DevicePane {
                 cx.stop_propagation();
                 let by = match event.delta {
                     ScrollDelta::Pixels(d) => d,
-                    ScrollDelta::Lines(d) => point(px(d.x * NOTCH), px(d.y * NOTCH)),
+                    ScrollDelta::Lines(d) | ScrollDelta::Pages(d) => {
+                        point(px(d.x * NOTCH), px(d.y * NOTCH))
+                    }
                 };
                 if by.x.abs() > by.y.abs() {
                     this.pan_track(by.x, cx)

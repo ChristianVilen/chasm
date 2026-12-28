@@ -260,7 +260,9 @@ impl DevicePane {
                 DevicePoint::new(f32::from(d.x) / placed.scale, f32::from(d.y) / placed.scale),
                 false,
             ),
-            ScrollDelta::Lines(d) => (DevicePoint::new(d.x * NOTCH, d.y * NOTCH), true),
+            ScrollDelta::Lines(d) | ScrollDelta::Pages(d) => {
+                (DevicePoint::new(d.x * NOTCH, d.y * NOTCH), true)
+            }
         };
         if delta != DevicePoint::default() && !self.touch_works(cx) {
             return;

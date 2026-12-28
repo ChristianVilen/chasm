@@ -12,13 +12,14 @@ const SIDE: u8 = 1;
 
 /// A shell showing [`PARENT`]'s chat beside its side chat's, pane
 /// `selected` selected.
-fn chats(cx: &mut TestAppContext, selected: u8) -> (Entity<Shell>, &mut VisualTestContext) {
-    let (shell, cx) = shown(cx, SessionStatus::Idle {}, true, selected);
+fn chats(cx: &mut TestAppContext, selected: u8) -> (Entity<Shell>, VisualTestContext) {
+    let (shell, mut window_cx) = shown(cx, SessionStatus::Idle {}, true, selected);
+    let cx = &mut window_cx;
     cx.update(|_, cx| {
         crate::shell::init(cx);
         crate::changes::init(cx);
     });
-    (shell, cx)
+    (shell, window_cx)
 }
 
 fn link(shell: &Entity<Shell>, from: LinkFrom, url: &str) -> Rc<LinkAction> {
@@ -32,7 +33,7 @@ fn click(link: &LinkAction, modifiers: Modifiers, cx: &mut VisualTestContext) {
     cx.simulate_modifiers_change(modifiers);
     cx.update(|window, cx| (link.open)(window, cx));
     cx.simulate_modifiers_change(Modifiers::none());
-    cx.run_until_parked();
+    cx.run_until_parked_with_frame();
 }
 
 fn tooltip(link: &LinkAction, cx: &mut VisualTestContext) -> String {
@@ -49,7 +50,8 @@ fn browser_open(shell: &Entity<Shell>, session: u8, cx: &mut VisualTestContext) 
 
 #[gpui::test]
 fn a_local_page_goes_to_the_chats_browser_and_shift_to_the_systems(cx: &mut TestAppContext) {
-    let (shell, cx) = chats(cx, 1);
+    let (shell, mut cx) = chats(cx, 1);
+    let cx = &mut cx;
     let local = link(&shell, LinkFrom::Chat(id(PARENT)), LOCAL);
     let tip = tooltip(&local, cx);
     assert!(tip.starts_with("Open in Chasm's browser beside "), "{tip}");
@@ -60,7 +62,7 @@ fn a_local_page_goes_to_the_chats_browser_and_shift_to_the_systems(cx: &mut Test
     );
 
     click(&local, Modifiers::shift(), cx);
-    assert_eq!(cx.opened_url().as_deref(), Some(LOCAL));
+    assert_eq!(cx.platform().opened_url().as_deref(), Some(LOCAL));
     assert!(!browser_open(&shell, PARENT, cx));
 
     // Closed, it opens; the changes panel, which would hide it, closes.
@@ -72,7 +74,8 @@ fn a_local_page_goes_to_the_chats_browser_and_shift_to_the_systems(cx: &mut Test
 
 #[gpui::test]
 fn other_pages_go_to_the_systems_browser(cx: &mut TestAppContext) {
-    let (shell, cx) = chats(cx, 1);
+    let (shell, mut cx) = chats(cx, 1);
+    let cx = &mut cx;
     let from = LinkFrom::Chat(id(PARENT));
     for modifiers in [Modifiers::none(), Modifiers::shift()] {
         for url in [AWAY, "http://localhost.example/", "http://me@localhost:1/"] {
@@ -82,7 +85,7 @@ fn other_pages_go_to_the_systems_browser(cx: &mut TestAppContext) {
                 format!("Open in the system browser · {url}")
             );
             click(&away, modifiers, cx);
-            assert_eq!(cx.opened_url().as_deref(), Some(url));
+            assert_eq!(cx.platform().opened_url().as_deref(), Some(url));
         }
     }
     assert!(!browser_open(&shell, PARENT, cx));
@@ -94,7 +97,8 @@ fn other_pages_go_to_the_systems_browser(cx: &mut TestAppContext) {
 
 #[gpui::test]
 fn a_side_chats_page_opens_beside_its_parent(cx: &mut TestAppContext) {
-    let (shell, cx) = chats(cx, 2);
+    let (shell, mut cx) = chats(cx, 2);
+    let cx = &mut cx;
     let local = link(&shell, LinkFrom::Chat(id(SIDE)), LOCAL);
     click(&local, Modifiers::none(), cx);
     assert!(browser_open(&shell, PARENT, cx));
@@ -103,12 +107,13 @@ fn a_side_chats_page_opens_beside_its_parent(cx: &mut TestAppContext) {
 
 #[gpui::test]
 fn a_page_linked_where_no_agent_is_goes_to_the_systems_browser(cx: &mut TestAppContext) {
-    let (shell, cx) = chats(cx, 1);
+    let (shell, mut cx) = chats(cx, 1);
+    let cx = &mut cx;
     shell.update_in(cx, |shell, window, cx| shell.open_history(window, cx));
     // Nothing previewed, and a session no longer listed.
     for from in [LinkFrom::History, LinkFrom::Chat(id(99))] {
         click(&link(&shell, from, LOCAL), Modifiers::none(), cx);
-        assert_eq!(cx.opened_url().as_deref(), Some(LOCAL));
+        assert_eq!(cx.platform().opened_url().as_deref(), Some(LOCAL));
     }
     assert!(!browser_open(&shell, PARENT, cx));
 }

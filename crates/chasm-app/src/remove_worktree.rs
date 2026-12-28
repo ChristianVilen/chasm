@@ -1953,7 +1953,7 @@ mod tests {
 
     /// The sheet reviewing an inspection of a worktree with two processes
     /// Chasm didn't start, and chasmd ready for actions.
-    fn mount(cx: &mut TestAppContext) -> (Entity<RemoveWorktree>, &mut VisualTestContext) {
+    fn mount(cx: &mut TestAppContext) -> (Entity<RemoveWorktree>, VisualTestContext) {
         mount_with(
             cx,
             inspection(serde_json::json!({
@@ -1971,14 +1971,15 @@ mod tests {
     fn mount_with(
         cx: &mut TestAppContext,
         inspection: WorktreeInspection,
-    ) -> (Entity<RemoveWorktree>, &mut VisualTestContext) {
-        let (sheet, cx) = mount_checking(cx);
+    ) -> (Entity<RemoveWorktree>, VisualTestContext) {
+        let (sheet, mut window_cx) = mount_checking(cx);
+        let cx = &mut window_cx;
         answer(inspection, cx);
-        (sheet, cx)
+        (sheet, window_cx)
     }
 
     /// The sheet with its opening check asked and not yet answered.
-    fn mount_checking(cx: &mut TestAppContext) -> (Entity<RemoveWorktree>, &mut VisualTestContext) {
+    fn mount_checking(cx: &mut TestAppContext) -> (Entity<RemoveWorktree>, VisualTestContext) {
         use chasm_client::{ConnState, Event};
         use chasm_protocol::{DaemonPhase, ServerMsg, SubId, TopicSnapshot};
         cx.update(|cx| {
@@ -1989,9 +1990,10 @@ mod tests {
             project: ProjectId("p".into()),
             path: "/w/a".into(),
         };
-        let (sheet, cx) = cx.add_window_view(|_, cx| {
+        let (sheet, mut window_cx) = cx.add_window_view(|_, cx| {
             RemoveWorktree::new(worktree, "a".into(), HashMap::new(), None, cx)
         });
+        let cx = &mut window_cx;
         // As the shell does: shown when it asks to be.
         cx.update(|window, cx| {
             let view = sheet.clone();
@@ -2030,7 +2032,7 @@ mod tests {
             Event::State(ConnState::Ready),
         ];
         hub.update(cx, |hub, cx| hub.apply_events(events, cx));
-        (sheet, cx)
+        (sheet, window_cx)
     }
 
     fn answer(inspection: WorktreeInspection, cx: &mut VisualTestContext) {
@@ -2051,12 +2053,12 @@ mod tests {
                 cx,
             );
         });
-        cx.run_until_parked();
+        cx.run_until_parked_with_frame();
     }
 
     /// Whether the sheet is on screen.
     fn shown(cx: &mut VisualTestContext) -> bool {
-        cx.run_until_parked();
+        cx.run_until_parked_with_frame();
         cx.update(|window, cx| window.draw(cx).clear(cx));
         cx.debug_bounds("remove-sheet").is_some()
     }
@@ -2077,7 +2079,7 @@ mod tests {
                 )
             })
         });
-        cx.run_until_parked();
+        cx.run_until_parked_with_frame();
     }
 
     fn done() -> ActResult {
@@ -2109,7 +2111,8 @@ mod tests {
 
     #[gpui::test]
     fn enter_removes_with_outside_processes_left_running(cx: &mut TestAppContext) {
-        let (sheet, cx) = mount(cx);
+        let (sheet, mut cx) = mount(cx);
+        let cx = &mut cx;
         // The processes ask for a review first.
         assert!(acted(cx).is_empty());
         assert!(sheet.read_with(cx, |s, _| s.delete_branch));
@@ -2127,7 +2130,8 @@ mod tests {
 
     #[gpui::test]
     fn s_stops_each_listed_process_and_drops_it_once_stopped(cx: &mut TestAppContext) {
-        let (sheet, cx) = mount(cx);
+        let (sheet, mut cx) = mount(cx);
+        let cx = &mut cx;
         cx.simulate_keystrokes("s");
         let sent = stops(&acted(cx));
         assert_eq!(
@@ -2151,7 +2155,8 @@ mod tests {
 
     #[gpui::test]
     fn shift_enter_stops_then_removes_as_shown(cx: &mut TestAppContext) {
-        let (_, cx) = mount(cx);
+        let (_, mut cx) = mount(cx);
+        let cx = &mut cx;
         cx.simulate_keystrokes("shift-enter");
         let sent = stops(&acted(cx));
         assert_eq!(sent.len(), 2);
@@ -2166,7 +2171,8 @@ mod tests {
 
     #[gpui::test]
     fn only_a_failed_hook_offers_remove_anyway(cx: &mut TestAppContext) {
-        let (sheet, cx) = mount(cx);
+        let (sheet, mut cx) = mount(cx);
+        let cx = &mut cx;
         assert!(!sheet.read_with(cx, |s, _| s.failed_hook()));
         cx.simulate_keystrokes("enter");
         let op = acted(cx).last().unwrap().0;
@@ -2193,7 +2199,8 @@ mod tests {
 
     #[gpui::test]
     fn a_failed_stop_keeps_the_worktree(cx: &mut TestAppContext) {
-        let (sheet, cx) = mount(cx);
+        let (sheet, mut cx) = mount(cx);
+        let cx = &mut cx;
         cx.simulate_keystrokes("shift-enter");
         let sent = stops(&acted(cx));
         let refused = ActResult::Rejected {
@@ -2225,7 +2232,8 @@ mod tests {
             "agents": [{"session":"00000000000000000000000001", "state":{"Idle":{}}}],
             "holds": [{"RecentActivity":{"at_ms": 1}}]
         }));
-        let (_sheet, cx) = mount_with(cx, clean);
+        let (_sheet, mut cx) = mount_with(cx, clean);
+        let cx = &mut cx;
         assert!(matches!(acted(cx).as_slice(), [(_, Action::RemoveWorktree {
             token, delete_branch: true, policy: RemovalPolicy::Manual { allow_processes: false }, ..
         })] if token == "t"));
@@ -2235,7 +2243,8 @@ mod tests {
     /// still holds it; an `.env` file is in the impact too.
     #[gpui::test]
     fn an_ignored_files_hold_alone_shows_no_sheet(cx: &mut TestAppContext) {
-        let (_, cx) = mount_checking(cx);
+        let (_, mut cx) = mount_checking(cx);
+        let cx = &mut cx;
         let build = serde_json::json!({
             "ignored": ["target/"],
             "holds": [{"IgnoredFiles": {"paths": ["target/"]}}],
@@ -2247,7 +2256,8 @@ mod tests {
 
     #[gpui::test]
     fn an_env_file_shows_the_sheet_and_keeps_the_branch(cx: &mut TestAppContext) {
-        let (sheet, cx) = mount_checking(cx);
+        let (sheet, mut cx) = mount_checking(cx);
+        let cx = &mut cx;
         let env = serde_json::json!({
             "ignored": [".env"],
             "holds": [{"IgnoredFiles": {"paths": [".env"]}}],
@@ -2260,7 +2270,8 @@ mod tests {
 
     #[gpui::test]
     fn a_worktree_needing_review_shows_the_sheet_at_once(cx: &mut TestAppContext) {
-        let (sheet, cx) = mount_checking(cx);
+        let (sheet, mut cx) = mount_checking(cx);
+        let cx = &mut cx;
         assert!(!shown(cx));
         answer(inspection(serde_json::json!({"unpushed_count": 1})), cx);
         assert!(shown(cx));
@@ -2272,7 +2283,8 @@ mod tests {
     #[gpui::test]
     fn changes_a_rebase_set_aside_require_review(cx: &mut TestAppContext) {
         let aside = inspection(serde_json::json!({"set_aside": ["notes.txt"]}));
-        let (_sheet, cx) = mount_with(cx, aside);
+        let (_sheet, mut cx) = mount_with(cx, aside);
+        let cx = &mut cx;
         assert!(shown(cx));
         assert!(acted(cx).is_empty());
     }

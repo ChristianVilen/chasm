@@ -11,7 +11,7 @@ use std::{
 };
 
 use chasm_model::{Attachment, BlobId};
-use gpui::{App, Global, Image, ImageFormat, RenderImage, Task, Window, prelude::*};
+use gpui::{App, Global, Image, ImageFormat, ImageFrame, RenderImage, Task, Window, prelude::*};
 use image::{AnimationDecoder, codecs::gif::GifDecoder, codecs::webp::WebPDecoder};
 
 use super::{
@@ -298,17 +298,17 @@ pub(in crate::chat) fn load(
         return None;
     };
     let format = match media_type.as_str() {
-        "image/png" => ImageFormat::Png,
-        "image/jpeg" => ImageFormat::Jpeg,
-        "image/gif" => ImageFormat::Gif,
-        "image/webp" => ImageFormat::Webp,
+        "image/png" => ImageFormat::PNG,
+        "image/jpeg" => ImageFormat::JPEG,
+        "image/gif" => ImageFormat::GIF,
+        "image/webp" => ImageFormat::WEBP,
         _ => return None,
     };
     let path = chasm_core::attachments::path(&paths(cx)?, blob.as_str());
     let svg = cx.svg_renderer();
     Some(cx.background_spawn(async move {
         let mut file = BufReader::new(File::open(path).ok()?);
-        if format == ImageFormat::Png
+        if format == ImageFormat::PNG
             && let Some(bounds) = bounds
         {
             if let Some(rows) = PngRows::open(&mut file) {
@@ -329,13 +329,13 @@ fn decode(
     svg: gpui::SvgRenderer,
 ) -> Option<Arc<RenderImage>> {
     let input = Cursor::new(bytes.as_slice());
-    if format == ImageFormat::Gif {
+    if format == ImageFormat::GIF {
         // A truncated GIF can return the same error forever at EOF. Keep
         // the complete prefix in both the thumbnail and the viewer.
         let frames = GifDecoder::new(input).ok()?.into_frames();
         return animation(frames.map_while(Result::ok), bounds);
     }
-    if format == ImageFormat::Webp && bounds.is_some() {
+    if format == ImageFormat::WEBP && bounds.is_some() {
         let mut decoder = WebPDecoder::new(input).ok()?;
         if decoder.has_animation() {
             let _ = decoder.set_background_color(image::Rgba([0, 0, 0, 0]));
@@ -392,9 +392,10 @@ fn downsample(image: Arc<RenderImage>, bounds: Size) -> Option<Arc<RenderImage>>
         let (nw, nh) = fit((w, h), bounds);
         let frame = image::ImageBuffer::<image::Rgba<u8>, _>::from_raw(w, h, image.as_bytes(i)?)?;
         let scaled = image::imageops::resize(&frame, nw, nh, image::imageops::FilterType::Triangle);
-        frames.push(image::Frame::from_parts(scaled, 0, 0, image.delay(i)));
+        let delay = image.frame_duration(i);
+        frames.push(ImageFrame::from_bgra(nw, nh, scaled.into_raw(), delay).ok()?);
     }
-    Some(Arc::new(RenderImage::new(frames)))
+    Some(Arc::new(RenderImage::from_frames(frames)))
 }
 
 #[cfg(test)]

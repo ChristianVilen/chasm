@@ -11,7 +11,7 @@ claude printed a seeded transcript and exited (4 of them over 5000 timeline
 items each) and 6 live ones that answer prompts; 20 terminals, 4 of them
 flood generators that print at a fixed rate when told to and 16 sleepers.
 
-Frame times come from GPUI's own measurement (`ZED_MEASUREMENTS=1` prints
+Frame times come from GPUI's own measurement (`GPUI_MEASUREMENTS=1` prints
 `frame duration: <d>` for each frame drawn), cut into scenarios by
 `mark` lines the app prints through its dev control socket, which also
 drives it: `scroll` and `type` send input without forcing frames, so the
@@ -119,7 +119,7 @@ class Env:
         sum_ = zlib.crc32(str(state).encode())
         self.channel = f"bench-{sum_:08x}"
         self.env = dict(os.environ)
-        for key in ("CHASM_CHANNEL", "CHASM_DEV_CONTROL", "ZED_MEASUREMENTS"):
+        for key in ("CHASM_CHANNEL", "CHASM_DEV_CONTROL", "GPUI_MEASUREMENTS"):
             self.env.pop(key, None)
         self.env.update(
             CHASM_CHANNEL=self.channel,
@@ -609,7 +609,7 @@ class App:
 
     def __init__(self, env: Env, log_path: Path, **extra: str):
         self.env = env
-        e = dict(env.env, CHASM_DEV_CONTROL="1", ZED_MEASUREMENTS="1", **extra)
+        e = dict(env.env, CHASM_DEV_CONTROL="1", GPUI_MEASUREMENTS="1", **extra)
         self.log = log_path.open("a")
         self.lines: list[tuple[float, str]] = []
         self.cond = threading.Condition()

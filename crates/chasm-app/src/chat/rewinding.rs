@@ -379,8 +379,9 @@ mod tests {
         turns: u64,
         lines: usize,
         cx: &mut TestAppContext,
-    ) -> (Entity<ChatView>, &mut VisualTestContext) {
-        let (chats, cx) = mount_split(cx);
+    ) -> (Entity<ChatView>, VisualTestContext) {
+        let (chats, mut window_cx) = mount_split(cx);
+        let cx = &mut window_cx;
         serve_live(cx, (1..=3).map(|n| (n, live(1, ""))).collect(), 0);
         let action: chasm_model::ActionId = "01ARZ3NDEKTSV4RRFFQ69G5FAV".parse().unwrap();
         let rows = (1..=turns)
@@ -407,7 +408,7 @@ mod tests {
             window.focus(&focus, cx);
         });
         frames(cx);
-        (chat, cx)
+        (chat, window_cx)
     }
 
     fn rewinding(chat: &Entity<ChatView>, cx: &mut VisualTestContext) -> bool {
@@ -434,7 +435,8 @@ mod tests {
     /// one more Esc doesn't open the dock again, and two do.
     #[gpui::test]
     fn esc_closes_it_and_reaches_nothing_else(cx: &mut TestAppContext) {
-        let (chat, cx) = chat_after(3, 1, cx);
+        let (chat, mut cx) = chat_after(3, 1, cx);
+        let cx = &mut cx;
         cx.simulate_keystrokes("escape escape up");
         frames(cx);
         assert!(shows(cx, "rewind-cut"));
@@ -455,7 +457,8 @@ mod tests {
     /// open, the dock moves there.
     #[gpui::test]
     fn opening_at_a_prompt_chooses_it(cx: &mut TestAppContext) {
-        let (chat, cx) = chat_after(3, 1, cx);
+        let (chat, mut cx) = chat_after(3, 1, cx);
+        let cx = &mut cx;
         chat.update_in(cx, |c, window, cx| {
             c.open_rewind(Some(prompt_id(3)), window, cx)
         });
@@ -477,7 +480,8 @@ mod tests {
     /// starts or a chat that stops taking input closes it.
     #[gpui::test]
     fn it_stays_open_only_while_the_session_can_be_rewound(cx: &mut TestAppContext) {
-        let (chat, cx) = chat_after(2, 1, cx);
+        let (chat, mut cx) = chat_after(2, 1, cx);
+        let cx = &mut cx;
         cx.simulate_keystrokes("escape escape up");
         frames(cx);
         assert!(rewinding(&chat, cx));
@@ -525,7 +529,8 @@ mod tests {
         use chasm_client::Event;
         use chasm_protocol::{FetchBody, PromptSummary, ServerMsg, SubId, TimelinePos};
 
-        let (chats, cx) = mount_split(cx);
+        let (chats, mut cx) = mount_split(cx);
+        let cx = &mut cx;
         serve_live(cx, (1..=3).map(|n| (n, live(1, ""))).collect(), 0);
         // The latest 20 turns are loaded; 10 earlier ones are on a page.
         super::super::find::tests::serve(cx, sent_turns(10, 30), Some(20));

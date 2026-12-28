@@ -428,7 +428,7 @@ impl Render for RootSheet {
                         .child(
                             button("root-sheet-copy", "Copy path", Look::Quiet).on_click(
                                 move |_, _, cx| {
-                                    cx.write_to_clipboard(ClipboardItem::new_string(
+                                    cx.write_clipboard(gpui::ClipboardKind::Standard, ClipboardItem::new_string(
                                         copied.clone(),
                                     ))
                                 },

@@ -653,7 +653,7 @@ mod tests {
             std::path::Path::new("/nonexistent"),
             u32::MAX,
         );
-        let (pane, cx) = cx.add_window_view(|window, cx| {
+        let (pane, mut cx) = cx.add_window_view(|window, cx| {
             let mut pane = TerminalPane::open(
                 paths,
                 format!("{:026}", 1).parse().unwrap(),
@@ -664,18 +664,19 @@ mod tests {
             pane.find = Some(FindBar::new(cx));
             pane
         });
+        let cx = &mut cx;
         let editor = pane.read_with(cx, |pane, _| pane.find.as_ref().unwrap().editor.clone());
         let asked = |cx: &mut gpui::VisualTestContext| {
             pane.read_with(cx, |pane, _| pane.find.as_ref().unwrap().asked)
         };
         for text in ["n", "ne", "nee"] {
             editor.update(cx, |editor, cx| editor.set_text(text, cx));
-            cx.run_until_parked();
-            cx.executor().advance_clock(EDIT_DELAY / 2);
+            cx.run_until_parked_with_frame();
+            cx.advance_clock(EDIT_DELAY / 2);
             assert_eq!(asked(cx), 0);
         }
-        cx.executor().advance_clock(EDIT_DELAY);
-        cx.run_until_parked();
+        cx.advance_clock(EDIT_DELAY);
+        cx.run_until_parked_with_frame();
         let first = asked(cx);
         assert_ne!(first, 0);
         editor.update(cx, |editor, cx| editor.set_text("needle", cx));
@@ -687,13 +688,13 @@ mod tests {
         });
         let flushed = asked(cx);
         assert!(flushed > first);
-        cx.executor().advance_clock(EDIT_DELAY * 2);
-        cx.run_until_parked();
+        cx.advance_clock(EDIT_DELAY * 2);
+        cx.run_until_parked_with_frame();
         assert_eq!(asked(cx), flushed);
         editor.update(cx, |editor, cx| editor.set_text("x", cx));
         editor.update(cx, |editor, cx| editor.set_text("", cx));
-        cx.executor().advance_clock(EDIT_DELAY * 2);
-        cx.run_until_parked();
+        cx.advance_clock(EDIT_DELAY * 2);
+        cx.run_until_parked_with_frame();
         assert_eq!(asked(cx), 0);
     }
 

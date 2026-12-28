@@ -650,9 +650,7 @@ mod tests {
         }
     }
 
-    fn strip(
-        cx: &mut TestAppContext,
-    ) -> (Rc<RefCell<Vec<TabEvent>>>, &mut gpui::VisualTestContext) {
+    fn strip(cx: &mut TestAppContext) -> (Rc<RefCell<Vec<TabEvent>>>, gpui::VisualTestContext) {
         strip_of(cx, None, 800.)
     }
 
@@ -660,14 +658,15 @@ mod tests {
         cx: &mut TestAppContext,
         renaming: Option<u8>,
         width: f32,
-    ) -> (Rc<RefCell<Vec<TabEvent>>>, &mut gpui::VisualTestContext) {
+    ) -> (Rc<RefCell<Vec<TabEvent>>>, gpui::VisualTestContext) {
         let events = Rc::new(RefCell::new(Vec::new()));
-        let (_, cx) = cx.add_window_view({
+        let (_, mut window_cx) = cx.add_window_view({
             let events = events.clone();
             move |_, _| Strip(events, renaming, width, 1, 1)
         });
-        cx.run_until_parked();
-        (events, cx)
+        let cx = &mut window_cx;
+        cx.run_until_parked_with_frame();
+        (events, window_cx)
     }
 
     fn bounds(cx: &mut gpui::VisualTestContext, n: u8) -> gpui::Bounds<gpui::Pixels> {
@@ -677,27 +676,30 @@ mod tests {
 
     #[gpui::test]
     fn middle_click_closes_the_tab(cx: &mut TestAppContext) {
-        let (events, cx) = strip(cx);
+        let (events, mut cx) = strip(cx);
+        let cx = &mut cx;
         let at = bounds(cx, 2).center();
         cx.simulate_mouse_down(at, MouseButton::Middle, Modifiers::none());
         cx.simulate_mouse_up(at, MouseButton::Middle, Modifiers::none());
-        cx.run_until_parked();
+        cx.run_until_parked_with_frame();
         assert_eq!(*events.borrow(), [TabEvent::Close(w(2), vec![])]);
     }
 
     #[gpui::test]
     fn middle_click_in_the_rename_editor_keeps_the_tab(cx: &mut TestAppContext) {
-        let (events, cx) = strip_of(cx, Some(2), 800.);
+        let (events, mut cx) = strip_of(cx, Some(2), 800.);
+        let cx = &mut cx;
         let at = cx.debug_bounds("rename-editor").unwrap().center();
         cx.simulate_mouse_down(at, MouseButton::Middle, Modifiers::none());
         cx.simulate_mouse_up(at, MouseButton::Middle, Modifiers::none());
-        cx.run_until_parked();
+        cx.run_until_parked_with_frame();
         assert_eq!(*events.borrow(), []);
     }
 
     #[gpui::test]
     fn dragging_a_tab_drops_it_beside_another(cx: &mut TestAppContext) {
-        let (events, cx) = strip(cx);
+        let (events, mut cx) = strip(cx);
+        let cx = &mut cx;
         let from = bounds(cx, 1).center();
         let over = bounds(cx, 3);
         let to = point(over.right() - px(4.), over.center().y);
@@ -709,7 +711,7 @@ mod tests {
         );
         cx.simulate_mouse_move(to, MouseButton::Left, Modifiers::none());
         cx.simulate_mouse_up(to, MouseButton::Left, Modifiers::none());
-        cx.run_until_parked();
+        cx.run_until_parked_with_frame();
         let at = TabDropAt {
             worktree: worktree(),
             window: w(3),

@@ -459,12 +459,13 @@ fn modal_runs_fake_runner_and_waits_for_done(cx: &mut gpui::TestAppContext) {
     let reg = cx.update(HostRegistry::init_offline);
     let completed = Arc::new(Mutex::new(None));
     let completed_sub = completed.clone();
-    let (modal, cx) = cx.add_window_view(|window, cx| {
+    let (modal, mut cx) = cx.add_window_view(|window, cx| {
         let mut modal =
             ServerSetupModal::new("stable".into(), runner, Some(reg.clone()), window, cx);
         modal.offline_registration = true;
         modal
     });
+    let cx = &mut cx;
     cx.update(|_, cx| {
         cx.subscribe(&modal, move |_, event: &SetupModalEvent, _| {
             if let SetupModalEvent::Completed(id) = event {
@@ -481,19 +482,19 @@ fn modal_runs_fake_runner_and_waits_for_done(cx: &mut gpui::TestAppContext) {
             cx,
         )
     });
-    cx.run_until_parked();
+    cx.run_until_parked_with_frame();
     modal.read_with(cx, |m, _| {
         assert_eq!(m.phase().heading(), "Install Chasm on build?");
     });
     modal.update(cx, |m, cx| m.dispatch(SetupEvent::StartInstall, cx));
-    cx.run_until_parked();
+    cx.run_until_parked_with_frame();
     modal.read_with(cx, |m, _| {
         assert!(m.phase().is_installed());
         assert_eq!(m.phase().heading(), "Chasm installed on build");
     });
     assert!(completed.lock().unwrap().is_none(), "must wait for Done");
     modal.update(cx, |m, cx| m.dispatch(SetupEvent::Done, cx));
-    cx.run_until_parked();
+    cx.run_until_parked_with_frame();
     assert!(completed.lock().unwrap().is_some());
     assert_eq!(
         *calls.lock().unwrap(),
@@ -522,7 +523,7 @@ fn register(
     window
         .update(cx, |m, _, cx| m.register_verified(server, cx))
         .unwrap();
-    cx.run_until_parked();
+    cx.run_until_parked_with_frame();
 }
 
 fn verified(destination: &str, store_id: &str) -> VerifiedServer {
@@ -580,15 +581,15 @@ fn a_changed_identity_stops_the_forwarded_ports(cx: &mut gpui::TestAppContext) {
     let calls = || forwards.calls.lock().unwrap().clone();
     let mismatch = Event::IdentityChanged(IdentityMismatch::MissingStoreId);
     hub.update(cx, |h, cx| h.apply_events(vec![mismatch], cx));
-    cx.run_until_parked();
+    cx.run_until_parked_with_frame();
     assert_eq!(calls(), ["suspend"]);
     // Only the right server's answer opens them again.
     reg.update(cx, |r, cx| r.reconnect_remote(&id, cx)).unwrap();
-    cx.run_until_parked();
+    cx.run_until_parked_with_frame();
     assert_eq!(calls(), ["suspend"]);
     let welcome = crate::sync::state::tests::welcome(chasm_protocol::DaemonPhase::Ready {});
     hub.update(cx, |h, cx| h.apply_events(vec![welcome], cx));
-    cx.run_until_parked();
+    cx.run_until_parked_with_frame();
     assert_eq!(calls()[..2], ["suspend", "resume"]);
 }
 
@@ -596,9 +597,10 @@ fn a_changed_identity_stops_the_forwarded_ports(cx: &mut gpui::TestAppContext) {
 fn modal_rolls_back_failed_install_without_registering(cx: &mut gpui::TestAppContext) {
     let (runner, calls) = FakeRunner::new(true);
     let reg = cx.update(HostRegistry::init_offline);
-    let (modal, cx) = cx.add_window_view(|window, cx| {
+    let (modal, mut cx) = cx.add_window_view(|window, cx| {
         ServerSetupModal::new("stable".into(), runner, Some(reg.clone()), window, cx)
     });
+    let cx = &mut cx;
     modal.update(cx, |m, cx| {
         m.dispatch(
             SetupEvent::Connect {
@@ -607,9 +609,9 @@ fn modal_rolls_back_failed_install_without_registering(cx: &mut gpui::TestAppCon
             cx,
         )
     });
-    cx.run_until_parked();
+    cx.run_until_parked_with_frame();
     modal.update(cx, |m, cx| m.dispatch(SetupEvent::StartInstall, cx));
-    cx.run_until_parked();
+    cx.run_until_parked_with_frame();
     assert_eq!(reg.read_with(cx, |r, _| r.remote_count()), 0);
     assert_eq!(
         *calls.lock().unwrap(),

@@ -51,7 +51,7 @@ fn put(shell: &Entity<Shell>, to: Panel, cx: &mut VisualTestContext) {
             s.maximise_changes(Some(to == Maximised), window, cx);
         }
     });
-    cx.run_until_parked();
+    cx.run_until_parked_with_frame();
     assert_eq!(panel(shell, cx), to);
 }
 
@@ -62,7 +62,7 @@ fn on_something(shell: &Entity<Shell>, cx: &mut VisualTestContext) -> bool {
 
 fn press(key: &str, cx: &mut VisualTestContext) {
     cx.simulate_keystrokes(key);
-    cx.run_until_parked();
+    cx.run_until_parked_with_frame();
 }
 
 /// Presses the keys with the panel in each state and the focus put on
@@ -84,7 +84,7 @@ fn work_from(
                 Some(focus) => window.focus(focus, cx),
                 None => window.blur(cx),
             });
-            cx.run_until_parked();
+            cx.run_until_parked_with_frame();
             press(key, cx);
             assert_eq!(panel(shell, cx), wanted, "{key} from {name}, {from:?}");
             assert!(on_something(shell, cx), "{key} from {name}, {from:?}");
@@ -94,7 +94,8 @@ fn work_from(
 
 #[gpui::test]
 fn the_panels_keys_work_from_any_focus(cx: &mut TestAppContext) {
-    let (shell, cx) = shown(cx);
+    let (shell, mut cx) = shown(cx);
+    let cx = &mut cx;
     bind(cx);
     let chat = shell.read_with(cx, |s, _| s.selected_chat().unwrap().clone());
     let composer = chat.read_with(cx, |c, cx| c.composer_focus(cx).unwrap());
@@ -119,7 +120,8 @@ fn the_panels_keys_work_from_any_focus(cx: &mut TestAppContext) {
 /// keys, not the message box it covers.
 #[gpui::test]
 fn the_keys_work_after_another_session_is_selected_under_the_panel(cx: &mut TestAppContext) {
-    let (shell, cx) = shown(cx);
+    let (shell, mut cx) = shown(cx);
+    let cx = &mut cx;
     bind(cx);
     for (n, key, wanted) in [(1, MAXIMISE, Beside), (0, TOGGLE, Hidden)] {
         put(&shell, Maximised, cx);
@@ -152,7 +154,8 @@ fn the_keys_work_after_another_session_is_selected_under_the_panel(cx: &mut Test
 /// something else took them.
 #[gpui::test]
 fn what_is_drawn_again_has_the_keys_again(cx: &mut TestAppContext) {
-    let (shell, cx) = shown(cx);
+    let (shell, mut cx) = shown(cx);
+    let cx = &mut cx;
     bind(cx);
     let chat = shell.read_with(cx, |s, _| s.selected_chat().unwrap().clone());
     let composer = chat.read_with(cx, |c, cx| c.composer_focus(cx).unwrap());
@@ -165,11 +168,11 @@ fn what_is_drawn_again_has_the_keys_again(cx: &mut TestAppContext) {
             s.changes.as_mut().unwrap().open = true;
             cx.notify();
         });
-        cx.run_until_parked();
+        cx.run_until_parked_with_frame();
     };
     let lose = |cx: &mut VisualTestContext| {
         cx.update(|window, cx| window.focus(&changes, cx));
-        cx.run_until_parked();
+        cx.run_until_parked_with_frame();
         assert!(cx.update(|w, _| window.is_focused(w)));
     };
     lose(cx);
@@ -179,7 +182,7 @@ fn what_is_drawn_again_has_the_keys_again(cx: &mut TestAppContext) {
     put(&shell, Hidden, cx);
     lose(cx);
     cx.update(|w, cx| w.focus(&composer, cx));
-    cx.run_until_parked();
+    cx.run_until_parked_with_frame();
     show(cx);
     assert!(cx.update(|w, _| composer.is_focused(w)));
 }

@@ -1493,12 +1493,13 @@ mod tests {
     }
 
     /// Mounts chats, the first holding `n` turns, scrolled to its end.
-    fn mount(n: u64, cx: &mut TestAppContext) -> (Entity<ChatView>, &mut VisualTestContext) {
-        let (chats, cx) = mount_split(cx);
+    fn mount(n: u64, cx: &mut TestAppContext) -> (Entity<ChatView>, VisualTestContext) {
+        let (chats, mut window_cx) = mount_split(cx);
+        let cx = &mut window_cx;
         serve_live(cx, (1..=3).map(|n| (n, live(1, ""))).collect(), 0);
         serve(cx, chat(n), None);
         frames(cx);
-        (chats[0].clone(), cx)
+        (chats[0].clone(), window_cx)
     }
 
     /// The middle of tick `k`, and a point left of the list.
@@ -1517,7 +1518,7 @@ mod tests {
 
     fn hover(at: Point<Pixels>, cx: &mut VisualTestContext) {
         cx.simulate_mouse_move(at, None, Modifiers::none());
-        cx.run_until_parked();
+        cx.run_until_parked_with_frame();
     }
 
     fn open(chat: &Entity<ChatView>, cx: &mut VisualTestContext) -> bool {
@@ -1580,7 +1581,8 @@ mod tests {
         use chasm_protocol::{ServerMsg, SubId, TimelinePos};
 
         use super::super::find::tests::turns;
-        let (chats, cx) = mount_split(cx);
+        let (chats, mut cx) = mount_split(cx);
+        let cx = &mut cx;
         serve_live(cx, (1..=3).map(|n| (n, live(1, ""))).collect(), 0);
         // The latest 20 turns show; 10 earlier ones are on a page.
         serve(cx, turns(10, 30, &[]), Some(20));
@@ -1666,8 +1668,9 @@ mod tests {
 
     /// Three turns with replies many screens long, then one of a line,
     /// still streaming.
-    fn mount_long(cx: &mut TestAppContext) -> (Entity<ChatView>, &mut VisualTestContext) {
-        let (chats, cx) = mount_split(cx);
+    fn mount_long(cx: &mut TestAppContext) -> (Entity<ChatView>, VisualTestContext) {
+        let (chats, mut window_cx) = mount_split(cx);
+        let cx = &mut window_cx;
         serve_live(cx, (1..=3).map(|n| (n, live(1, ""))).collect(), 0);
         let mut rows: Vec<_> = (0..3)
             .flat_map(|t| {
@@ -1682,14 +1685,15 @@ mod tests {
         rows.push(reply(7, "Answer 3.", ItemStatus::Streaming));
         serve(cx, rows, None);
         frames(cx);
-        (chats[0].clone(), cx)
+        (chats[0].clone(), window_cx)
     }
 
     /// Previous goes back a prompt at a time and stays at the first; Next
     /// goes the other way and ends up following the end.
     #[gpui::test]
     fn stepping_goes_through_every_prompt_and_ends_at_the_end(cx: &mut TestAppContext) {
-        let (chat, cx) = mount_long(cx);
+        let (chat, mut cx) = mount_long(cx);
+        let cx = &mut cx;
         assert!(follows(&chat, cx));
         // The last prompt is in view, so the one above is that of the
         // reply cut off at the top.
@@ -1718,9 +1722,10 @@ mod tests {
 
     #[gpui::test]
     fn the_list_filters_and_picks_with_the_keyboard(cx: &mut TestAppContext) {
-        let (chat, cx) = mount(28, cx);
+        let (chat, mut cx) = mount(28, cx);
+        let cx = &mut cx;
         hover(tick(0, cx), cx);
-        cx.executor().advance_clock(Duration::from_millis(201));
+        cx.advance_clock(Duration::from_millis(201));
         frames(cx);
         // The last turn is in view: your place.
         let here = chat.read_with(cx, |c, _| c.turns_in_view());
@@ -1744,8 +1749,8 @@ mod tests {
 
         // Focus in the filter keeps the list open with the pointer away.
         hover(away(cx), cx);
-        cx.executor().advance_clock(Duration::from_millis(300));
-        cx.run_until_parked();
+        cx.advance_clock(Duration::from_millis(300));
+        cx.run_until_parked_with_frame();
         assert!(open(&chat, cx));
 
         // The first match is the keyboard's; ↓↓↑ ↵ picks the second,
@@ -1758,7 +1763,7 @@ mod tests {
 
         // Nothing matching says so; Esc closes.
         hover(tick(0, cx), cx);
-        cx.executor().advance_clock(Duration::from_millis(201));
+        cx.advance_clock(Duration::from_millis(201));
         frames(cx);
         let filter = chat.read_with(cx, |c, cx| c.minimap.filter_focus(cx).unwrap());
         cx.update(|window, cx| window.focus(&filter, cx));
@@ -1795,7 +1800,8 @@ mod tests {
     /// rests on one or ends there.
     #[gpui::test]
     fn a_scrub_loads_earlier_pages_only_once_it_settles(cx: &mut TestAppContext) {
-        let (chats, cx) = mount_split(cx);
+        let (chats, mut cx) = mount_split(cx);
+        let cx = &mut cx;
         serve_live(cx, (1..=3).map(|n| (n, live(1, ""))).collect(), 0);
         serve(cx, super::super::find::tests::turns(10, 30, &[]), Some(20));
         frames(cx);
@@ -1807,12 +1813,12 @@ mod tests {
 
         press(tick(0, cx), cx);
         for k in 1..=5 {
-            cx.executor().advance_clock(Duration::from_millis(100));
+            cx.advance_clock(Duration::from_millis(100));
             drag(tick(k, cx), cx);
             assert!(!jumping(cx), "tick {k} loaded a page mid-scrub");
         }
         // Resting on one goes to it.
-        cx.executor().advance_clock(SCRUB_SETTLE);
+        cx.advance_clock(SCRUB_SETTLE);
         frames(cx);
         assert!(jumping(cx), "a rest didn't go to the prompt");
         // Back on a loaded prompt, the jump gives way to it.

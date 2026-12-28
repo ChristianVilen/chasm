@@ -3652,8 +3652,9 @@ mod asked_tests {
         cx: &mut TestAppContext,
         live: LiveSnapshot,
         rows: Vec<chasm_protocol::TimelineRow>,
-    ) -> (gpui::Entity<ChatView>, &mut VisualTestContext) {
-        let (chats, cx) = mount_split(cx);
+    ) -> (gpui::Entity<ChatView>, VisualTestContext) {
+        let (chats, mut window_cx) = mount_split(cx);
+        let cx = &mut window_cx;
         serve_live(
             cx,
             vec![(1, live), (2, self::live(1, "")), (3, self::live(1, ""))],
@@ -3669,7 +3670,7 @@ mod asked_tests {
             window.focus(&focus, cx);
         });
         frames(cx);
-        (chat, cx)
+        (chat, window_cx)
     }
 
     fn docked(chat: &gpui::Entity<ChatView>, cx: &mut VisualTestContext) -> bool {
@@ -3691,7 +3692,8 @@ mod asked_tests {
     #[gpui::test]
     fn an_open_question_is_answered_in_the_transcript(cx: &mut TestAppContext) {
         let live = asking(&[(3, false)]);
-        let (chat, cx) = shown(cx, live.clone(), transcript(&live));
+        let (chat, mut cx) = shown(cx, live.clone(), transcript(&live));
+        let cx = &mut cx;
         let asked_at = chat.read_with(cx, |chat, cx| chat.asked_rows(cx));
         let key = RowKey::Item(ScopeId::Main {}, chasm_model::ItemId::user("i41"));
         let row = chat.read_with(cx, |chat, _| chat.rows.iter().position(|r| r.key == key));
@@ -3711,7 +3713,8 @@ mod asked_tests {
         let rows = transcript(&asks);
         let mut working = asks.clone();
         working.state.open_requests.clear();
-        let (chat, cx) = shown(cx, working, rows);
+        let (chat, mut cx) = shown(cx, working, rows);
+        let cx = &mut cx;
         cx.simulate_resize(gpui::size(px(900.), px(500.)));
         frames(cx);
         scroll(&chat, cx, 4000.);
@@ -3720,7 +3723,7 @@ mod asked_tests {
             // Out of view it is looked for as often, so twice as long.
             for _ in 0..2 {
                 frames(cx);
-                cx.executor().advance_clock(super::super::SETTLE);
+                cx.advance_clock(super::super::SETTLE);
                 frames(cx);
             }
             chat.read_with(cx, |chat, cx| chat.on_send(cx).is_some())

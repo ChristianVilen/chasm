@@ -78,16 +78,15 @@ fn browser_engine_runs_only_the_helper_beside_a_moved_app() {
     let tmp = tempfile::tempdir().unwrap();
     let root = tmp.path().canonicalize().unwrap();
     let profile = root.join("target/release");
-    let built = profile.join("build/chasm-app-0123/out/chasm-webkit");
+    let built = profile.join("build/chasm-app/0123/out/chasm-webkit");
     std::fs::create_dir_all(built.parent().unwrap()).unwrap();
-    std::fs::create_dir(profile.join("deps")).unwrap();
     std::fs::write(&built, "helper").unwrap();
     // One of an earlier build, with other bytes.
-    let earlier = profile.join("build/chasm-app-0000/out/chasm-webkit");
+    let earlier = profile.join("build/chasm-app/0000/out/chasm-webkit");
     std::fs::create_dir_all(earlier.parent().unwrap()).unwrap();
     std::fs::write(&earlier, "earlier").unwrap();
     let sha256 = "e81d3b0e9d82feaaf5f6e55bdff24731d7eee08632ffa63801e6397290c5d20a";
-    for exe in ["chasm-app", "deps/chasm_app-4567"] {
+    for exe in ["chasm-app", "build/chasm-app/4567/out/chasm_app"] {
         let found = resolve_helper(&profile.join(exe), sha256).unwrap();
         assert_eq!(found, built);
     }

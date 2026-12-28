@@ -5,10 +5,7 @@ use super::*;
 use crate::relaunch::controller_tests::{Fake, connect, newer, refuse};
 
 /// A window of an app whose restart is `fake`'s.
-fn mount<'a>(
-    fake: &Fake,
-    cx: &'a mut TestAppContext,
-) -> (Entity<Shell>, &'a mut VisualTestContext) {
+fn mount(fake: &Fake, cx: &mut TestAppContext) -> (Entity<Shell>, VisualTestContext) {
     cx.update(|cx| {
         chasm_editor::init(cx);
         crate::chat::composer::init(cx);
@@ -23,16 +20,18 @@ fn mount<'a>(
         std::path::Path::new("/nonexistent"),
         0,
     );
-    let (root, cx) = cx.add_window_view(|window, cx| Root::new(paths, window, cx));
-    cx.run_until_parked();
+    let (root, mut window_cx) = cx.add_window_view(|window, cx| Root::new(paths, window, cx));
+    let cx = &mut window_cx;
+    cx.run_until_parked_with_frame();
     let shell = cx.update(|_, cx| root.read(cx).shell().clone());
-    (shell, cx)
+    (shell, window_cx)
 }
 
 #[gpui::test]
 fn a_name_being_typed_holds_the_restart_until_it_is_done(cx: &mut TestAppContext) {
     let fake = Fake::new();
-    let (shell, cx) = mount(&fake, cx);
+    let (shell, mut cx) = mount(&fake, cx);
+    let cx = &mut cx;
     shell.update_in(cx, |s, window, cx| {
         let editor = cx.new(|cx| chasm_ui::theme::editor("half a na", |_| Default::default(), cx));
         let focus = editor.read(cx).focus_handle(cx);
@@ -44,7 +43,7 @@ fn a_name_being_typed_holds_the_restart_until_it_is_done(cx: &mut TestAppContext
         });
     });
     cx.update(|_, cx| refuse(newer("new"), cx));
-    cx.run_until_parked();
+    cx.run_until_parked_with_frame();
     assert_eq!(fake.starts(), 0);
     assert!(
         cx.debug_bounds("restart-cover").is_none(),
@@ -56,9 +55,8 @@ fn a_name_being_typed_holds_the_restart_until_it_is_done(cx: &mut TestAppContext
     });
 
     shell.update(cx, |s, _| s.renaming = None);
-    cx.executor()
-        .advance_clock(std::time::Duration::from_secs(1));
-    cx.run_until_parked();
+    cx.advance_clock(std::time::Duration::from_secs(1));
+    cx.run_until_parked_with_frame();
     assert_eq!((fake.starts(), fake.quits()), (1, 1));
 }
 
@@ -84,8 +82,9 @@ fn newer_remote_server_does_not_show_local_restart_banner(cx: &mut TestAppContex
         std::path::Path::new("/nonexistent"),
         0,
     );
-    let (root, cx) = cx.add_window_view(|window, cx| Root::new(paths, window, cx));
-    cx.run_until_parked();
+    let (root, mut cx) = cx.add_window_view(|window, cx| Root::new(paths, window, cx));
+    let cx = &mut cx;
+    cx.run_until_parked_with_frame();
 
     let remote_host = HostId::Remote(ServerId::parse("srv-newer").unwrap());
     let remote_shell = cx.update(|window, cx| {
@@ -105,7 +104,7 @@ fn newer_remote_server_does_not_show_local_restart_banner(cx: &mut TestAppContex
         });
         root.read(cx).shell_for(&remote_host).unwrap().clone()
     });
-    cx.run_until_parked();
+    cx.run_until_parked_with_frame();
 
     remote_shell.read_with(cx, |s, cx| {
         assert_eq!(s.restart_phase(cx), None);
@@ -137,8 +136,9 @@ fn remote_shell_rename_holds_local_restart(cx: &mut TestAppContext) {
         std::path::Path::new("/nonexistent"),
         0,
     );
-    let (root, cx) = cx.add_window_view(|window, cx| Root::new(paths, window, cx));
-    cx.run_until_parked();
+    let (root, mut cx) = cx.add_window_view(|window, cx| Root::new(paths, window, cx));
+    let cx = &mut cx;
+    cx.run_until_parked_with_frame();
 
     let remote_host = HostId::Remote(ServerId::parse("srv-rename").unwrap());
     let remote_shell = cx.update(|_, cx| root.read(cx).shell_for(&remote_host).unwrap().clone());
@@ -154,15 +154,14 @@ fn remote_shell_rename_holds_local_restart(cx: &mut TestAppContext) {
     });
 
     cx.update(|_, cx| refuse(newer("new"), cx));
-    cx.run_until_parked();
+    cx.run_until_parked_with_frame();
     assert_eq!(fake.starts(), 0);
     remote_shell.read_with(cx, |s, cx| {
         assert!(matches!(s.restart_phase(cx), Some(Phase::Held(_))));
     });
 
     remote_shell.update(cx, |s, _| s.renaming = None);
-    cx.executor()
-        .advance_clock(std::time::Duration::from_secs(1));
-    cx.run_until_parked();
+    cx.advance_clock(std::time::Duration::from_secs(1));
+    cx.run_until_parked_with_frame();
     assert_eq!((fake.starts(), fake.quits()), (1, 1));
 }

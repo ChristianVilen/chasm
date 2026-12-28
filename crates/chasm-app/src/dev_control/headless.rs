@@ -7,16 +7,18 @@ use std::time::{Duration, Instant};
 use super::ScreenFrame;
 use anyhow::{Context, Result, bail};
 use gpui::{
-    AnyWindowHandle, App, AppContext as _, AsyncApp, HeadlessAppContext, Pixels, Size, Window,
+    AnyWindowHandle, App, AppContext as _, AsyncApp, Pixels, Size, Task, TestAppContext, Window,
     WindowOptions,
 };
 
-fn context() -> HeadlessAppContext {
-    HeadlessAppContext::with_platform(
-        Arc::new(gpui_wgpu::CosmicTextSystem::new("DejaVu Sans")),
-        Arc::new(crate::icons::Assets),
-        gpui_platform::current_headless_renderer,
-    )
+fn context() -> TestAppContext {
+    TestAppContext::builder()
+        .with_text_system(Arc::new(gpui_renderer_wgpu::CosmicTextSystem::new(
+            "DejaVu Sans",
+        )))
+        .with_assets(Arc::new(crate::icons::Assets))
+        .with_renderer_factory(gpui_platform::current_headless_renderer)
+        .build()
 }
 
 /// Set by a signal to leave the drive loop at once.
@@ -24,6 +26,9 @@ static STOP: AtomicBool = AtomicBool::new(false);
 
 /// Set by `quit` to leave the drive loop.
 static QUIT: AtomicBool = AtomicBool::new(false);
+
+/// Set by `request_frame` for a tick at once.
+static FRAME: AtomicBool = AtomicBool::new(false);
 
 /// Leaves the drive loop, which `App::quit` doesn't on the test platform.
 pub(super) fn quit() {
@@ -39,45 +44,71 @@ fn leaving() -> bool {
         || QUIT.load(Ordering::Relaxed) && super::UNANSWERED.load(Ordering::SeqCst) == 0
 }
 
-pub(crate) fn run_headless(init: impl FnOnce(&mut App) -> Result<()>) -> Result<()> {
-    let mut app = context();
-    app.update(init).context("start headless demo")?;
+pub(crate) fn run_headless(init: impl FnOnce(&mut App) -> Task<Result<()>>) -> Result<()> {
+    let app = context();
     // Installed once for the life of this process. A second signal can
     // still terminate it if shutdown stalls.
     for signal in [libc::SIGTERM, libc::SIGINT] {
         signal_hook::flag::register_conditional_default(signal, &STOP)?;
         signal_hook::flag::register(signal, &STOP)?;
     }
-    drive(&mut app, leaving);
+    let (done, started) = async_channel::bounded(1);
+    app.update(|cx| {
+        let starting = init(cx);
+        cx.spawn(async move |_| {
+            let _ = done.send(starting.await).await;
+        })
+        .detach();
+    });
+    drive(&app, |_| leaving() || !started.is_empty());
+    if let Ok(result) = started.try_recv() {
+        result.context("start headless demo")?;
+    }
+    // TestPlatform::quit doesn't end this loop. Leave it on the last close or
+    // demo teardown so dropping the context runs GPUI's shutdown handlers.
+    drive(&app, |app| {
+        leaving() || app.read(|cx| cx.windows().is_empty() && !crate::app_window::keeps_running(cx))
+    });
     Ok(())
 }
 
-fn drive(app: &mut HeadlessAppContext, leaving: impl Fn() -> bool) {
-    // TestPlatform::quit is a no-op. Leave the loop on the last close or
-    // demo teardown so dropping the context runs GPUI's shutdown handlers.
+/// Runs the app until `done`, with a display tick every [`super::TICK`] and
+/// when `request_frame` asks for one.
+fn drive(app: &TestAppContext, done: impl Fn(&TestAppContext) -> bool) {
     let mut last = Instant::now();
-    while !leaving()
-        && app.update(|cx| !cx.windows().is_empty() || crate::app_window::keeps_running(cx))
-    {
+    let mut ticked = last;
+    while !done(app) {
         // advance_clock drains ready tasks and visits every intervening timer.
         // Include time spent doing work, but bound catch-up after a stall.
         let now = Instant::now();
         app.advance_clock((now - last).min(Duration::from_millis(100)));
         last = now;
+        if now - ticked >= super::TICK || FRAME.swap(false, Ordering::Relaxed) {
+            ticked = now;
+            app.run_frame();
+        }
         // The scheduler unparks this thread for incoming work.
         std::thread::park_timeout(Duration::from_millis(5));
     }
 }
 
 pub(super) fn resize(window: &mut Window, size: Size<Pixels>, cx: &mut App) {
-    // TestWindow updates its bounds without a resize event. bounds_changed
-    // reads the platform pointer, which is always (0, 0) on TestWindow.
     let pointer = window.mouse_position();
     window.resize(size);
-    window.bounds_changed(cx);
-    if window.mouse_position() != pointer {
-        window.simulate_mouse_move(pointer, cx);
-    }
+    // The resize event, which comes once this task yields, reads the platform
+    // pointer, and that is always (0, 0) on TestWindow.
+    window
+        .spawn(cx, async move |cx| {
+            cx.background_executor()
+                .timer(Duration::from_millis(1))
+                .await;
+            let _ = cx.update(|window, cx| {
+                if window.mouse_position() != pointer {
+                    window.dispatch_mouse_move(pointer, cx);
+                }
+            });
+        })
+        .detach();
 }
 
 /// Has GPUI's test platform make `window` the active one, or not, and waits
@@ -102,7 +133,10 @@ pub(super) async fn set_active(
             show: false,
             ..Default::default()
         };
-        Some(cx.open_window(options, |_, cx| cx.new(|_| gpui::Empty))?)
+        Some(
+            cx.open_window(options, |_, cx| cx.new(|_| gpui::Empty))
+                .await?,
+        )
     };
     let next = other.map_or(window, Into::into);
     next.update(cx, |_, window, _| window.activate_window())?;
@@ -126,17 +160,15 @@ pub(super) async fn set_active(
     // The change moved the pointer to (0, 0), as in `resize`.
     window.update(cx, |_, window, cx| {
         if window.mouse_position() != pointer {
-            window.simulate_mouse_move(pointer, cx);
+            window.dispatch_mouse_move(pointer, cx);
         }
     })
 }
 
-pub(super) fn request_frame(window: AnyWindowHandle, cx: &mut AsyncApp) -> Result<()> {
-    window.update(cx, |_, window, cx| {
-        // Test mode draws dirty windows when the update flushes. An idle
-        // tick only needs to deliver outstanding next-frame callbacks.
-        window.simulate_next_frame(cx);
-    })
+/// The drive loop delivers the window's frames.
+pub(super) fn request_frame(_: AnyWindowHandle, _: &mut AsyncApp) -> Result<()> {
+    FRAME.store(true, Ordering::Relaxed);
+    Ok(())
 }
 
 pub(super) fn ordered_in(_: &Window) -> Result<bool> {

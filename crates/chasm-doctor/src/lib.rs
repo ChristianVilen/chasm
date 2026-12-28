@@ -419,7 +419,7 @@ fn start(
         return;
     }
     if ACTIVE[index]
-        .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |n| {
+        .try_update(Ordering::Relaxed, Ordering::Relaxed, |n| {
             (n < 4).then_some(n + 1)
         })
         .is_err()

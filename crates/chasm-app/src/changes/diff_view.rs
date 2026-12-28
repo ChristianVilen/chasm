@@ -205,7 +205,9 @@ impl ChangesView {
                 cx.listener(|this, _, window, cx| this.open_draft(false, window, cx)),
             )
             .on_scroll(cx.listener(move |this, event: &ScrollEvent, window, cx| {
-                let delta = event.delta.pixel_delta(window.line_height());
+                let delta = event
+                    .delta
+                    .pixel_delta(window.line_height(), this.list.viewport_bounds().size);
                 if delta.x.abs() > delta.y.abs() {
                     this.scroll_x = (this.scroll_x - delta.x).clamp(px(0.), max_x);
                     cx.notify();

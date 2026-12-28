@@ -26,8 +26,9 @@ fn plan(provider: &str) -> OpenRequest {
 fn shown(
     cx: &mut TestAppContext,
     requests: Vec<OpenRequest>,
-) -> (Entity<ChatView>, &mut VisualTestContext) {
-    let (chat, cx) = asked(cx, with(requests));
+) -> (Entity<ChatView>, VisualTestContext) {
+    let (chat, mut window_cx) = asked(cx, with(requests));
+    let cx = &mut window_cx;
     chat.update(cx, |chat, cx| {
         chat.facts = Some(facts(Harness::Claude, String::new()));
         let keys = ReplyKeys {
@@ -37,11 +38,11 @@ fn shown(
         chat.set_reply_keys(true, Some(keys), cx);
     });
     frames(cx);
-    (chat, cx)
+    (chat, window_cx)
 }
 
 fn settle(cx: &mut VisualTestContext) {
-    cx.executor().advance_clock(SETTLE);
+    cx.advance_clock(SETTLE);
     frames(cx);
 }
 
@@ -71,7 +72,8 @@ fn answers(cx: &mut VisualTestContext) -> Vec<(String, bool)> {
 
 #[gpui::test]
 fn stacked_requests_are_answered_one_at_a_time_once_each_was_shown(cx: &mut TestAppContext) {
-    let (chat, cx) = shown(cx, vec![approval("a", "ls"), approval("b", "pwd")]);
+    let (chat, mut cx) = shown(cx, vec![approval("a", "ls"), approval("b", "pwd")]);
+    let cx = &mut cx;
     assert!(
         reply(&chat, ApprovalReply::Allow, cx).is_err(),
         "only just drawn"
@@ -96,7 +98,8 @@ fn stacked_requests_are_answered_one_at_a_time_once_each_was_shown(cx: &mut Test
 
 #[gpui::test]
 fn a_request_replaced_just_before_the_press_isnt_answered(cx: &mut TestAppContext) {
-    let (chat, cx) = shown(cx, vec![approval("a", "ls")]);
+    let (chat, mut cx) = shown(cx, vec![approval("a", "ls")]);
+    let cx = &mut cx;
     settle(cx);
     serve_live(cx, vec![(1, with(vec![approval("b", "rm -rf /")]))], 1);
     assert!(reply(&chat, ApprovalReply::Allow, cx).is_err());
@@ -106,7 +109,8 @@ fn a_request_replaced_just_before_the_press_isnt_answered(cx: &mut TestAppContex
 #[gpui::test]
 fn a_request_out_of_view_is_scrolled_to_first(cx: &mut TestAppContext) {
     let requests = (0..6).map(|n| approval(&format!("r{n}"), "ls")).collect();
-    let (chat, cx) = shown(cx, requests);
+    let (chat, mut cx) = shown(cx, requests);
+    let cx = &mut cx;
     cx.simulate_resize(gpui::size(px(1500.), px(500.)));
     settle(cx);
     let scroll = chat.read_with(cx, |chat, _| chat.approval_keys.scroll.clone());
@@ -122,7 +126,8 @@ fn a_request_out_of_view_is_scrolled_to_first(cx: &mut TestAppContext) {
 
 #[gpui::test]
 fn plans_and_a_denial_being_written_are_left_to_the_card(cx: &mut TestAppContext) {
-    let (chat, cx) = shown(cx, vec![plan("p")]);
+    let (chat, mut cx) = shown(cx, vec![plan("p")]);
+    let cx = &mut cx;
     settle(cx);
     assert!(cx.debug_bounds("approve-keys").is_none());
     assert!(reply(&chat, ApprovalReply::Allow, cx).is_err());
@@ -150,18 +155,27 @@ fn copying_a_plan_answers_nothing_and_leaves_the_keys(cx: &mut TestAppContext) {
     if let Request::Approval { input, .. } = &mut open.req {
         *input = serde_json::json!({"plan": source, "planFilePath": "/plans/a.md"});
     }
-    let (chat, cx) = shown(cx, vec![open, approval("b", "ls")]);
+    let (chat, mut cx) = shown(cx, vec![open, approval("b", "ls")]);
+    let cx = &mut cx;
     cx.simulate_resize(gpui::size(px(2700.), px(1400.)));
     settle(cx);
     let focus = chat.read_with(cx, |chat, cx| chat.composer_focus(cx).unwrap());
     cx.update(|window, cx| window.focus(&focus, cx));
     frames(cx);
     let copy = |cx: &mut VisualTestContext| {
-        cx.update(|_, cx| cx.write_to_clipboard(gpui::ClipboardItem::new_string(String::new())));
+        cx.update(|_, cx| {
+            cx.write_clipboard(
+                gpui::ClipboardKind::Standard,
+                gpui::ClipboardItem::new_string(String::new()),
+            )
+        });
         let at = (cx.debug_bounds("copy-proposed-plan").expect("the button")).center();
         cx.simulate_click(at, gpui::Modifiers::none());
         frames(cx);
-        cx.update(|_, cx| cx.read_from_clipboard().and_then(|c| c.text()))
+        cx.update(|_, cx| {
+            cx.read_clipboard(gpui::ClipboardKind::Standard)
+                .and_then(|c| c.text())
+        })
     };
     assert_eq!(copy(cx).as_deref(), Some(source));
     assert!(cx.update(|window, _| focus.is_focused(window)));

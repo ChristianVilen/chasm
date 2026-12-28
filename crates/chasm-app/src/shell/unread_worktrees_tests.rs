@@ -84,7 +84,7 @@ fn connect(cx: &mut VisualTestContext, rows: Vec<Row>, selected: &WorktreeRef) {
     hub.update(cx, |hub, cx| {
         hub.apply_events(renewed(index_events(index, true, 0, rows)), cx)
     });
-    cx.run_until_parked();
+    cx.run_until_parked_with_frame();
     let mut layout = WorktreeLayout::new(at("p", "/branch"), LayoutRev(1));
     let agent = Binding::Agent { session: id(1) };
     layout
@@ -99,7 +99,7 @@ fn connect(cx: &mut VisualTestContext, rows: Vec<Row>, selected: &WorktreeRef) {
     ];
     let events = workspace_events(cx, 0, rows);
     hub.update(cx, |hub, cx| hub.apply_events(renewed(events), cx));
-    cx.run_until_parked();
+    cx.run_until_parked_with_frame();
     serve_chats(cx);
     assert!(can_act(cx));
 }
@@ -113,7 +113,7 @@ fn index_delta(cx: &mut VisualTestContext, seq: u64, ops: Vec<Op>) {
         let msg = ServerMsg::Delta { sub, seq, ops };
         hub.apply_events(renewed(vec![Event::Topic { handle, msg }]), cx);
     });
-    cx.run_until_parked();
+    cx.run_until_parked_with_frame();
 }
 
 /// The worktrees the app asked chasmd to select since `from` actions.
@@ -159,7 +159,8 @@ fn shown(shell: &Entity<Shell>, cx: &mut VisualTestContext) -> (Option<WorktreeR
 
 #[gpui::test]
 fn a_restarted_chasmd_that_has_yet_to_read_worktrees_keeps_the_selection(cx: &mut TestAppContext) {
-    let (shell, cx) = mount(cx);
+    let (shell, mut cx) = mount(cx);
+    let cx = &mut cx;
     let branch = at("p", "/branch");
     connect(cx, full(true), &branch);
     assert_eq!(shown(&shell, cx), (Some(branch.clone()), true));
@@ -180,7 +181,8 @@ fn a_restarted_chasmd_that_has_yet_to_read_worktrees_keeps_the_selection(cx: &mu
 
 #[gpui::test]
 fn a_window_that_opens_on_worktrees_not_read_yet_keeps_the_selection(cx: &mut TestAppContext) {
-    let (shell, cx) = mount(cx);
+    let (shell, mut cx) = mount(cx);
+    let cx = &mut cx;
     let branch = at("p", "/branch");
     connect(cx, projects(unread), &branch);
     index_delta(cx, 1, read_p(true));
@@ -190,7 +192,8 @@ fn a_window_that_opens_on_worktrees_not_read_yet_keeps_the_selection(cx: &mut Te
 
 #[gpui::test]
 fn a_worktree_removed_while_connected_is_left(cx: &mut TestAppContext) {
-    let (shell, cx) = mount(cx);
+    let (shell, mut cx) = mount(cx);
+    let cx = &mut cx;
     connect(cx, full(true), &at("p", "/branch"));
     let gone = Op::Remove(Key::Worktree {
         project: ProjectId("p".into()),
@@ -203,7 +206,8 @@ fn a_worktree_removed_while_connected_is_left(cx: &mut TestAppContext) {
 
 #[gpui::test]
 fn a_worktree_removed_while_chasmd_was_down_is_left_once_read(cx: &mut TestAppContext) {
-    let (_, cx) = mount(cx);
+    let (_, mut cx) = mount(cx);
+    let cx = &mut cx;
     let branch = at("p", "/branch");
     connect(cx, full(true), &branch);
     connect(cx, projects(unread), &branch);
@@ -216,7 +220,8 @@ fn a_worktree_removed_while_chasmd_was_down_is_left_once_read(cx: &mut TestAppCo
 /// for a while.
 #[gpui::test]
 fn a_worktree_that_came_back_is_left_when_it_goes_again(cx: &mut TestAppContext) {
-    let (_, cx) = mount(cx);
+    let (_, mut cx) = mount(cx);
+    let cx = &mut cx;
     let branch = at("p", "/branch");
     connect(cx, full(false), &branch);
     assert_eq!(selects(cx, 0), [at("p", "/p")]);
@@ -228,7 +233,8 @@ fn a_worktree_that_came_back_is_left_when_it_goes_again(cx: &mut TestAppContext)
 
 #[gpui::test]
 fn a_project_that_is_gone_or_unreadable_is_left_once_another_is_read(cx: &mut TestAppContext) {
-    let (_, cx) = mount(cx);
+    let (_, mut cx) = mount(cx);
+    let cx = &mut cx;
     // `p`'s folder can't be read: chasmd says so, listing no worktree.
     connect(cx, projects(unread), &at("p", "/branch"));
     index_delta(cx, 1, upsert(vec![project("p", "One", "/p")]));
@@ -309,7 +315,8 @@ fn former(shell: &Entity<Shell>, cx: &mut VisualTestContext) -> Vec<(String, boo
 fn the_sidebar_keeps_its_worktrees_and_what_is_in_them_until_they_are_read(
     cx: &mut TestAppContext,
 ) {
-    let (shell, cx) = mount(cx);
+    let (shell, mut cx) = mount(cx);
+    let cx = &mut cx;
     let branch = at("p", "/branch");
     connect(cx, known(true), &branch);
     let before = listed(&shell, cx);
@@ -342,7 +349,8 @@ fn the_sidebar_keeps_its_worktrees_and_what_is_in_them_until_they_are_read(
 
 #[gpui::test]
 fn a_worktree_removed_meanwhile_goes_from_the_sidebar_once_read(cx: &mut TestAppContext) {
-    let (shell, cx) = mount(cx);
+    let (shell, mut cx) = mount(cx);
+    let cx = &mut cx;
     let branch = at("p", "/branch");
     connect(cx, known(true), &branch);
     connect(cx, started(), &branch);
@@ -376,16 +384,18 @@ fn a_worktree_removed_meanwhile_goes_from_the_sidebar_once_read(cx: &mut TestApp
 
 /// A launch that shows the last run's rows, connected to a chasmd that has
 /// yet to read the worktrees.
-fn dimmed(cx: &mut TestAppContext) -> (Entity<Shell>, &mut VisualTestContext) {
-    let (shell, cx) = mount(cx);
+fn dimmed(cx: &mut TestAppContext) -> (Entity<Shell>, VisualTestContext) {
+    let (shell, mut window_cx) = mount(cx);
+    let cx = &mut window_cx;
     shell.update(cx, |shell, cx| shell.dim_for_test(&full(true), cx));
     connect(cx, projects(unread), &at("p", "/branch"));
-    (shell, cx)
+    (shell, window_cx)
 }
 
 #[gpui::test]
 fn a_launch_keeps_the_last_rows_until_the_worktrees_are_read(cx: &mut TestAppContext) {
-    let (shell, cx) = dimmed(cx);
+    let (shell, mut cx) = dimmed(cx);
+    let cx = &mut cx;
     assert!(shell.read_with(cx, |shell, _| shell.launch_holds()
         && shell.workspace_loaded));
     index_delta(cx, 1, read_p(true));
@@ -399,12 +409,11 @@ fn a_launch_keeps_the_last_rows_until_the_worktrees_are_read(cx: &mut TestAppCon
 
 #[gpui::test]
 fn a_launch_stops_waiting_for_worktrees_that_take_long(cx: &mut TestAppContext) {
-    let (shell, cx) = dimmed(cx);
-    cx.executor()
-        .advance_clock(std::time::Duration::from_millis(700));
+    let (shell, mut cx) = dimmed(cx);
+    let cx = &mut cx;
+    cx.advance_clock(std::time::Duration::from_millis(700));
     assert!(shell.read_with(cx, |shell, _| shell.launch_holds()));
-    cx.executor()
-        .advance_clock(std::time::Duration::from_millis(200));
-    cx.run_until_parked();
+    cx.advance_clock(std::time::Duration::from_millis(200));
+    cx.run_until_parked_with_frame();
     assert!(!shell.read_with(cx, |shell, _| shell.launch_holds()));
 }

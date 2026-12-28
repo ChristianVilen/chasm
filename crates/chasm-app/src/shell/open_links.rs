@@ -807,11 +807,9 @@ mod shell_tests {
 
     /// A window of profile "work", showing `repo`, a project with session
     /// 1, live, and session 2, archived.
-    fn shown<'a>(
-        cx: &'a mut TestAppContext,
-        repo: &str,
-    ) -> (Entity<Shell>, &'a mut VisualTestContext) {
-        let (shell, cx) = mount(cx);
+    fn shown(cx: &mut TestAppContext, repo: &str) -> (Entity<Shell>, VisualTestContext) {
+        let (shell, mut window_cx) = mount(cx);
+        let cx = &mut window_cx;
         cx.update(|_, cx| crate::open_folder::init(cx));
         let hub = cx.update(|_, cx| SyncHub::global(cx));
         let mut archived = of("work", session(2, repo, Some("p"), SessionStatus::Idle {}));
@@ -842,8 +840,8 @@ mod shell_tests {
             hub.apply_events(index_events(index, true, 0, rows), cx);
             hub.apply_events(workspace, cx);
         });
-        cx.run_until_parked();
-        (shell, cx)
+        cx.run_until_parked_with_frame();
+        (shell, window_cx)
     }
 
     fn checkout(project: &str, path: &str) -> WorktreeRef {
@@ -859,7 +857,10 @@ mod shell_tests {
             assert_eq!(admit(targets.len()), Admission::Taken);
             Queue::global(cx).update(cx, |q, cx| q.push(targets, cx));
         });
-        cx.run_until_parked();
+        // One frame takes what was opened, the next shows it.
+        for _ in 0..2 {
+            cx.run_until_parked_with_frame();
+        }
     }
 
     fn link(text: impl Into<String>) -> Target {
@@ -902,7 +903,8 @@ mod shell_tests {
 
     #[gpui::test]
     fn a_session_link_opens_its_tab_at_its_turn(cx: &mut TestAppContext) {
-        let (shell, cx) = shown(cx, "/repo");
+        let (shell, mut cx) = shown(cx, "/repo");
+        let cx = &mut cx;
         let from = acted(cx).len();
         open(cx, vec![session_link(1, Some(2))]);
         shell.read_with(cx, |shell, cx| {
@@ -918,7 +920,8 @@ mod shell_tests {
 
     #[gpui::test]
     fn an_archived_session_shows_read_only_and_stays_archived(cx: &mut TestAppContext) {
-        let (shell, cx) = shown(cx, "/repo");
+        let (shell, mut cx) = shown(cx, "/repo");
+        let cx = &mut cx;
         let from = acted(cx).len();
         open(cx, vec![session_link(2, None)]);
         shell.read_with(cx, |shell, cx| {
@@ -940,7 +943,8 @@ mod shell_tests {
 
     #[gpui::test]
     fn links_that_lead_nowhere_change_nothing_and_are_reported_together(cx: &mut TestAppContext) {
-        let (shell, cx) = shown(cx, "/repo");
+        let (shell, mut cx) = shown(cx, "/repo");
+        let cx = &mut cx;
         let from = acted(cx).len();
         let other = format!("chasm-preview://session/{}", id(1));
         open(
@@ -973,7 +977,8 @@ mod shell_tests {
         std::fs::create_dir_all(repo.join("src")).unwrap();
         std::fs::create_dir_all(repo.join(".git")).unwrap();
         let repo_text = repo.to_str().unwrap();
-        let (shell, cx) = shown(cx, repo_text);
+        let (shell, mut cx) = shown(cx, repo_text);
+        let cx = &mut cx;
         let from = acted(cx).len();
         open(
             cx,
@@ -1001,14 +1006,15 @@ mod shell_tests {
         let base = chasm_core::os::canonicalize(tmp.path()).unwrap();
         let other = base.join("other");
         std::fs::create_dir_all(&other).unwrap();
-        let (shell, cx) = shown(cx, "/repo");
+        let (shell, mut cx) = shown(cx, "/repo");
+        let cx = &mut cx;
         let from = acted(cx).len();
         let target = || link(open_link(STABLE_SCHEME, &other).unwrap());
 
         open(cx, vec![target()]);
         shell.read_with(cx, |shell, _| assert!(shell.sheet.is_some()));
         cx.simulate_keystrokes("escape");
-        cx.run_until_parked();
+        cx.run_until_parked_with_frame();
         shell.read_with(cx, |shell, _| {
             assert!(shell.sheet.is_none());
             assert!(shell.opener.opening.is_none());
@@ -1018,7 +1024,7 @@ mod shell_tests {
 
         open(cx, vec![target()]);
         cx.simulate_keystrokes("enter");
-        cx.run_until_parked();
+        cx.run_until_parked_with_frame();
         let (registered, action) =
             last_acted(cx, |a| matches!(a, Action::OpenProject { .. })).expect("registered");
         assert!(
@@ -1047,7 +1053,9 @@ mod shell_tests {
             ];
             hub.apply_events(index_events(index, false, 1, rows), cx);
         });
-        cx.run_until_parked();
+        for _ in 0..2 {
+            cx.run_until_parked_with_frame();
+        }
         let selected = last_acted(cx, |a| {
             matches!(a, Action::Layout(LayoutAction::SelectWorktree { .. }))
         });
@@ -1078,7 +1086,8 @@ mod shell_tests {
         std::fs::create_dir_all(&first).unwrap();
         std::fs::create_dir_all(&second).unwrap();
         std::os::unix::fs::symlink(&first, &link_path).unwrap();
-        let (shell, cx) = shown(cx, "/repo");
+        let (shell, mut cx) = shown(cx, "/repo");
+        let cx = &mut cx;
         let from = acted(cx).len();
 
         open(
@@ -1098,7 +1107,7 @@ mod shell_tests {
         std::fs::remove_file(&link_path).unwrap();
         std::os::unix::fs::symlink(&second, &link_path).unwrap();
         cx.simulate_keystrokes("enter");
-        cx.run_until_parked();
+        cx.run_until_parked_with_frame();
         assert_eq!(asked(&shell, cx), Some(second));
         shell.read_with(cx, |shell, _| assert!(shell.sheet.is_some()));
         assert_eq!(acted(cx).len(), from, "{:?}", &acted(cx)[from..]);
@@ -1108,7 +1117,8 @@ mod shell_tests {
     fn a_dropped_folder_opens_without_asking(cx: &mut TestAppContext) {
         let tmp = tempfile::tempdir().unwrap();
         let other = chasm_core::os::canonicalize(tmp.path()).unwrap();
-        let (shell, cx) = shown(cx, "/repo");
+        let (shell, mut cx) = shown(cx, "/repo");
+        let cx = &mut cx;
         let from = acted(cx).len();
         open(
             cx,

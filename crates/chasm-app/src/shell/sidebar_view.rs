@@ -1641,17 +1641,18 @@ pub(crate) mod tests {
 
     /// A shell in a window of its own, with no chasmd.
     /// A window past its launch, which fades things in on the real clock.
-    pub(crate) fn mount(cx: &mut TestAppContext) -> (Entity<Shell>, &mut VisualTestContext) {
-        let (shell, cx) = mount_launching(cx);
+    pub(crate) fn mount(cx: &mut TestAppContext) -> (Entity<Shell>, VisualTestContext) {
+        let (shell, mut window_cx) = mount_launching(cx);
+        let cx = &mut window_cx;
         shell.update(cx, |shell, cx| shell.end_launch_for_test(cx));
-        cx.run_until_parked();
-        (shell, cx)
+        cx.run_until_parked_with_frame();
+        (shell, window_cx)
     }
 
     /// A window as it opens.
     pub(in crate::shell) fn mount_launching(
         cx: &mut TestAppContext,
-    ) -> (Entity<Shell>, &mut VisualTestContext) {
+    ) -> (Entity<Shell>, VisualTestContext) {
         cx.update(|cx| {
             chasm_editor::init(cx);
             crate::chat::composer::init(cx);
@@ -1660,11 +1661,12 @@ pub(crate) mod tests {
         });
         let channel = Channel::parse("test").unwrap();
         let paths = ChannelPaths::new(channel, Path::new("/nonexistent"), 0);
-        let (root, cx) =
+        let (root, mut window_cx) =
             cx.add_window_view(|window, cx| super::super::Root::new(paths, window, cx));
-        cx.run_until_parked();
+        let cx = &mut window_cx;
+        cx.run_until_parked_with_frame();
         let shell = cx.update(|_, cx| root.read(cx).shell().clone());
-        (shell, cx)
+        (shell, window_cx)
     }
 
     #[gpui::test]
@@ -1674,7 +1676,8 @@ pub(crate) mod tests {
 
         use crate::shell::TextReset;
         cx.update(chasm_ui::theme::init);
-        let (shell, cx) = mount(cx);
+        let (shell, mut cx) = mount(cx);
+        let cx = &mut cx;
         let hub = cx.update(|_, cx| SyncHub::global(cx));
         let index = hub.read_with(cx, |hub, _| hub.handle(&Topic::Index {}).unwrap());
         let workspace = hub.read_with(cx, |hub, _| hub.handle(&Topic::Workspace {}).unwrap());
@@ -1704,7 +1707,7 @@ pub(crate) mod tests {
             hub.apply_events(index_events(index, true, 0, rows(1, 0)), cx);
             hub.apply_events(snapshot(0, "personal", r#"{"v":3}"#), cx);
         });
-        cx.run_until_parked();
+        cx.run_until_parked_with_frame();
         let sizes = |cx: &mut VisualTestContext| {
             shell.read_with(cx, |shell, _| {
                 (shell.text_size.offset, shell.terminal_size.offset)
@@ -1720,7 +1723,7 @@ pub(crate) mod tests {
                 cx,
             );
         });
-        cx.run_until_parked();
+        cx.run_until_parked_with_frame();
         assert_eq!(sizes(cx), (3, 2));
         assert_eq!(
             cx.update(|_, cx| chasm_ui::theme::zoom(cx)),
@@ -1729,7 +1732,7 @@ pub(crate) mod tests {
 
         // ⌘0 resets the one size, stored once for all the profiles.
         cx.dispatch_action(TextReset);
-        cx.run_until_parked();
+        cx.run_until_parked_with_frame();
         assert_eq!(sizes(cx).0, 0);
         assert!(shell.read_with(cx, |shell, _| shell.display_sent.is_some()));
         assert!(shell.read_with(cx, |shell, _| !shell.ui_dirty && shell.ui_sent.is_none()));
@@ -1840,8 +1843,9 @@ pub(crate) mod tests {
     fn mount_listing(
         cx: &mut TestAppContext,
         rows: Vec<chasm_protocol::Row>,
-    ) -> (Entity<Shell>, &mut VisualTestContext, usize) {
-        let (shell, cx) = mount(cx);
+    ) -> (Entity<Shell>, VisualTestContext, usize) {
+        let (shell, mut window_cx) = mount(cx);
+        let cx = &mut window_cx;
         shell.update(cx, |shell, cx| {
             let model = SidebarModel::build_placed(rows.iter());
             shell.model = Rc::new(model);
@@ -1849,12 +1853,12 @@ pub(crate) mod tests {
             shell.sidebar_rev += 1;
             cx.notify();
         });
-        cx.run_until_parked();
+        cx.run_until_parked_with_frame();
         let listed = cx.update(|_, cx| {
             let sidebar = shell.read(cx).sidebar.as_ref().unwrap().0.clone();
             sidebar.read(cx).listed.as_ref().unwrap().keys.len()
         });
-        (shell, cx, listed)
+        (shell, window_cx, listed)
     }
 
     /// The key of the row at the sidebar's top, and how far into it.
@@ -1880,10 +1884,10 @@ pub(crate) mod tests {
         selection: Selection,
     ) -> (gpui::Bounds<gpui::Pixels>, gpui::Bounds<gpui::Pixels>) {
         shell.update(cx, |shell, cx| shell.reveal_line(selection, cx));
-        cx.run_until_parked();
+        cx.run_until_parked_with_frame();
         // Its frames, which tests draw only when asked.
-        while cx.update(|window, cx| window.simulate_next_frame(cx)) > 0 {
-            cx.run_until_parked();
+        while cx.run_frame() {
+            cx.run_until_parked_with_frame();
         }
         // Revealed again, it is already in view: the line marks where
         // it is drawn, and the list doesn't move.
@@ -1899,7 +1903,7 @@ pub(crate) mod tests {
             });
             cx.notify();
         });
-        cx.run_until_parked();
+        cx.run_until_parked_with_frame();
         let line = probe.placed.get().expect("the line is drawn");
         let view = sidebar.read_with(cx, |sidebar, _| sidebar.list.viewport_bounds());
         assert_eq!(
@@ -1913,7 +1917,8 @@ pub(crate) mod tests {
     #[gpui::test]
     fn a_keyboard_step_scrolls_just_far_enough_to_show_its_line(cx: &mut TestAppContext) {
         // One card taller than the sidebar.
-        let (shell, cx, listed) = mount_listing(cx, rows_of(1, 80, 0));
+        let (shell, mut cx, listed) = mount_listing(cx, rows_of(1, 80, 0));
+        let cx = &mut cx;
         assert!(listed < 5, "the sidebar lists {listed} rows");
         let (line, view) = reveal(&shell, cx, agent(60));
         assert!(view.bottom() - line.bottom() < px(1.), "{line:?} {view:?}");
@@ -1965,9 +1970,9 @@ pub(crate) mod tests {
     }
 
     fn draw_frames(cx: &mut VisualTestContext) {
-        cx.run_until_parked();
-        while cx.update(|window, cx| window.simulate_next_frame(cx)) > 0 {
-            cx.run_until_parked();
+        cx.run_until_parked_with_frame();
+        while cx.run_frame() {
+            cx.run_until_parked_with_frame();
         }
     }
 
@@ -1999,7 +2004,7 @@ pub(crate) mod tests {
             });
             cx.notify();
         });
-        cx.run_until_parked();
+        cx.run_until_parked_with_frame();
         let heading = probe.heading.as_ref().unwrap().1.get();
         let view = sidebar.read_with(cx, |sidebar, _| sidebar.list.viewport_bounds());
         (probe.placed.get(), heading, view)
@@ -2013,7 +2018,8 @@ pub(crate) mod tests {
     fn switching_project_scrolls_just_far_enough_to_show_its_heading_and_line(
         cx: &mut TestAppContext,
     ) {
-        let (shell, cx, _) = mount_listing(cx, projects(12, 3));
+        let (shell, mut cx, _) = mount_listing(cx, projects(12, 3));
+        let cx = &mut cx;
         let last = ProjectId("p8".into());
         let before = top(&shell, cx);
         shell.update(cx, |shell, cx| shell.switch_project(last.clone(), cx));
@@ -2086,13 +2092,14 @@ pub(crate) mod tests {
 
     #[gpui::test]
     fn a_hidden_sidebar_leaves_no_spinners_turning(cx: &mut TestAppContext) {
-        let (_, cx, _) = mount_listing(cx, rows(4, 3));
+        let (_, mut cx, _) = mount_listing(cx, rows(4, 3));
+        let cx = &mut cx;
         let spinners =
             |cx: &mut VisualTestContext| cx.update(|_, cx| crate::icons::visible_spinners(cx));
         assert_eq!(spinners(cx), 3);
 
         cx.dispatch_action(crate::prefix::Run(crate::prefix::Cmd::ToggleSidebar));
-        cx.run_until_parked();
+        cx.run_until_parked_with_frame();
         assert_eq!(
             spinners(cx),
             0,
@@ -2100,8 +2107,8 @@ pub(crate) mod tests {
         );
         let painted = crate::icons::tests::layer_paints();
         for _ in 0..5 {
-            cx.executor().advance_clock(Duration::from_millis(34));
-            cx.run_until_parked();
+            cx.advance_clock(Duration::from_millis(34));
+            cx.run_until_parked_with_frame();
         }
         assert_eq!(
             crate::icons::tests::layer_paints(),
@@ -2111,19 +2118,20 @@ pub(crate) mod tests {
 
         // Shown again, its spinners turn again.
         cx.dispatch_action(crate::prefix::Run(crate::prefix::Cmd::ToggleSidebar));
-        cx.run_until_parked();
+        cx.run_until_parked_with_frame();
         assert_eq!(spinners(cx), 3);
     }
 
     #[gpui::test]
     fn a_frame_draws_the_pane_again_for_what_changed_unnotified(cx: &mut TestAppContext) {
-        let (shell, cx) = mount(cx);
+        let (shell, mut cx) = mount(cx);
+        let cx = &mut cx;
         let panes = super::super::tests::panes();
 
         // A frame for the sidebar alone replays the pane.
         let sidebar = cx.update(|_, cx| shell.read(cx).sidebar.as_ref().unwrap().0.clone());
         sidebar.update(cx, |_, cx| cx.notify());
-        cx.run_until_parked();
+        cx.run_until_parked_with_frame();
         assert_eq!(
             super::super::tests::panes(),
             panes,
@@ -2135,7 +2143,7 @@ pub(crate) mod tests {
             shell.notice = Some(super::super::Notice::Failed("a notice".into()))
         });
         sidebar.update(cx, |_, cx| cx.notify());
-        cx.run_until_parked();
+        cx.run_until_parked_with_frame();
         assert!(
             super::super::tests::panes() > panes,
             "the pane kept showing a stale notice"
@@ -2144,7 +2152,8 @@ pub(crate) mod tests {
 
     #[gpui::test]
     fn a_change_the_window_doesnt_show_draws_no_frame(cx: &mut TestAppContext) {
-        let (_, cx) = mount(cx);
+        let (_, mut cx) = mount(cx);
+        let cx = &mut cx;
         let frames = super::super::tests::frames();
         assert!(frames > 0, "the window never drew");
 
@@ -2161,7 +2170,7 @@ pub(crate) mod tests {
                 a.edited(session, "typed", cx);
             })
         });
-        cx.run_until_parked();
+        cx.run_until_parked_with_frame();
         assert_eq!(
             super::super::tests::frames(),
             frames,
@@ -2173,7 +2182,8 @@ pub(crate) mod tests {
     fn inline_project_rename_commits_cancels_resets_and_unhides_sidebar(cx: &mut TestAppContext) {
         use chasm_protocol::{Action, ProjectKind, Topic};
 
-        let (shell, cx) = mount(cx);
+        let (shell, mut cx) = mount(cx);
+        let cx = &mut cx;
         cx.update(|window, cx| {
             window.activate_window();
             crate::tabs::init(cx);
@@ -2185,11 +2195,18 @@ pub(crate) mod tests {
             hub.apply_events(index_events(index, true, 0, rows(2, 1)), cx);
             hub.apply_events(workspace, cx);
         });
-        cx.run_until_parked();
+        cx.run_until_parked_with_frame();
         let project = ProjectId("p".into());
         let rename = |a: &Action| matches!(a, Action::RenameProject { .. });
         let renaming = |cx: &mut VisualTestContext| {
             shell.read_with(cx, |shell, _| shell.renaming.as_ref()?.project().cloned())
+        };
+        let rename_project = |cx: &mut VisualTestContext| {
+            cx.dispatch_action(crate::prefix::Run(crate::prefix::Cmd::RenameProject));
+            // One frame shows the editor, the next gives it the keys.
+            for _ in 0..2 {
+                cx.run_until_parked_with_frame();
+            }
         };
 
         // Select the worktree so Cmd::RenameProject targets `project`.
@@ -2201,7 +2218,7 @@ pub(crate) mod tests {
             shell.worktree = Some(worktree.clone());
             cx.notify();
         });
-        cx.run_until_parked();
+        cx.run_until_parked_with_frame();
         assert_eq!(
             shell.read_with(cx, |shell, cx| shell
                 .blocked(crate::prefix::Cmd::RenameProject, cx)),
@@ -2211,37 +2228,34 @@ pub(crate) mod tests {
         // Hide the sidebar, then invoke Cmd::RenameProject: it unhides the sidebar
         // and opens the focused inline editor.
         cx.dispatch_action(crate::prefix::Run(crate::prefix::Cmd::ToggleSidebar));
-        cx.run_until_parked();
+        cx.run_until_parked_with_frame();
         assert!(shell.read_with(cx, |shell, _| shell.sidebar_hidden));
 
-        cx.dispatch_action(crate::prefix::Run(crate::prefix::Cmd::RenameProject));
-        cx.run_until_parked();
+        rename_project(cx);
         assert!(!shell.read_with(cx, |shell, _| shell.sidebar_hidden));
         assert_eq!(renaming(cx), Some(project.clone()));
 
         // Escape cancels without sending an action.
         cx.simulate_input("discarded");
         cx.simulate_keystrokes("escape");
-        cx.run_until_parked();
+        cx.run_until_parked_with_frame();
         assert_eq!(renaming(cx), None);
         assert!(super::super::tests::last_acted(cx, rename).is_none());
 
         // Leaving text unchanged sends no action.
-        cx.dispatch_action(crate::prefix::Run(crate::prefix::Cmd::RenameProject));
-        cx.run_until_parked();
+        rename_project(cx);
         assert_eq!(renaming(cx), Some(project.clone()));
         cx.simulate_keystrokes("enter");
-        cx.run_until_parked();
+        cx.run_until_parked_with_frame();
         assert_eq!(renaming(cx), None);
         assert!(super::super::tests::last_acted(cx, rename).is_none());
 
         // Typing a new name and pressing Enter sends Action::RenameProject.
-        cx.dispatch_action(crate::prefix::Run(crate::prefix::Cmd::RenameProject));
-        cx.run_until_parked();
+        rename_project(cx);
         assert_eq!(renaming(cx), Some(project.clone()));
         cx.simulate_input("app");
         cx.simulate_keystrokes("enter");
-        cx.run_until_parked();
+        cx.run_until_parked_with_frame();
         assert_eq!(renaming(cx), None);
         assert_eq!(
             super::super::tests::last_acted(cx, rename).map(|(_, a)| a),
@@ -2252,11 +2266,10 @@ pub(crate) mod tests {
         );
 
         // Clearing the input and pressing Enter sends empty name to reset.
-        cx.dispatch_action(crate::prefix::Run(crate::prefix::Cmd::RenameProject));
-        cx.run_until_parked();
+        rename_project(cx);
         assert_eq!(renaming(cx), Some(project.clone()));
         cx.simulate_keystrokes("backspace enter");
-        cx.run_until_parked();
+        cx.run_until_parked_with_frame();
         assert_eq!(renaming(cx), None);
         assert_eq!(
             super::super::tests::last_acted(cx, rename).map(|(_, a)| a),
@@ -2271,8 +2284,7 @@ pub(crate) mod tests {
             .into_iter()
             .filter(|(_, a)| rename(a))
             .count();
-        cx.dispatch_action(crate::prefix::Run(crate::prefix::Cmd::RenameProject));
-        cx.run_until_parked();
+        rename_project(cx);
         assert_eq!(renaming(cx), Some(project.clone()));
         cx.simulate_input("blurred-name");
         let focus = shell.read_with(cx, |shell, _| shell.focus.clone());
@@ -2280,7 +2292,7 @@ pub(crate) mod tests {
             window.focus(&focus, cx);
             window.refresh();
         });
-        cx.run_until_parked();
+        cx.run_until_parked_with_frame();
         assert_eq!(renaming(cx), None);
         let rename_actions: Vec<_> = super::super::tests::acted(cx)
             .into_iter()
@@ -2300,13 +2312,12 @@ pub(crate) mod tests {
             shell.folds.focused = true;
             cx.notify();
         });
-        cx.run_until_parked();
-        cx.dispatch_action(crate::prefix::Run(crate::prefix::Cmd::RenameProject));
-        cx.run_until_parked();
+        cx.run_until_parked_with_frame();
+        rename_project(cx);
         assert_eq!(renaming(cx), Some(project.clone()));
         cx.simulate_input("focused-app");
         cx.simulate_keystrokes("enter");
-        cx.run_until_parked();
+        cx.run_until_parked_with_frame();
         assert_eq!(renaming(cx), None);
         assert_eq!(
             super::super::tests::last_acted(cx, rename).map(|(_, a)| a),

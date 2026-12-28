@@ -712,20 +712,21 @@ mod tests {
         }
     }
 
-    fn mount_question<'a>(
+    fn mount_question(
         q: &AsyncQuestion,
-        cx: &'a mut TestAppContext,
-    ) -> (Entity<ChatView>, &'a mut VisualTestContext) {
+        cx: &mut TestAppContext,
+    ) -> (Entity<ChatView>, VisualTestContext) {
         mount_question_with(q, live(1, "draft"), cx)
     }
 
     /// The question in a first chat whose session is as `first` has it.
-    fn mount_question_with<'a>(
+    fn mount_question_with(
         q: &AsyncQuestion,
         first: chasm_protocol::LiveSnapshot,
-        cx: &'a mut TestAppContext,
-    ) -> (Entity<ChatView>, &'a mut VisualTestContext) {
-        let (chats, cx) = mount_split(cx);
+        cx: &mut TestAppContext,
+    ) -> (Entity<ChatView>, VisualTestContext) {
+        let (chats, mut window_cx) = mount_split(cx);
+        let cx = &mut window_cx;
         serve_live(cx, vec![(1, first), (2, live(1, "")), (3, live(1, ""))], 0);
         let mut ask = row(1, "", ItemStatus::Complete);
         ask.item.body = ItemBody::AsyncQuestions {
@@ -737,7 +738,7 @@ mod tests {
             serve_timeline(cx, n, vec![]);
         }
         frames(cx);
-        (chats[0].clone(), cx)
+        (chats[0].clone(), window_cx)
     }
 
     #[gpui::test]
@@ -745,7 +746,8 @@ mod tests {
         cx.update(chasm_ui::selectable::init);
         let mut q = question("q");
         q.options[0] = ["Blue for the header and the footer."; 4].join(" ");
-        let (chat, cx) = mount_question(&q, cx);
+        let (chat, mut cx) = mount_question(&q, cx);
+        let cx = &mut cx;
         let row = cx.debug_bounds("async-option").unwrap();
         let start = row.origin + point(px(1.), px(10.));
         let end = point(row.right() - px(12.), row.bottom() - px(15.));
@@ -775,7 +777,10 @@ mod tests {
         });
         frames(cx);
         cx.simulate_keystrokes(chasm_editor::secondary!("c"));
-        let copied = cx.update(|_, cx| cx.read_from_clipboard().and_then(|c| c.text()));
+        let copied = cx.update(|_, cx| {
+            cx.read_clipboard(gpui::ClipboardKind::Standard)
+                .and_then(|c| c.text())
+        });
         assert_eq!(copied.as_deref(), Some(q.options[0].as_str()));
         chat.read_with(cx, |chat, cx| {
             assert!(chat.selection.read(cx).selection_rects().len() > 1);
@@ -810,7 +815,8 @@ mod tests {
     #[gpui::test]
     fn a_regular_reply_skips_the_question_once_sent(cx: &mut TestAppContext) {
         let q = question("q");
-        let (chat, cx) = mount_question(&q, cx);
+        let (chat, mut cx) = mount_question(&q, cx);
+        let cx = &mut cx;
         cx.update(|window, cx| {
             let focus = chat.read(cx).editor.read(cx).focus_handle(cx);
             window.focus(&focus, cx);
@@ -837,7 +843,8 @@ mod tests {
     #[gpui::test]
     fn freeform_keeps_the_draft_and_sends_only_once(cx: &mut TestAppContext) {
         let q = question("q");
-        let (chat, cx) = mount_question(&q, cx);
+        let (chat, mut cx) = mount_question(&q, cx);
+        let cx = &mut cx;
         let at = cx.debug_bounds("async-answer").unwrap().center();
         cx.simulate_click(at, Modifiers::none());
         cx.update(|window, cx| assert!(chat.read(cx).transcript_focused(window, cx)));
@@ -880,7 +887,8 @@ mod tests {
     #[gpui::test]
     fn answers_come_back_after_a_restart(cx: &mut TestAppContext) {
         let q = question("q");
-        let (chat, cx) = mount_question(&q, cx);
+        let (chat, mut cx) = mount_question(&q, cx);
+        let cx = &mut cx;
         let id: chasm_model::RequestId =
             serde_json::from_value(serde_json::json!({ "run": 1, "provider": "r" })).unwrap();
         let kept = chat.update(cx, |chat, cx| {
@@ -988,7 +996,8 @@ mod tests {
     ) {
         let mut q = question("q");
         q.options.push("Green".into());
-        let (chat, cx) = mount_question(&q, cx);
+        let (chat, mut cx) = mount_question(&q, cx);
+        let cx = &mut cx;
         focus_transcript(&chat, cx);
         // Past the options and its own answer, a digit does nothing.
         cx.simulate_keystrokes("4");
@@ -1021,7 +1030,8 @@ mod tests {
     #[gpui::test]
     fn tab_in_the_composer_hands_the_digits_to_the_question_and_back(cx: &mut TestAppContext) {
         let q = question("q");
-        let (chat, cx) = mount_question(&q, cx);
+        let (chat, mut cx) = mount_question(&q, cx);
+        let cx = &mut cx;
         focus_composer(&chat, cx);
         assert!(cx.debug_bounds("key-hint-after").is_some());
         // Until then a digit is the composer's.
@@ -1054,7 +1064,8 @@ mod tests {
     fn tab_reaches_the_question_while_a_turn_runs_without_stopping_it(cx: &mut TestAppContext) {
         let q = question("q");
         let running = crate::chat::tests::running_live();
-        let (chat, cx) = mount_question_with(&q, running, cx);
+        let (chat, mut cx) = mount_question_with(&q, running, cx);
+        let cx = &mut cx;
         focus_composer(&chat, cx);
         cx.simulate_keystrokes("tab 1");
         frames(cx);
@@ -1071,7 +1082,8 @@ mod tests {
     #[gpui::test]
     fn a_docked_request_takes_the_digits_before_an_inline_question(cx: &mut TestAppContext) {
         let q = question("q");
-        let (chats, cx) = mount_split(cx);
+        let (chats, mut cx) = mount_split(cx);
+        let cx = &mut cx;
         serve_live(
             cx,
             vec![

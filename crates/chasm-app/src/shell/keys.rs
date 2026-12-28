@@ -2443,7 +2443,10 @@ impl Shell {
 
     /// Puts `text` on the clipboard and says so.
     pub(super) fn copy(&mut self, text: String, cx: &mut Context<Self>) {
-        cx.write_to_clipboard(gpui::ClipboardItem::new_string(text.clone()));
+        cx.write_clipboard(
+            gpui::ClipboardKind::Standard,
+            gpui::ClipboardItem::new_string(text.clone()),
+        );
         self.hint(format!("Copied {text}"), cx);
     }
 
@@ -2504,8 +2507,9 @@ mod tests {
     fn attention_queue(
         cx: &mut TestAppContext,
         mut rows: Vec<Row>,
-    ) -> (Entity<Shell>, &mut VisualTestContext) {
-        let (shell, cx) = mount(cx);
+    ) -> (Entity<Shell>, VisualTestContext) {
+        let (shell, mut window_cx) = mount(cx);
+        let cx = &mut window_cx;
         // After the mount's own editor bindings, as the app binds them: on
         // macOS the editor's ⌃F would otherwise outrank the prefix in the
         // composer that a jump focuses.
@@ -2525,13 +2529,14 @@ mod tests {
             hub.apply_events(index_events(index, true, 0, rows), cx);
             hub.apply_events(workspace, cx);
         });
-        cx.run_until_parked();
-        (shell, cx)
+        cx.run_until_parked_with_frame();
+        (shell, window_cx)
     }
 
     #[gpui::test]
     fn last_profile_reverses_pending_switches_and_tracks_workspace_visits(cx: &mut TestAppContext) {
-        let (shell, cx) = attention_queue(cx, vec![]);
+        let (shell, mut cx) = attention_queue(cx, vec![]);
+        let cx = &mut cx;
         shell.update(cx, |s, _| {
             std::rc::Rc::make_mut(&mut s.all)
                 .profiles
@@ -2541,7 +2546,7 @@ mod tests {
         let hub = cx.update(|_, cx| SyncHub::global(cx));
         let workspace = workspace_events_for_profile(cx, 1, vec![], Some("work".into()));
         hub.update(cx, |hub, cx| hub.apply_events(workspace, cx));
-        cx.run_until_parked();
+        cx.run_until_parked_with_frame();
         shell.update_in(cx, |s, window, cx| {
             for target in ["home", "work", "home"] {
                 s.run(Cmd::LastProfile, window, cx);
@@ -2554,7 +2559,7 @@ mod tests {
     #[gpui::test]
     fn next_attention_wraps_in_the_active_profile_and_restarts_on_switch(cx: &mut TestAppContext) {
         use AttentionRank::{FinishedUnread, NeedsYou};
-        let (shell, cx) = attention_queue(
+        let (shell, mut cx) = attention_queue(
             cx,
             vec![
                 waiting(1, "work", NeedsYou),
@@ -2564,6 +2569,7 @@ mod tests {
                 waiting(5, "work", FinishedUnread),
             ],
         );
+        let cx = &mut cx;
         assert_eq!(shell.read_with(cx, |s, _| s.selected()), None);
         let attention = chasm_editor::by_platform!("shift-cmd-a", "ctrl-shift-a");
         for (keys, expected) in [(PREFIX_SPACE, 2), (attention, 4), (PREFIX_SPACE, 2)] {
@@ -2584,7 +2590,7 @@ mod tests {
         let hub = cx.update(|_, cx| SyncHub::global(cx));
         let workspace = workspace_events_for_profile(cx, 1, vec![], Some("work".into()));
         hub.update(cx, |hub, cx| hub.apply_events(workspace, cx));
-        cx.run_until_parked();
+        cx.run_until_parked_with_frame();
         cx.simulate_keystrokes(PREFIX_SPACE);
         assert_eq!(
             shell.read_with(cx, |s, _| s.selected()),
@@ -2595,7 +2601,7 @@ mod tests {
     #[gpui::test]
     fn an_attention_count_cycles_through_its_own_rank(cx: &mut TestAppContext) {
         use AttentionRank::{FinishedUnread, NeedsYou};
-        let (shell, cx) = attention_queue(
+        let (shell, mut cx) = attention_queue(
             cx,
             vec![
                 waiting(1, "home", NeedsYou),
@@ -2605,6 +2611,7 @@ mod tests {
                 waiting(5, "home", FinishedUnread),
             ],
         );
+        let cx = &mut cx;
         // The longest waiting first, the newest unread first, as
         // next-attention goes, and only the active profile's.
         for (rank, expected) in [
@@ -2632,7 +2639,9 @@ mod tests {
 
     #[gpui::test]
     fn next_attention_does_not_reverse_a_pending_profile_switch(cx: &mut TestAppContext) {
-        let (shell, cx) = attention_queue(cx, vec![waiting(1, "home", AttentionRank::NeedsYou)]);
+        let (shell, mut cx) =
+            attention_queue(cx, vec![waiting(1, "home", AttentionRank::NeedsYou)]);
+        let cx = &mut cx;
         shell.update(cx, |s, cx| assert!(s.switch_profile("work", cx)));
         cx.simulate_keystrokes(PREFIX_SPACE);
         shell.read_with(cx, |s, _| {
@@ -2646,7 +2655,8 @@ mod tests {
     fn terminal_editor_opens_in_the_target_project_at_a_shared_path(cx: &mut TestAppContext) {
         use crate::sidebar::model::tests::{project, worktree};
 
-        let (shell, cx) = super::super::sidebar_view::tests::mount(cx);
+        let (shell, mut cx) = super::super::sidebar_view::tests::mount(cx);
+        let cx = &mut cx;
         let path = "/shared";
         let rows = [
             project("first", "First", "/first"),
@@ -2724,7 +2734,8 @@ mod tests {
     /// notifications and marks as on screen; the popup over it is.
     #[gpui::test]
     fn the_changes_panel_maximised_hides_the_panes_but_not_the_popup(cx: &mut TestAppContext) {
-        let (shell, cx) = super::super::sidebar_view::tests::mount(cx);
+        let (shell, mut cx) = super::super::sidebar_view::tests::mount(cx);
+        let cx = &mut cx;
         let id = |n: u8| -> chasm_protocol::TerminalId { format!("{n:026}").parse().unwrap() };
         shell.update(cx, |shell, cx| {
             shell.window_active = true;

@@ -7,18 +7,15 @@ use chasm_protocol::secret::Pending;
 
 fn show(
     cx: &mut gpui::TestAppContext,
-) -> (
-    Entity<ChatView>,
-    Entity<Field>,
-    &mut gpui::VisualTestContext,
-) {
+) -> (Entity<ChatView>, Entity<Field>, gpui::VisualTestContext) {
     let mut live = running_live();
     live.draft.text = "public draft".into();
     live.secret = Some(Pending {
         id: "test".into(),
         deadline_ms: 123,
     });
-    let (chat, cx) = asked(cx, live);
+    let (chat, mut window_cx) = asked(cx, live);
+    let cx = &mut window_cx;
     let (hub, id, field) = chat.read_with(cx, |chat, _| {
         let c = chat.secret.as_ref().unwrap();
         (chat.hub.clone(), c.pending.unwrap(), c.field.clone())
@@ -39,13 +36,14 @@ fn show(
     cx.simulate_click(at, gpui::Modifiers::none());
     frames(cx);
     cx.update(|window, cx| assert!(chat.read(cx).secret_focused(window, cx)));
-    (chat, field, cx)
+    (chat, field, window_cx)
 }
 
 #[gpui::test]
 fn recovery_does_not_need_a_further_live_update(cx: &mut gpui::TestAppContext) {
     use chasm_client::Event;
-    let (chat, _, cx) = show(cx);
+    let (chat, _, mut cx) = show(cx);
+    let cx = &mut cx;
     let hub = chat.read_with(cx, |chat, _| chat.hub.clone());
     hub.update(cx, |h, cx| {
         h.apply_events(
@@ -69,7 +67,8 @@ fn recovery_does_not_need_a_further_live_update(cx: &mut gpui::TestAppContext) {
 
 #[gpui::test]
 fn failed_delivery_is_visible_after_settlement(cx: &mut gpui::TestAppContext) {
-    let (chat, _, cx) = show(cx);
+    let (chat, _, mut cx) = show(cx);
+    let cx = &mut cx;
     cx.simulate_input("synthetic");
     let (hub, id) = chat.update(cx, |chat, cx| {
         chat.submit_secret("test", true, cx);
@@ -91,7 +90,8 @@ fn failed_delivery_is_visible_after_settlement(cx: &mut gpui::TestAppContext) {
 
 #[gpui::test]
 fn another_window_settling_drops_the_field_and_keeps_approval(cx: &mut gpui::TestAppContext) {
-    let (chat, field, cx) = show(cx);
+    let (chat, field, mut cx) = show(cx);
+    let cx = &mut cx;
     let mut live = running_live();
     live.state
         .open_requests
@@ -118,7 +118,8 @@ fn another_window_settling_drops_the_field_and_keeps_approval(cx: &mut gpui::Tes
 
 #[gpui::test]
 fn masked_paste_is_atomic_and_requires_a_click(cx: &mut gpui::TestAppContext) {
-    let (chat, field, cx) = show(cx);
+    let (chat, field, mut cx) = show(cx);
+    let cx = &mut cx;
     cx.simulate_input("ä🧪");
     cx.update(|w, cx| {
         field.update(cx, |f, cx| {
@@ -140,7 +141,10 @@ fn masked_paste_is_atomic_and_requires_a_click(cx: &mut gpui::TestAppContext) {
     cx.simulate_keystrokes(chasm_editor::secondary!("a"));
     paste("  synthetic  ", cx);
     cx.update(|_, cx| {
-        cx.write_to_clipboard(gpui::ClipboardItem::new_string("fixture clipboard".into()))
+        cx.write_clipboard(
+            gpui::ClipboardKind::Standard,
+            gpui::ClipboardItem::new_string("fixture clipboard".into()),
+        )
     });
     for keys in [
         chasm_editor::secondary!("a"),
@@ -155,7 +159,10 @@ fn masked_paste_is_atomic_and_requires_a_click(cx: &mut gpui::TestAppContext) {
     field.read_with(cx, |f, _| assert_eq!(f.value, "  synthetic  "));
     cx.update(|_, cx| {
         assert_eq!(
-            cx.read_from_clipboard().unwrap().text().as_deref(),
+            cx.read_clipboard(gpui::ClipboardKind::Standard)
+                .unwrap()
+                .text()
+                .as_deref(),
             Some("fixture clipboard")
         )
     });
@@ -186,7 +193,8 @@ fn masked_paste_is_atomic_and_requires_a_click(cx: &mut gpui::TestAppContext) {
 
 #[gpui::test]
 fn suspension_and_disconnect_clear_even_a_retained_field(cx: &mut gpui::TestAppContext) {
-    let (chat, field, cx) = show(cx);
+    let (chat, field, mut cx) = show(cx);
+    let cx = &mut cx;
     cx.simulate_input("example");
     chat.update(cx, |c, cx| c.set_mode(Mode::Suspended, cx));
     field.read_with(cx, |f, _| assert!(f.value.is_empty() && !f.enabled));
@@ -214,13 +222,17 @@ fn suspension_and_disconnect_clear_even_a_retained_field(cx: &mut gpui::TestAppC
 #[cfg(any(target_os = "linux", target_os = "freebsd"))]
 #[gpui::test]
 fn primary_selection_pastes_into_secret_and_never_leaks_out(cx: &mut gpui::TestAppContext) {
-    let (chat, field, cx) = show(cx);
+    let (chat, field, mut cx) = show(cx);
+    let cx = &mut cx;
     let at = cx.debug_bounds("secret-field").unwrap().center();
 
     // Middle click focuses an unfocused field and pastes PRIMARY.
     cx.update(|window, cx| {
         window.blur(cx);
-        cx.write_to_primary(gpui::ClipboardItem::new_string("prim-token".into()));
+        cx.write_clipboard(
+            gpui::ClipboardKind::Primary,
+            gpui::ClipboardItem::new_string("prim-token".into()),
+        );
     });
     cx.simulate_mouse_down(at, MouseButton::Middle, gpui::Modifiers::none());
     cx.simulate_mouse_up(at, MouseButton::Middle, gpui::Modifiers::none());
@@ -231,7 +243,10 @@ fn primary_selection_pastes_into_secret_and_never_leaks_out(cx: &mut gpui::TestA
     // Shift+Insert replaces the current selection from PRIMARY.
     cx.simulate_keystrokes(chasm_editor::secondary!("a"));
     cx.update(|_, cx| {
-        cx.write_to_primary(gpui::ClipboardItem::new_string("new-secret".into()));
+        cx.write_clipboard(
+            gpui::ClipboardKind::Primary,
+            gpui::ClipboardItem::new_string("new-secret".into()),
+        );
     });
     cx.simulate_keystrokes("shift-insert");
     frames(cx);
@@ -239,7 +254,10 @@ fn primary_selection_pastes_into_secret_and_never_leaks_out(cx: &mut gpui::TestA
 
     // Invalid PRIMARY text sets validation error without clobbering the value.
     cx.update(|_, cx| {
-        cx.write_to_primary(gpui::ClipboardItem::new_string("bad\nsecret".into()));
+        cx.write_clipboard(
+            gpui::ClipboardKind::Primary,
+            gpui::ClipboardItem::new_string("bad\nsecret".into()),
+        );
     });
     cx.simulate_keystrokes("shift-insert");
     frames(cx);
@@ -250,7 +268,10 @@ fn primary_selection_pastes_into_secret_and_never_leaks_out(cx: &mut gpui::TestA
 
     // Selecting, copying, or cutting in the secret field NEVER writes the secret to PRIMARY.
     cx.update(|_, cx| {
-        cx.write_to_primary(gpui::ClipboardItem::new_string("outside-primary".into()));
+        cx.write_clipboard(
+            gpui::ClipboardKind::Primary,
+            gpui::ClipboardItem::new_string("outside-primary".into()),
+        );
     });
     for keys in [
         chasm_editor::secondary!("a"),
@@ -263,7 +284,9 @@ fn primary_selection_pastes_into_secret_and_never_leaks_out(cx: &mut gpui::TestA
     frames(cx);
     cx.update(|_, cx| {
         assert_eq!(
-            cx.read_from_primary().and_then(|i| i.text()).as_deref(),
+            cx.read_clipboard(gpui::ClipboardKind::Primary)
+                .and_then(|i| i.text())
+                .as_deref(),
             Some("outside-primary")
         );
     });
@@ -273,7 +296,10 @@ fn primary_selection_pastes_into_secret_and_never_leaks_out(cx: &mut gpui::TestA
         f.take();
     });
     cx.update(|_, cx| {
-        cx.write_to_primary(gpui::ClipboardItem::new_string("should-not-paste".into()));
+        cx.write_clipboard(
+            gpui::ClipboardKind::Primary,
+            gpui::ClipboardItem::new_string("should-not-paste".into()),
+        );
     });
     cx.simulate_mouse_down(at, MouseButton::Middle, gpui::Modifiers::none());
     cx.simulate_mouse_up(at, MouseButton::Middle, gpui::Modifiers::none());

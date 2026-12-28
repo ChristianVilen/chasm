@@ -469,7 +469,10 @@ impl ChangesView {
         let Some(file) = self.file_target(index, cx) else {
             return;
         };
-        cx.write_to_clipboard(ClipboardItem::new_string(file.path.clone()));
+        cx.write_clipboard(
+            gpui::ClipboardKind::Standard,
+            ClipboardItem::new_string(file.path.clone()),
+        );
         let path = file.path;
         let wait = cx.spawn({
             let path = path.clone();

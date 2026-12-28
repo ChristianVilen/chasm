@@ -285,11 +285,11 @@ fn a_project_whose_folder_is_gone_is_one() {
     );
 }
 
-fn page(cx: &mut TestAppContext) -> (Entity<UsagePage>, Sent, &mut VisualTestContext) {
+fn page(cx: &mut TestAppContext) -> (Entity<UsagePage>, Sent, VisualTestContext) {
     cx.update(init);
     let sent: Sent = Rc::default();
     let log = sent.clone();
-    let (view, cx) = cx.add_window_view(|window, cx| {
+    let (view, window_cx) = cx.add_window_view(|window, cx| {
         let fetch: FetchFn = Box::new(move |what, _| {
             let mut log = log.borrow_mut();
             let id = FetchId(log.len() as u32 + 1);
@@ -307,7 +307,7 @@ fn page(cx: &mut TestAppContext) -> (Entity<UsagePage>, Sent, &mut VisualTestCon
         window.focus(&page.focus, cx);
         page
     });
-    (view, sent, cx)
+    (view, sent, window_cx)
 }
 
 fn answer(view: &Entity<UsagePage>, sent: &Sent, report: UsageReport, cx: &mut VisualTestContext) {
@@ -316,7 +316,7 @@ fn answer(view: &Entity<UsagePage>, sent: &Sent, report: UsageReport, cx: &mut V
         report: Box::new(report),
     });
     view.update(cx, |view, cx| view.fetched(&Fetched { req, body }, cx));
-    cx.run_until_parked();
+    cx.run_until_parked_with_frame();
 }
 
 fn asked(sent: &Sent) -> (Option<Harness>, UsageRange) {
@@ -328,7 +328,8 @@ fn asked(sent: &Sent) -> (Option<Harness>, UsageRange) {
 
 #[gpui::test]
 fn the_keys_choose_a_tab_and_open_a_chat(cx: &mut TestAppContext) {
-    let (view, sent, cx) = page(cx);
+    let (view, sent, mut cx) = page(cx);
+    let cx = &mut cx;
     assert_eq!(
         asked(&sent),
         (Some(Harness::Claude), UsageRange::LimitWeek {})
@@ -372,14 +373,15 @@ fn the_keys_choose_a_tab_and_open_a_chat(cx: &mut TestAppContext) {
 
 #[gpui::test]
 fn it_asks_again_sooner_while_older_sessions_are_read(cx: &mut TestAppContext) {
-    let (view, sent, cx) = page(cx);
+    let (view, sent, mut cx) = page(cx);
+    let cx = &mut cx;
     let reading = UsageReport {
         reading: Some(UsageReading { done: 1, total: 9 }),
         ..report(vec![chat(0, None)], vec![used(0, 0, 0, 5)])
     };
     answer(&view, &sent, reading, cx);
-    cx.executor().advance_clock(READING);
-    cx.run_until_parked();
+    cx.advance_clock(READING);
+    cx.run_until_parked_with_frame();
     assert_eq!(sent.borrow().len(), 2);
     answer(
         &view,
@@ -387,10 +389,10 @@ fn it_asks_again_sooner_while_older_sessions_are_read(cx: &mut TestAppContext) {
         report(vec![chat(0, None)], vec![used(0, 0, 0, 6)]),
         cx,
     );
-    cx.executor().advance_clock(READING);
-    cx.run_until_parked();
+    cx.advance_clock(READING);
+    cx.run_until_parked_with_frame();
     assert_eq!(sent.borrow().len(), 2);
-    cx.executor().advance_clock(REFRESH);
-    cx.run_until_parked();
+    cx.advance_clock(REFRESH);
+    cx.run_until_parked_with_frame();
     assert_eq!(sent.borrow().len(), 3);
 }

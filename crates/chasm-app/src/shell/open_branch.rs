@@ -439,8 +439,9 @@ mod tests {
     }
 
     /// A window on `/repo`, with two git projects and a folder listed.
-    fn shown(cx: &mut TestAppContext) -> (Entity<Shell>, &mut VisualTestContext) {
-        let (shell, cx) = mount(cx);
+    fn shown(cx: &mut TestAppContext) -> (Entity<Shell>, VisualTestContext) {
+        let (shell, mut window_cx) = mount(cx);
+        let cx = &mut window_cx;
         cx.update(|_, cx| crate::chooser::init(cx));
         let hub = cx.update(|_, cx| SyncHub::global(cx));
         let selected = Row::WorkspaceSelection(WorkspaceSelection {
@@ -469,8 +470,8 @@ mod tests {
             hub.apply_events(index_events(index, true, 0, base_rows()), cx);
             hub.apply_events(workspace, cx);
         });
-        cx.run_until_parked();
-        (shell, cx)
+        cx.run_until_parked_with_frame();
+        (shell, window_cx)
     }
 
     fn branch(name: &str, remote: Option<&str>, at_ms: Option<i64>) -> CheckoutBranch {
@@ -517,7 +518,7 @@ mod tests {
     fn answer(cx: &mut VisualTestContext, req: FetchId, body: Result<FetchBody, FetchError>) {
         let hub = cx.update(|_, cx| SyncHub::global(cx));
         hub.update(cx, |hub, cx| hub.answer(req, body, cx));
-        cx.run_until_parked();
+        cx.run_until_parked_with_frame();
     }
 
     fn listing(project: &str, remotes: bool) -> impl Fn(&FetchReq) -> bool + '_ {
@@ -550,7 +551,7 @@ mod tests {
             s.prefix.held = None;
             s.open_branches(None, window, cx)
         });
-        cx.run_until_parked();
+        cx.run_until_parked_with_frame();
         picker(shell, cx).expect("picker open")
     }
 
@@ -580,14 +581,15 @@ mod tests {
     /// editor's.
     fn press(cx: &mut VisualTestContext, keys: &str) {
         cx.simulate_keystrokes(keys);
-        cx.run_until_parked();
+        cx.run_until_parked_with_frame();
     }
 
     const OTHER: &str = chasm_editor::secondary!("enter");
 
     #[gpui::test]
     fn a_branch_without_a_worktree_opens_with_an_agent_or_a_shell(cx: &mut TestAppContext) {
-        let (shell, cx) = shown(cx);
+        let (shell, mut cx) = shown(cx);
+        let cx = &mut cx;
         for (key, with_agent) in [("enter", true), (OTHER, false)] {
             let view = open(&shell, cx);
             tell(cx, false, false, branches(), &[]);
@@ -610,7 +612,8 @@ mod tests {
 
     #[gpui::test]
     fn a_branch_with_a_worktree_goes_to_it_or_adds_a_shell(cx: &mut TestAppContext) {
-        let (shell, cx) = shown(cx);
+        let (shell, mut cx) = shown(cx);
+        let cx = &mut cx;
         for (key, shells) in [("enter", 0), (OTHER, 1)] {
             let view = open(&shell, cx);
             tell(cx, false, false, branches(), &[]);
@@ -659,7 +662,8 @@ mod tests {
 
     #[gpui::test]
     fn enter_alone_never_makes_a_branch(cx: &mut TestAppContext) {
-        let (shell, cx) = shown(cx);
+        let (shell, mut cx) = shown(cx);
+        let cx = &mut cx;
         let view = open(&shell, cx);
         // Not while the list loads either.
         press(cx, "n e w enter");
@@ -677,7 +681,8 @@ mod tests {
 
     #[gpui::test]
     fn the_highlight_stays_on_its_row_as_results_arrive(cx: &mut TestAppContext) {
-        let (shell, cx) = shown(cx);
+        let (shell, mut cx) = shown(cx);
+        let cx = &mut cx;
         let view = open(&shell, cx);
         tell(cx, false, true, branches(), &[]);
         press(cx, "down");
@@ -715,7 +720,8 @@ mod tests {
 
     #[gpui::test]
     fn tab_lists_the_next_git_project(cx: &mut TestAppContext) {
-        let (shell, cx) = shown(cx);
+        let (shell, mut cx) = shown(cx);
+        let cx = &mut cx;
         let view = open(&shell, cx);
         tell(cx, false, false, branches(), &[]);
         press(cx, "tab");
@@ -767,7 +773,8 @@ mod tests {
 
     #[gpui::test]
     fn a_shell_opens_at_once_and_a_later_failure_is_its_header_s(cx: &mut TestAppContext) {
-        let (shell, cx) = shown(cx);
+        let (shell, mut cx) = shown(cx);
+        let cx = &mut cx;
         open(&shell, cx);
         tell(cx, false, false, branches(), &[]);
         press(cx, OTHER);
@@ -797,7 +804,8 @@ mod tests {
 
     #[gpui::test]
     fn a_checkout_that_fails_says_why_and_is_put_away(cx: &mut TestAppContext) {
-        let (shell, cx) = shown(cx);
+        let (shell, mut cx) = shown(cx);
+        let cx = &mut cx;
         open(&shell, cx);
         tell(cx, false, false, branches(), &[]);
         press(cx, "enter");
@@ -832,7 +840,8 @@ mod tests {
     /// longer has the branch: no header is left to say it.
     #[gpui::test]
     fn a_shown_one_that_was_undone_says_why_unless_the_user_did_it(cx: &mut TestAppContext) {
-        let (shell, cx) = shown(cx);
+        let (shell, mut cx) = shown(cx);
+        let cx = &mut cx;
         for (seq, cancelled) in [(1, false), (4, true)] {
             open(&shell, cx);
             tell(cx, false, false, branches(), &[]);
@@ -873,7 +882,8 @@ mod tests {
 
     #[gpui::test]
     fn moving_on_while_it_opens_keeps_the_user_where_they_are(cx: &mut TestAppContext) {
-        let (shell, cx) = shown(cx);
+        let (shell, mut cx) = shown(cx);
+        let cx = &mut cx;
         open(&shell, cx);
         tell(cx, false, false, branches(), &[]);
         press(cx, "enter");

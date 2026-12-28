@@ -369,19 +369,20 @@ mod tests {
             Blank
         });
         let resize = |w: f32, h: f32, cx: &mut gpui::TestAppContext| {
-            cx.simulate_window_resize(window.into(), size(px(w), px(h)));
-            cx.run_until_parked();
+            let window = cx.platform().window(window.into()).unwrap();
+            window.simulate_resize(size(px(w), px(h)));
+            cx.run_until_parked_with_frame();
         };
         let size_of = |s: Saved| s.bounds.get_bounds().size;
 
         resize(900., 600., cx);
-        cx.executor().advance_clock(SETTLE / 2);
+        cx.advance_clock(SETTLE / 2);
         resize(880., 590., cx);
-        cx.executor().advance_clock(SETTLE / 2);
-        cx.run_until_parked();
+        cx.advance_clock(SETTLE / 2);
+        cx.run_until_parked_with_frame();
         assert_eq!(read(), None, "written before the resizes settled");
-        cx.executor().advance_clock(SETTLE);
-        cx.run_until_parked();
+        cx.advance_clock(SETTLE);
+        cx.run_until_parked_with_frame();
         assert_eq!(read().map(size_of), Some(size(px(880.), px(590.))));
 
         // A restart writes what hasn't settled yet.

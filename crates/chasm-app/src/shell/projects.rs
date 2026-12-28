@@ -754,7 +754,8 @@ mod tests {
         kind: ProjectKind,
         ask: fn(&mut Shell, ProjectId, &mut Context<Shell>),
     ) -> String {
-        let (shell, cx) = shown(cx, Start::Placed);
+        let (shell, mut cx) = shown(cx, Start::Placed);
+        let cx = &mut cx;
         let mut row = project("p", "Repo", "/repo");
         if let Row::Project(p) = &mut row {
             p.kind = kind;
@@ -764,7 +765,7 @@ mod tests {
             shell.model = Rc::new(SidebarModel::build(&rows));
             ask(shell, ProjectId("p".into()), cx);
         });
-        cx.run_until_parked();
+        cx.run_until_parked_with_frame();
         let launch = sent(cx, Start::Placed);
         let (_, place) = last_acted(cx, |a| matches!(a, Action::Layout(_))).unwrap();
         assert!(

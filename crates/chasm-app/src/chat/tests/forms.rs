@@ -2,7 +2,8 @@ use super::*;
 
 #[gpui::test]
 fn a_form_is_answered_in_its_own_drafts_and_gives_the_follow_up_back(cx: &mut TestAppContext) {
-    let (chat, cx) = form_over(cx, "half-written follow-up");
+    let (chat, mut cx) = form_over(cx, "half-written follow-up");
+    let cx = &mut cx;
     // The follow-up is set aside, not taken as the answer.
     assert_eq!(text(&chat, cx), "");
     // Enter on an empty answer does nothing.
@@ -27,7 +28,7 @@ fn a_form_is_answered_in_its_own_drafts_and_gives_the_follow_up_back(cx: &mut Te
         chat.forms.get_mut(&ask_id()).unwrap().open = Some(0);
         cx.notify();
     });
-    cx.run_until_parked();
+    cx.run_until_parked_with_frame();
     assert_eq!(text(&chat, cx), "mine\ntwo");
     // Picking an option of a single-choice question clears its own
     // answer; typing again clears the pick.
@@ -48,7 +49,8 @@ fn a_form_is_answered_in_its_own_drafts_and_gives_the_follow_up_back(cx: &mut Te
 
 #[gpui::test]
 fn a_form_submits_with_its_attachment_while_the_follow_up_imports(cx: &mut TestAppContext) {
-    let (chat, cx) = form_over(cx, "follow-up");
+    let (chat, mut cx) = form_over(cx, "follow-up");
+    let cx = &mut cx;
     let (_home, paths) = store(cx);
     cx.simulate_input("first");
     cx.simulate_keystrokes("enter");
@@ -105,7 +107,8 @@ fn a_pi_follow_up_answers_its_text_dialog(cx: &mut TestAppContext) {
 /// offers no own answer: a follow-up declines it and goes as a prompt.
 #[gpui::test]
 fn a_follow_up_declines_a_question_without_an_own_answer(cx: &mut TestAppContext) {
-    let (chat, cx) = asked_of(cx, chasm_model::Harness::Pi, asking(&[(2, false)]), "no");
+    let (chat, mut cx) = asked_of(cx, chasm_model::Harness::Pi, asking(&[(2, false)]), "no");
+    let cx = &mut cx;
     cx.simulate_keystrokes("escape 3");
     assert!(!answering(cx), "the number after the options is no row");
     chat.update_in(cx, |chat, window, cx| {
@@ -145,12 +148,13 @@ fn answers(cx: &mut VisualTestContext) -> Vec<Vec<chasm_protocol::QuestionAnswer
 #[gpui::test]
 fn a_message_beside_several_questions_is_sent_and_answers_none(cx: &mut TestAppContext) {
     let message = "> Compatibility: six months.\n\nNot sure about this";
-    let (chat, cx) = asked_of(
+    let (chat, mut cx) = asked_of(
         cx,
         chasm_model::Harness::Claude,
         asking_three(message),
         message,
     );
+    let cx = &mut cx;
     cx.simulate_keystrokes("enter");
     let sends: Vec<_> = (acted(cx).into_iter())
         .filter_map(|action| match action {
@@ -195,7 +199,7 @@ fn settle(
             .0;
         hub.apply_events(vec![chasm_client::Event::Ack { action_id, result }], cx);
     });
-    cx.run_until_parked();
+    cx.run_until_parked_with_frame();
 }
 
 fn done() -> chasm_protocol::ActResult {
@@ -240,7 +244,8 @@ fn close_request(cx: &mut VisualTestContext, draft: &str, sub: u64) {
 fn something_else_brings_back_the_answer_a_pick_replaced(cx: &mut TestAppContext) {
     for harness in [chasm_model::Harness::Claude, chasm_model::Harness::Codex] {
         let live = asking(&[(2, false), (2, false)]);
-        let (chat, cx) = asked_of(cx, harness, live, "");
+        let (chat, mut cx) = asked_of(cx, harness, live, "");
+        let cx = &mut cx;
         cx.simulate_keystrokes("escape 3");
         cx.simulate_input("mine");
         cx.simulate_keystrokes("escape 1");
@@ -249,7 +254,7 @@ fn something_else_brings_back_the_answer_a_pick_replaced(cx: &mut TestAppContext
         chat.update_in(cx, |chat, window, cx| {
             chat.write_own(&ask_id(), 0, window, cx)
         });
-        cx.run_until_parked();
+        cx.run_until_parked_with_frame();
         assert_eq!(text(&chat, cx), "mine");
         assert!(picks(&chat, cx)[0].is_empty());
         assert!(stashed(cx).is_empty());
@@ -261,7 +266,8 @@ fn something_else_brings_back_the_answer_a_pick_replaced(cx: &mut TestAppContext
 #[gpui::test]
 fn a_pick_that_answers_stashes_the_answer_it_replaced(cx: &mut TestAppContext) {
     for click in [true, false] {
-        let (chat, cx) = asked_of(cx, chasm_model::Harness::Claude, asking(&[(2, false)]), "");
+        let (chat, mut cx) = asked_of(cx, chasm_model::Harness::Claude, asking(&[(2, false)]), "");
+        let cx = &mut cx;
         cx.simulate_keystrokes("escape 3");
         cx.simulate_input("mine");
         if click {
@@ -271,8 +277,8 @@ fn a_pick_that_answers_stashes_the_answer_it_replaced(cx: &mut TestAppContext) {
             });
         } else {
             cx.simulate_keystrokes("escape 1");
-            cx.executor().advance_clock(KEY_PICK_TIME);
-            cx.run_until_parked();
+            cx.advance_clock(KEY_PICK_TIME);
+            cx.run_until_parked_with_frame();
         }
         let sent = answers(cx);
         assert_eq!(sent.len(), 1);
@@ -293,7 +299,8 @@ fn a_pick_that_answers_stashes_the_answer_it_replaced(cx: &mut TestAppContext) {
 fn text_typed_for_a_question_that_closes_is_kept(cx: &mut TestAppContext) {
     for draft in ["", "follow-up"] {
         let live = asking(&[(2, false), (2, false)]);
-        let (chat, cx) = asked_of(cx, chasm_model::Harness::Claude, live, draft);
+        let (chat, mut cx) = asked_of(cx, chasm_model::Harness::Claude, live, draft);
+        let cx = &mut cx;
         cx.simulate_keystrokes("escape 3");
         cx.simulate_input("mine");
         close_request(cx, draft, 1);
@@ -314,7 +321,8 @@ fn text_typed_for_a_question_that_closes_is_kept(cx: &mut TestAppContext) {
 fn a_refused_answer_is_given_back(cx: &mut TestAppContext) {
     for (result, left) in [(done(), ""), (refused(), "mine")] {
         let live = asking(&[(2, false)]);
-        let (chat, cx) = asked_of(cx, chasm_model::Harness::Claude, live, "mine");
+        let (chat, mut cx) = asked_of(cx, chasm_model::Harness::Claude, live, "mine");
+        let cx = &mut cx;
         cx.simulate_keystrokes("enter");
         assert_eq!(answers(cx)[0][0].text.as_deref(), Some("mine"));
         close_request(cx, "", 1);
@@ -334,7 +342,8 @@ fn a_refused_denial_gives_its_feedback_back(cx: &mut TestAppContext) {
         let mut asking = live(1, "");
         asking.state.open_requests = vec![approval("ask-1", "rm -rf build")];
         let harness = chasm_model::Harness::Claude;
-        let (chat, cx) = asked_of(cx, harness, asking, "use cargo clean");
+        let (chat, mut cx) = asked_of(cx, harness, asking, "use cargo clean");
+        let cx = &mut cx;
         cx.simulate_keystrokes("enter");
         assert_eq!(follow_up(cx), "");
         settle(cx, is_deny, result);
@@ -351,11 +360,12 @@ fn a_refused_denial_gives_its_feedback_back(cx: &mut TestAppContext) {
 fn feedback_typed_for_an_approval_that_closes_is_kept(cx: &mut TestAppContext) {
     let mut asking = live(1, "");
     asking.state.open_requests = vec![approval("ask-1", "rm -rf build")];
-    let (chat, cx) = asked_of(cx, chasm_model::Harness::Claude, asking, "");
+    let (chat, mut cx) = asked_of(cx, chasm_model::Harness::Claude, asking, "");
+    let cx = &mut cx;
     chat.update_in(cx, |chat, window, cx| {
         chat.open_feedback(&ask_id(), window, cx)
     });
-    cx.run_until_parked();
+    cx.run_until_parked_with_frame();
     cx.simulate_input("use cargo clean");
     close_request(cx, "", 1);
     assert_eq!(text(&chat, cx), "use cargo clean");
@@ -365,7 +375,8 @@ fn feedback_typed_for_an_approval_that_closes_is_kept(cx: &mut TestAppContext) {
 #[gpui::test]
 fn a_follow_up_stays_while_nothing_can_be_sent(cx: &mut TestAppContext) {
     let live = asking(&[(2, false)]);
-    let (chat, cx) = asked_of(cx, chasm_model::Harness::Claude, live, "mine");
+    let (chat, mut cx) = asked_of(cx, chasm_model::Harness::Claude, live, "mine");
+    let cx = &mut cx;
     let hub = cx.update(|_, cx| SyncHub::global(cx));
     hub.update(cx, |hub, cx| {
         hub.apply_events(
@@ -375,7 +386,7 @@ fn a_follow_up_stays_while_nothing_can_be_sent(cx: &mut TestAppContext) {
             cx,
         )
     });
-    cx.run_until_parked();
+    cx.run_until_parked_with_frame();
     cx.simulate_keystrokes("enter");
     assert_eq!(text(&chat, cx), "mine");
     assert_eq!(follow_up(cx), "mine");
@@ -387,7 +398,8 @@ fn a_follow_up_stays_while_nothing_can_be_sent(cx: &mut TestAppContext) {
 #[gpui::test]
 fn a_closed_chat_leaves_its_answers_for_the_next(cx: &mut TestAppContext) {
     let live = asking(&[(2, false), (2, false)]);
-    let (chat, cx) = asked_of(cx, chasm_model::Harness::Claude, live, "");
+    let (chat, mut cx) = asked_of(cx, chasm_model::Harness::Claude, live, "");
+    let cx = &mut cx;
     let home = tempfile::tempdir().unwrap();
     cx.update(|_, cx| crate::kept::init(home.path(), cx));
     cx.simulate_keystrokes("escape 1 3");

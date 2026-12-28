@@ -45,7 +45,7 @@ fn answer(
     cx: &mut VisualTestContext,
 ) {
     view.update(cx, |view, cx| view.fetched(&Fetched { req, body }, cx));
-    cx.run_until_parked();
+    cx.run_until_parked_with_frame();
 }
 
 /// Answers the read of the worktree's state, which the history and the list
@@ -94,7 +94,7 @@ fn show_what_is_read(view: &Entity<ChangesView>, cx: &mut VisualTestContext) {
         view.arrival = None;
         cx.notify();
     });
-    cx.run_until_parked();
+    cx.run_until_parked_with_frame();
 }
 
 /// Answers the list asked for with `paths`.
@@ -119,7 +119,7 @@ fn told_files(view: &Entity<ChangesView>, paths: &[&str], cx: &mut VisualTestCon
 }
 
 fn patched(view: &Entity<ChangesView>, cx: &mut VisualTestContext) {
-    cx.run_until_parked();
+    cx.run_until_parked_with_frame();
     let req = view.read_with(cx, |view, _| view.asked.first().map(|a| a.id));
     let hunk = chasm_model::Hunk {
         old_start: 1,
@@ -163,8 +163,9 @@ fn the_panel_reads_the_changes_again_as_they_change(cx: &mut TestAppContext) {
         SyncHub::init_offline(cx);
         crate::actions::Actions::init(cx);
     });
-    let (view, cx) =
+    let (view, mut cx) =
         cx.add_window_view(|_, cx| ChangesView::new(crate::actions::Actions::global(cx), cx));
+    let cx = &mut cx;
     view.update(cx, |view, cx| {
         view.set_watching(true, cx);
         view.set_target(Some(worktree()), Some(recipient(true)), cx);
@@ -281,8 +282,9 @@ fn opening_reads_everything_once_unless_it_changed(cx: &mut TestAppContext) {
         SyncHub::init_offline(cx);
         crate::actions::Actions::init(cx);
     });
-    let (view, cx) =
+    let (view, mut cx) =
         cx.add_window_view(|_, cx| ChangesView::new(crate::actions::Actions::global(cx), cx));
+    let cx = &mut cx;
     let told = |view: &Entity<ChangesView>, cx: &mut VisualTestContext| {
         timeline::told(view, timeline::history(2, 1), cx);
         listed(view, cx);
@@ -361,8 +363,8 @@ fn opening_reads_everything_once_unless_it_changed(cx: &mut TestAppContext) {
     listed(&view, cx);
     assert_eq!(seen(&view, cx), None);
     let since = fetches(&view, cx).len();
-    cx.executor().advance_clock(WATCH_RETRY);
-    cx.run_until_parked();
+    cx.advance_clock(WATCH_RETRY);
+    cx.run_until_parked_with_frame();
     assert_eq!(seen(&view, cx), Some(0));
     moved(&view, 5, cx);
     assert!(state_counted(&view, Some(5), cx));
@@ -391,8 +393,9 @@ fn the_one_scroll_reads_only_the_patches_in_view(cx: &mut TestAppContext) {
         SyncHub::init_offline(cx);
         crate::actions::Actions::init(cx);
     });
-    let (view, cx) =
+    let (view, mut cx) =
         cx.add_window_view(|_, cx| ChangesView::new(crate::actions::Actions::global(cx), cx));
+    let cx = &mut cx;
     view.update(cx, |view, cx| {
         view.set_target(Some(worktree()), Some(recipient(false)), cx);
     });
@@ -427,7 +430,7 @@ fn the_one_scroll_reads_only_the_patches_in_view(cx: &mut TestAppContext) {
         view.folded.insert("f01.txt".into());
         view.set_all_files(true, cx);
     });
-    cx.run_until_parked();
+    cx.run_until_parked_with_frame();
     assert_eq!(asked_paths(&view, cx), ["f04.txt", "f05.txt", "f06.txt"]);
     let waiting = view.read_with(cx, |view, _| view.wanted.clone());
     assert!(!waiting.is_empty() && !waiting.contains(&59) && !waiting.contains(&1));
@@ -463,7 +466,7 @@ fn patched_nth(
     latest: bool,
     cx: &mut VisualTestContext,
 ) {
-    cx.run_until_parked();
+    cx.run_until_parked_with_frame();
     let req = view.read_with(cx, |view, _| {
         let mut asked = view.asked.iter();
         if latest {
@@ -495,24 +498,23 @@ fn typed(view: &Entity<ChangesView>, text: &str, cx: &mut VisualTestContext) {
     });
 }
 
-fn tree_panel<'a>(
-    paths: &[&str],
-    cx: &'a mut TestAppContext,
-) -> (Entity<ChangesView>, &'a mut VisualTestContext) {
+fn tree_panel(paths: &[&str], cx: &mut TestAppContext) -> (Entity<ChangesView>, VisualTestContext) {
     cx.update(|cx| {
         SyncHub::init_offline(cx);
         Actions::init(cx);
         chasm_editor::init(cx);
         init(cx);
     });
-    let (view, cx) = cx.add_window_view(|_, cx| ChangesView::new(Actions::global(cx), cx));
+    let (view, mut window_cx) =
+        cx.add_window_view(|_, cx| ChangesView::new(Actions::global(cx), cx));
+    let cx = &mut window_cx;
     cx.simulate_resize(gpui::size(px(900.), px(1000.)));
     view.update(cx, |view, cx| {
         view.set_target(Some(worktree()), Some(recipient(false)), cx)
     });
     listed_files(&view, paths, cx);
-    cx.run_until_parked();
-    (view, cx)
+    cx.run_until_parked_with_frame();
+    (view, window_cx)
 }
 
 fn other_worktree() -> WorktreeRef {
@@ -529,7 +531,7 @@ fn reading_the_second(all: bool, view: &Entity<ChangesView>, cx: &mut VisualTest
         view.set_all_files(all, cx);
         view.select(1, cx);
     });
-    cx.run_until_parked();
+    cx.run_until_parked_with_frame();
     let lines: Vec<String> = (0..200).map(|i| format!("+line {i}")).collect();
     let lines: Vec<&str> = lines.iter().map(String::as_str).collect();
     while view.read_with(cx, |view, _| !view.asked.is_empty()) {
@@ -542,7 +544,7 @@ fn reading_the_second(all: bool, view: &Entity<ChangesView>, cx: &mut VisualTest
             offset_in_item: px(4.),
         })
     });
-    cx.run_until_parked();
+    cx.run_until_parked_with_frame();
 }
 
 /// The item at the top of the diff, and how far it is scrolled past.
@@ -565,7 +567,8 @@ fn assert_nothing_listed(view: &ChangesView) {
 /// changes come back with the file selected and scrolled as they were.
 #[gpui::test]
 fn another_worktree_shows_while_a_file_is_viewed(cx: &mut TestAppContext) {
-    let (view, cx) = tree_panel(&["a.txt", "b.txt"], cx);
+    let (view, mut cx) = tree_panel(&["a.txt", "b.txt"], cx);
+    let cx = &mut cx;
     for (all, tab) in [(false, Tab::File), (true, Tab::Diff)] {
         reading_the_second(all, &view, cx);
         let (items, top) = view.read_with(cx, |view, _| (view.items.clone(), at_top(view)));
@@ -574,13 +577,13 @@ fn another_worktree_shows_while_a_file_is_viewed(cx: &mut TestAppContext) {
             view.open_file("b.txt".into(), None, cx);
             view.viewing.as_mut().expect("viewing").tab = tab;
         });
-        cx.run_until_parked();
+        cx.run_until_parked_with_frame();
         view.update(cx, |view, cx| {
             view.set_target(Some(other_worktree()), Some(recipient(false)), cx);
             assert!(view.viewing.is_none());
             assert_nothing_listed(view);
         });
-        cx.run_until_parked();
+        cx.run_until_parked_with_frame();
         // Shorter than the list left.
         listed_files(&view, &["c.txt"], cx);
         view.update(cx, |view, cx| {
@@ -605,7 +608,8 @@ fn another_worktree_shows_while_a_file_is_viewed(cx: &mut TestAppContext) {
 /// longer the recipient each replace the changes under a file viewed.
 #[gpui::test]
 fn the_changes_under_a_viewed_file_can_go(cx: &mut TestAppContext) {
-    let (view, cx) = tree_panel(&["a.txt", "b.txt"], cx);
+    let (view, mut cx) = tree_panel(&["a.txt", "b.txt"], cx);
+    let cx = &mut cx;
     for all in [false, true] {
         view.update(cx, |view, cx| {
             view.set_all_files(all, cx);
@@ -659,8 +663,9 @@ fn comments_sit_on_their_lines_wherever_they_show(cx: &mut TestAppContext) {
         SyncHub::init_offline(cx);
         crate::actions::Actions::init(cx);
     });
-    let (view, cx) =
+    let (view, mut cx) =
         cx.add_window_view(|_, cx| ChangesView::new(crate::actions::Actions::global(cx), cx));
+    let cx = &mut cx;
     view.update(cx, |view, cx| {
         view.set_target(Some(worktree()), Some(recipient(false)), cx);
     });
@@ -793,8 +798,9 @@ fn a_comment_being_edited_holds_the_send(cx: &mut TestAppContext) {
         SyncHub::init_offline(cx);
         crate::actions::Actions::init(cx);
     });
-    let (view, cx) =
+    let (view, mut cx) =
         cx.add_window_view(|_, cx| ChangesView::new(crate::actions::Actions::global(cx), cx));
+    let cx = &mut cx;
     view.update(cx, |view, cx| {
         view.set_target(Some(worktree()), Some(recipient(false)), cx);
     });
@@ -835,7 +841,7 @@ fn a_comment_being_edited_holds_the_send(cx: &mut TestAppContext) {
 
 /// A diff with a comment, "saved", collected on its first line, the
 /// panel's keys bound, and chasmd taking actions.
-fn commented(cx: &mut TestAppContext) -> (Entity<ChangesView>, &mut VisualTestContext) {
+fn commented(cx: &mut TestAppContext) -> (Entity<ChangesView>, VisualTestContext) {
     cx.update(|cx| {
         let hub = SyncHub::init_offline(cx);
         hub.update(cx, |hub, cx| {
@@ -846,7 +852,9 @@ fn commented(cx: &mut TestAppContext) -> (Entity<ChangesView>, &mut VisualTestCo
         chasm_editor::init(cx);
         init(cx);
     });
-    let (view, cx) = cx.add_window_view(|_, cx| ChangesView::new(Actions::global(cx), cx));
+    let (view, mut window_cx) =
+        cx.add_window_view(|_, cx| ChangesView::new(Actions::global(cx), cx));
+    let cx = &mut window_cx;
     view.update(cx, |view, cx| {
         view.set_target(Some(worktree()), Some(recipient(true)), cx);
     });
@@ -855,7 +863,7 @@ fn commented(cx: &mut TestAppContext) -> (Entity<ChangesView>, &mut VisualTestCo
     write(&view, 0, "saved", cx);
     cx.simulate_keystrokes("enter");
     assert_eq!(saved(&view, cx), ["saved"]);
-    (view, cx)
+    (view, window_cx)
 }
 
 /// Opens a comment on `row` of the first file, saying `text`.
@@ -865,7 +873,7 @@ fn write(view: &Entity<ChangesView>, row: usize, text: &str, cx: &mut VisualTest
         view.open_draft(false, window, cx);
     });
     typed(view, text, cx);
-    cx.run_until_parked();
+    cx.run_until_parked_with_frame();
 }
 
 fn saved(view: &Entity<ChangesView>, cx: &mut VisualTestContext) -> Vec<String> {
@@ -903,7 +911,7 @@ fn ack(action_id: ActionId, result: ActResult, cx: &mut VisualTestContext) {
             hub.apply_events(vec![chasm_client::Event::Ack { action_id, result }], cx)
         })
     });
-    cx.run_until_parked();
+    cx.run_until_parked_with_frame();
 }
 
 fn outcome(view: &Entity<ChangesView>, cx: &mut VisualTestContext) -> Option<(String, bool)> {
@@ -925,7 +933,7 @@ fn connected(on: bool, cx: &mut VisualTestContext) {
         events = vec![welcome, Event::State(ConnState::Disconnected)];
     }
     cx.update(|_, cx| SyncHub::global(cx).update(cx, |hub, cx| hub.apply_events(events, cx)));
-    cx.run_until_parked();
+    cx.run_until_parked_with_frame();
 }
 
 /// chasmd tells of `session`, which holds up actions until it does.
@@ -937,7 +945,8 @@ const SEND_COMMENT: &str = chasm_editor::secondary!("enter");
 
 #[gpui::test]
 fn a_comment_sends_by_itself_and_the_saved_ones_stay(cx: &mut TestAppContext) {
-    let (view, cx) = commented(cx);
+    let (view, mut cx) = commented(cx);
+    let cx = &mut cx;
     write(&view, 2, "  ", cx);
     cx.simulate_keystrokes(SEND_COMMENT);
     assert!(prompts(cx).is_empty(), "no text, nothing sent");
@@ -985,7 +994,8 @@ fn a_comment_sends_by_itself_and_the_saved_ones_stay(cx: &mut TestAppContext) {
 
 #[gpui::test]
 fn a_refused_comment_is_saved(cx: &mut TestAppContext) {
-    let (view, cx) = commented(cx);
+    let (view, mut cx) = commented(cx);
+    let cx = &mut cx;
     write(&view, 2, "now", cx);
     cx.simulate_keystrokes(SEND_COMMENT);
     let id = prompts(cx)[0].0;
@@ -1003,7 +1013,8 @@ fn a_refused_comment_is_saved(cx: &mut TestAppContext) {
 
 #[gpui::test]
 fn a_comment_that_cant_be_sent_stays_in_its_box(cx: &mut TestAppContext) {
-    let (view, cx) = commented(cx);
+    let (view, mut cx) = commented(cx);
+    let cx = &mut cx;
     write(&view, 2, "now", cx);
     let kept = |view: &Entity<ChangesView>, cx: &mut VisualTestContext| {
         view.update_in(cx, |view, window, cx| {
@@ -1053,7 +1064,8 @@ fn a_comment_that_cant_be_sent_stays_in_its_box(cx: &mut TestAppContext) {
 
 #[gpui::test]
 fn an_edited_comment_sent_leaves_the_saved_ones(cx: &mut TestAppContext) {
-    let (view, cx) = commented(cx);
+    let (view, mut cx) = commented(cx);
+    let cx = &mut cx;
     write(&view, 2, "other", cx);
     cx.simulate_keystrokes("enter");
     let id = view.read_with(cx, |view, _| view.pending()[0].id);
@@ -1080,8 +1092,9 @@ fn an_unfinished_comment_waits_in_its_worktree(cx: &mut TestAppContext) {
         SyncHub::init_offline(cx);
         crate::actions::Actions::init(cx);
     });
-    let (view, cx) =
+    let (view, mut cx) =
         cx.add_window_view(|_, cx| ChangesView::new(crate::actions::Actions::global(cx), cx));
+    let cx = &mut cx;
     view.update(cx, |view, cx| {
         view.set_target(Some(worktree()), Some(recipient(false)), cx);
     });
@@ -1133,8 +1146,9 @@ fn comments_come_back_after_a_restart(cx: &mut TestAppContext) {
         SyncHub::init_offline(cx);
         crate::actions::Actions::init(cx);
     });
-    let (view, cx) =
+    let (view, mut cx) =
         cx.add_window_view(|_, cx| ChangesView::new(crate::actions::Actions::global(cx), cx));
+    let cx = &mut cx;
     view.update(cx, |view, cx| {
         view.set_target(Some(worktree()), Some(recipient(false)), cx);
     });
@@ -1155,11 +1169,12 @@ fn comments_come_back_after_a_restart(cx: &mut TestAppContext) {
     let read: KeptComments = serde_json::from_slice(&json).unwrap();
     assert_eq!(read, kept);
 
-    let (next, cx) = cx.cx.add_window_view(|_, cx| {
+    let (next, mut cx) = cx.cx.add_window_view(|_, cx| {
         let mut view = ChangesView::new(crate::actions::Actions::global(cx), cx);
         view.restore_comments(read, cx);
         view
     });
+    let cx = &mut cx;
     next.update(cx, |view, cx| {
         view.set_target(Some(worktree()), Some(recipient(false)), cx);
     });
@@ -1173,19 +1188,20 @@ fn comments_come_back_after_a_restart(cx: &mut TestAppContext) {
 
 /// A panel on the worktree at `dir`, its uncommitted changes listed
 /// as `changed`.
-fn file_panel<'a>(
+fn file_panel(
     dir: &std::path::Path,
     changed: &[&str],
-    cx: &'a mut TestAppContext,
-) -> (Entity<ChangesView>, &'a mut VisualTestContext) {
+    cx: &mut TestAppContext,
+) -> (Entity<ChangesView>, VisualTestContext) {
     cx.update(|cx| {
         SyncHub::init_offline(cx);
         crate::actions::Actions::init(cx);
         chasm_editor::init(cx);
         init(cx);
     });
-    let (view, cx) =
+    let (view, mut window_cx) =
         cx.add_window_view(|_, cx| ChangesView::new(crate::actions::Actions::global(cx), cx));
+    let cx = &mut window_cx;
     let worktree = WorktreeRef {
         project: ProjectId("p".into()),
         path: dir.to_str().unwrap().into(),
@@ -1195,7 +1211,7 @@ fn file_panel<'a>(
         window.focus(&view.focus, cx);
     });
     listed_files(&view, changed, cx);
-    (view, cx)
+    (view, window_cx)
 }
 
 fn numbered(path: &std::path::Path, lines: u32) {
@@ -1206,7 +1222,7 @@ fn numbered(path: &std::path::Path, lines: u32) {
 /// Answers what the file shown asked of the branch: that it changed
 /// `changed`.
 fn branch_changed(view: &Entity<ChangesView>, changed: &[&str], cx: &mut VisualTestContext) {
-    cx.run_until_parked();
+    cx.run_until_parked_with_frame();
     let req = view.read_with(cx, |view, _| {
         let viewing = view.viewing.as_ref().expect("viewing");
         viewing.git_req.as_ref().map(|(id, _)| *id)
@@ -1246,7 +1262,7 @@ fn find(view: &Entity<ChangesView>, query: &str, cx: &mut VisualTestContext) {
     view.update_in(cx, |view, window, cx| {
         view.open_find(Some(query), window, cx)
     });
-    cx.run_until_parked();
+    cx.run_until_parked_with_frame();
 }
 
 /// A file a chat cites shows whole in place of the changes, read-only,
@@ -1259,9 +1275,10 @@ fn a_cited_file_shows_whole_at_its_line(cx: &mut TestAppContext) {
     numbered(&dir.path().join("b.txt"), 500);
     let outside = tempfile::NamedTempFile::new().unwrap();
     std::os::unix::fs::symlink(outside.path(), dir.path().join("out.txt")).unwrap();
-    let (view, cx) = file_panel(dir.path(), &["a.txt"], cx);
+    let (view, mut cx) = file_panel(dir.path(), &["a.txt"], cx);
+    let cx = &mut cx;
     view.update(cx, |view, cx| view.open_file("b.txt".into(), Some(20), cx));
-    cx.run_until_parked();
+    cx.run_until_parked_with_frame();
     view.read_with(cx, |view, _| {
         let viewing = view.whole().expect("the whole file");
         let Some(Patch::Ready { prepared, .. }) = &viewing.patch else {
@@ -1296,11 +1313,11 @@ fn a_cited_file_shows_whole_at_its_line(cx: &mut TestAppContext) {
     assert_eq!(hidden.logical_scroll_top(), before);
     // A line past the end is the last one.
     view.update(cx, |view, cx| view.open_file("b.txt".into(), Some(900), cx));
-    cx.run_until_parked();
+    cx.run_until_parked_with_frame();
     let went = view.update(cx, |view, cx| view.go_to_line(900, cx));
     assert_eq!(went, Some((500, Some(500))));
     view.update(cx, |view, cx| view.open_file("out.txt".into(), None, cx));
-    cx.run_until_parked();
+    cx.run_until_parked_with_frame();
     view.read_with(cx, |view, _| {
         let viewing = view.viewing.as_ref().expect("viewing");
         assert!(matches!(&viewing.patch, Some(Patch::Note(n)) if n.contains("outside")));
@@ -1325,17 +1342,18 @@ fn markdown_shows_rendered_until_switched_to_its_source(cx: &mut TestAppContext)
     std::fs::write(dir.path().join("guide.md"), &text).unwrap();
     std::fs::write(dir.path().join("other.md"), "# Other\n").unwrap();
     numbered(&dir.path().join("b.txt"), 10);
-    let (view, cx) = file_panel(dir.path(), &["a.txt"], cx);
+    let (view, mut cx) = file_panel(dir.path(), &["a.txt"], cx);
+    let cx = &mut cx;
     let rendered = |view: &Entity<ChangesView>, cx: &mut VisualTestContext| {
         view.read_with(cx, |view, _| view.rendered().is_some())
     };
 
     view.update(cx, |view, cx| view.open_file("b.txt".into(), None, cx));
-    cx.run_until_parked();
+    cx.run_until_parked_with_frame();
     assert!(!rendered(&view, cx));
 
     view.update(cx, |view, cx| view.open_file("guide.md".into(), None, cx));
-    cx.run_until_parked();
+    cx.run_until_parked_with_frame();
     assert!(rendered(&view, cx));
     view.read_with(cx, |view, _| {
         let r = view.rendered().unwrap();
@@ -1379,14 +1397,14 @@ fn markdown_shows_rendered_until_switched_to_its_source(cx: &mut TestAppContext)
     // The source holds for the file, opened again, but not another.
     view.update(cx, |view, cx| view.show_source(true, cx));
     view.update(cx, |view, cx| view.open_file("other.md".into(), None, cx));
-    cx.run_until_parked();
+    cx.run_until_parked_with_frame();
     assert!(rendered(&view, cx));
     view.update(cx, |view, cx| view.open_file("guide.md".into(), None, cx));
-    cx.run_until_parked();
+    cx.run_until_parked_with_frame();
     assert!(!rendered(&view, cx));
     view.update(cx, |view, cx| view.show_source(false, cx));
     view.update(cx, |view, cx| view.open_file("guide.md".into(), None, cx));
-    cx.run_until_parked();
+    cx.run_until_parked_with_frame();
     assert!(rendered(&view, cx));
 }
 
@@ -1400,11 +1418,12 @@ fn details_open_by_a_click_a_match_a_line_and_a_heading(cx: &mut TestAppContext)
                 <details>\n<summary>Deep</summary>\n\n<h3 align=\"center\">Inner part</h3>\n\n\
                 thread\n\n</details>\n\n</details>\n\nAfter.\n";
     std::fs::write(&file, text).unwrap();
-    let (view, cx) = file_panel(dir.path(), &["a.txt"], cx);
+    let (view, mut cx) = file_panel(dir.path(), &["a.txt"], cx);
+    let cx = &mut cx;
     view.update(cx, |view, cx| view.open_file("guide.md".into(), None, cx));
-    cx.run_until_parked();
+    cx.run_until_parked_with_frame();
     let open = |cx: &mut VisualTestContext| {
-        cx.run_until_parked();
+        cx.run_until_parked_with_frame();
         view.read_with(cx, |view, _| view.rendered().unwrap().open_details())
     };
     assert_eq!(open(cx), [false, false]);
@@ -1417,8 +1436,7 @@ fn details_open_by_a_click_a_match_a_line_and_a_heading(cx: &mut TestAppContext)
 
     // Read again with more above it, it is still open.
     std::fs::write(&file, format!("New.\n\n{text}")).unwrap();
-    cx.executor()
-        .advance_clock(std::time::Duration::from_secs(2));
+    cx.advance_clock(std::time::Duration::from_secs(2));
     assert_eq!(open(cx), [true, false]);
     let summary = cx.debug_bounds("details-2-0").expect("a summary");
     cx.simulate_click(summary.center(), gpui::Modifiers::none());
@@ -1447,7 +1465,7 @@ fn details_open_by_a_click_a_match_a_line_and_a_heading(cx: &mut TestAppContext)
     assert_eq!(open(cx), [true, false]);
 }
 
-/// An SVG in a rendered file is read by GPUI itself, compressed or not.
+/// Compressed or not.
 #[gpui::test]
 fn an_svg_in_rendered_markdown_opens_no_file(cx: &mut TestAppContext) {
     use crate::svg_draw::naming_files::{SHOWN, compressed, drawing, shown};
@@ -1456,14 +1474,15 @@ fn an_svg_in_rendered_markdown_opens_no_file(cx: &mut TestAppContext) {
     std::fs::write(dir.path().join("a.svg"), &svg).unwrap();
     std::fs::write(dir.path().join("b.svg"), compressed(&svg)).unwrap();
     std::fs::write(dir.path().join("guide.md"), "![](a.svg)\n\n![](b.svg)\n").unwrap();
-    let (view, cx) = file_panel(dir.path(), &["a.txt"], cx);
+    let (view, mut cx) = file_panel(dir.path(), &["a.txt"], cx);
+    let cx = &mut cx;
     view.update(cx, |view, cx| view.open_file("guide.md".into(), None, cx));
-    cx.run_until_parked();
+    cx.run_until_parked_with_frame();
     for name in ["a.svg", "b.svg"] {
-        let file = gpui::Resource::Path(dir.path().join(name).into());
+        let file = dir.path().join(name).into();
         let read = cx.update(|_, cx| {
-            assert!(cx.has_asset::<gpui::ImgResourceLoader>(&file), "{name}");
-            cx.fetch_asset::<gpui::ImgResourceLoader>(&file)
+            assert!(cx.has_asset::<rendered::Drawing>(&file), "{name}");
+            cx.fetch_asset::<rendered::Drawing>(&file)
         });
         let image = read.expect("it was read").unwrap();
         assert_eq!(shown(&image), SHOWN, "{name}");
@@ -1475,7 +1494,8 @@ fn an_svg_in_rendered_markdown_opens_no_file(cx: &mut TestAppContext) {
 #[gpui::test]
 fn find_searches_the_diffs_shown(cx: &mut TestAppContext) {
     let dir = tempfile::tempdir().unwrap();
-    let (view, cx) = file_panel(dir.path(), &["a.txt"], cx);
+    let (view, mut cx) = file_panel(dir.path(), &["a.txt"], cx);
+    let cx = &mut cx;
     find(&view, "beta", cx);
     assert_eq!(count(&view, cx).as_deref(), Some("No matches"));
     patched_with(&view, &[" alpha", "-beta", "+beta beta", " gamma"], cx);
@@ -1495,7 +1515,8 @@ fn a_viewed_file_is_read_again_as_it_changes(cx: &mut TestAppContext) {
     let dir = tempfile::tempdir().unwrap();
     let file = dir.path().join("b.txt");
     numbered(&file, 300);
-    let (view, cx) = file_panel(dir.path(), &["a.txt"], cx);
+    let (view, mut cx) = file_panel(dir.path(), &["a.txt"], cx);
+    let cx = &mut cx;
     view.update(cx, |view, cx| view.open_file("b.txt".into(), Some(100), cx));
     branch_changed(&view, &[], cx);
     let list = view.read_with(cx, |view, _| view.whole().unwrap().list.clone());
@@ -1504,9 +1525,8 @@ fn a_viewed_file_is_read_again_as_it_changes(cx: &mut TestAppContext) {
         offset_in_item: px(0.),
     });
     numbered(&file, 280);
-    cx.executor()
-        .advance_clock(std::time::Duration::from_secs(2));
-    cx.run_until_parked();
+    cx.advance_clock(std::time::Duration::from_secs(2));
+    cx.run_until_parked_with_frame();
     view.read_with(cx, |view, _| {
         let viewing = view.whole().expect("the whole file");
         let Some(Patch::Ready { prepared, .. }) = &viewing.patch else {
@@ -1519,9 +1539,8 @@ fn a_viewed_file_is_read_again_as_it_changes(cx: &mut TestAppContext) {
     });
     // Gone, it says so.
     std::fs::remove_file(&file).unwrap();
-    cx.executor()
-        .advance_clock(std::time::Duration::from_secs(2));
-    cx.run_until_parked();
+    cx.advance_clock(std::time::Duration::from_secs(2));
+    cx.run_until_parked_with_frame();
     assert!(view.read_with(cx, |view, _| {
         matches!(view.viewing.as_ref().unwrap().patch, Some(Patch::Note(_)))
     }));

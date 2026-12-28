@@ -277,7 +277,7 @@ mod tests {
     fn apply(cx: &mut VisualTestContext, events: Vec<Event>) {
         let hub = cx.update(|_, cx| SyncHub::global(cx));
         hub.update(cx, |hub, cx| hub.apply_events(events, cx));
-        cx.run_until_parked();
+        cx.run_until_parked_with_frame();
     }
 
     /// What the window says, once what waits a moment is due.
@@ -297,12 +297,13 @@ mod tests {
 
     fn redraw(shell: &Entity<Shell>, cx: &mut VisualTestContext) {
         shell.update(cx, |_, cx| cx.notify());
-        cx.run_until_parked();
+        cx.run_until_parked_with_frame();
     }
 
     #[gpui::test]
     fn a_launch_that_fails_says_so_in_place_of_the_line(cx: &mut TestAppContext) {
-        let (shell, cx) = mount_launching(cx);
+        let (shell, mut cx) = mount_launching(cx);
+        let cx = &mut cx;
         let detail = "exit 1".to_owned();
         apply(cx, vec![Event::State(ConnState::CrashLoop { detail })]);
         assert_eq!(said(&shell, cx), (false, true, false));

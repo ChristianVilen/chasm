@@ -1207,7 +1207,8 @@ mod tests {
             dir.path(),
             u32::MAX,
         );
-        let (root, cx) = cx.add_window_view(|window, cx| Root::new(paths, window, cx));
+        let (root, mut cx) = cx.add_window_view(|window, cx| Root::new(paths, window, cx));
+        let cx = &mut cx;
         let ms = cx.update(|_, cx| cx.new(|cx| MultiSidebar::new(&root, cx)));
 
         // Capture old shell/peek entity IDs and list key, then populate cache.
@@ -1233,7 +1234,7 @@ mod tests {
             r.re_pair_remote_force(&srv_id, "store-new".into(), None, cx)
                 .unwrap();
         });
-        cx.run_until_parked();
+        cx.run_until_parked_with_frame();
         let (new_shell, new_peek) = root.read_with(cx, |r, cx| {
             let sh = r.shell_for(&remote_host).unwrap().clone();
             let pk = sh.read(cx).peek.clone();

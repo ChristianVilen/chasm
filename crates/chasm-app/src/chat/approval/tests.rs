@@ -92,7 +92,8 @@ fn a_plan_is_approved_auto_accepting_edits_or_asking_for_them(cx: &mut TestAppCo
     };
     let mut snapshot = live(1, "");
     snapshot.state.open_requests = vec![plan("ask-1"), plan("second"), approval("third", "ls")];
-    let (chat, cx) = asked(cx, snapshot);
+    let (chat, mut cx) = asked(cx, snapshot);
+    let cx = &mut cx;
     cx.simulate_resize(gpui::size(px(2700.), px(1400.)));
     show_approval_as(&chat, chasm_model::Harness::Claude, cx);
     assert!(cx.debug_bounds("approve-asking-third").is_none());
@@ -116,10 +117,11 @@ fn a_plan_is_approved_auto_accepting_edits_or_asking_for_them(cx: &mut TestAppCo
 #[gpui::test]
 fn approval_feedback_is_claude_only_and_escape_preserves_immediate_deny(cx: &mut TestAppContext) {
     use chasm_model::Harness;
-    let (chat, cx) = asked(
+    let (chat, mut cx) = asked(
         cx,
         tool_approval("ExitPlanMode", serde_json::json!({"plan":"# Steps"})),
     );
+    let cx = &mut cx;
     for harness in [Harness::Codex, Harness::Agy, Harness::Pi] {
         show_approval_as(&chat, harness, cx);
         assert!(cx.debug_bounds("feedback-ask-1").is_none());
@@ -143,7 +145,8 @@ fn approval_feedback_denies_only_its_request_and_leaves_the_draft(cx: &mut TestA
         .open_requests
         .push(approval("second", "echo ok"));
     snapshot.draft.text = "follow up".into();
-    let (chat, cx) = asked(cx, snapshot);
+    let (chat, mut cx) = asked(cx, snapshot);
+    let cx = &mut cx;
     cx.simulate_resize(gpui::size(px(2700.), px(1000.)));
     show_approval_as(&chat, chasm_model::Harness::Claude, cx);
     click_approval(cx, "feedback-second");
@@ -165,10 +168,11 @@ fn approval_feedback_denies_only_its_request_and_leaves_the_draft(cx: &mut TestA
 
 #[gpui::test]
 fn approval_feedback_survives_rejection(cx: &mut TestAppContext) {
-    let (chat, cx) = asked(
+    let (chat, mut cx) = asked(
         cx,
         tool_approval("ExitPlanMode", serde_json::json!({"plan":"# Steps"})),
     );
+    let cx = &mut cx;
     show_approval_as(&chat, chasm_model::Harness::Claude, cx);
     click_approval(cx, "feedback-ask-1");
     cx.simulate_input("try again");
@@ -209,7 +213,8 @@ fn approval_feedback_survives_rejection(cx: &mut TestAppContext) {
 
 #[gpui::test]
 fn approval_feedback_requires_text_for_both_enter_and_click(cx: &mut TestAppContext) {
-    let (chat, cx) = asked(cx, tool_approval("Read", serde_json::json!({})));
+    let (chat, mut cx) = asked(cx, tool_approval("Read", serde_json::json!({})));
+    let cx = &mut cx;
     show_approval_as(&chat, chasm_model::Harness::Claude, cx);
     click_approval(cx, "feedback-ask-1");
     cx.simulate_keystrokes("enter");
@@ -230,8 +235,11 @@ fn copy_review(cx: &mut VisualTestContext) -> String {
     cx.simulate_click(at, gpui::Modifiers::none());
     cx.simulate_keystrokes(chasm_editor::secondary!("a"));
     cx.simulate_keystrokes(chasm_editor::secondary!("c"));
-    cx.update(|_, cx| cx.read_from_clipboard().and_then(|c| c.text()))
-        .unwrap()
+    cx.update(|_, cx| {
+        cx.read_clipboard(gpui::ClipboardKind::Standard)
+            .and_then(|c| c.text())
+    })
+    .unwrap()
 }
 
 #[gpui::test]
@@ -244,7 +252,8 @@ fn plan_approval_renders_markdown_and_keeps_the_path_and_permissions(cx: &mut Te
             "allowedPrompts": [{"tool":"Bash"}]
         }),
     );
-    let (chat, cx) = asked(cx, snapshot);
+    let (chat, mut cx) = asked(cx, snapshot);
+    let cx = &mut cx;
     show_approval_as(&chat, chasm_model::Harness::Claude, cx);
     let text = copy_review(cx);
     assert!(
@@ -273,7 +282,8 @@ fn mcp_approval_lists_arguments_with_literal_lines(cx: &mut TestAppContext) {
             "force": false, "flag": "false", "count": "42", "empty": "", "list": "[1]"
         }),
     );
-    let (_, cx) = asked(cx, snapshot);
+    let (_, mut cx) = asked(cx, snapshot);
+    let cx = &mut cx;
     let text = copy_review(cx);
     for value in ["false", r#""false""#, r#""42""#, r#""""#, r#""[1]""#] {
         assert!(text.lines().any(|line| line == value), "{value} in {text}");

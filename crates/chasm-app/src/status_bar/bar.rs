@@ -1351,14 +1351,6 @@ impl Render for StatusBar {
 /// laid out.
 struct Strip(Entity<StatusBar>);
 
-impl IntoElement for Strip {
-    type Element = Self;
-
-    fn into_element(self) -> Self {
-        self
-    }
-}
-
 impl Element for Strip {
     type RequestLayoutState = ();
     type PrepaintState = Vec<AnyElement>;

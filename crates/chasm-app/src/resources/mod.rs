@@ -935,17 +935,67 @@ pub fn idle_agents<'a>(
 pub(crate) mod tests {
     use super::*;
 
-    /// The renderer is `vendor/gpui_apple`, whose texture for paths is as
-    /// large as what is drawn. gpui's own takes 109 MB in a window filling a
-    /// 6K display, from the first graph in the status bar on.
+    /// A small graph in a window filling a 6K display makes the renderer hold
+    /// no texture of the window's size, which would take 80 MB or more.
+    #[cfg(target_os = "macos")]
     #[test]
-    fn the_vendored_renderer_draws_the_app() {
-        let lock = include_str!("../../../../Cargo.lock");
-        let mut packages = lock.split("[[package]]");
-        let renderer = packages
-            .find(|p| p.contains("name = \"gpui_apple\"\n"))
-            .expect("gpui's renderer for macOS");
-        assert!(!renderer.contains("source = "), "{renderer}");
+    fn a_graph_takes_no_memory_for_the_whole_window() {
+        use gpui::{
+            Bounds, ContentMask, DevicePixels, PaintedPath, PathBuilder, Quad, Scene, point, px,
+            rgb, size,
+        };
+        use objc2_metal::{MTLCreateSystemDefaultDevice, MTLDevice as _};
+
+        let window = size(DevicePixels(6016), DevicePixels(3322));
+        let mask = ContentMask {
+            bounds: Bounds::new(point(px(0.), px(0.)), window.map(|side| px(side.0 as f32))),
+        };
+        let scene = |graph: bool| {
+            let mut scene = Scene::default();
+            scene.insert_primitive(Quad {
+                bounds: mask.bounds.scale(1.),
+                content_mask: mask.scale(1.),
+                background: rgb(0x223344).into(),
+                ..Default::default()
+            });
+            if graph {
+                let mut line = PathBuilder::stroke(px(2.4));
+                line.move_to(point(px(400.), px(3300.)));
+                for i in 1..40 {
+                    line.line_to(point(
+                        px(400. + i as f32 * 2.),
+                        px(3300. - (i * 7 % 23) as f32),
+                    ));
+                }
+                scene.insert_primitive(PaintedPath::new(
+                    line.build().unwrap(),
+                    1.,
+                    mask,
+                    rgb(0x44aaff).into(),
+                ));
+            }
+            scene.finish();
+            scene
+        };
+
+        let mut renderer = gpui_platform::current_headless_renderer().unwrap().unwrap();
+        let device = MTLCreateSystemDefaultDevice().unwrap();
+        let mut held = |scene: Scene| {
+            // Reading the picture back waits for the GPU, which holds what a
+            // frame uses until it has drawn it.
+            for _ in 0..5 {
+                renderer.render_scene_to_image(&scene, window).unwrap();
+            }
+            device.currentAllocatedSize() as u64
+        };
+        let without = held(scene(false));
+        let with = held(scene(true));
+        assert!(
+            with < without + 20 * MB,
+            "{} MB with a graph, {} MB without",
+            with / MB,
+            without / MB
+        );
     }
 
     const MB: u64 = 1024 * 1024;

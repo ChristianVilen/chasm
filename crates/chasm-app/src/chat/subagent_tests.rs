@@ -11,17 +11,18 @@ use crate::subagents::fixtures::{self, task_id, three};
 use crate::sync::SyncHub;
 
 /// A mounted chat of session 1 showing `scene`.
-pub(super) fn shown<'a>(
-    cx: &'a mut TestAppContext,
+pub(super) fn shown(
+    cx: &mut TestAppContext,
     scene: &fixtures::Scene,
-) -> (Entity<ChatView>, &'a mut VisualTestContext) {
-    let (host, cx) = mount(cx);
+) -> (Entity<ChatView>, VisualTestContext) {
+    let (host, mut window_cx) = mount(cx);
+    let cx = &mut window_cx;
     let chat = cx.update(|_, cx| host.read(cx).left.clone());
     serve_live(cx, vec![(1, scene.snapshot()), (2, live(1, ""))], 0);
     // Every view current, so actions can go.
     serve_timeline(cx, 1, scene.rows.clone());
     serve_timeline(cx, 2, Vec::new());
-    (chat, cx)
+    (chat, window_cx)
 }
 
 /// How many leases hold subagent `task`'s scope.
@@ -33,7 +34,7 @@ pub(super) fn holders(cx: &mut VisualTestContext, task: &TaskId) -> usize {
 fn open(chat: &Entity<ChatView>, task: &TaskId, cx: &mut VisualTestContext) {
     let task = task.clone();
     chat.update(cx, |chat, cx| chat.open_subagent(task, cx));
-    cx.run_until_parked();
+    cx.run_until_parked_with_frame();
 }
 
 fn opened(chat: &Entity<ChatView>, cx: &mut VisualTestContext) -> Option<TaskId> {
@@ -53,7 +54,8 @@ pub(super) fn acted(cx: &mut VisualTestContext) -> Vec<Action> {
 
 #[gpui::test]
 fn opening_holds_its_scope_once_and_switching_lets_the_last_go(cx: &mut TestAppContext) {
-    let (chat, cx) = shown(cx, &three());
+    let (chat, mut cx) = shown(cx, &three());
+    let cx = &mut cx;
     let (a, b) = (task_id("a"), task_id("b"));
     open(&chat, &a, cx);
     assert_eq!(opened(&chat, cx), Some(a.clone()));
@@ -65,7 +67,7 @@ fn opening_holds_its_scope_once_and_switching_lets_the_last_go(cx: &mut TestAppC
     assert_eq!(opened(&chat, cx), Some(b.clone()));
     assert_eq!((holders(cx, &a), holders(cx, &b)), (0, 1));
     chat.update_in(cx, |chat, window, cx| chat.close_subagent(window, cx));
-    cx.run_until_parked();
+    cx.run_until_parked_with_frame();
     assert_eq!(opened(&chat, cx), None);
     assert_eq!(holders(cx, &b), 0);
     // Nothing was asked of chasmd: no session, no side chat, no prompt.

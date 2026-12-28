@@ -30,12 +30,12 @@ fn attach(made: Result<Attachment, String>, after: Duration, cx: &mut VisualTest
     });
     let actions = cx.update(|_, cx| Actions::global(cx));
     actions.update(cx, |a, cx| a.queue_import(session(1), None, task, cx));
-    cx.run_until_parked();
+    cx.run_until_parked_with_frame();
 }
 
 fn pass(time: Duration, cx: &mut VisualTestContext) {
-    cx.executor().advance_clock(time);
-    cx.run_until_parked();
+    cx.advance_clock(time);
+    cx.run_until_parked_with_frame();
 }
 
 /// Where the transcript ends, which moves as the composer changes height.
@@ -49,7 +49,8 @@ fn tile(id: &'static str, cx: &mut VisualTestContext) -> Option<Bounds<Pixels>> 
 
 #[gpui::test]
 fn several_keep_the_order_they_came_in(cx: &mut TestAppContext) {
-    let (chat, cx) = asked(cx, live(1, ""));
+    let (chat, mut cx) = asked(cx, live(1, ""));
+    let cx = &mut cx;
     let (_home, paths) = store(cx);
     let clip = Attachment::Video {
         path: "/tmp/clip.mp4".into(),
@@ -80,7 +81,8 @@ fn several_keep_the_order_they_came_in(cx: &mut TestAppContext) {
 
 #[gpui::test]
 fn a_file_that_fails_takes_its_tile_with_it(cx: &mut TestAppContext) {
-    let (chat, cx) = asked(cx, live(1, ""));
+    let (chat, mut cx) = asked(cx, live(1, ""));
+    let cx = &mut cx;
     let (_home, _paths) = store(cx);
     let bare = foot(&chat, cx);
     attach(Err("no such file".into()), SLOW, cx);
@@ -100,13 +102,14 @@ fn a_file_that_fails_takes_its_tile_with_it(cx: &mut TestAppContext) {
     cx.update(|_, cx| {
         Actions::global(cx).update(cx, |a, cx| a.dismiss_notice(session(1), cx));
     });
-    cx.run_until_parked();
+    cx.run_until_parked_with_frame();
     assert_eq!(foot(&chat, cx), bare);
 }
 
 #[gpui::test]
 fn a_file_on_its_way_can_be_removed_and_holds_the_prompt(cx: &mut TestAppContext) {
-    let (chat, cx) = asked(cx, live(1, ""));
+    let (chat, mut cx) = asked(cx, live(1, ""));
+    let cx = &mut cx;
     let (_home, paths) = store(cx);
     cx.simulate_input("look");
     attach(Ok(image(&paths, 1)), SLOW, cx);
@@ -116,7 +119,7 @@ fn a_file_on_its_way_can_be_removed_and_holds_the_prompt(cx: &mut TestAppContext
     let remove = tile("attachment-remove-0", cx).expect("its ×").center();
     cx.simulate_mouse_move(remove, None, Modifiers::none());
     cx.simulate_click(remove, Modifiers::none());
-    cx.run_until_parked();
+    cx.run_until_parked_with_frame();
     assert_eq!(tile("attachment-waiting-0", cx), None);
     pass(SLOW, cx);
     assert!(chips(&chat, cx).is_empty());

@@ -2514,21 +2514,18 @@ mod tests {
         scope: Scope,
         rows: Vec<Row>,
         cx: &mut TestAppContext,
-    ) -> (
-        Entity<Cleanup>,
-        Rc<RefCell<Vec<String>>>,
-        &mut VisualTestContext,
-    ) {
+    ) -> (Entity<Cleanup>, Rc<RefCell<Vec<String>>>, VisualTestContext) {
         cx.update(|cx| {
             SyncHub::init_offline(cx);
             init(cx);
         });
-        let (sheet, cx) = cx.add_window_view(|window, cx| {
+        let (sheet, mut window_cx) = cx.add_window_view(|window, cx| {
             let mut sheet = Cleanup::new(scope, HashMap::new(), window, cx);
             sheet.lists = HashMap::from([(None, Load::Ready(Vec::new()))]);
             sheet.rows = rows;
             sheet
         });
+        let cx = &mut window_cx;
         let finished = Rc::new(RefCell::new(Vec::new()));
         let seen = finished.clone();
         cx.update(|_, cx| {
@@ -2539,7 +2536,7 @@ mod tests {
             })
             .detach();
         });
-        (sheet, finished, cx)
+        (sheet, finished, window_cx)
     }
 
     /// The removals sent, in order: worktree, token and whether the branch
@@ -2572,7 +2569,7 @@ mod tests {
                 )
             })
         });
-        cx.run_until_parked();
+        cx.run_until_parked_with_frame();
     }
 
     fn done() -> ActResult {
@@ -2600,7 +2597,8 @@ mod tests {
     #[gpui::test]
     fn a_scoped_cleanup_removes_only_its_projects_selection(cx: &mut TestAppContext) {
         let rows = vec![row("b", "/w/b1", false), row("a", "/w/a1", true)];
-        let (sheet, _, cx) = mount(Scope::Project(ProjectId("a".into())), rows, cx);
+        let (sheet, _, mut cx) = mount(Scope::Project(ProjectId("a".into())), rows, cx);
+        let cx = &mut cx;
         sheet.update(cx, |sheet, cx| sheet.start(cx));
         let sent = sent(cx);
         assert_eq!(sent.len(), 1, "{sent:?}");
@@ -2628,7 +2626,8 @@ mod tests {
             changed: 2,
             untracked: 0,
         }]);
-        let (sheet, _, cx) = mount(Scope::All, vec![unpicked, free, held], cx);
+        let (sheet, _, mut cx) = mount(Scope::All, vec![unpicked, free, held], cx);
+        let cx = &mut cx;
         let picked = vec![worktree("b", "/w/b1"), worktree("a", "/w/a2")];
         sheet.update_in(cx, |sheet, window, cx| {
             sheet.show(Scope::Picked(picked), window, cx)
@@ -2665,7 +2664,8 @@ mod tests {
             row("b", "/w/b1", true),
             row("a", "/w/a4", false),
         ];
-        let (sheet, finished, cx) = mount(Scope::All, rows, cx);
+        let (sheet, finished, mut cx) = mount(Scope::All, rows, cx);
+        let cx = &mut cx;
         sheet.update(cx, |sheet, cx| sheet.start(cx));
         let sends = |cx: &mut VisualTestContext| {
             (sent(cx).into_iter())
@@ -2737,7 +2737,8 @@ mod tests {
 
     #[gpui::test]
     fn enter_removes_then_closes_the_result_only_once_it_was_seen(cx: &mut TestAppContext) {
-        let (sheet, _, cx) = mount(Scope::All, vec![row("a", "/w/a1", false)], cx);
+        let (sheet, _, mut cx) = mount(Scope::All, vec![row("a", "/w/a1", false)], cx);
+        let cx = &mut cx;
         let dismissed = Rc::new(RefCell::new(0));
         let seen = dismissed.clone();
         cx.update(|window, cx| {
@@ -2748,7 +2749,7 @@ mod tests {
             })
             .detach();
         });
-        cx.run_until_parked();
+        cx.run_until_parked_with_frame();
         press("enter", true, cx);
         assert!(sheet.read_with(cx, |sheet, _| sheet.error.is_none()));
         press("enter", false, cx);
@@ -2763,7 +2764,7 @@ mod tests {
         // The second press of two, and the repeats of one held.
         press("enter", false, cx);
         assert_eq!(*dismissed.borrow(), 0);
-        cx.executor().advance_clock(RESULT_SEEN);
+        cx.advance_clock(RESULT_SEEN);
         press("enter", true, cx);
         assert_eq!(*dismissed.borrow(), 0);
         press("enter", false, cx);
@@ -2771,7 +2772,7 @@ mod tests {
     }
 
     /// The sheet for `scope`, asking chasmd for its worktrees.
-    fn open(scope: Scope, cx: &mut TestAppContext) -> (Entity<Cleanup>, &mut VisualTestContext) {
+    fn open(scope: Scope, cx: &mut TestAppContext) -> (Entity<Cleanup>, VisualTestContext) {
         cx.update(|cx| {
             SyncHub::init_offline(cx);
             init(cx);
@@ -2834,7 +2835,8 @@ mod tests {
     #[gpui::test]
     fn a_project_waits_for_no_other_until_the_menu_offers_them(cx: &mut TestAppContext) {
         let a = || Scope::Project(ProjectId("a".into()));
-        let (sheet, cx) = open(a(), cx);
+        let (sheet, mut cx) = open(a(), cx);
+        let cx = &mut cx;
         let projects = |cx: &mut VisualTestContext| -> Vec<_> {
             asked(cx).into_iter().map(|(_, p)| p).collect()
         };
@@ -2866,7 +2868,8 @@ mod tests {
             worktree("a", "/w/a2"),
             worktree("gone", "/w/fix"),
         ];
-        let (sheet, cx) = open(Scope::Picked(picked), cx);
+        let (sheet, mut cx) = open(Scope::Picked(picked), cx);
+        let cx = &mut cx;
         let projects: Vec<_> = asked(cx).into_iter().map(|(_, p)| p).collect();
         assert_eq!(projects, [Some("a".to_owned()), Some("gone".to_owned())]);
         let of_a = [("a", "/w/a1"), ("a", "/w/a2"), ("a", "/w/a3")];
@@ -2917,7 +2920,8 @@ mod tests {
                 ..merged("a", "/w/a4", "merged")
             },
         ];
-        let (sheet, _, cx) = mount(Scope::All, rows, cx);
+        let (sheet, _, mut cx) = mount(Scope::All, rows, cx);
+        let cx = &mut cx;
         let toggle =
             |cx: &mut VisualTestContext| sheet.update(cx, |sheet, cx| sheet.toggle_branches(cx));
         let says = |cx: &mut VisualTestContext| sheet.read_with(cx, |s, _| s.branches_words());
@@ -2957,7 +2961,8 @@ mod tests {
             // The list said it is merged, so it opened ticked.
             unchecked("/w/a3", true),
         ];
-        let (sheet, _, cx) = mount(Scope::All, rows, cx);
+        let (sheet, _, mut cx) = mount(Scope::All, rows, cx);
+        let cx = &mut cx;
         let toggle =
             |cx: &mut VisualTestContext| sheet.update(cx, |sheet, cx| sheet.toggle_branches(cx));
         toggle(cx);
@@ -3160,7 +3165,8 @@ mod tests {
             dirty("d", "/w/d1"),
         ];
         let picked = (rows.iter()).map(|r| r.c.worktree.clone()).collect();
-        let (sheet, finished, cx) = mount(Scope::Picked(picked), rows, cx);
+        let (sheet, finished, mut cx) = mount(Scope::Picked(picked), rows, cx);
+        let cx = &mut cx;
         sheet.update(cx, |sheet, cx| {
             sheet.toggle(1, cx);
             sheet.toggle(2, cx);
@@ -3220,7 +3226,8 @@ mod tests {
             merged(row("a", "/w/a2", false)),
             merged(dirty("a", "/w/a3")),
         ];
-        let (sheet, _, cx) = mount(Scope::All, rows, cx);
+        let (sheet, _, mut cx) = mount(Scope::All, rows, cx);
+        let cx = &mut cx;
         let group = Group::Reason(CleanupReason::PrMerged);
         sheet.update(cx, |sheet, cx| sheet.toggle_group(group, cx));
         assert_eq!(chosen(&sheet, cx), ["/w/a1", "/w/a2"]);
@@ -3240,7 +3247,8 @@ mod tests {
         let mut unchecked = row("a", "/w/a1", true);
         unchecked.inspection = Load::Pending(req);
         unchecked.touched = true;
-        let (sheet, _, cx) = mount(Scope::All, vec![unchecked], cx);
+        let (sheet, _, mut cx) = mount(Scope::All, vec![unchecked], cx);
+        let cx = &mut cx;
         let Load::Ready(inspection) = dirty("a", "/w/a1").inspection else {
             unreachable!()
         };

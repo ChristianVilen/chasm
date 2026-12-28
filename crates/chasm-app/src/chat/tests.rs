@@ -41,7 +41,7 @@ pub(super) fn session(n: u8) -> SessionId {
     format!("{:026}", n).parse().unwrap()
 }
 
-pub(super) fn mount(cx: &mut TestAppContext) -> (Entity<Host>, &mut VisualTestContext) {
+pub(super) fn mount(cx: &mut TestAppContext) -> (Entity<Host>, VisualTestContext) {
     cx.update(|cx| {
         chasm_editor::init(cx);
         composer::init(cx);
@@ -93,16 +93,14 @@ impl Render for Split {
     }
 }
 
-pub(super) fn mount_split(
-    cx: &mut TestAppContext,
-) -> (Vec<Entity<ChatView>>, &mut VisualTestContext) {
-    let (_, chats, cx) = mount_split_host(cx);
-    (chats, cx)
+pub(super) fn mount_split(cx: &mut TestAppContext) -> (Vec<Entity<ChatView>>, VisualTestContext) {
+    let (_, chats, window_cx) = mount_split_host(cx);
+    (chats, window_cx)
 }
 
 fn mount_split_host(
     cx: &mut TestAppContext,
-) -> (Entity<Split>, Vec<Entity<ChatView>>, &mut VisualTestContext) {
+) -> (Entity<Split>, Vec<Entity<ChatView>>, VisualTestContext) {
     cx.update(|cx| {
         chasm_editor::init(cx);
         composer::init(cx);
@@ -115,7 +113,7 @@ fn mount_split_host(
         SyncHub::init_offline(cx);
         Actions::init(cx);
     });
-    let (split, cx) = cx.add_window_view(|window, cx| {
+    let (split, mut window_cx) = cx.add_window_view(|window, cx| {
         let chats: Vec<_> = (1..=3)
             .map(|n| {
                 let mode = if n == 1 { Mode::Active } else { Mode::ReadOnly };
@@ -128,9 +126,10 @@ fn mount_split_host(
         let layer = cx.new(|_| crate::icons::Spinners::new(scopes));
         Split { chats, layer }
     });
-    cx.run_until_parked();
+    let cx = &mut window_cx;
+    cx.run_until_parked_with_frame();
     let chats = split.read_with(cx, |split, _| split.chats.clone());
-    (split, chats, cx)
+    (split, chats, window_cx)
 }
 
 /// Scrolls the transcript to its top and asks for the frame that shows it,
@@ -143,6 +142,18 @@ fn scroll_to_top(chat: &Entity<ChatView>, cx: &mut VisualTestContext) {
 }
 
 /// Each chat's renders so far.
+/// Presses `keys` one after another and lets go of none.
+pub(crate) fn hold(cx: &mut VisualTestContext, keys: &'static str) {
+    for key in keys.split(' ') {
+        cx.simulate_event(gpui::KeyDownEvent {
+            keystroke: gpui::Keystroke::parse(key).unwrap(),
+            is_held: false,
+            prefer_character_input: false,
+        });
+        cx.run_until_parked_with_frame();
+    }
+}
+
 fn all_renders(chats: &[Entity<ChatView>]) -> Vec<usize> {
     chats.iter().map(renders).collect()
 }
@@ -257,7 +268,7 @@ fn serve_live_to(
         events.push(Event::State(ConnState::Ready));
     }
     hub.update(cx, |hub, cx| hub.apply_events(events, cx));
-    cx.run_until_parked();
+    cx.run_until_parked_with_frame();
 }
 
 pub(crate) fn live(rev: u64, text: &str) -> chasm_protocol::LiveSnapshot {
@@ -340,7 +351,7 @@ fn serve_scope_to(
         },
     ];
     hub.update(cx, |hub, cx| hub.apply_events(events, cx));
-    cx.run_until_parked();
+    cx.run_until_parked_with_frame();
 }
 
 pub(super) fn reply(
@@ -372,7 +383,8 @@ pub(super) fn reply(
 /// A chat says that the disk is full while it is.
 #[gpui::test]
 fn a_full_disk_shows_over_the_chat(cx: &mut TestAppContext) {
-    let (host, cx) = mount(cx);
+    let (host, mut cx) = mount(cx);
+    let cx = &mut cx;
     let chat = host.read_with(cx, |host, _| host.left.clone());
     serve_live(cx, vec![(1, live(1, "")), (2, live(1, ""))], 0);
     for full in [true, false] {
@@ -382,7 +394,7 @@ fn a_full_disk_shows_over_the_chat(cx: &mut TestAppContext) {
             chat.facts = Some(facts);
             cx.notify();
         });
-        cx.run_until_parked();
+        cx.run_until_parked_with_frame();
         assert_eq!(cx.debug_bounds("disk-full").is_some(), full);
     }
 }
@@ -391,7 +403,8 @@ fn a_full_disk_shows_over_the_chat(cx: &mut TestAppContext) {
 /// send it again in view, until chasmd drops it.
 #[gpui::test]
 fn an_unsent_prompt_shows_with_its_resend(cx: &mut TestAppContext) {
-    let (host, cx) = mount(cx);
+    let (host, mut cx) = mount(cx);
+    let cx = &mut cx;
     let chat = host.read_with(cx, |host, _| host.left.clone());
     let mut failed = live(1, "");
     failed.outbox.push(chasm_protocol::OutboxRow {
@@ -445,7 +458,7 @@ pub(super) fn scope_delta(
         },
     };
     hub.update(cx, |hub, cx| hub.apply_events(vec![delta], cx));
-    cx.run_until_parked();
+    cx.run_until_parked_with_frame();
 }
 
 /// `session(1)`'s `Live` with an open question request for each of
@@ -493,8 +506,9 @@ pub(super) fn ask_id() -> RequestId {
 pub(crate) fn asked(
     cx: &mut TestAppContext,
     live: chasm_protocol::LiveSnapshot,
-) -> (Entity<ChatView>, &mut VisualTestContext) {
-    let (chats, cx) = mount_split(cx);
+) -> (Entity<ChatView>, VisualTestContext) {
+    let (chats, mut window_cx) = mount_split(cx);
+    let cx = &mut window_cx;
     serve_live(
         cx,
         vec![(1, live), (2, self::live(1, "")), (3, self::live(1, ""))],
@@ -509,8 +523,8 @@ pub(crate) fn asked(
         let focus = chat.read(cx).editor.read(cx).focus_handle(cx);
         window.focus(&focus, cx);
     });
-    cx.run_until_parked();
-    (chat, cx)
+    cx.run_until_parked_with_frame();
+    (chat, window_cx)
 }
 
 pub(crate) fn approval(provider: &str, command: &str) -> chasm_model::OpenRequest {
@@ -700,8 +714,9 @@ fn transcript(
     cx: &mut TestAppContext,
     live: chasm_protocol::LiveSnapshot,
     rows: Vec<chasm_protocol::TimelineRow>,
-) -> (Entity<ChatView>, &mut VisualTestContext) {
-    let (chats, cx) = mount_split(cx);
+) -> (Entity<ChatView>, VisualTestContext) {
+    let (chats, mut window_cx) = mount_split(cx);
+    let cx = &mut window_cx;
     serve_live(
         cx,
         vec![(1, live), (2, self::live(1, "")), (3, self::live(1, ""))],
@@ -717,7 +732,7 @@ fn transcript(
         window.focus(&focus, cx);
     });
     find::tests::frames(cx);
-    (chat, cx)
+    (chat, window_cx)
 }
 
 fn sends(cx: &mut VisualTestContext) -> Vec<String> {
@@ -740,7 +755,7 @@ fn list_prompts(chat: &Entity<ChatView>, prompts: &[&str], cx: &mut VisualTestCo
         });
         chat.recall_listed(&crate::sync::Fetched { req, body }, cx);
     });
-    cx.run_until_parked();
+    cx.run_until_parked_with_frame();
 }
 
 fn asked_prompts(chat: &Entity<ChatView>, cx: &mut VisualTestContext) -> bool {
@@ -853,11 +868,9 @@ fn asking_form(draft: &str) -> chasm_protocol::LiveSnapshot {
 /// A Codex session with `draft` as its follow-up, the caret after its
 /// fourth byte, then asking a form, whose first question the user has the
 /// composer answer.
-fn form_over<'a>(
-    cx: &'a mut TestAppContext,
-    draft: &str,
-) -> (Entity<ChatView>, &'a mut VisualTestContext) {
-    let (chat, cx) = asked(cx, live(1, draft));
+fn form_over(cx: &mut TestAppContext, draft: &str) -> (Entity<ChatView>, VisualTestContext) {
+    let (chat, mut window_cx) = asked(cx, live(1, draft));
+    let cx = &mut window_cx;
     chat.update(cx, |chat, cx| {
         chat.facts = Some(facts(chasm_model::Harness::Codex, String::new()));
         chat.editor.update(cx, |e, cx| e.select_range(4..4, cx));
@@ -866,8 +879,8 @@ fn form_over<'a>(
     chat.update_in(cx, |chat, window, cx| {
         chat.write_own(&ask_id(), 0, window, cx)
     });
-    cx.run_until_parked();
-    (chat, cx)
+    cx.run_until_parked_with_frame();
+    (chat, window_cx)
 }
 
 fn own(chat: &Entity<ChatView>, qi: usize, cx: &mut VisualTestContext) -> String {
@@ -883,7 +896,7 @@ fn own(chat: &Entity<ChatView>, qi: usize, cx: &mut VisualTestContext) -> String
 /// typed before.
 fn read_request(cx: &mut VisualTestContext) {
     find::tests::frames(cx);
-    cx.executor().advance_clock(SETTLE);
+    cx.advance_clock(SETTLE);
     find::tests::frames(cx);
     save_draft(cx);
 }
@@ -918,27 +931,28 @@ fn save_draft(cx: &mut VisualTestContext) {
 
 /// `session(1)` showing `live`, run by `harness`, and once the user had
 /// time to read what it asks, `draft` written.
-fn asked_of<'a>(
-    cx: &'a mut TestAppContext,
+fn asked_of(
+    cx: &mut TestAppContext,
     harness: chasm_model::Harness,
     mut live: chasm_protocol::LiveSnapshot,
     draft: &str,
-) -> (Entity<ChatView>, &'a mut VisualTestContext) {
+) -> (Entity<ChatView>, VisualTestContext) {
     live.draft.text.clear();
-    let (chat, cx) = asked(cx, live);
+    let (chat, mut window_cx) = asked(cx, live);
+    let cx = &mut window_cx;
     chat.update(cx, |chat, cx| {
         chat.facts = Some(facts(harness, String::new()));
         cx.notify();
     });
     read_request(cx);
     write_draft(draft, cx);
-    (chat, cx)
+    (chat, window_cx)
 }
 
 /// Writes `draft` as `session(1)`'s follow-up, in one go as a paste does.
 fn write_draft(draft: &str, cx: &mut VisualTestContext) {
     cx.update(|_, cx| Actions::global(cx).update(cx, |a, cx| a.edited(session(1), draft, cx)));
-    cx.run_until_parked();
+    cx.run_until_parked_with_frame();
 }
 
 fn acted(cx: &mut VisualTestContext) -> Vec<chasm_protocol::Action> {
@@ -960,7 +974,8 @@ fn follow_up_answers(cx: &mut TestAppContext, harness: chasm_model::Harness) {
     } else {
         asking(&[(2, false)])
     };
-    let (chat, cx) = asked_of(cx, harness, live, "Yes, add it");
+    let (chat, mut cx) = asked_of(cx, harness, live, "Yes, add it");
+    let cx = &mut cx;
     cx.simulate_keystrokes("enter");
     let answers: Vec<_> = (acted(cx).into_iter())
         .filter_map(|action| match action {

@@ -359,7 +359,7 @@ mod tests {
             assert!(index.citations(root, cx).is_none());
             assert!(index.paths(root, cx).is_none());
         });
-        cx.run_until_parked();
+        cx.run_until_parked_with_frame();
         let paths = index.update(cx, |index, cx| index.paths(root, cx).unwrap());
         assert!(paths.change("new.txt").unwrap().added);
 
@@ -369,7 +369,7 @@ mod tests {
             entry.read = Some(Instant::now() - STALE);
             assert!(Arc::ptr_eq(&index.citations(root, cx).unwrap(), &paths));
         });
-        cx.run_until_parked();
+        cx.run_until_parked_with_frame();
         let citations = index.update(cx, |index, cx| {
             let names = index.citations(root, cx).unwrap();
             assert!(names.contains("second.txt"));
@@ -377,7 +377,7 @@ mod tests {
             assert!(index.paths(root, cx).is_none());
             names
         });
-        cx.run_until_parked();
+        cx.run_until_parked_with_frame();
         let complete = index.update(cx, |index, cx| index.paths(root, cx).unwrap());
         assert!(Arc::ptr_eq(&citations.packed, &complete.packed));
         assert!(complete.change("second.txt").unwrap().added);

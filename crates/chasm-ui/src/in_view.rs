@@ -25,14 +25,6 @@ pub struct InView {
     build: Option<Build>,
 }
 
-impl IntoElement for InView {
-    type Element = Self;
-
-    fn into_element(self) -> Self {
-        self
-    }
-}
-
 impl Element for InView {
     type RequestLayoutState = ();
     type PrepaintState = Option<AnyElement>;
@@ -111,14 +103,6 @@ pub fn width_of(children: impl IntoIterator<Item = AnyElement>) -> WidthOf {
 }
 
 pub struct WidthOf(Vec<AnyElement>);
-
-impl IntoElement for WidthOf {
-    type Element = Self;
-
-    fn into_element(self) -> Self {
-        self
-    }
-}
 
 impl Element for WidthOf {
     type RequestLayoutState = ();

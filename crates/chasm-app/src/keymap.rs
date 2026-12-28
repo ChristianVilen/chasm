@@ -1233,20 +1233,19 @@ mod tests {
         });
     }
 
-    fn running_composer(
-        cx: &mut gpui::TestAppContext,
-        map: Keymap,
-    ) -> &mut gpui::VisualTestContext {
+    fn running_composer(cx: &mut gpui::TestAppContext, map: Keymap) -> gpui::VisualTestContext {
         use crate::chat::tests::{asked, running_live};
-        let (_, cx) = asked(cx, running_live());
+        let (_, mut window_cx) = asked(cx, running_live());
+        let cx = &mut window_cx;
         cx.update(|_, cx| apply(&map, cx));
         cx.simulate_input("one");
-        cx
+        window_cx
     }
 
     #[gpui::test]
     fn enter_steers_and_shift_enter_inserts_a_newline(cx: &mut gpui::TestAppContext) {
-        let cx = running_composer(cx, Keymap::default());
+        let mut cx = running_composer(cx, Keymap::default());
+        let cx = &mut cx;
         cx.simulate_keystrokes("shift-enter");
         cx.simulate_input("two");
         assert_send(cx, "enter", "one\ntwo", SendMode::Steer);
@@ -1254,14 +1253,16 @@ mod tests {
 
     #[gpui::test]
     fn option_enter_queues_a_follow_up(cx: &mut gpui::TestAppContext) {
-        let cx = running_composer(cx, Keymap::default());
+        let mut cx = running_composer(cx, Keymap::default());
+        let cx = &mut cx;
         assert_send(cx, "alt-enter", "one", SendMode::Queue);
     }
 
     #[gpui::test]
     fn idle_enter_sends_a_normal_prompt(cx: &mut gpui::TestAppContext) {
         use crate::chat::tests::{asked, live};
-        let (_, cx) = asked(cx, live(1, ""));
+        let (_, mut cx) = asked(cx, live(1, ""));
+        let cx = &mut cx;
         cx.update(|_, cx| apply(&Keymap::default(), cx));
         cx.simulate_input("one");
         assert_send(cx, "enter", "one", SendMode::Queue);
@@ -1272,7 +1273,8 @@ mod tests {
         let map = configured(
             "keys:\n  composer:\n    enter: none\n    alt-enter: none\n    cmd-enter: send\n",
         );
-        let cx = running_composer(cx, map);
+        let mut cx = running_composer(cx, map);
+        let cx = &mut cx;
         cx.simulate_keystrokes("enter alt-enter");
         cx.simulate_input("two");
         assert_send(cx, "cmd-enter", "one\ntwo", SendMode::Queue);
@@ -1372,11 +1374,12 @@ mod tests {
     #[gpui::test]
     fn a_focused_terminal_leaves_the_direct_focus_keys_to_the_shell(cx: &mut gpui::TestAppContext) {
         cx.update(|cx| apply(&Keymap::default(), cx));
-        let (view, vcx) = cx.add_window_view(|_, cx| ShellOverTerminal {
+        let (view, mut vcx) = cx.add_window_view(|_, cx| ShellOverTerminal {
             focus: cx.focus_handle(),
             ran: Vec::new(),
             typed: Vec::new(),
         });
+        let vcx = &mut vcx;
         vcx.update(|window, cx| {
             let focus = view.read(cx).focus.clone();
             window.focus(&focus, cx);
@@ -1503,11 +1506,12 @@ mod tests {
         assert_eq!(bound(cx), [KEYS[0], KEYS[1], "alt-x"].map(in_terminal));
 
         // This terminal scrolls nothing, as on the alternate screen.
-        let (view, vcx) = cx.add_window_view(|_, cx| ShellOverTerminal {
+        let (view, mut vcx) = cx.add_window_view(|_, cx| ShellOverTerminal {
             focus: cx.focus_handle(),
             ran: Vec::new(),
             typed: Vec::new(),
         });
+        let vcx = &mut vcx;
         vcx.update(|window, cx| {
             let focus = view.read(cx).focus.clone();
             window.focus(&focus, cx);

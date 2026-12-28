@@ -886,7 +886,10 @@ impl TextSelection {
     fn copy(&mut self, cx: &mut Context<Self>) {
         let text = self.selected_text();
         if !text.is_empty() {
-            cx.write_to_clipboard(ClipboardItem::new_string(text));
+            cx.write_clipboard(
+                gpui::ClipboardKind::Standard,
+                ClipboardItem::new_string(text),
+            );
         }
     }
 }
@@ -1261,7 +1264,8 @@ mod tests {
     #[gpui::test]
     fn mouse_selection_writes_primary_and_select_all_does_not(cx: &mut gpui::TestAppContext) {
         let state = cx.new(TextSelection::new);
-        let (_, cx) = cx.add_window_view(|_, _| gpui::Empty);
+        let (_, mut cx) = cx.add_window_view(|_, _| gpui::Empty);
+        let cx = &mut cx;
         let bounds = Bounds::new(point(px(0.), px(0.)), gpui::size(px(120.), px(20.)));
         let register = |cx: &mut gpui::VisualTestContext| {
             state.update(cx, |s, _| {
@@ -1275,10 +1279,16 @@ mod tests {
             });
         };
         let primary = |cx: &mut gpui::VisualTestContext| {
-            cx.update(|_, cx| cx.read_from_primary().and_then(|item| item.text()))
+            cx.update(|_, cx| {
+                cx.read_clipboard(gpui::ClipboardKind::Primary)
+                    .and_then(|item| item.text())
+            })
         };
         let clipboard = |cx: &mut gpui::VisualTestContext| {
-            cx.update(|_, cx| cx.read_from_clipboard().and_then(|item| item.text()))
+            cx.update(|_, cx| {
+                cx.read_clipboard(gpui::ClipboardKind::Standard)
+                    .and_then(|item| item.text())
+            })
         };
 
         let press = |x: f32, click_count, modifiers| MouseDownEvent {
@@ -1290,7 +1300,10 @@ mod tests {
         };
 
         cx.update(|_, cx| {
-            cx.write_to_clipboard(ClipboardItem::new_string("clipboard-kept".into()));
+            cx.write_clipboard(
+                gpui::ClipboardKind::Standard,
+                ClipboardItem::new_string("clipboard-kept".into()),
+            );
         });
         register(cx);
 

@@ -481,7 +481,9 @@ impl Browser {
                 let at = b.on_live_page(e.position);
                 // GPUI's positive delta shows what is above; the page's
                 // what is below.
-                let delta = e.delta.pixel_delta(window.line_height());
+                let delta = e
+                    .delta
+                    .pixel_delta(window.line_height(), b.bounds.get().size);
                 let modifiers = keys(e.modifiers);
                 b.host.engine.scroll(
                     at.x.into(),

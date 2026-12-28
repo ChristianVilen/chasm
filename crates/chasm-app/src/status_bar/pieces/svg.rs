@@ -10,7 +10,11 @@ use std::sync::{Arc, OnceLock};
 use gpui::{RenderImage, Rgba};
 use resvg::{
     tiny_skia,
-    usvg::{self, fontdb, roxmltree},
+    usvg::{
+        self, FontData, FontKey, FontResolver,
+        filtra_types::{Node, Primitive},
+        fontdb, roxmltree,
+    },
 };
 
 use crate::style;
@@ -186,20 +190,38 @@ fn parse(svg: &str) -> Option<usvg::Tree> {
     )
     .ok()?;
     Elements::new(&xml).count(xml.root_element(), None, 0)?;
-    let mut options = usvg::Options {
+    let resolvers = usvg::Resolvers {
         // The reader opens no file an SVG names. A picture it holds is
         // left out too, as `Painted` doesn't count what one costs.
-        image_href_resolver: usvg::ImageHrefResolver {
-            resolve_data: Box::new(|_, _, _| None),
-            ..Default::default()
+        image_href: usvg::ImageHrefResolver {
+            resolve_data: Box::new(|_, _, _, _| None),
+            resolve_string: Box::new(|_, _, _| None),
         },
-        ..usvg::Options::default()
+        font: &BarFonts,
     };
-    if svg.contains("<text") {
-        options.fontdb = fonts();
-        options.font_resolver.select_font = Box::new(|font, fonts| select_font(font, fonts));
+    usvg::Tree::from_xmltree(&xml, &usvg::Options::default(), &resolvers).ok()
+}
+
+/// The system's fonts, read once text needs one, with the bar's choice
+/// among them.
+struct BarFonts;
+
+impl FontResolver for BarFonts {
+    fn select_font(&self, font: &usvg::Font) -> Option<FontKey> {
+        let (database, _) = fonts();
+        let id = select_font(font, database)?;
+        // `FontdbResolver`, which the rest goes to, numbers the faces so.
+        let ix = database.faces().position(|face| face.id == id)?;
+        Some(FontKey(ix as u64))
     }
-    usvg::Tree::from_xmltree(&xml, &options).ok()
+
+    fn select_fallback(&self, c: char, font: &usvg::Font, used: &[FontKey]) -> Option<FontKey> {
+        fonts().1.select_fallback(c, font, used)
+    }
+
+    fn load(&self, key: FontKey) -> Option<FontData> {
+        fonts().1.load(key)
+    }
 }
 
 /// The font for a drawing's text: the one it names, else the one nearest
@@ -374,11 +396,11 @@ impl Painted {
         self.spend(20.)?;
         if group.should_isolate() {
             let bounds = group.abs_layer_bounding_box();
-            let layer = self.layer(bounds.width(), bounds.height());
+            let layer = bounds.map_or(16., |b| self.layer(b.width(), b.height()));
             self.spend(2. * layer)?;
             for filter in group.filters() {
-                for primitive in filter.primitives() {
-                    self.filter(primitive.kind(), layer)?;
+                for node in filter.nodes() {
+                    self.filter(node, layer)?;
                 }
             }
             let mut clip = group.clip_path();
@@ -405,8 +427,8 @@ impl Painted {
 
     fn path(&mut self, path: &usvg::Path) -> Option<()> {
         let bounds = path.abs_stroke_bounding_box();
-        let area = self
-            .layer(bounds.width(), bounds.height())
+        let area = bounds
+            .map_or(16., |b| self.layer(b.width(), b.height()))
             .min(self.canvas + 16.);
         self.spend(200. + 20. * path.data().len() as f64 + area)?;
         if let Some(fill) = path.fill() {
@@ -416,7 +438,8 @@ impl Painted {
             self.spend(20. * path.data().len() as f64 + area)?;
             if let Some(dashes) = stroke.dasharray() {
                 let own = path.bounding_box();
-                let long = f64::from(own.width() + own.height()) * path.data().len() as f64;
+                let long = own.map_or(0., |own| f64::from(own.width() + own.height()))
+                    * path.data().len() as f64;
                 let dash = f64::from(dashes.iter().sum::<f32>()) / dashes.len().max(1) as f64;
                 self.spend(100. * long / dash)?;
             }
@@ -435,27 +458,26 @@ impl Painted {
         }
     }
 
-    fn filter(&mut self, kind: &usvg::filter::Kind, layer: f64) -> Option<()> {
-        use usvg::filter::Kind;
+    fn filter(&mut self, node: &Node<usvg::Group>, layer: f64) -> Option<()> {
         // A blur also walks its reach at the ends of each line.
         let blur = |x: f32, y: f32| {
             30. * layer + 10. * f64::from(x + y) * self.scale * (layer.sqrt() + self.canvas.sqrt())
         };
-        let cost = match kind {
-            Kind::GaussianBlur(f) => blur(f.std_dev_x().get(), f.std_dev_y().get()),
-            Kind::DropShadow(f) => blur(f.std_dev_x().get(), f.std_dev_y().get()),
-            Kind::Turbulence(f) => 200. * f64::from(f.num_octaves().max(1)) * layer,
-            Kind::Morphology(f) => {
+        let cost = match &node.primitive {
+            Primitive::GaussianBlur(f) => blur(f.std_dev_x, f.std_dev_y),
+            Primitive::DropShadow(f) => blur(f.std_dev_x, f.std_dev_y),
+            Primitive::Turbulence(f) => 200. * f64::from(f.num_octaves.max(1)) * layer,
+            Primitive::Morphology(f) => {
                 let reach = |r: f32| (2. * f64::from(r) * self.scale).max(1.);
-                4. * layer * (reach(f.radius_x().get()) * reach(f.radius_y().get())).min(layer)
+                4. * layer * (reach(f.radius_x) * reach(f.radius_y)).min(layer)
             }
-            Kind::ConvolveMatrix(f) => {
-                4. * layer * f64::from(f.matrix().columns()) * f64::from(f.matrix().rows())
+            Primitive::ConvolveMatrix(f) => {
+                4. * layer * f64::from(f.order_x) * f64::from(f.order_y)
             }
-            Kind::DiffuseLighting(_) | Kind::SpecularLighting(_) => 60. * layer,
-            Kind::Merge(f) => 10. * layer * f.inputs().len() as f64,
-            Kind::Image(f) => {
-                self.group(f.root())?;
+            Primitive::DiffuseLighting(_) | Primitive::SpecularLighting(_) => 60. * layer,
+            Primitive::Merge(_) => 10. * layer * node.inputs.len() as f64,
+            Primitive::Image(root) => {
+                self.group(root)?;
                 10. * layer
             }
             _ => 20. * layer,

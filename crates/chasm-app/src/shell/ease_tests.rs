@@ -39,12 +39,13 @@ fn start(cx: &mut VisualTestContext, seq: u64, n: u8) {
         let index = hub.handle(&Topic::Index {}).unwrap();
         hub.apply_events(index_events(index, false, seq, vec![agent(n, "/one")]), cx);
     });
-    cx.run_until_parked();
+    cx.run_until_parked_with_frame();
 }
 
 /// Two worktrees with an agent each, as an app in use shows them.
-fn shown(cx: &mut TestAppContext) -> (Entity<Shell>, &mut VisualTestContext) {
-    let (shell, cx) = super::sidebar_view::tests::mount(cx);
+fn shown(cx: &mut TestAppContext) -> (Entity<Shell>, VisualTestContext) {
+    let (shell, mut window_cx) = super::sidebar_view::tests::mount(cx);
+    let cx = &mut window_cx;
     cx.update(|_, cx| crate::shell::init(cx));
     connect(
         cx,
@@ -57,7 +58,7 @@ fn shown(cx: &mut TestAppContext) -> (Entity<Shell>, &mut VisualTestContext) {
         ],
     );
     EASES.set(true);
-    (shell, cx)
+    (shell, window_cx)
 }
 
 fn at(cx: &mut VisualTestContext, selector: &str) -> Option<Bounds<Pixels>> {
@@ -79,7 +80,7 @@ fn settle(shell: &Entity<Shell>, cx: &mut VisualTestContext) {
 fn redraw(shell: &Entity<Shell>, cx: &mut VisualTestContext) {
     let sidebar = shell.read_with(cx, |s, _| s.sidebar.as_ref().unwrap().0.clone());
     sidebar.update(cx, |_, cx| cx.notify());
-    cx.run_until_parked();
+    cx.run_until_parked_with_frame();
 }
 
 fn moving(shell: &Entity<Shell>, cx: &mut VisualTestContext) -> bool {
@@ -88,7 +89,8 @@ fn moving(shell: &Entity<Shell>, cx: &mut VisualTestContext) -> bool {
 
 #[gpui::test]
 fn a_line_that_comes_makes_its_room_and_one_that_goes_gives_it_up(cx: &mut TestAppContext) {
-    let (shell, cx) = shown(cx);
+    let (shell, mut cx) = shown(cx);
+    let cx = &mut cx;
     assert!(!moving(&shell, cx), "what was loaded doesn't ease in");
     let before = top(cx, 2);
 
@@ -106,21 +108,22 @@ fn a_line_that_comes_makes_its_room_and_one_that_goes_gives_it_up(cx: &mut TestA
     shell.update(cx, |s, cx| {
         s.sidebar_event(sidebar::SidebarEvent::ToggleFold(ProjectId("p".into())), cx)
     });
-    cx.run_until_parked();
+    cx.run_until_parked_with_frame();
     assert!(moving(&shell, cx));
     settle(&shell, cx);
     assert_eq!(at(cx, &format!("agent-{}", id(1))), None);
     shell.update(cx, |s, cx| {
         s.sidebar_event(sidebar::SidebarEvent::ToggleFold(ProjectId("p".into())), cx)
     });
-    cx.run_until_parked();
+    cx.run_until_parked_with_frame();
     settle(&shell, cx);
     assert_eq!(top(cx, 2), after);
 }
 
 #[gpui::test]
 fn a_reconnect_or_reduced_motion_shows_rows_at_once(cx: &mut TestAppContext) {
-    let (shell, cx) = shown(cx);
+    let (shell, mut cx) = shown(cx);
+    let cx = &mut cx;
     // A fresh snapshot, as another connection sends.
     let rows = vec![
         project("p", "Repo", "/repo"),
@@ -134,7 +137,7 @@ fn a_reconnect_or_reduced_motion_shows_rows_at_once(cx: &mut TestAppContext) {
         hub.apply_events(vec![Event::State(ConnState::Disconnected)], cx);
         hub.apply_events(index_events(index, true, 1, rows), cx);
     });
-    cx.run_until_parked();
+    cx.run_until_parked_with_frame();
     assert!(!moving(&shell, cx));
     assert!(at(cx, &format!("agent-{}", id(3))).is_some());
 

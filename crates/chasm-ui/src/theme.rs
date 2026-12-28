@@ -655,15 +655,16 @@ mod tests {
             editor::init(cx);
             crate::menu::init(cx);
         });
-        let (field, cx) = cx.add_window_view(|_, cx| {
+        let (field, mut cx) = cx.add_window_view(|_, cx| {
             Field(cx.new(|cx| super::editor("some text", |cx| palette(cx).editor_style(), cx)))
         });
-        cx.run_until_parked();
+        let cx = &mut cx;
+        cx.run_until_parked_with_frame();
         assert!(cx.debug_bounds("menu-panel").is_none());
         let at = point(px(40.), px(30.));
         cx.simulate_mouse_down(at, MouseButton::Right, Modifiers::default());
         cx.simulate_mouse_up(at, MouseButton::Right, Modifiers::default());
-        cx.run_until_parked();
+        cx.run_until_parked_with_frame();
         assert!(cx.debug_bounds("menu-panel").is_some(), "no menu");
         // The menu takes focus within the field's, so what watches for
         // focus leaving the field sees none leave.
@@ -674,7 +675,7 @@ mod tests {
         // Cut, Copy, Paste, a separator, then Select All.
         let select_all = cx.debug_bounds("menu-item-4").unwrap().center();
         cx.simulate_click(select_all, Modifiers::default());
-        cx.run_until_parked();
+        cx.run_until_parked_with_frame();
         assert!(cx.debug_bounds("menu-panel").is_none(), "the menu stayed");
         let editor = field.read_with(cx, |f, _| f.0.clone());
         editor.read_with(cx, |e, _| assert_eq!(e.selected_range(), 0..9));
@@ -686,10 +687,10 @@ mod tests {
         editor.update(cx, |e, cx| e.select_range(0..0, cx));
         cx.simulate_mouse_down(at, MouseButton::Right, Modifiers::default());
         cx.simulate_mouse_up(at, MouseButton::Right, Modifiers::default());
-        cx.run_until_parked();
+        cx.run_until_parked_with_frame();
         let cut = cx.debug_bounds("menu-item-0").unwrap().center();
         cx.simulate_click(cut, Modifiers::default());
-        cx.run_until_parked();
+        cx.run_until_parked_with_frame();
         assert!(cx.debug_bounds("menu-panel").is_none(), "the menu stayed");
         assert!(focused(cx), "focus didn't come back");
     }
@@ -860,7 +861,7 @@ mod tests {
         let seen_colors_c = seen_colors.clone();
         let editor_styles_c = editor_styles.clone();
 
-        let (field, cx) = cx.add_window_view(|_, cx| {
+        let (field, mut cx) = cx.add_window_view(|_, cx| {
             cx.observe_global::<Theme>(move |_, cx| {
                 notifications_c.set(notifications_c.get() + 1);
                 // TLS and Theme global must agree inside observer callbacks.
@@ -886,7 +887,8 @@ mod tests {
                 )
             }))
         });
-        cx.run_until_parked();
+        let cx = &mut cx;
+        cx.run_until_parked_with_frame();
         assert_eq!(
             editor_styles.borrow().last().copied(),
             Some((
@@ -905,7 +907,7 @@ mod tests {
                 cx,
             );
         });
-        cx.run_until_parked();
+        cx.run_until_parked_with_frame();
 
         cx.update(|_, cx| {
             assert!(follows_system(cx));
@@ -933,18 +935,18 @@ mod tests {
                 cx,
             );
         });
-        cx.run_until_parked();
+        cx.run_until_parked_with_frame();
         assert_eq!(notifications.get(), count_before);
         assert_eq!(editor_styles.borrow().len(), styles_before);
 
         // Unrelated Theme changes (terminal offset) must not restyle editors.
         cx.update(|_, cx| set_terminal_offset(2., cx));
-        cx.run_until_parked();
+        cx.run_until_parked_with_frame();
         assert_eq!(editor_styles.borrow().len(), styles_before);
 
         // Flip OS appearance to dark -> resolves to Mocha, bumps revision, and restyles editor.
         cx.update(|_, cx| update_system_dark(true, cx));
-        cx.run_until_parked();
+        cx.run_until_parked_with_frame();
 
         cx.update(|_, cx| {
             assert_eq!(resolved(cx), ThemeId::CatppuccinMocha);
@@ -971,7 +973,7 @@ mod tests {
                 cx,
             );
         });
-        cx.run_until_parked();
+        cx.run_until_parked_with_frame();
 
         cx.update(|_, cx| {
             assert!(!follows_system(cx));

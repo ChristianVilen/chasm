@@ -6,7 +6,8 @@ use super::*;
 #[gpui::test]
 fn a_cut_reply_read_whole_is_drawn_whole(cx: &mut TestAppContext) {
     use chasm_protocol::FetchBody;
-    let (chats, cx) = mount_split(cx);
+    let (chats, mut cx) = mount_split(cx);
+    let cx = &mut cx;
     serve_live(cx, (1..=3).map(|n| (n, live(1, ""))).collect(), 0);
     let chat = chats[0].clone();
     let mut row = reply(1, "One.", chasm_model::ItemStatus::Complete);

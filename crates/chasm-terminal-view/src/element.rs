@@ -11,8 +11,8 @@
 use chasm_shim_protocol::{CursorShape, Rgb, Width};
 use gpui::{
     App, Bounds, ContentMask, Element, ElementId, Entity, GlobalElementId, Hitbox, HitboxBehavior,
-    Hsla, InspectorElementId, IntoElement, LayoutId, Pixels, StrikethroughStyle, Style,
-    UnderlineStyle, Window, fill, outline, point, px, relative, size,
+    Hsla, InspectorElementId, LayoutId, Pixels, StrikethroughStyle, Style, UnderlineStyle, Window,
+    fill, outline, point, px, relative, size,
 };
 
 use std::time::Instant;
@@ -57,14 +57,6 @@ impl TerminalElement {
     /// cell, for sizing the terminal to it.
     pub fn on_layout(mut self, f: impl Fn(CellGeometry, &mut Window, &mut App) + 'static) -> Self {
         self.on_layout = Some(Box::new(f));
-        self
-    }
-}
-
-impl IntoElement for TerminalElement {
-    type Element = Self;
-
-    fn into_element(self) -> Self {
         self
     }
 }
@@ -263,7 +255,7 @@ impl Element for TerminalElement {
                     }
                 };
                 // Same-color glyphs can share a draw order, saving GPUI an
-                // overlap check per glyph. The terminal bounds cover overhangs.
+                // overlap check per glyph.
                 // Keep fallback glyphs and emoji in their own draw order.
                 for run in visible
                     .chunk_by(|a, b| !a.shape.foreign && !b.shape.foreign && color(a) == color(b))
@@ -271,7 +263,7 @@ impl Element for TerminalElement {
                     if let [glyph] = run {
                         draw(window, glyph);
                     } else {
-                        window.paint_layer(bounds, |window| {
+                        window.paint_layer(|window| {
                             for glyph in run {
                                 draw(window, glyph);
                             }

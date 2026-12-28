@@ -1285,7 +1285,11 @@ impl HistoryBrowser {
             Line::Hit(at) => key_of(&self.hits[*at]) == *k,
             Line::Heading(_) => false,
         });
-        if let Some(line) = line {
+        let Some(line) = line else { return };
+        // The list would put a row below its top at the top, away from the
+        // heading above it, while it has measured none.
+        let top = self.list.logical_scroll_top().item_ix;
+        if line <= top || self.list.bounds_for_item(top).is_some() {
             self.list.scroll_to_reveal_item(line);
         }
     }
@@ -1523,12 +1527,14 @@ impl HistoryBrowser {
                     cx.emit(HistoryEvent::CopyLink(session));
                 }
             }
-            RowPick::CopyId => {
-                cx.write_to_clipboard(ClipboardItem::new_string(hit.native_id.clone()))
-            }
-            RowPick::CopyResume => {
-                cx.write_to_clipboard(ClipboardItem::new_string(hit.resume_command.clone()))
-            }
+            RowPick::CopyId => cx.write_clipboard(
+                gpui::ClipboardKind::Standard,
+                ClipboardItem::new_string(hit.native_id.clone()),
+            ),
+            RowPick::CopyResume => cx.write_clipboard(
+                gpui::ClipboardKind::Standard,
+                ClipboardItem::new_string(hit.resume_command.clone()),
+            ),
             RowPick::Reveal => crate::shell::reveal(std::path::Path::new(&hit.path), cx),
             RowPick::Delete => cx.emit(HistoryEvent::Delete(row.map(Box::new))),
         }
@@ -2911,22 +2917,22 @@ mod tests {
 
     type Sent = Rc<RefCell<Vec<(FetchId, FetchReq)>>>;
 
-    fn mount(cx: &mut TestAppContext) -> (Entity<HistoryBrowser>, Sent, &mut VisualTestContext) {
+    fn mount(cx: &mut TestAppContext) -> (Entity<HistoryBrowser>, Sent, VisualTestContext) {
         mount_in(cx, None)
     }
 
     /// History listing `profile`'s sessions.
-    fn mount_in<'a>(
-        cx: &'a mut TestAppContext,
+    fn mount_in(
+        cx: &mut TestAppContext,
         profile: Option<&str>,
-    ) -> (Entity<HistoryBrowser>, Sent, &'a mut VisualTestContext) {
+    ) -> (Entity<HistoryBrowser>, Sent, VisualTestContext) {
         let profile = profile.map(str::to_owned);
         let sent: Sent = Rc::default();
         let sources = vec![source(HERE, &sent, profile)];
-        let (view, cx) = cx.add_window_view(move |window, cx| {
+        let (view, window_cx) = cx.add_window_view(move |window, cx| {
             HistoryBrowser::with_sources(sources, HERE, None, window, cx)
         });
-        (view, sent, cx)
+        (view, sent, window_cx)
     }
 
     fn hit(n: usize) -> HistoryHit {
@@ -2985,7 +2991,7 @@ mod tests {
         cx: &mut VisualTestContext,
     ) {
         view.update(cx, |view, cx| view.fetched(host, req, &body, cx));
-        cx.run_until_parked();
+        cx.run_until_parked_with_frame();
     }
 
     fn last(sent: &Sent) -> (FetchId, FetchReq) {
@@ -3020,7 +3026,8 @@ mod tests {
 
     #[gpui::test]
     fn the_list_pages_on_as_its_end_draws_and_selects_the_newest(cx: &mut TestAppContext) {
-        let (view, sent, cx) = mount(cx);
+        let (view, sent, mut cx) = mount(cx);
+        let cx = &mut cx;
         let (first, req) = last(&sent);
         assert!(matches!(
             req,
@@ -3031,6 +3038,12 @@ mod tests {
             }
         ));
         answer(&view, first, page(0..20, true), cx);
+        // The heading above the newest is in view too.
+        view.read_with(cx, |view, _| {
+            assert!(matches!(view.lines[0], Line::Heading(_)));
+            let top = view.list.logical_scroll_top();
+            assert_eq!((top.item_ix, top.offset_in_item), (0, px(0.)));
+        });
         // The first page drew to its end: the next is asked for once,
         // after the last row, besides the newest one's messages.
         let asked: Vec<_> = sent
@@ -3069,7 +3082,7 @@ mod tests {
         };
         let before = browses();
         view.update(cx, |view, cx| view.step(30, cx));
-        cx.run_until_parked();
+        cx.run_until_parked_with_frame();
         assert_eq!(browses(), before);
     }
 
@@ -3078,7 +3091,8 @@ mod tests {
     /// best match's order.
     #[gpui::test]
     fn a_query_lists_its_best_match_first(cx: &mut TestAppContext) {
-        let (view, sent, cx) = mount(cx);
+        let (view, sent, mut cx) = mount(cx);
+        let cx = &mut cx;
         let order = |sent: &Sent| {
             let sent = sent.borrow();
             let browse = sent.iter().rev().find_map(|(id, r)| match r {
@@ -3140,7 +3154,8 @@ mod tests {
         use crate::sidebar::model::tests::session;
         use chasm_protocol::{Disposition, Row, SessionStatus};
 
-        let (view, sent, cx) = mount_in(cx, Some("home"));
+        let (view, sent, mut cx) = mount_in(cx, Some("home"));
+        let cx = &mut cx;
         let asked = |sent: &Sent| match last(sent).1 {
             FetchReq::BrowseHistory { query, filter, .. } => (query, filter),
             other => panic!("{other:?}"),
@@ -3212,7 +3227,8 @@ mod tests {
 
     #[gpui::test]
     fn the_next_page_asks_for_what_the_rows_shown_were_asked_with(cx: &mut TestAppContext) {
-        let (view, sent, cx) = mount(cx);
+        let (view, sent, mut cx) = mount(cx);
+        let cx = &mut cx;
         let first = sent.borrow()[0].0;
         let browses = || {
             (sent.borrow().iter())
@@ -3228,8 +3244,8 @@ mod tests {
         // Nothing pages on for the old query while the new one waits.
         view.update(cx, |view, cx| view.ask_more(false, cx));
         assert_eq!(browses().len(), 1);
-        cx.executor().advance_clock(DEBOUNCE * 2);
-        cx.run_until_parked();
+        cx.advance_clock(DEBOUNCE * 2);
+        cx.run_until_parked_with_frame();
         let (id, req) = browses().last().cloned().unwrap();
         assert!(
             matches!(&req, FetchReq::BrowseHistory { query, after: None, .. } if query == "yak"),
@@ -3269,9 +3285,10 @@ mod tests {
         };
         let sent: Sent = Rc::default();
         let sources = vec![source(HERE, &sent, None)];
-        let (view, cx) = cx.add_window_view(move |window, cx| {
+        let (view, mut cx) = cx.add_window_view(move |window, cx| {
             HistoryBrowser::with_sources(sources, HERE, Some(results), window, cx)
         });
+        let cx = &mut cx;
         assert!(
             matches!(sent.borrow().as_slice(), [(_, FetchReq::HistoryMessages { harness: Harness::Codex, native_id, .. })] if native_id == "s1")
         );
@@ -3311,7 +3328,8 @@ mod tests {
             chasm_editor::init(cx);
             init(cx);
         });
-        let (view, sent, cx) = mount(cx);
+        let (view, sent, mut cx) = mount(cx);
+        let cx = &mut cx;
         answer(&view, last(&sent).0, page(0..3, false), cx);
         let continued = Rc::new(RefCell::new(Vec::new()));
         let seen = continued.clone();
@@ -3332,8 +3350,8 @@ mod tests {
             })
         };
         let settle = |rows, cx: &mut VisualTestContext| {
-            cx.executor().advance_clock(DEBOUNCE * 2);
-            cx.run_until_parked();
+            cx.advance_clock(DEBOUNCE * 2);
+            cx.run_until_parked_with_frame();
             answer(&view, last(&sent).0, page(rows, false), cx);
         };
         // Enter while the query waits continues what it finds, not the
@@ -3355,8 +3373,8 @@ mod tests {
         // The answer to the query before can't take an Enter meant for
         // the one typed since.
         typed("ox", cx);
-        cx.executor().advance_clock(DEBOUNCE * 2);
-        cx.run_until_parked();
+        cx.advance_clock(DEBOUNCE * 2);
+        cx.run_until_parked_with_frame();
         let older = last(&sent).0;
         typed("oxen", cx);
         cx.simulate_keystrokes("enter");
@@ -3375,7 +3393,8 @@ mod tests {
 
     #[gpui::test]
     fn tool_calls_between_messages_show_as_one_line_per_run(cx: &mut TestAppContext) {
-        let (view, sent, cx) = mount(cx);
+        let (view, sent, mut cx) = mount(cx);
+        let cx = &mut cx;
         answer(&view, last(&sent).0, page(0..1, false), cx);
         let body = FetchBody::HistoryMessages {
             messages: vec![
@@ -3418,7 +3437,7 @@ mod tests {
         });
         // The open run and the rest draw.
         cx.update(|window, _| window.refresh());
-        cx.run_until_parked();
+        cx.run_until_parked_with_frame();
         view.read_with(cx, |view, _| {
             let p = view.preview.as_ref().unwrap();
             assert!(p.list.viewport_bounds().size.height > px(0.));
@@ -3444,7 +3463,8 @@ mod tests {
             chasm_editor::init(cx);
             chasm_ui::selectable::init(cx);
         });
-        let (view, sent, cx) = mount(cx);
+        let (view, sent, mut cx) = mount(cx);
+        let cx = &mut cx;
         answer(&view, last(&sent).0, page(0..1, false), cx);
         // Far more than the preview draws, the newest at its bottom.
         let messages = (1..=200)
@@ -3461,7 +3481,7 @@ mod tests {
         };
         answer(&view, last(&sent).0, body, cx);
         cx.update(|window, _| window.refresh());
-        cx.run_until_parked();
+        cx.run_until_parked_with_frame();
         let selection = view.read_with(cx, |view, _| {
             view.preview.as_ref().unwrap().selection.clone()
         });
@@ -3517,10 +3537,11 @@ mod tests {
         });
         let sent: Sent = Rc::default();
         let log = sent.clone();
-        let (host, cx) = cx.add_window_view(|_, _| Host {
+        let (host, mut cx) = cx.add_window_view(|_, _| Host {
             history: None,
             seen: Vec::new(),
         });
+        let cx = &mut cx;
         let view = host.update_in(cx, |host, window, cx| {
             let sources = vec![source(HERE, &log, None)];
             let view = cx.new(|cx| HistoryBrowser::with_sources(sources, HERE, None, window, cx));
@@ -3528,7 +3549,7 @@ mod tests {
             cx.notify();
             view
         });
-        cx.run_until_parked();
+        cx.run_until_parked_with_frame();
         answer(&view, last(&sent).0, page(0..3, false), cx);
         let focused = view.update_in(cx, |view, window, cx| {
             view.query.read(cx).focus_handle(cx).is_focused(window)
@@ -3568,7 +3589,8 @@ mod tests {
             chasm_editor::init(cx);
             init(cx);
         });
-        let (view, sent, cx) = mount(cx);
+        let (view, sent, mut cx) = mount(cx);
+        let cx = &mut cx;
         let (req, _) = last(&sent);
         answer(&view, req, page(0..3, false), cx);
         let asked = Rc::new(RefCell::new(Vec::new()));
@@ -3655,7 +3677,8 @@ mod tests {
     #[gpui::test]
     fn escape_clears_the_query_and_only_a_fresh_press_closes(cx: &mut TestAppContext) {
         cx.update(init);
-        let (view, _, cx) = mount(cx);
+        let (view, _, mut cx) = mount(cx);
+        let cx = &mut cx;
         let closed = Rc::new(std::cell::Cell::new(false));
         let seen = closed.clone();
         let _sub = cx.update(|_, cx| {
@@ -3669,7 +3692,7 @@ mod tests {
             view.query.update(cx, |q, cx| q.set_text("yak", cx))
         });
         // Held: the key repeats without a release.
-        cx.simulate_keystrokes("escape escape escape");
+        crate::chat::tests::hold(cx, "escape escape escape");
         assert!(!closed.get());
         view.read_with(cx, |view, cx| assert_eq!(view.query.read(cx).text(), ""));
         cx.simulate_event(gpui::KeyUpEvent {
@@ -3682,16 +3705,16 @@ mod tests {
     /// History over this machine and the server `build`.
     fn mount_two(
         cx: &mut TestAppContext,
-    ) -> (Entity<HistoryBrowser>, [Sent; 2], &mut VisualTestContext) {
+    ) -> (Entity<HistoryBrowser>, [Sent; 2], VisualTestContext) {
         let sent: [Sent; 2] = Default::default();
         let sources = vec![
             source(HERE, &sent[0], None),
             source(build(), &sent[1], None),
         ];
-        let (view, cx) = cx.add_window_view(move |window, cx| {
+        let (view, window_cx) = cx.add_window_view(move |window, cx| {
             HistoryBrowser::with_sources(sources, HERE, None, window, cx)
         });
-        (view, sent, cx)
+        (view, sent, window_cx)
     }
 
     fn browsed(sent: &Sent) -> (FetchId, HistoryFilter, Option<HistoryCursor>) {
@@ -3720,7 +3743,8 @@ mod tests {
 
     #[gpui::test]
     fn every_machine_s_sessions_are_listed_together(cx: &mut TestAppContext) {
-        let (view, [here, there], cx) = mount_two(cx);
+        let (view, [here, there], mut cx) = mount_two(cx);
+        let cx = &mut cx;
         // The server is slow: what this machine has shows without it.
         answer(&view, browsed(&here).0, page(0..2, false), cx);
         assert_eq!(listed(&view, cx), ["s0", "s1"]);
@@ -3728,8 +3752,8 @@ mod tests {
             view.read_with(cx, |view, _| view.absent().collect::<Vec<_>>())
         };
         assert_eq!(absent(cx), Vec::<String>::new());
-        cx.executor().advance_clock(Duration::from_millis(1100));
-        cx.run_until_parked();
+        cx.advance_clock(Duration::from_millis(1100));
+        cx.run_until_parked_with_frame();
         assert_eq!(absent(cx), ["Waiting for build…"]);
         // The same session's ID on another machine is another session.
         answer_from(
@@ -3767,7 +3791,8 @@ mod tests {
 
     #[gpui::test]
     fn a_machine_that_fails_is_named_beside_the_others_rows(cx: &mut TestAppContext) {
-        let (view, [here, there], cx) = mount_two(cx);
+        let (view, [here, there], mut cx) = mount_two(cx);
+        let cx = &mut cx;
         let gone = || {
             Err(FetchError::Internal {
                 message: "connection lost".into(),
@@ -3798,7 +3823,8 @@ mod tests {
 
     #[gpui::test]
     fn a_machine_that_doesnt_bring_its_page_holds_nothing_up(cx: &mut TestAppContext) {
-        let (view, [here, there], cx) = mount_two(cx);
+        let (view, [here, there], mut cx) = mount_two(cx);
+        let cx = &mut cx;
         answer_from(
             &build(),
             &view,
@@ -3808,8 +3834,8 @@ mod tests {
         );
         answer(&view, browsed(&here).0, page(0..20, true), cx);
         view.update(cx, |view, cx| view.step(38, cx));
-        cx.executor().advance_clock(Duration::from_millis(1100));
-        cx.run_until_parked();
+        cx.advance_clock(Duration::from_millis(1100));
+        cx.run_until_parked_with_frame();
         assert_eq!(listed(&view, cx).len(), 60);
         // And they stay as the page comes with another to follow.
         answer(&view, browsed(&here).0, page(20..30, true), cx);
@@ -3819,7 +3845,8 @@ mod tests {
     /// Enter and the delete key never act on a row the filter took away.
     #[gpui::test]
     fn the_machine_filter_drops_another_machine_s_selection(cx: &mut TestAppContext) {
-        let (view, [here, there], cx) = mount_two(cx);
+        let (view, [here, there], mut cx) = mount_two(cx);
+        let cx = &mut cx;
         answer(&view, browsed(&here).0, page(0..1, false), cx);
         let build_s = Ok(page(1..2, false));
         answer_from(&build(), &view, browsed(&there).0, build_s, cx);
@@ -3842,7 +3869,8 @@ mod tests {
 
     #[gpui::test]
     fn a_failed_page_of_one_machine_doesnt_stop_the_others(cx: &mut TestAppContext) {
-        let (view, [here, there], cx) = mount_two(cx);
+        let (view, [here, there], mut cx) = mount_two(cx);
+        let cx = &mut cx;
         answer_from(
             &build(),
             &view,
@@ -3859,7 +3887,7 @@ mod tests {
         answer(&view, browsed(&here).0, page(20..40, true), cx);
         let asked = there.borrow().len();
         view.update(cx, |view, cx| view.step(80, cx));
-        cx.run_until_parked();
+        cx.run_until_parked_with_frame();
         assert_eq!(browsed(&here).2.map(|c| c.id), Some(40));
         assert_eq!(there.borrow().len(), asked);
         view.update(cx, |view, cx| view.ask_more(true, cx));
@@ -3906,12 +3934,12 @@ mod tests {
 
     fn frames(cx: &mut VisualTestContext) {
         for _ in 0..8 {
-            cx.run_until_parked();
-            if cx.update(|window, cx| window.simulate_next_frame(cx)) == 0 {
+            cx.run_until_parked_with_frame();
+            if !cx.run_frame() {
                 break;
             }
         }
-        cx.run_until_parked();
+        cx.run_until_parked_with_frame();
     }
 
     /// The message whose match the preview is at, whether that is in view,
@@ -3939,9 +3967,7 @@ mod tests {
         }
     }
 
-    fn mount_keys(
-        cx: &mut TestAppContext,
-    ) -> (Entity<HistoryBrowser>, Sent, &mut VisualTestContext) {
+    fn mount_keys(cx: &mut TestAppContext) -> (Entity<HistoryBrowser>, Sent, VisualTestContext) {
         cx.update(|cx| {
             chasm_editor::init(cx);
             init(cx);
@@ -3951,7 +3977,8 @@ mod tests {
 
     #[gpui::test]
     fn the_preview_shows_at_the_message_the_session_was_found_by(cx: &mut TestAppContext) {
-        let (view, sent, cx) = mount(cx);
+        let (view, sent, mut cx) = mount(cx);
+        let cx = &mut cx;
         let hits = vec![found_by(0, 20, &["zebra ran", "zebra"]), hit(1)];
         answer(&view, last(&sent).0, results(hits), cx);
         let (req, asked) = last(&sent);
@@ -3982,7 +4009,8 @@ mod tests {
 
     #[gpui::test]
     fn a_message_the_index_lost_leaves_the_preview_at_its_end(cx: &mut TestAppContext) {
-        let (view, sent, cx) = mount(cx);
+        let (view, sent, mut cx) = mount(cx);
+        let cx = &mut cx;
         answer(
             &view,
             last(&sent).0,
@@ -3999,7 +4027,8 @@ mod tests {
     /// back to the query, held on too.
     #[gpui::test]
     fn find_in_the_preview_steps_through_its_matches(cx: &mut TestAppContext) {
-        let (view, sent, cx) = mount_keys(cx);
+        let (view, sent, mut cx) = mount_keys(cx);
+        let cx = &mut cx;
         let mut one = found_by(0, 3, &["zebra"]);
         one.cwd = None;
         answer(&view, last(&sent).0, results(vec![one]), cx);
@@ -4047,7 +4076,7 @@ mod tests {
         cx.simulate_keystrokes("shift-enter shift-enter");
         frames(cx);
         assert_eq!(at_match(&view, cx), (Some(1), true, true));
-        cx.simulate_keystrokes("escape escape");
+        crate::chat::tests::hold(cx, "escape escape");
         frames(cx);
         assert_eq!(at_match(&view, cx).0, None);
         assert!(cx.update(|window, _| query.is_focused(window)));

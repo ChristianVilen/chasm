@@ -106,11 +106,12 @@ fn told_asked(view: &Entity<ChangesView>, history: WorktreeHistory, cx: &mut Vis
 pub(super) fn panel(
     history: WorktreeHistory,
     cx: &mut TestAppContext,
-) -> (Entity<ChangesView>, &mut VisualTestContext) {
-    let (view, cx) = tree_panel(&["a.txt", "b.txt"], cx);
+) -> (Entity<ChangesView>, VisualTestContext) {
+    let (view, mut window_cx) = tree_panel(&["a.txt", "b.txt"], cx);
+    let cx = &mut window_cx;
     told(&view, history, cx);
     view.update_in(cx, |view, window, cx| window.focus(&view.focus, cx));
-    (view, cx)
+    (view, window_cx)
 }
 
 fn one(n: usize) -> ChangeScope {
@@ -136,7 +137,8 @@ fn reread(view: &Entity<ChangesView>, history: WorktreeHistory, cx: &mut VisualT
 
 #[gpui::test]
 fn keys_step_through_the_commits_and_extend_a_range(cx: &mut TestAppContext) {
-    let (view, cx) = panel(history(4, 2), cx);
+    let (view, mut cx) = panel(history(4, 2), cx);
+    let cx = &mut cx;
     assert_eq!(picked(&view, cx), ChangeScope::Branch {});
     // From everything, the first commit is the newer one, and none older.
     cx.simulate_keystrokes("]");
@@ -190,7 +192,8 @@ fn keys_step_through_the_commits_and_extend_a_range(cx: &mut TestAppContext) {
 
 #[gpui::test]
 fn what_was_uncommitted_is_followed_to_its_commit(cx: &mut TestAppContext) {
-    let (view, cx) = panel(history(2, 1), cx);
+    let (view, mut cx) = panel(history(2, 1), cx);
+    let cx = &mut cx;
     view.update(cx, |view, cx| view.choose(Row::Work, false, cx));
     listed_files(&view, &["a.txt"], cx);
     patched_a(&view, &["+one", "+two"], cx);
@@ -227,7 +230,8 @@ fn what_was_uncommitted_is_followed_to_its_commit(cx: &mut TestAppContext) {
 /// it: nothing is taken down on the word of the files alone.
 #[gpui::test]
 fn a_history_older_than_the_files_is_read_again(cx: &mut TestAppContext) {
-    let (view, cx) = panel(history(2, 1), cx);
+    let (view, mut cx) = panel(history(2, 1), cx);
+    let cx = &mut cx;
     view.update(cx, |view, cx| view.choose(Row::Work, false, cx));
     listed_files(&view, &["a.txt"], cx);
     patched_a(&view, &["+one", "+two"], cx);
@@ -249,7 +253,8 @@ fn a_history_older_than_the_files_is_read_again(cx: &mut TestAppContext) {
 /// commit's.
 #[gpui::test]
 fn a_commit_made_of_what_was_up_has_its_diff_read(cx: &mut TestAppContext) {
-    let (view, cx) = panel(history(2, 1), cx);
+    let (view, mut cx) = panel(history(2, 1), cx);
+    let cx = &mut cx;
     view.update(cx, |view, cx| view.choose(Row::Work, false, cx));
     listed_files(&view, &["a.txt"], cx);
     patched_a(&view, &["+one"], cx);
@@ -268,7 +273,8 @@ fn a_commit_made_of_what_was_up_has_its_diff_read(cx: &mut TestAppContext) {
 
 #[gpui::test]
 fn a_rewritten_commit_is_followed_and_a_dropped_one_left(cx: &mut TestAppContext) {
-    let (view, cx) = panel(history(3, 0), cx);
+    let (view, mut cx) = panel(history(3, 0), cx);
+    let cx = &mut cx;
     view.update(cx, |view, cx| view.choose(Row::Commit(1), false, cx));
     listed_files(&view, &["a.txt"], cx);
     let mut rebased = history(3, 0);
@@ -290,7 +296,8 @@ fn a_rewritten_commit_is_followed_and_a_dropped_one_left(cx: &mut TestAppContext
 
 #[gpui::test]
 fn a_stopped_rebase_shows_first_with_its_conflicts(cx: &mut TestAppContext) {
-    let (view, cx) = tree_panel(&["a.txt", "b.txt"], cx);
+    let (view, mut cx) = tree_panel(&["a.txt", "b.txt"], cx);
+    let cx = &mut cx;
     let mut stopped = history(1, 1);
     stopped.rebase = Some(StoppedRebase {
         onto: Some(oid(51)),
@@ -342,7 +349,8 @@ fn a_stopped_rebase_shows_first_with_its_conflicts(cx: &mut TestAppContext) {
 /// whether or not they turn out to list it.
 #[gpui::test]
 fn a_commit_outside_the_branch_shows_with_its_message(cx: &mut TestAppContext) {
-    let (view, cx) = tree_panel(&["a.txt"], cx);
+    let (view, mut cx) = tree_panel(&["a.txt"], cx);
+    let cx = &mut cx;
     let card = |view: &Entity<ChangesView>, cx: &mut VisualTestContext| {
         view.read_with(cx, |view, _| match view.about_card() {
             Some(Card::Commit { commit, facts, .. }) => (commit.oid, facts),
@@ -381,7 +389,8 @@ fn a_commit_outside_the_branch_shows_with_its_message(cx: &mut TestAppContext) {
 /// commit, through a rewrite too.
 #[gpui::test]
 fn saved_comments_follow_their_lines_and_their_commit(cx: &mut TestAppContext) {
-    let (view, cx) = panel(history(3, 0), cx);
+    let (view, mut cx) = panel(history(3, 0), cx);
+    let cx = &mut cx;
     patched_a(&view, &[" top", "+mine", "+}"], cx);
     write(&view, 1, "saved", cx);
     cx.simulate_keystrokes("enter");

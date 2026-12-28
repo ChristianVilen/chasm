@@ -29,9 +29,8 @@ fn open(shell: &Entity<Shell>, cx: &mut VisualTestContext) -> Entity<FileSearch>
 }
 
 fn wait(cx: &mut VisualTestContext) {
-    cx.executor()
-        .advance_clock(std::time::Duration::from_millis(100));
-    cx.run_until_parked();
+    cx.advance_clock(std::time::Duration::from_millis(100));
+    cx.run_until_parked_with_frame();
 }
 
 fn lines(view: &Entity<FileSearch>, cx: &mut VisualTestContext) -> Vec<String> {
@@ -43,7 +42,8 @@ fn a_line_opens_where_it_is_now(cx: &mut TestAppContext) {
     let dir = folder(&[("a.rs", "one\ntwo\ncat\n"), ("b.rs", "cat\n")]);
     let root = std::fs::canonicalize(dir.path()).unwrap();
     let write = |text: &str| std::fs::write(root.join("a.rs"), text).unwrap();
-    let (shell, cx) = start(&root, cx);
+    let (shell, mut cx) = start(&root, cx);
+    let cx = &mut cx;
     open(&shell, cx);
     // Before the search has even started.
     cx.simulate_input("cat");

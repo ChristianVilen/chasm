@@ -43,7 +43,7 @@ fn shows(cx: &mut VisualTestContext, n: u8) -> bool {
 fn apply(cx: &mut VisualTestContext, events: Vec<Event>) {
     let hub = cx.update(|_, cx| SyncHub::global(cx));
     hub.update(cx, |hub, cx| hub.apply_events(events, cx));
-    cx.run_until_parked();
+    cx.run_until_parked_with_frame();
 }
 
 fn index_in(cx: &mut VisualTestContext, rows: Vec<Row>) {
@@ -57,11 +57,9 @@ fn workspace_in(cx: &mut VisualTestContext) {
     apply(cx, events);
 }
 
-fn dimmed<'a>(
-    cx: &'a mut TestAppContext,
-    last: &[Row],
-) -> (Entity<Shell>, &'a mut VisualTestContext) {
-    let (shell, cx) = mount_launching(cx);
+fn dimmed(cx: &mut TestAppContext, last: &[Row]) -> (Entity<Shell>, VisualTestContext) {
+    let (shell, mut window_cx) = mount_launching(cx);
+    let cx = &mut window_cx;
     cx.update(|_, cx| {
         chasm_ui::menu::init(cx);
     });
@@ -70,8 +68,8 @@ fn dimmed<'a>(
         shell.sidebar_rev += 1;
         cx.notify();
     });
-    cx.run_until_parked();
-    (shell, cx)
+    cx.run_until_parked_with_frame();
+    (shell, window_cx)
 }
 
 fn holds(shell: &Entity<Shell>, cx: &mut VisualTestContext) -> bool {
@@ -80,7 +78,8 @@ fn holds(shell: &Entity<Shell>, cx: &mut VisualTestContext) -> bool {
 
 #[gpui::test]
 fn the_last_rows_show_until_the_live_ones_replace_them(cx: &mut TestAppContext) {
-    let (shell, cx) = dimmed(cx, &rows(&[(1, "stays"), (2, "went")]));
+    let (shell, mut cx) = dimmed(cx, &rows(&[(1, "stays"), (2, "went")]));
+    let cx = &mut cx;
     assert!(shows(cx, 1) && shows(cx, 2) && !shows(cx, 3));
     // The model is empty: nothing takes the picture for what there is.
     shell.read_with(cx, |shell, _| {
@@ -95,26 +94,27 @@ fn the_last_rows_show_until_the_live_ones_replace_them(cx: &mut TestAppContext) 
     // The one that went fades out first.
     std::thread::sleep(Duration::from_millis(500));
     shell.update(cx, |shell, cx| shell.end_launch_for_test(cx));
-    cx.run_until_parked();
+    cx.run_until_parked_with_frame();
     assert!(shows(cx, 1) && !shows(cx, 2) && shows(cx, 3));
 }
 
 #[gpui::test]
 fn a_click_on_a_dimmed_row_does_nothing_then_or_later(cx: &mut TestAppContext) {
     let last = rows(&[(1, "one"), (2, "two")]);
-    let (shell, cx) = dimmed(cx, &last);
+    let (shell, mut cx) = dimmed(cx, &last);
+    let cx = &mut cx;
     for n in [1, 2] {
         let at = cx.debug_bounds(line(n).leak()).unwrap().center();
         cx.simulate_click(at, gpui::Modifiers::none());
         cx.simulate_mouse_down(at, gpui::MouseButton::Right, gpui::Modifiers::none());
         cx.simulate_mouse_up(at, gpui::MouseButton::Right, gpui::Modifiers::none());
-        cx.run_until_parked();
+        cx.run_until_parked_with_frame();
     }
     assert!(acted(cx).is_empty());
     index_in(cx, last);
     workspace_in(cx);
-    cx.executor().advance_clock(Duration::from_secs(10));
-    cx.run_until_parked();
+    cx.advance_clock(Duration::from_secs(10));
+    cx.run_until_parked_with_frame();
     assert!(!holds(&shell, cx));
     // It says which projects it lists, as every launch does.
     let acted: Vec<_> = (acted(cx).into_iter())
@@ -139,7 +139,7 @@ fn relaunch(
         shell.sidebar_rev += 1;
         cx.notify();
     });
-    cx.run_until_parked();
+    cx.run_until_parked_with_frame();
 }
 
 fn on_disk(dir: &std::path::Path) -> String {
@@ -149,7 +149,8 @@ fn on_disk(dir: &std::path::Path) -> String {
 #[gpui::test]
 fn a_title_deleted_while_the_app_was_closed_goes_as_the_rows_come(cx: &mut TestAppContext) {
     let dir = tempfile::tempdir().unwrap();
-    let (shell, cx) = mount_launching(cx);
+    let (shell, mut cx) = mount_launching(cx);
+    let cx = &mut cx;
     relaunch(&shell, cx, dir.path(), &rows(&[(1, "secret"), (2, "kept")]));
     assert!(shows(cx, 1) && on_disk(dir.path()).contains("secret"));
     // Before the workspace, and without waiting for changes to settle.
@@ -161,7 +162,8 @@ fn a_title_deleted_while_the_app_was_closed_goes_as_the_rows_come(cx: &mut TestA
 #[gpui::test]
 fn a_title_deleted_while_the_app_runs_goes_at_once(cx: &mut TestAppContext) {
     let dir = tempfile::tempdir().unwrap();
-    let (shell, cx) = mount_launching(cx);
+    let (shell, mut cx) = mount_launching(cx);
+    let cx = &mut cx;
     let last = rows(&[(1, "secret"), (2, "kept")]);
     relaunch(&shell, cx, dir.path(), &last);
     index_in(cx, last);
@@ -177,7 +179,8 @@ fn a_title_deleted_while_the_app_runs_goes_at_once(cx: &mut TestAppContext) {
 fn a_launch_without_a_readable_afterimage_goes_without(cx: &mut TestAppContext) {
     let dir = tempfile::tempdir().unwrap();
     std::fs::write(dir.path().join(afterimage::FILE), "{\"version\":[0,1]}").unwrap();
-    let (shell, cx) = mount_launching(cx);
+    let (shell, mut cx) = mount_launching(cx);
+    let cx = &mut cx;
     shell.update(cx, |shell, cx| {
         shell.paths.data_dir = dir.path().to_owned();
         shell.begin_launch(cx);
@@ -185,14 +188,15 @@ fn a_launch_without_a_readable_afterimage_goes_without(cx: &mut TestAppContext) 
     assert!(!holds(&shell, cx));
     index_in(cx, rows(&[(1, "one")]));
     workspace_in(cx);
-    cx.executor().advance_clock(Duration::from_secs(6));
-    cx.run_until_parked();
+    cx.advance_clock(Duration::from_secs(6));
+    cx.run_until_parked_with_frame();
     assert!(Stored::read(dir.path()).is_some());
 }
 
 #[gpui::test]
 fn without_an_afterimage_rows_wait_for_the_workspace(cx: &mut TestAppContext) {
-    let (shell, cx) = mount_launching(cx);
+    let (shell, mut cx) = mount_launching(cx);
+    let cx = &mut cx;
     index_in(cx, rows(&[(1, "one")]));
     assert!(!shows(cx, 1), "their order and profile aren't known");
     assert!(!holds(&shell, cx), "nothing dimmed to hold");
@@ -232,14 +236,15 @@ fn a_servers_rows_are_no_part_of_the_afterimage(cx: &mut TestAppContext) {
         std::fs::create_dir_all(&data).unwrap();
         assert!(afterimage::write(&data, &stored.to_bytes().unwrap()));
     }
-    let (root, cx) = cx.add_window_view(|window, cx| Root::new(paths, window, cx));
-    cx.run_until_parked();
+    let (root, mut cx) = cx.add_window_view(|window, cx| Root::new(paths, window, cx));
+    let cx = &mut cx;
+    cx.run_until_parked_with_frame();
     let local = root.read_with(cx, |r, _| r.shell().clone());
     assert!(holds(&local, cx) && shows(cx, 1) && shows(cx, 2));
     for n in [1, 2] {
         let at = cx.debug_bounds(line(n).leak()).unwrap().center();
         cx.simulate_click(at, gpui::Modifiers::none());
-        cx.run_until_parked();
+        cx.run_until_parked_with_frame();
     }
     assert!(acted(cx).is_empty());
 
@@ -266,15 +271,15 @@ fn a_servers_rows_are_no_part_of_the_afterimage(cx: &mut TestAppContext) {
     let msg = chasm_protocol::ServerMsg::Snapshot { sub, seq: 0, body };
     events.push(Event::Topic { handle, msg });
     hub.update(cx, |hub, cx| hub.apply_events(events, cx));
-    cx.executor().advance_clock(Duration::from_secs(6));
-    cx.run_until_parked();
+    cx.advance_clock(Duration::from_secs(6));
+    cx.run_until_parked_with_frame();
     assert!(holds(&local, cx) && shows(cx, 1) && shows(cx, 3));
     assert!(on_disk(&data).contains("two") && !on_disk(&data).contains("on the server"));
 
     index_in(cx, rows(&[(1, "one")]));
     workspace_in(cx);
-    cx.executor().advance_clock(Duration::from_secs(6));
-    cx.run_until_parked();
+    cx.advance_clock(Duration::from_secs(6));
+    cx.run_until_parked_with_frame();
     assert!(!holds(&local, cx) && shows(cx, 1) && !shows(cx, 2) && shows(cx, 3));
     assert!(!on_disk(&data).contains("two") && !on_disk(&data).contains("on the server"));
 }

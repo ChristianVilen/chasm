@@ -2,7 +2,8 @@ use super::*;
 
 #[gpui::test]
 fn up_recalls_earlier_prompts_and_down_brings_back_the_draft(cx: &mut TestAppContext) {
-    let (chat, cx) = asked(cx, commanding());
+    let (chat, mut cx) = asked(cx, commanding());
+    let cx = &mut cx;
     cx.simulate_input("my draft");
     cx.simulate_keystrokes("up");
     list_prompts(&chat, &["newest", "older\nsecond line", "oldest"], cx);
@@ -36,7 +37,8 @@ fn up_recalls_earlier_prompts_and_down_brings_back_the_draft(cx: &mut TestAppCon
 
 #[gpui::test]
 fn a_recalled_prompt_is_the_draft_once_edited_or_sent(cx: &mut TestAppContext) {
-    let (chat, cx) = asked(cx, commanding());
+    let (chat, mut cx) = asked(cx, commanding());
+    let cx = &mut cx;
     cx.simulate_input("my draft");
     cx.simulate_keystrokes("up");
     list_prompts(&chat, &["newest", "older"], cx);
@@ -44,7 +46,7 @@ fn a_recalled_prompt_is_the_draft_once_edited_or_sent(cx: &mut TestAppContext) {
     chat.update(cx, |chat, cx| {
         chat.editor.update(cx, |e, cx| assert!(e.undo(cx)))
     });
-    cx.run_until_parked();
+    cx.run_until_parked_with_frame();
     assert_eq!(text(&chat, cx), "my draft");
     chat.read_with(cx, |chat, _| assert!(!chat.recall.walking()));
     // An edit makes the recalled prompt the draft.
@@ -77,7 +79,8 @@ fn a_recalled_prompt_is_the_draft_once_edited_or_sent(cx: &mut TestAppContext) {
 
 #[gpui::test]
 fn a_late_list_leaves_a_caret_that_moved_on(cx: &mut TestAppContext) {
-    let (chat, cx) = asked(cx, commanding());
+    let (chat, mut cx) = asked(cx, commanding());
+    let cx = &mut cx;
     cx.simulate_input("first");
     cx.simulate_keystrokes("shift-enter");
     cx.simulate_input("second");

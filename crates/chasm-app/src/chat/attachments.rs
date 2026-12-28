@@ -1416,7 +1416,7 @@ mod tests {
         let home = tempfile::tempdir().unwrap();
         let paths = paths(home.path());
         let small = png(40, 30);
-        let image = gpui::Image::from_bytes(gpui::ImageFormat::Png, small.clone());
+        let image = gpui::Image::from_bytes(gpui::ImageFormat::PNG, small.clone());
         let mut item = gpui::ClipboardItem::new_image(&image);
         let Some(Intake::Files(mut files)) = pasted(&mut item, false).unwrap().pop() else {
             panic!("expected an image paste");

@@ -1241,7 +1241,8 @@ mod tests {
         modifiers: Modifiers,
         cx: &mut TestAppContext,
     ) {
-        let (_, window) = cx.add_window_view(|_, _| Reply(markup::github::parse(markdown), style));
+        let (_, mut window) =
+            cx.add_window_view(|_, _| Reply(markup::github::parse(markdown), style));
         let at = point(px(16.), px(8.));
         window.simulate_mouse_move(at, None, modifiers);
         window.simulate_click(at, modifiers);
@@ -1270,7 +1271,8 @@ mod tests {
         }
         #[cfg(unix)]
         std::os::unix::fs::symlink(&cwd, root.join("alias")).unwrap();
-        let (chats, cx) = mount_split(cx);
+        let (chats, mut cx) = mount_split(cx);
+        let cx = &mut cx;
         let chat = &chats[0];
         let links = chat.update(cx, |chat, cx| {
             let mut session = facts(chasm_model::Harness::Codex, cwd.display().to_string());
@@ -1296,7 +1298,7 @@ mod tests {
         ] {
             assert!(links(text, plain).is_none());
         }
-        cx.run_until_parked();
+        cx.run_until_parked_with_frame();
         let Some(Link::Action(link)) = links("report.md:4", true) else {
             panic!("missing citation");
         };
@@ -1310,7 +1312,7 @@ mod tests {
         std::fs::remove_file(cwd.join("report.md")).unwrap();
         cx.update(|_, cx| PathProbe::global(cx).read(cx).probe().age());
         assert!(links("report.md:4", true).is_some());
-        cx.run_until_parked();
+        cx.run_until_parked_with_frame();
         let Some(Link::Action(link)) = links("report.md:4", true) else {
             panic!("missing root citation");
         };
@@ -1322,7 +1324,7 @@ mod tests {
             cx.update(|_, cx| FileIndex::global(cx).update(cx, |index, cx| index.paths(root, cx)))
         };
         assert!(listing(cx).is_none());
-        cx.run_until_parked();
+        cx.run_until_parked_with_frame();
         assert!(listing(cx).unwrap().contains("new.txt"));
     }
 
@@ -1337,7 +1339,8 @@ mod tests {
         let page = docs.join("cleanup plan.html");
         std::fs::write(&page, "<h1 id=intro>Plan</h1>\n".repeat(50)).unwrap();
         let (chat, markup) = {
-            let (chats, cx) = mount_split(cx);
+            let (chats, mut cx) = mount_split(cx);
+            let cx = &mut cx;
             let chat = chats[0].clone();
             let markup = chat.update(cx, |chat, cx| {
                 let cwd = dir.path().display().to_string();
@@ -1371,7 +1374,7 @@ mod tests {
         ] {
             click_first(&format!("[Plan]({target})"), markup.clone(), cx);
         }
-        cx.run_until_parked();
+        cx.run_until_parked_with_frame();
         assert_eq!(
             viewed.take(),
             [(page.clone(), Some(12)), (page.clone(), Some(12))]
@@ -1382,9 +1385,9 @@ mod tests {
             cx.update(|cx| Modifiers::secondary_key(cx)),
             cx,
         );
-        cx.run_until_parked();
+        cx.run_until_parked_with_frame();
         assert_eq!(edited.take(), [(page.clone(), None)]);
-        assert_eq!(cx.opened_url(), None);
+        assert_eq!(cx.platform().opened_url(), None);
 
         let absolute = markdown_path(&page);
         let localhost = url.replace("file://", "file://localhost");
@@ -1402,12 +1405,12 @@ mod tests {
         ] {
             click_first(&format!("[Plan]({target})"), markup.clone(), cx);
             assert_eq!(
-                cx.opened_url(),
+                cx.platform().opened_url(),
                 Some(format!("{url}{fragment}")),
                 "{target}"
             );
         }
-        cx.run_until_parked();
+        cx.run_until_parked_with_frame();
         assert!(viewed.take().is_empty());
     }
 
@@ -1437,7 +1440,8 @@ mod tests {
         let outside = dir.path().join("out.txt");
         std::fs::write(&outside, "out\n").unwrap();
 
-        let (chats, cx) = mount_split(cx);
+        let (chats, mut cx) = mount_split(cx);
+        let cx = &mut cx;
         let chat = chats[0].clone();
         let viewed = Rc::new(std::cell::RefCell::new(Vec::new()));
         let redrawn = Rc::new(std::cell::Cell::new(0));
@@ -1483,7 +1487,7 @@ mod tests {
         for code in linked.iter().chain(&plain) {
             assert!(files(code, false).is_none(), "{code}");
         }
-        cx.run_until_parked();
+        cx.run_until_parked_with_frame();
         assert!(redrawn.get() > 0);
         for code in linked {
             assert!(files(code, false).is_some(), "{code}");
@@ -1500,7 +1504,7 @@ mod tests {
                 panic!("{code} isn't linked");
             };
             cx.update(|window, cx| (link.open)(window, cx));
-            cx.run_until_parked();
+            cx.run_until_parked_with_frame();
         };
         open("~/shot.png", cx);
         assert!(chat.read_with(cx, |chat, _| chat.viewer.is_some()));
@@ -1521,11 +1525,11 @@ mod tests {
         // read again.
         std::fs::write(root.join("history/missing.png"), "").unwrap();
         assert!(files("history/missing.png", false).is_none());
-        cx.run_until_parked();
+        cx.run_until_parked_with_frame();
         assert!(files("history/missing.png", false).is_none());
         probe.age();
         assert!(files("history/missing.png", false).is_none());
-        cx.run_until_parked();
+        cx.run_until_parked_with_frame();
         assert!(files("history/missing.png", false).is_some());
     }
 
@@ -1554,7 +1558,7 @@ mod tests {
             (&bundle, bundle.display().to_string()),
         ] {
             click_first(&format!("[Build](<{target}>)"), style(), cx);
-            assert_eq!(cx.opened_url(), None, "{target}");
+            assert_eq!(cx.platform().opened_url(), None, "{target}");
             assert_eq!(
                 crate::shell::REVEALED.take(),
                 std::slice::from_ref(path),
@@ -1563,7 +1567,10 @@ mod tests {
         }
 
         click_first(&format!("[Build log](<{}:11>)", log.display()), style(), cx);
-        assert_eq!(cx.opened_url(), Some(format!("file://{}", log.display())));
+        assert_eq!(
+            cx.platform().opened_url(),
+            Some(format!("file://{}", log.display()))
+        );
         assert!(crate::shell::REVEALED.take().is_empty());
 
         let link = local_document_links(Some((dir.path().into(), String::new())), None);
@@ -1595,7 +1602,8 @@ mod tests {
         std::fs::create_dir(&bundle).unwrap();
 
         let (chat, markup) = {
-            let (chats, cx) = mount_split(cx);
+            let (chats, mut cx) = mount_split(cx);
+            let cx = &mut cx;
             let chat = chats[0].clone();
             let markup = chat.update(cx, |chat, cx| {
                 chat.facts = Some(facts(chasm_model::Harness::Codex, "/".into()));
@@ -1646,9 +1654,9 @@ mod tests {
                 "{target}"
             );
         }
-        cx.run_until_parked();
+        cx.run_until_parked_with_frame();
         assert!(viewed.take().is_empty());
-        assert_eq!(cx.opened_url(), None);
+        assert_eq!(cx.platform().opened_url(), None);
         assert!(!ran.exists());
     }
 
@@ -1689,7 +1697,7 @@ mod tests {
 
         let style = || Rc::new(style::chat_markup(true, 1.));
         click_first(&format!("[Run](<{}>)", script.display()), style(), cx);
-        assert_eq!(cx.opened_url(), None);
+        assert_eq!(cx.platform().opened_url(), None);
         assert_eq!(crate::shell::REVEALED.take(), [script]);
 
         let markdown = format!(
@@ -1697,7 +1705,10 @@ mod tests {
             video.display()
         );
         click_first(&markdown, style(), cx);
-        assert_eq!(cx.opened_url(), Some(format!("file://{}", video.display())));
+        assert_eq!(
+            cx.platform().opened_url(),
+            Some(format!("file://{}", video.display()))
+        );
         assert!(crate::shell::REVEALED.take().is_empty());
     }
 
@@ -1773,7 +1784,8 @@ mod tests {
         std::fs::write(&page, "<p>page</p>\n").unwrap();
         let folder = dir.path().join("docs");
         std::fs::create_dir(&folder).unwrap();
-        let (chats, cx) = mount_split(cx);
+        let (chats, mut cx) = mount_split(cx);
+        let cx = &mut cx;
         let chat = chats[0].clone();
         let viewed = Rc::new(std::cell::RefCell::new(Vec::new()));
         let edited = Rc::new(std::cell::RefCell::new(Vec::new()));
@@ -1802,7 +1814,7 @@ mod tests {
         let open = |path: &Path, cx: &mut gpui::VisualTestContext| {
             let (open, _) = mention_actions(path.to_owned(), chat.downgrade());
             cx.update(|window, cx| open(window, cx));
-            cx.run_until_parked();
+            cx.run_until_parked_with_frame();
         };
 
         for path in [&audit, &notes] {
@@ -1811,7 +1823,7 @@ mod tests {
         }
         open(&page, cx);
         assert_eq!(
-            cx.opened_url(),
+            cx.platform().opened_url(),
             Some(url::Url::from_file_path(&page).unwrap().to_string())
         );
         open(&folder, cx);
@@ -1827,7 +1839,7 @@ mod tests {
 
         let (_, menu) = mention_actions(audit.clone(), chat.downgrade());
         cx.update(|window, cx| menu(point(px(5.), px(6.)), window, cx));
-        cx.run_until_parked();
+        cx.run_until_parked_with_frame();
         assert_eq!(asked.take(), [audit.display().to_string()]);
     }
 }

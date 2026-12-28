@@ -499,16 +499,15 @@ pub mod font {
 
     /// Figures of one width, for counts and times that change in place.
     pub(super) fn tabular() -> gpui::FontFeatures {
-        gpui::FontFeatures(std::sync::Arc::new(vec![("tnum".into(), 1)]))
+        const TNUM: gpui::FontFeatureTag = gpui::FontFeatureTag::expect_valid(*b"tnum");
+        gpui::FontFeatures::new([(TNUM, 1)])
     }
 
     /// Mono text as typed: no contextual ligatures, so `==`, `->` and
     /// `!=` show the characters a command or diff holds.
     pub fn code() -> gpui::FontFeatures {
-        gpui::FontFeatures(std::sync::Arc::new(vec![
-            ("calt".into(), 0),
-            ("liga".into(), 0),
-        ]))
+        const LIGA: gpui::FontFeatureTag = gpui::FontFeatureTag::expect_valid(*b"liga");
+        gpui::FontFeatures::new([(gpui::FontFeatureTag::CALT, 0), (LIGA, 0)])
     }
 
     #[cfg(test)]

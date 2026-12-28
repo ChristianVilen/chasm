@@ -114,17 +114,17 @@ mod noto {
     }
 
     pub(super) fn draw(text: &str, side: u32) -> Option<Arc<RenderImage>> {
-        static FONT: LazyLock<Option<Arc<usvg::fontdb::Database>>> = LazyLock::new(font);
-        let options = usvg::Options {
-            fontdb: (*FONT).clone()?,
-            ..usvg::Options::default()
+        static FONT: LazyLock<Option<usvg::FontdbResolver>> = LazyLock::new(font);
+        let resolvers = usvg::Resolvers {
+            font: FONT.as_ref()?,
+            ..usvg::Resolvers::default()
         };
         let svg = format!(
             "<svg xmlns='http://www.w3.org/2000/svg' width='{DRAWN}' height='{DRAWN}'>\
              <text y='100' font-size='100' font-family='Noto Color Emoji'>{text}</text></svg>"
         );
-        let tree = usvg::Tree::from_str(&svg, &options).ok()?;
-        let area = tree.root().abs_layer_bounding_box();
+        let tree = usvg::Tree::from_str(&svg, &usvg::Options::default(), &resolvers).ok()?;
+        let area = tree.root().abs_layer_bounding_box()?;
         let scale = DRAWN as f32 / area.width().max(area.height());
         let centred = |at: f32, long: f32| (DRAWN as f32 - long * scale) / 2. - at * scale;
         let transform = tiny_skia::Transform::from_row(
@@ -158,7 +158,7 @@ mod noto {
 
     /// Noto's emoji font alone: reading every font of the system takes
     /// seconds on some.
-    fn font() -> Option<Arc<usvg::fontdb::Database>> {
+    fn font() -> Option<usvg::FontdbResolver> {
         let home = std::env::var_os("HOME").map(PathBuf::from);
         let data_home = (std::env::var_os("XDG_DATA_HOME").map(PathBuf::from))
             .or_else(|| Some(home.as_ref()?.join(".local/share")));
@@ -173,7 +173,7 @@ mod noto {
         let path = dirs.into_iter().find_map(|dir| find(&dir, 4))?;
         let mut db = usvg::fontdb::Database::new();
         db.load_font_file(path).ok()?;
-        Some(Arc::new(db))
+        Some(usvg::FontdbResolver::new(|| db))
     }
 
     /// Noto's emoji font in `dir` or at most `depth` directories down.

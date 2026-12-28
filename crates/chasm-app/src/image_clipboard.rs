@@ -61,8 +61,13 @@ fn png(bytes: Vec<u8>) -> Result<Vec<u8>, String> {
 /// Tests read it back from gpui's clipboard on every platform.
 #[cfg(any(not(target_os = "linux"), test))]
 async fn write(png: Vec<u8>, cx: &mut gpui::AsyncApp) -> Result<(), String> {
-    let image = gpui::Image::from_bytes(gpui::ImageFormat::Png, png);
-    cx.update(|cx| cx.write_to_clipboard(gpui::ClipboardItem::new_image(&image)));
+    let image = gpui::Image::from_bytes(gpui::ImageFormat::PNG, png);
+    cx.update(|cx| {
+        cx.write_clipboard(
+            gpui::ClipboardKind::Standard,
+            gpui::ClipboardItem::new_image(&image),
+        )
+    });
     Ok(())
 }
 

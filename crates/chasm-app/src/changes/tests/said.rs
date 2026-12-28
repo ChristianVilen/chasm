@@ -20,17 +20,18 @@ fn middle(view: &Entity<ChangesView>, item: Item, cx: &mut VisualTestContext) ->
 fn press(at: Point<Pixels>, button: MouseButton, cx: &mut VisualTestContext) {
     cx.simulate_mouse_down(at, button, Modifiers::none());
     cx.simulate_mouse_up(at, button, Modifiers::none());
-    cx.run_until_parked();
+    cx.run_until_parked_with_frame();
 }
 
 /// The branch's changes with a thread of `says` on the new line, the panel
 /// `width` wide.
-fn saying<'a>(
+fn saying(
     says: &[&str],
     width: f32,
-    cx: &'a mut TestAppContext,
-) -> (Entity<ChangesView>, &'a mut VisualTestContext) {
-    let (view, cx) = shown(cx);
+    cx: &mut TestAppContext,
+) -> (Entity<ChangesView>, VisualTestContext) {
+    let (view, mut window_cx) = shown(cx);
+    let cx = &mut window_cx;
     cx.simulate_resize(gpui::size(px(width), px(900.)));
     let mut of = thread("new", "a.txt", on(ReviewSide::New, 2, "@@ @@\n+new"));
     let first = of.comments[0].clone();
@@ -44,12 +45,13 @@ fn saying<'a>(
         .collect();
     tell(&view, review(vec![of]), cx);
     placed(&view, &[("new", line(BLOB, ReviewSide::New, 2, 2))], cx);
-    (view, cx)
+    (view, window_cx)
 }
 
 /// Threads on several lines, some of them on no line, told in no order.
-fn scattered(cx: &mut TestAppContext) -> (Entity<ChangesView>, &mut VisualTestContext) {
-    let (view, cx) = shown(cx);
+fn scattered(cx: &mut TestAppContext) -> (Entity<ChangesView>, VisualTestContext) {
+    let (view, mut window_cx) = shown(cx);
+    let cx = &mut window_cx;
     cx.simulate_resize(gpui::size(px(700.), px(900.)));
     let mut done = thread("done", "a.txt", on(ReviewSide::New, 1, "@@ @@\n keep"));
     done.checked = false;
@@ -72,7 +74,7 @@ fn scattered(cx: &mut TestAppContext) -> (Entity<ChangesView>, &mut VisualTestCo
         ("done", line(BLOB, ReviewSide::New, 1, 1)),
     ];
     placed(&view, &places, cx);
-    (view, cx)
+    (view, window_cx)
 }
 
 fn marked(view: &Entity<ChangesView>, cx: &mut VisualTestContext) -> Option<String> {
@@ -86,7 +88,8 @@ fn marked(view: &Entity<ChangesView>, cx: &mut VisualTestContext) -> Option<Stri
 /// from neither a comment being written nor text selected on a card.
 #[gpui::test]
 fn a_press_on_a_card_gives_the_panel_the_keys(cx: &mut TestAppContext) {
-    let (view, cx) = saying(&["Rounds twice."], 700., cx);
+    let (view, mut cx) = saying(&["Rounds twice."], 700., cx);
+    let cx = &mut cx;
     cx.update(|_, cx| chasm_ui::selectable::init(cx));
     let key = key(&view, "new", cx);
     let head = &*format!("thread-head-{key}").leak();
@@ -108,14 +111,17 @@ fn a_press_on_a_card_gives_the_panel_the_keys(cx: &mut TestAppContext) {
     let at = cx.debug_bounds(head).unwrap().center();
     press(at, MouseButton::Left, cx);
     cx.simulate_keystrokes(chasm_editor::secondary!("c"));
-    let copied = cx.update(|_, cx| cx.read_from_clipboard().and_then(|c| c.text()));
+    let copied = cx.update(|_, cx| {
+        cx.read_clipboard(gpui::ClipboardKind::Standard)
+            .and_then(|c| c.text())
+    });
     assert_eq!(copied.as_deref(), Some("Rounds twice."));
 
     view.update_in(cx, |view, window, cx| {
         view.press(0, 0, None, false, window, cx);
         view.open_draft(false, window, cx);
     });
-    cx.run_until_parked();
+    cx.run_until_parked_with_frame();
     let at = cx.debug_bounds(head).unwrap().center();
     press(at, MouseButton::Left, cx);
     view.update_in(cx, |view, window, _| {
@@ -128,14 +134,15 @@ fn a_press_on_a_card_gives_the_panel_the_keys(cx: &mut TestAppContext) {
 /// changes nothing about it.
 #[gpui::test]
 fn the_keys_act_on_the_comment_pressed_last(cx: &mut TestAppContext) {
-    let (view, cx) = scattered(cx);
+    let (view, mut cx) = scattered(cx);
+    let cx = &mut cx;
     view.update_in(cx, |view, window, cx| {
         view.press(0, 0, None, false, window, cx);
         view.open_draft(false, window, cx);
         view.editor.update(cx, |e, cx| e.set_text("mine", cx));
         view.add_comment(window, cx);
     });
-    cx.run_until_parked();
+    cx.run_until_parked_with_frame();
     let [new, end] = ["new", "end"].map(|id| key(&view, id, cx));
     view.update_in(cx, |view, window, cx| window.focus(&view.focus, cx));
     let top = |cx: &mut VisualTestContext| {

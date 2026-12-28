@@ -21,7 +21,7 @@ pub(in crate::shell) struct Window {
 pub(in crate::shell) fn window(
     offset: u16,
     cx: &mut TestAppContext,
-) -> (Window, &mut VisualTestContext) {
+) -> (Window, VisualTestContext) {
     let dir = tempfile::tempdir().unwrap();
     let id = ServerId::parse("srv").unwrap();
     let host = HostId::Remote(id.clone());
@@ -40,8 +40,9 @@ pub(in crate::shell) fn window(
         dir.path(),
         u32::MAX,
     );
-    let (root, cx) = cx.add_window_view(|window, cx| Root::new(paths, window, cx));
-    cx.run_until_parked();
+    let (root, mut window_cx) = cx.add_window_view(|window, cx| Root::new(paths, window, cx));
+    let cx = &mut window_cx;
+    cx.run_until_parked_with_frame();
     let shell = root.read_with(cx, |r, _| r.shell_for(&host).unwrap().clone());
     let window = Window {
         root,
@@ -50,7 +51,7 @@ pub(in crate::shell) fn window(
         host,
         _dir: dir,
     };
-    (window, cx)
+    (window, window_cx)
 }
 
 impl Window {
@@ -70,31 +71,37 @@ impl Window {
 
 #[gpui::test]
 fn a_click_on_a_port_opens_it_and_stays_at_the_machine_shown(cx: &mut TestAppContext) {
-    let (w, cx) = window(0, cx);
+    let (w, mut cx) = window(0, cx);
+    let cx = &mut cx;
     w.root.update_in(cx, |r, window, cx| {
         r.handle_hosted_sidebar_event(w.host.clone(), SidebarEvent::OpenPort(5173), window, cx);
     });
-    cx.run_until_parked();
-    assert_eq!(cx.opened_url().as_deref(), Some("http://localhost:5173/"));
+    cx.run_until_parked_with_frame();
+    assert_eq!(
+        cx.platform().opened_url().as_deref(),
+        Some("http://localhost:5173/")
+    );
     assert!(w.said(cx).is_empty(), "the same number needs no word");
     assert!(w.root.read_with(cx, |r, _| r.active_host.is_local()));
 }
 
 #[gpui::test]
 fn a_menu_copies_what_works_here_and_stops(cx: &mut TestAppContext) {
-    let (w, cx) = window(1, cx);
+    let (w, mut cx) = window(1, cx);
+    let cx = &mut cx;
     let pick = |port, pick, cx: &mut VisualTestContext| {
         let id = w.host.remote_id().unwrap().clone();
         w.shell
             .update(cx, |s, cx| s.port_picked(&id, port, pick, cx));
-        cx.run_until_parked();
-        cx.read_from_clipboard().and_then(|c| c.text())
+        cx.run_until_parked_with_frame();
+        cx.read(|cx| cx.read_clipboard(gpui::ClipboardKind::Standard))
+            .and_then(|c| c.text())
     };
     let copied = pick(5173, PortPick::CopyUrl, cx);
     assert_eq!(copied.as_deref(), Some("http://localhost:5174"));
     let copied = pick(5432, PortPick::CopyHost, cx);
     assert_eq!(copied.as_deref(), Some("localhost:5433"));
-    assert_eq!(cx.opened_url(), None);
+    assert_eq!(cx.platform().opened_url(), None);
 
     let menu = |cx: &mut VisualTestContext| {
         w.shell.update(cx, |s, cx| {
@@ -116,7 +123,8 @@ fn a_menu_copies_what_works_here_and_stops(cx: &mut TestAppContext) {
 
 #[gpui::test]
 fn links_keep_their_path_and_only_web_pages_open(cx: &mut TestAppContext) {
-    let (w, cx) = window(1, cx);
+    let (w, mut cx) = window(1, cx);
+    let cx = &mut cx;
     w.shell.update_in(cx, |s, window, cx| {
         let link = chasm_terminal_view::LinkTarget::Url("http://127.0.0.1:5173/a?b=c#d".into());
         let id = format!("{:026}", 3).parse().unwrap();
@@ -124,9 +132,9 @@ fn links_keep_their_path_and_only_web_pages_open(cx: &mut TestAppContext) {
         assert!(!s.open_own_url("file:///home/dev/index.html", cx));
         assert!(!s.open_own_url("https://example.com/", cx));
     });
-    cx.run_until_parked();
+    cx.run_until_parked_with_frame();
     assert_eq!(
-        cx.opened_url().as_deref(),
+        cx.platform().opened_url().as_deref(),
         Some("http://127.0.0.1:5174/a?b=c#d")
     );
     let local = w.root.read_with(cx, |r, _| r.active_shell().clone());
@@ -137,7 +145,8 @@ fn links_keep_their_path_and_only_web_pages_open(cx: &mut TestAppContext) {
 
 #[gpui::test]
 fn forwards_follow_their_server(cx: &mut TestAppContext) {
-    let (w, cx) = window(0, cx);
+    let (w, mut cx) = window(0, cx);
+    let cx = &mut cx;
     let id = w.host.remote_id().unwrap().clone();
     let registry = cx.update(|_, cx| HostRegistry::global(cx));
     registry.update(cx, |r, cx| {
@@ -158,7 +167,8 @@ fn the_servers_config_opens_in_an_editor_as_its_files_do(cx: &mut TestAppContext
     use chasm_protocol::{FetchBody, FetchReq};
     use std::os::unix::fs::PermissionsExt as _;
 
-    let (w, cx) = window(0, cx);
+    let (w, mut cx) = window(0, cx);
+    let cx = &mut cx;
     let hub = w.shell.read_with(cx, |s, _| s.hub.clone());
     let asked = |cx: &mut VisualTestContext| {
         hub.read_with(cx, |hub, _| {
@@ -190,7 +200,7 @@ fn the_servers_config_opens_in_an_editor_as_its_files_do(cx: &mut TestAppContext
     let body = Ok(FetchBody::ConfigFile { path });
     let req = asked(cx)[0];
     hub.update(cx, |hub, cx| hub.answer(req, body, cx));
-    cx.run_until_parked();
+    cx.run_until_parked_with_frame();
     let at = "vscode-remote://ssh-remote+dev%40build/home/dev/.config/chasm/config.yaml:4";
     w.shell.read_with(cx, |s, _| {
         assert_eq!(s.launched, [format!("{code} -g --file-uri '{at}'")]);
@@ -199,7 +209,8 @@ fn the_servers_config_opens_in_an_editor_as_its_files_do(cx: &mut TestAppContext
 
 #[gpui::test]
 fn files_for_a_terminal_go_to_its_server(cx: &mut TestAppContext) {
-    let (w, cx) = window(0, cx);
+    let (w, mut cx) = window(0, cx);
+    let cx = &mut cx;
     let dir = tempfile::tempdir().unwrap();
     let file = |name: &str| dir.path().join(name);
     for name in ["a b.mov", "c.png"] {
@@ -212,7 +223,7 @@ fn files_for_a_terminal_go_to_its_server(cx: &mut TestAppContext) {
         cx.update(|_, cx| crate::remote_files::send_to_terminal(&w.host, paths.clone(), files, cx))
     };
     let end = |mut sending: chasm_terminal_view::Sending, cx: &mut VisualTestContext| {
-        cx.run_until_parked();
+        cx.run_until_parked_with_frame();
         let done = std::mem::replace(&mut sending.done, gpui::Task::ready(Ok(Vec::new())));
         futures_lite::future::block_on(done)
     };

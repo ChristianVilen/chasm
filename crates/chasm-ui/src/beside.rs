@@ -40,14 +40,6 @@ fn shift(line: Pixels, own: Pixels, base: Pixels, snap: impl Fn(Pixels) -> Pixel
     snap(line / 2. + base) - snap(line / 2. + own)
 }
 
-impl IntoElement for Beside {
-    type Element = Self;
-
-    fn into_element(self) -> Self {
-        self
-    }
-}
-
 impl Element for Beside {
     type RequestLayoutState = ();
     type PrepaintState = ();

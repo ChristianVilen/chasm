@@ -6,15 +6,16 @@ const UNCOMMITTED: ChangeScope = ChangeScope::Uncommitted {};
 const BRANCH: ChangeScope = ChangeScope::Branch {};
 
 /// A panel with half a comment on `row` of a.txt, which reads as `lines`.
-fn half_written<'a>(
+fn half_written(
     lines: &[&str],
     row: usize,
-    cx: &'a mut TestAppContext,
-) -> (Entity<ChangesView>, &'a mut VisualTestContext) {
-    let (view, cx) = tree_panel(&["a.txt"], cx);
+    cx: &mut TestAppContext,
+) -> (Entity<ChangesView>, VisualTestContext) {
+    let (view, mut window_cx) = tree_panel(&["a.txt"], cx);
+    let cx = &mut window_cx;
     show(&view, UNCOMMITTED, lines, cx);
     write(&view, row, "half a thought", cx);
-    (view, cx)
+    (view, window_cx)
 }
 
 /// Shows `scope`, listing a.txt, which reads as `lines`.
@@ -41,7 +42,7 @@ fn patched_at(
     lines: &[&str],
     cx: &mut VisualTestContext,
 ) {
-    cx.run_until_parked();
+    cx.run_until_parked_with_frame();
     let req = view.read_with(cx, |view, _| {
         let want = view.patch_want(index);
         (view.asked.iter())
@@ -62,7 +63,7 @@ fn patched_at(
     };
     let body = Ok(FetchBody::ChangedFile { patch });
     answer(view, req.expect("its patch asked for"), body, cx);
-    cx.run_until_parked();
+    cx.run_until_parked_with_frame();
 }
 
 /// The text of the row the comment's box is under, if it is drawn, with
@@ -97,7 +98,8 @@ fn away(view: &Entity<ChangesView>, cx: &mut VisualTestContext) -> Option<&'stat
 #[gpui::test]
 fn a_half_written_comment_comes_back_to_lines_that_moved(cx: &mut TestAppContext) {
     let was = [" top", "+}", "+mid", "+}", "+end"];
-    let (view, cx) = half_written(&was, 3, cx);
+    let (view, mut cx) = half_written(&was, 3, cx);
+    let cx = &mut cx;
     assert_eq!(under_line(&view, cx).as_deref(), Some("3: }"));
     // Another scope has other rows, and then the file changes.
     show(&view, BRANCH, &["-gone", "+}", "+other"], cx);
@@ -116,7 +118,8 @@ fn a_half_written_comment_comes_back_to_lines_that_moved(cx: &mut TestAppContext
 
 #[gpui::test]
 fn a_half_written_comment_shows_on_the_same_lines_of_another_scope(cx: &mut TestAppContext) {
-    let (view, cx) = half_written(&[" top", " kept", "+new"], 1, cx);
+    let (view, mut cx) = half_written(&[" top", " kept", "+new"], 1, cx);
+    let cx = &mut cx;
     // The branch removed a line above: the old file's numbers differ, and
     // the file now has it where it was.
     let branch = ["-gone", " top", " kept", "+new"];
@@ -141,7 +144,8 @@ fn a_half_written_comment_shows_on_the_same_lines_of_another_scope(cx: &mut Test
 
 #[gpui::test]
 fn a_half_written_comment_whose_lines_went_takes_no_others(cx: &mut TestAppContext) {
-    let (view, cx) = half_written(&["+a", "+}", "+b", "+}"], 1, cx);
+    let (view, mut cx) = half_written(&["+a", "+}", "+b", "+}"], 1, cx);
+    let cx = &mut cx;
     show(&view, BRANCH, &["+z"], cx);
     // Its line went, and another of the same text has its number.
     show(&view, UNCOMMITTED, &["+x", "+}"], cx);
@@ -160,7 +164,8 @@ fn a_half_written_comment_whose_lines_went_takes_no_others(cx: &mut TestAppConte
 /// what is typed goes on where it ended.
 #[gpui::test]
 fn a_half_written_comment_brought_back_is_written_on(cx: &mut TestAppContext) {
-    let (view, cx) = half_written(&[" top", " kept", "+new"], 1, cx);
+    let (view, mut cx) = half_written(&[" top", " kept", "+new"], 1, cx);
+    let cx = &mut cx;
     for path in ["/other", &worktree().path] {
         view.update(cx, |view, cx| {
             let to = WorktreeRef {
@@ -183,7 +188,8 @@ fn a_half_written_comment_brought_back_is_written_on(cx: &mut TestAppContext) {
 /// read, as after a start.
 #[gpui::test]
 fn what_is_typed_goes_only_into_a_box_in_view(cx: &mut TestAppContext) {
-    let (view, cx) = tree_panel(&["a.txt", "b.txt"], cx);
+    let (view, mut cx) = tree_panel(&["a.txt", "b.txt"], cx);
+    let cx = &mut cx;
     let a = [" top", "+new"];
     let long: Vec<String> = (0..200).map(|n| format!("+{n}")).collect();
     let long: Vec<&str> = long.iter().map(String::as_str).collect();
@@ -199,9 +205,9 @@ fn what_is_typed_goes_only_into_a_box_in_view(cx: &mut TestAppContext) {
         view.relist();
         view.select(1, cx);
     });
-    cx.run_until_parked();
+    cx.run_until_parked_with_frame();
     let state = |cx: &mut VisualTestContext| {
-        cx.run_until_parked();
+        cx.run_until_parked_with_frame();
         view.update_in(cx, |view, window, cx| {
             assert!(view.editor_focus.is_focused(window));
             let at = (view.items.iter()).position(|i| matches!(i, Item::Draft(_)));
@@ -215,7 +221,7 @@ fn what_is_typed_goes_only_into_a_box_in_view(cx: &mut TestAppContext) {
     view.update_in(cx, |view, window, cx| {
         view.press(1, 0, None, false, window, cx)
     });
-    cx.run_until_parked();
+    cx.run_until_parked_with_frame();
     cx.simulate_input(" x");
     assert_eq!(state(cx), (true, "half x".into()));
     patched_at(&view, 0, &a, cx);
@@ -229,7 +235,7 @@ fn what_is_typed_goes_only_into_a_box_in_view(cx: &mut TestAppContext) {
         });
         cx.notify();
     });
-    cx.run_until_parked();
+    cx.run_until_parked_with_frame();
     cx.simulate_input("z");
     assert_eq!(state(cx), (false, "half xyz".into()));
     // What was selected in it isn't written over.
@@ -280,7 +286,8 @@ pub(super) fn show_renamed(
 /// more, and back, in whichever view that is found out.
 #[gpui::test]
 fn comments_go_with_a_renamed_file_and_back(cx: &mut TestAppContext) {
-    let (view, cx) = half_written(&[" top", "+mine", "+end"], 1, cx);
+    let (view, mut cx) = half_written(&[" top", "+mine", "+end"], 1, cx);
+    let cx = &mut cx;
     view.update_in(cx, |view, window, cx| view.add_comment(window, cx));
     show(&view, BRANCH, &[" top", "+mine", "+end"], cx);
     write(&view, 2, "half a thought", cx);

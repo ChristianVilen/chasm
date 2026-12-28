@@ -403,14 +403,6 @@ impl ListBounce {
     }
 }
 
-impl IntoElement for ListBounce {
-    type Element = Self;
-
-    fn into_element(self) -> Self {
-        self
-    }
-}
-
 impl Element for ListBounce {
     type RequestLayoutState = ();
     type PrepaintState = Hitbox;
@@ -496,7 +488,9 @@ impl Element for ListBounce {
                 }
                 return;
             }
-            let mut delta = event.delta.pixel_delta(window.line_height());
+            let mut delta = event
+                .delta
+                .pixel_delta(window.line_height(), list.viewport_bounds().size);
             state.ongoing_scroll.filter(&mut delta, event.touch_phase);
             if list.max_offset_for_scrollbar().y <= px(0.) {
                 state.reset();

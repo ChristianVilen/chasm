@@ -33,7 +33,7 @@ fn release(at: Point<Pixels>, clicks: usize, cx: &mut VisualTestContext) {
         modifiers: Modifiers::none(),
         click_count: clicks,
     });
-    cx.run_until_parked();
+    cx.run_until_parked_with_frame();
 }
 
 /// The lines the comment being written is on, and its text.
@@ -53,7 +53,8 @@ fn a_click_on_a_line_opens_a_comment_that_takes_the_keys(cx: &mut TestAppContext
         chasm_editor::init(cx);
         init(cx);
     });
-    let (view, cx) = cx.add_window_view(|_, cx| ChangesView::new(Actions::global(cx), cx));
+    let (view, mut cx) = cx.add_window_view(|_, cx| ChangesView::new(Actions::global(cx), cx));
+    let cx = &mut cx;
     cx.simulate_resize(gpui::size(px(700.), px(800.)));
     let referred = Rc::new(Cell::new(0));
     cx.update(|_, cx| {

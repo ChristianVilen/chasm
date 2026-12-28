@@ -98,7 +98,7 @@
 //!   `device turn portrait|landscape`, `focus` and `close` do as they say.
 //!   Each, and `device state`, answers what the pane is at.
 //! - `mark TEXT` prints `chasm-app: mark TEXT` to stderr, to cut the frame
-//!   times `ZED_MEASUREMENTS=1` prints there into a run's parts.
+//!   times `GPUI_MEASUREMENTS=1` prints there into a run's parts.
 //! - `update ARGS...` reads or drives the updater (`crate::updates::control`):
 //!   `update state` answers `phase=… check=… offer=… seen=… held=…
 //!   newer=… current=… updated_from=… item=…`; `update check`, `open`,
@@ -372,9 +372,13 @@ async fn run(line: &str, window: AnyWindowHandle, cx: &mut AsyncApp) -> Result<S
             Ok(String::new())
         }
         (Some("reopen"), []) => {
-            let window = cx
-                .update(crate::app_window::show)
-                .ok_or_else(|| anyhow!("no window opened"))?;
+            let (shown, window) = async_channel::bounded(1);
+            cx.update(|cx| {
+                crate::app_window::show(cx, move |window, _| {
+                    let _ = shown.try_send(window);
+                })
+            });
+            let window = window.recv().await.context("no window opened")?;
             drawn(window.into(), cx).await?;
             info(window.into(), cx)
         }
@@ -574,7 +578,9 @@ async fn run(line: &str, window: AnyWindowHandle, cx: &mut AsyncApp) -> Result<S
             Ok(String::new())
         }
         (Some("clipboard"), []) => cx.update(|cx| {
-            let text = cx.read_from_clipboard().and_then(|item| item.text());
+            let text = cx
+                .read_clipboard(gpui::ClipboardKind::Standard)
+                .and_then(|item| item.text());
             Ok(serde_json::to_string(&text)?)
         }),
         (Some("badge"), []) => {
@@ -1192,12 +1198,12 @@ fn clipboard_file(path: &std::path::Path) -> Result<gpui::ClipboardItem> {
     }
     let bytes = std::fs::read(path).with_context(|| format!("read {}", path.display()))?;
     let format = match path.extension().and_then(|e| e.to_str()) {
-        Some("png") => Some(gpui::ImageFormat::Png),
-        Some("jpg" | "jpeg") => Some(gpui::ImageFormat::Jpeg),
-        Some("gif") => Some(gpui::ImageFormat::Gif),
-        Some("webp") => Some(gpui::ImageFormat::Webp),
-        Some("tif" | "tiff") => Some(gpui::ImageFormat::Tiff),
-        Some("bmp") => Some(gpui::ImageFormat::Bmp),
+        Some("png") => Some(gpui::ImageFormat::PNG),
+        Some("jpg" | "jpeg") => Some(gpui::ImageFormat::JPEG),
+        Some("gif") => Some(gpui::ImageFormat::GIF),
+        Some("webp") => Some(gpui::ImageFormat::WEBP),
+        Some("tif" | "tiff") => Some(gpui::ImageFormat::TIFF),
+        Some("bmp") => Some(gpui::ImageFormat::BMP),
         _ => None,
     };
     Ok(match format {
@@ -1341,7 +1347,19 @@ async fn film(
 fn image(window: &mut Window, cx: &mut App) -> Result<image::RgbaImage> {
     window.refresh();
     window.draw(cx).clear(cx);
-    window.render_to_image()
+    rgba(window.render_to_image()?)
+}
+
+/// GPUI's picture in the order of colours the `image` crate saves.
+#[cfg(feature = "demo-capture")]
+pub(crate) fn rgba(image: gpui::BgraImage) -> Result<image::RgbaImage> {
+    let size = image.size();
+    let (width, height) = (size.width.0.try_into()?, size.height.0.try_into()?);
+    let mut pixels = image.into_bytes();
+    for pixel in pixels.as_chunks_mut::<4>().0 {
+        pixel.swap(0, 2);
+    }
+    image::RgbaImage::from_raw(width, height, pixels).context("the picture's size")
 }
 
 #[cfg(feature = "demo-capture")]
@@ -1511,10 +1529,11 @@ mod tests {
     async fn waits_only_for_missing_targets_and_stops_at_the_deadline(cx: &mut TestAppContext) {
         use futures_lite::future::poll_once;
 
-        let (controls, cx) = cx.add_window_view(|_, _| Controls {
+        let (controls, mut cx) = cx.add_window_view(|_, _| Controls {
             scene: Scene::Missing,
             presses: 0,
         });
+        let cx = &mut cx;
         let executor = cx.executor();
         let mut app = cx.to_async();
         let window = cx.window_handle();
@@ -1524,7 +1543,7 @@ mod tests {
             let mut wait = std::pin::pin!(poll_target("button", executor.clone(), &mut lookup));
             assert!(poll_once(&mut wait).await.is_none());
             controls.update(cx, |view, _| view.scene = Scene::Ready);
-            executor.advance_clock(TICK);
+            cx.advance_clock(TICK);
             assert!(poll_once(&mut wait).await.unwrap().is_ok());
         }
         for (scene, reason) in [
@@ -1538,9 +1557,9 @@ mod tests {
             if scene == Scene::Missing {
                 assert!(poll_once(&mut wait).await.is_none());
                 let remaining = Duration::from_millis(1);
-                executor.advance_clock(FRAME_TIMEOUT - remaining);
+                cx.advance_clock(FRAME_TIMEOUT - remaining);
                 assert!(poll_once(&mut wait).await.is_none());
-                executor.advance_clock(remaining);
+                cx.advance_clock(remaining);
                 controls.update(cx, |view, _| view.scene = Scene::Ready);
             }
             let error = poll_once(&mut wait).await.unwrap().unwrap_err().to_string();
@@ -1553,10 +1572,11 @@ mod tests {
 
     #[gpui::test]
     fn rechecks_the_painted_target_before_pressing(cx: &mut TestAppContext) {
-        let (controls, cx) = cx.add_window_view(|_, _| Controls {
+        let (controls, mut cx) = cx.add_window_view(|_, _| Controls {
             scene: Scene::Ready,
             presses: 0,
         });
+        let cx = &mut cx;
         let bounds = cx.update(|window, cx| painted("button", window, cx).unwrap().unwrap());
         let press = |window: &mut Window, cx: &mut App| {
             click(

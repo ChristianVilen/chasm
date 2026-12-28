@@ -804,7 +804,10 @@ impl Shell {
                     PaletteEvent::Port(port, ..) => {
                         let text = port.target.raw_host();
                         if !crate::dev_control::enabled() {
-                            cx.write_to_clipboard(gpui::ClipboardItem::new_string(text.clone()));
+                            cx.write_clipboard(
+                                gpui::ClipboardKind::Standard,
+                                gpui::ClipboardItem::new_string(text.clone()),
+                            );
                         }
                         this.toast(format!("Copied {text}"), None, cx);
                     }

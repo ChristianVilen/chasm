@@ -496,10 +496,9 @@ mod tests {
 
     /// The shown chat, its session's transcript a prompt Chasm sent and
     /// its reply.
-    fn shown_chat(
-        cx: &mut TestAppContext,
-    ) -> (Entity<Shell>, Entity<ChatView>, &mut VisualTestContext) {
-        let (shell, cx) = shown(cx, SessionStatus::Idle {}, false, 1);
+    fn shown_chat(cx: &mut TestAppContext) -> (Entity<Shell>, Entity<ChatView>, VisualTestContext) {
+        let (shell, mut window_cx) = shown(cx, SessionStatus::Idle {}, false, 1);
+        let cx = &mut window_cx;
         let chat = shell.read_with(cx, |shell, _| shell.slots[&id(1)].chat.clone().unwrap());
         let rows = vec![
             row(
@@ -540,8 +539,8 @@ mod tests {
             },
         ];
         hub.update(cx, |hub, cx| hub.apply_events(events, cx));
-        cx.run_until_parked();
-        (shell, chat, cx)
+        cx.run_until_parked_with_frame();
+        (shell, chat, window_cx)
     }
 
     fn rewinding(chat: &Entity<ChatView>, cx: &mut VisualTestContext) -> bool {
@@ -552,11 +551,12 @@ mod tests {
     /// pair.
     #[gpui::test]
     fn the_armed_prefix_keeps_its_esc(cx: &mut TestAppContext) {
-        let (shell, chat, cx) = shown_chat(cx);
+        let (shell, chat, mut cx) = shown_chat(cx);
+        let cx = &mut cx;
         let own = shell.read_with(cx, |shell, _| shell.focus.clone());
         cx.update(|window, cx| window.focus(&own, cx));
         shell.update_in(cx, |shell, window, cx| shell.arm_prefix(window, cx));
-        cx.run_until_parked();
+        cx.run_until_parked_with_frame();
         cx.simulate_keystrokes("escape");
         assert!(!shell.read_with(cx, |shell, _| shell.prefix.is_armed()));
         // Until it is let go, a key the prefix took is its own.

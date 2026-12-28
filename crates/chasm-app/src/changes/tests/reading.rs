@@ -9,7 +9,7 @@ fn patched_at(
     lines: &[String],
     cx: &mut VisualTestContext,
 ) {
-    cx.run_until_parked();
+    cx.run_until_parked_with_frame();
     let req = view.read_with(cx, |view, _| {
         (view.asked.iter())
             .find(|a| matches!(&a.what, FetchReq::ChangedFile { path: p, .. } if p == path))
@@ -43,21 +43,22 @@ fn lines(name: &str) -> Vec<String> {
 
 /// Every patch asked for answered with its file's [`lines`].
 fn read_all(view: &Entity<ChangesView>, cx: &mut VisualTestContext) {
-    cx.run_until_parked();
+    cx.run_until_parked_with_frame();
     while let Some(path) = asked_paths(view, cx).first().cloned() {
         patched_at(view, &path, &lines(&path), cx);
-        cx.run_until_parked();
+        cx.run_until_parked_with_frame();
     }
 }
 
 /// `paths` in one scroll, with row `row` of `path` at the top.
-fn reading_at<'a>(
+fn reading_at(
     paths: &[&str],
     path: &str,
     row: usize,
-    cx: &'a mut TestAppContext,
-) -> (Entity<ChangesView>, &'a mut VisualTestContext) {
-    let (view, cx) = tree_panel(paths, cx);
+    cx: &mut TestAppContext,
+) -> (Entity<ChangesView>, VisualTestContext) {
+    let (view, mut window_cx) = tree_panel(paths, cx);
+    let cx = &mut window_cx;
     view.update(cx, |view, cx| {
         view.set_all_files(true, cx);
         let index = view.files().iter().position(|f| f.path == path).unwrap();
@@ -73,14 +74,14 @@ fn reading_at<'a>(
         });
         cx.notify();
     });
-    cx.run_until_parked();
-    (view, cx)
+    cx.run_until_parked_with_frame();
+    (view, window_cx)
 }
 
 /// The text lines in view under the header held at the top, and where
 /// each is.
 fn in_view(view: &Entity<ChangesView>, cx: &mut VisualTestContext) -> Vec<(String, f32)> {
-    cx.run_until_parked();
+    cx.run_until_parked_with_frame();
     view.read_with(cx, |view, _| {
         let view_at = view.list.viewport_bounds();
         (view.items.iter().enumerate())
@@ -120,7 +121,8 @@ fn read_again(view: &Entity<ChangesView>, paths: &[&str], cx: &mut VisualTestCon
 
 #[gpui::test]
 fn files_added_above_leave_the_line_read_in_place(cx: &mut TestAppContext) {
-    let (view, cx) = reading_at(&["b.txt", "d.txt"], "d.txt", 100, cx);
+    let (view, mut cx) = reading_at(&["b.txt", "d.txt"], "d.txt", 100, cx);
+    let cx = &mut cx;
     let before = in_view(&view, cx);
     read_again(&view, &["a.txt", "b.txt", "c.txt", "d.txt", "e.txt"], cx);
     assert_same(&before, &in_view(&view, cx));
@@ -134,7 +136,8 @@ fn files_added_above_leave_the_line_read_in_place(cx: &mut TestAppContext) {
 
 #[gpui::test]
 fn lines_added_above_in_its_file_leave_the_line_read_in_place(cx: &mut TestAppContext) {
-    let (view, cx) = reading_at(&["a.txt", "b.txt"], "b.txt", 99, cx);
+    let (view, mut cx) = reading_at(&["a.txt", "b.txt"], "b.txt", 99, cx);
+    let cx = &mut cx;
     let before = in_view(&view, cx);
     // A `}` among many: its number and its row say another one.
     assert_eq!(before[0].0.split(": ").next(), Some("b.txt"));

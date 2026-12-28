@@ -908,9 +908,10 @@ pub(crate) trait ImageHost: Sized + 'static {
                     close(this);
                     match picked {
                         Pick::CopyImage(_) => this.copy_viewed(cx),
-                        Pick::Copy(text) => {
-                            cx.write_to_clipboard(gpui::ClipboardItem::new_string(text))
-                        }
+                        Pick::Copy(text) => cx.write_clipboard(
+                            gpui::ClipboardKind::Standard,
+                            gpui::ClipboardItem::new_string(text),
+                        ),
                         Pick::OpenIn(OpenIn::FileManager) if !is_remote || !named => {
                             crate::shell::reveal(&image, cx)
                         }
@@ -1293,7 +1294,9 @@ pub(crate) trait ImageHost: Sized + 'static {
         let at = event.position;
         let held = event.modifiers.platform || event.modifiers.control;
         match event.delta {
-            ScrollDelta::Lines(lines) => self.magnify_image((lines.y * 0.2).exp(), at, window, cx),
+            ScrollDelta::Lines(by) | ScrollDelta::Pages(by) => {
+                self.magnify_image((by.y * 0.2).exp(), at, window, cx)
+            }
             ScrollDelta::Pixels(by) if held => {
                 self.magnify_image((f32::from(by.y) * 0.01).exp(), at, window, cx)
             }
@@ -1820,19 +1823,16 @@ mod tests {
 
     /// A chat whose latest reply is `source`, in a directory holding a
     /// 1400 × 875 `shot.png`, with the composer focused.
-    fn reply_with_image<'a>(
+    fn reply_with_image(
         source: &str,
-        cx: &'a mut gpui::TestAppContext,
-    ) -> (
-        tempfile::TempDir,
-        Entity<ChatView>,
-        &'a mut VisualTestContext,
-    ) {
+        cx: &mut gpui::TestAppContext,
+    ) -> (tempfile::TempDir, Entity<ChatView>, VisualTestContext) {
         let dir = tempfile::tempdir().unwrap();
         image::RgbImage::from_pixel(1400, 875, image::Rgb([40, 90, 160]))
             .save(dir.path().join("shot.png"))
             .unwrap();
-        let (chats, cx) = mount_split(cx);
+        let (chats, mut window_cx) = mount_split(cx);
+        let cx = &mut window_cx;
         cx.simulate_resize(size(px(1100.), px(700.)));
         serve_live(cx, (1..=3).map(|n| (n, live(1, ""))).collect(), 0);
         let chat = chats[0].clone();
@@ -1846,7 +1846,7 @@ mod tests {
         let row = reply(1, source, chasm_model::ItemStatus::Complete);
         serve_timeline(cx, 1, vec![row]);
         frames(cx);
-        (dir, chat, cx)
+        (dir, chat, window_cx)
     }
 
     fn level(chat: &Entity<ChatView>, cx: &mut VisualTestContext) -> Option<f32> {
@@ -1857,7 +1857,8 @@ mod tests {
 
     #[gpui::test]
     fn a_click_on_a_reply_s_image_opens_it_to_zoom_pan_and_close(cx: &mut gpui::TestAppContext) {
-        let (_dir, chat, cx) = reply_with_image("![Shot](shot.png)\n\nAfter", cx);
+        let (_dir, chat, mut cx) = reply_with_image("![Shot](shot.png)\n\nAfter", cx);
+        let cx = &mut cx;
         let composer = chat.read_with(cx, |c, cx| c.composer_focus(cx).unwrap());
         let inline = cx.debug_bounds("markdown-image").unwrap();
         let scrolled = |cx: &mut VisualTestContext| {
@@ -1984,12 +1985,13 @@ mod tests {
     #[gpui::test]
     fn an_image_inside_a_link_follows_it_and_zooms_from_its_button(cx: &mut gpui::TestAppContext) {
         let source = "Before [![Shot](shot.png)](https://example.org/details)\n\nAfter";
-        let (_dir, chat, cx) = reply_with_image(source, cx);
+        let (_dir, chat, mut cx) = reply_with_image(source, cx);
+        let cx = &mut cx;
         let inline = cx.debug_bounds("markdown-image").unwrap();
         cx.simulate_click(inline.center(), Modifiers::none());
         frames(cx);
         assert_eq!(
-            cx.opened_url().as_deref(),
+            cx.platform().opened_url().as_deref(),
             Some("https://example.org/details")
         );
         assert!(chat.read_with(cx, |c, _| c.viewer.is_none()));
@@ -2028,7 +2030,8 @@ mod tests {
 
     #[gpui::test]
     fn viewer_drops_full_res_atlas_entry_on_replacement_close_and_find(cx: &mut TestAppContext) {
-        let (chats, cx) = mount_split(cx);
+        let (chats, mut cx) = mount_split(cx);
+        let cx = &mut cx;
         serve_live(cx, vec![(1, live(1, "hello"))], 0);
         let (_home, paths) = init_store(cx);
         let img_a = store_png(&paths, 900, 700, [200, 30, 40]);
@@ -2036,7 +2039,7 @@ mod tests {
         let chat = &chats[0];
 
         chat.update_in(cx, |c, window, cx| c.open_image(img_a.clone(), window, cx));
-        cx.run_until_parked();
+        cx.run_until_parked_with_frame();
         let full_a = chat
             .read_with(cx, |c, _| c.viewer.as_ref().and_then(|v| v.full.clone()))
             .expect("full-res A loaded");
@@ -2048,7 +2051,7 @@ mod tests {
             c.open_image(img_a.clone(), window, cx);
             c.open_image(img_b, window, cx);
         });
-        cx.run_until_parked();
+        cx.run_until_parked_with_frame();
         assert!(!cx.update(|window, _| window.has_image_atlas_entry(&full_a)));
         let full_b = chat
             .read_with(cx, |c, _| c.viewer.as_ref().and_then(|v| v.full.clone()))
@@ -2058,34 +2061,35 @@ mod tests {
 
         // Closing via Esc drops B's full-res entry from the atlas.
         cx.simulate_keystrokes("escape");
-        cx.run_until_parked();
+        cx.run_until_parked_with_frame();
         assert!(chat.read_with(cx, |c, _| c.viewer.is_none()));
         assert!(!cx.update(|window, _| window.has_image_atlas_entry(&full_b)));
 
         // Opening find dismisses the viewer and drops its full-res atlas entry.
         chat.update_in(cx, |c, window, cx| c.open_image(img_a, window, cx));
-        cx.run_until_parked();
+        cx.run_until_parked_with_frame();
         let full_a2 = chat
             .read_with(cx, |c, _| c.viewer.as_ref().and_then(|v| v.full.clone()))
             .expect("full-res A reloaded");
         assert!(cx.update(|window, _| window.has_image_atlas_entry(&full_a2)));
         chat.update_in(cx, |c, window, cx| c.open_find(&FindInChat, window, cx));
-        cx.run_until_parked();
+        cx.run_until_parked_with_frame();
         assert!(chat.read_with(cx, |c, _| c.viewer.is_none()));
         assert!(!cx.update(|window, _| window.has_image_atlas_entry(&full_a2)));
     }
 
     #[gpui::test]
     fn viewer_drops_full_res_atlas_entry_when_chat_view_is_released(cx: &mut TestAppContext) {
-        let (chats, cx) = mount_split(cx);
+        let (chats, mut cx) = mount_split(cx);
+        let cx = &mut cx;
         serve_live(cx, vec![(1, live(1, "hello"))], 0);
         let (_home, paths) = init_store(cx);
         let img_a = store_png(&paths, 900, 700, [10, 90, 210]);
         let chat = &chats[0];
-        cx.run_until_parked();
+        cx.run_until_parked_with_frame();
 
         chat.update_in(cx, |c, window, cx| c.open_image(img_a, window, cx));
-        cx.run_until_parked();
+        cx.run_until_parked_with_frame();
         let full_a = chat
             .read_with(cx, |c, _| c.viewer.as_ref().and_then(|v| v.full.clone()))
             .expect("full-res A loaded");
@@ -2095,7 +2099,7 @@ mod tests {
             drop(chats);
             window.replace_root(cx, |_, _| gpui::Empty);
         });
-        cx.run_until_parked();
+        cx.run_until_parked_with_frame();
         assert!(!cx.update(|window, _| window.has_image_atlas_entry(&full_a)));
     }
 
@@ -2109,7 +2113,7 @@ mod tests {
         tempfile::TempDir,
         tempfile::TempDir,
         Entity<ChatView>,
-        &mut VisualTestContext,
+        VisualTestContext,
     ) {
         let dir = tempfile::tempdir().unwrap();
         for (name, color) in [
@@ -2122,7 +2126,8 @@ mod tests {
                 .unwrap();
         }
         std::fs::write(dir.path().join("broken.png"), b"not a png").unwrap();
-        let (chats, cx) = mount_split(cx);
+        let (chats, mut window_cx) = mount_split(cx);
+        let cx = &mut window_cx;
         cx.simulate_resize(size(px(1100.), px(700.)));
         serve_live(cx, (1..=3).map(|n| (n, live(1, ""))).collect(), 0);
         let (home, paths) = init_store(cx);
@@ -2148,7 +2153,7 @@ mod tests {
         ];
         serve_timeline(cx, 1, rows);
         frames(cx);
-        (dir, home, chat, cx)
+        (dir, home, chat, window_cx)
     }
 
     /// The viewed image's file name, or `sent` for an attachment.
@@ -2175,7 +2180,8 @@ mod tests {
     #[gpui::test]
     fn markup_appends_a_copy_of_the_selected_link_only_on_done(cx: &mut TestAppContext) {
         use super::super::tests::{chips, text};
-        let (dir, _home, chat, cx) = several_images(cx);
+        let (dir, _home, chat, mut cx) = several_images(cx);
+        let cx = &mut cx;
         let path = dir.path().join("b.png");
         let before = std::fs::read(&path).unwrap();
         let paths = cx.update(|_, cx| attachments::paths(cx)).unwrap();
@@ -2219,7 +2225,8 @@ mod tests {
 
     #[gpui::test]
     fn arrows_go_through_the_transcript_s_images_at_the_same_zoom(cx: &mut TestAppContext) {
-        let (_dir, _home, chat, cx) = several_images(cx);
+        let (_dir, _home, chat, mut cx) = several_images(cx);
+        let cx = &mut cx;
         let composer = chat.read_with(cx, |c, cx| c.composer_focus(cx).unwrap());
         let top = |cx: &mut VisualTestContext| {
             let top = chat.read_with(cx, |c, _| c.list.logical_scroll_top());

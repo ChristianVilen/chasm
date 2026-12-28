@@ -350,7 +350,10 @@ impl Shell {
             LinkRoute::CopyRemoteUrl(url) => ("URL", url),
             _ => return,
         };
-        cx.write_to_clipboard(gpui::ClipboardItem::new_string(text.clone()));
+        cx.write_clipboard(
+            gpui::ClipboardKind::Standard,
+            gpui::ClipboardItem::new_string(text.clone()),
+        );
         self.toast(format!("Copied remote {what} {text}"), None, cx);
     }
 

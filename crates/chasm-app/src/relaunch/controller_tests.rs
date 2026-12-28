@@ -102,8 +102,8 @@ fn phase(relaunch: &Entity<Relaunch>, cx: &mut TestAppContext) -> Phase {
 
 fn wait(time: Duration, cx: &mut TestAppContext) {
     for _ in 0..time.as_millis().div_ceil(POLL.as_millis()) {
-        cx.executor().advance_clock(POLL);
-        cx.run_until_parked();
+        cx.advance_clock(POLL);
+        cx.run_until_parked_with_frame();
     }
 }
 
@@ -113,7 +113,7 @@ fn an_app_refused_by_a_newer_chasmd_restarts_itself(cx: &mut TestAppContext) {
     let relaunch = start(&fake, cx);
     cx.update(|cx| refuse(newer("new"), cx));
     assert_eq!(phase(&relaunch, cx), Phase::Updating);
-    cx.run_until_parked();
+    cx.run_until_parked_with_frame();
     // Another app is in front, and stays there.
     assert_eq!(*fake.starts.lock().unwrap(), [false]);
     assert_eq!(fake.quits(), 1);
@@ -179,7 +179,7 @@ fn each_installed_build_is_tried_once(cx: &mut TestAppContext) {
     let fake = Fake::new();
     let first = start(&fake, cx);
     cx.update(|cx| refuse(newer("new"), cx));
-    cx.run_until_parked();
+    cx.run_until_parked_with_frame();
     assert_eq!(fake.starts(), 1);
     drop(first);
 
@@ -191,14 +191,14 @@ fn each_installed_build_is_tried_once(cx: &mut TestAppContext) {
     assert_eq!(fake.starts(), 1, "it doesn't loop");
     // The user may try again, and another install is tried on its own.
     second.update(cx, |r, cx| r.restart(cx));
-    cx.run_until_parked();
+    cx.run_until_parked_with_frame();
     assert_eq!(fake.starts(), 2);
     drop(second);
 
     *fake.installed.lock().unwrap() = "newest".into();
     start(&fake, cx);
     cx.update(|cx| refuse(newer("newest"), cx));
-    cx.run_until_parked();
+    cx.run_until_parked_with_frame();
     assert_eq!(fake.starts(), 3);
 }
 
@@ -208,7 +208,7 @@ fn a_new_app_that_does_not_start_leaves_this_one_and_says_so(cx: &mut TestAppCon
     fake.fails.store(true, Ordering::Relaxed);
     let relaunch = start(&fake, cx);
     cx.update(|cx| refuse(newer("new"), cx));
-    cx.run_until_parked();
+    cx.run_until_parked_with_frame();
     let Phase::Failed(why) = phase(&relaunch, cx) else {
         panic!("not failed");
     };
@@ -219,7 +219,7 @@ fn a_new_app_that_does_not_start_leaves_this_one_and_says_so(cx: &mut TestAppCon
     assert_eq!((fake.starts(), fake.quits()), (1, 0));
     // Once chasmd takes the app again, nothing is left to say.
     cx.update(connect);
-    cx.run_until_parked();
+    cx.run_until_parked_with_frame();
     assert_eq!(phase(&relaunch, cx), Phase::Idle);
 }
 

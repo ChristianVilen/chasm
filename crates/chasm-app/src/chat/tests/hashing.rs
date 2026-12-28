@@ -46,13 +46,14 @@ fn index(rows: Vec<Row>, seq: u64, cx: &mut VisualTestContext) {
     hub.update(cx, |hub, cx| {
         hub.apply_events(vec![Event::Topic { handle, msg }], cx)
     });
-    cx.run_until_parked();
+    cx.run_until_parked_with_frame();
 }
 
-fn listing(cx: &mut TestAppContext) -> (Entity<ChatView>, &mut VisualTestContext) {
-    let (view, cx) = asked(cx, commanding());
+fn listing(cx: &mut TestAppContext) -> (Entity<ChatView>, VisualTestContext) {
+    let (view, mut window_cx) = asked(cx, commanding());
+    let cx = &mut window_cx;
     serve(cx);
-    (view, cx)
+    (view, window_cx)
 }
 
 fn serve(cx: &mut VisualTestContext) {
@@ -70,7 +71,8 @@ const NONE: [String; 0] = [];
 
 #[gpui::test]
 fn enter_right_after_a_key_chooses_what_the_text_finds(cx: &mut TestAppContext) {
-    let (view, cx) = listing(cx);
+    let (view, mut cx) = listing(cx);
+    let cx = &mut cx;
     // More than are searched on the main thread.
     let mut files: Vec<String> = (0..5_001).map(|n| format!("f{n}.rs")).collect();
     files.push("target.rs".into());
@@ -95,7 +97,8 @@ fn enter_right_after_a_key_chooses_what_the_text_finds(cx: &mut TestAppContext) 
 
 #[gpui::test]
 fn files_come_before_chats_and_worktrees_and_enter_takes_the_first(cx: &mut TestAppContext) {
-    let (view, cx) = listing(cx);
+    let (view, mut cx) = listing(cx);
+    let cx = &mut cx;
     let files = [
         "login/a.rs",
         "login/b.rs",
@@ -155,7 +158,8 @@ fn files_come_before_chats_and_worktrees_and_enter_takes_the_first(cx: &mut Test
 
 #[gpui::test]
 fn an_answer_refers_to_a_chat_as_a_prompt_does(cx: &mut TestAppContext) {
-    let (view, cx) = form_over(cx, "");
+    let (view, mut cx) = form_over(cx, "");
+    let cx = &mut cx;
     serve(cx);
     cx.simulate_input("as in @rev");
     assert_eq!(menu(&view, cx), ["[Review the parser]"]);
@@ -235,17 +239,16 @@ fn tell(find: Option<&str>, items: Option<Vec<GithubReference>>, cx: &mut Visual
     };
     let hub = cx.update(|_, cx| SyncHub::global(cx));
     hub.update(cx, |hub, cx| hub.answer(id, body, cx));
-    cx.run_until_parked();
+    cx.run_until_parked_with_frame();
 }
 
 fn rest(ms: u64, cx: &mut VisualTestContext) {
-    cx.executor()
-        .advance_clock(std::time::Duration::from_millis(ms));
-    cx.run_until_parked();
+    cx.advance_clock(std::time::Duration::from_millis(ms));
+    cx.run_until_parked_with_frame();
 }
 
 /// [`listing`], of a project on GitHub with an open pull request and issue.
-fn github_listing(cx: &mut TestAppContext) -> (Entity<ChatView>, &mut VisualTestContext) {
+fn github_listing(cx: &mut TestAppContext) -> (Entity<ChatView>, VisualTestContext) {
     let open = vec![
         item(true, 45, "Cache the prices", PrState::Draft),
         item(false, 41, "Login loops", PrState::Open),
@@ -257,17 +260,19 @@ fn github_listing(cx: &mut TestAppContext) -> (Entity<ChatView>, &mut VisualTest
 fn github_listing_of(
     open: Vec<GithubReference>,
     cx: &mut TestAppContext,
-) -> (Entity<ChatView>, &mut VisualTestContext) {
-    let (view, cx) = listing(cx);
+) -> (Entity<ChatView>, VisualTestContext) {
+    let (view, mut window_cx) = listing(cx);
+    let cx = &mut window_cx;
     index(vec![on_github(Some(GithubLevel::ForMe))], 2, cx);
     cx.simulate_input("#");
     tell(None, Some(open), cx);
-    (view, cx)
+    (view, window_cx)
 }
 
 #[gpui::test]
 fn a_hash_lists_github_s_items_alone_and_finds_them_by_number(cx: &mut TestAppContext) {
-    let (view, cx) = github_listing(cx);
+    let (view, mut cx) = github_listing(cx);
+    let cx = &mut cx;
     assert_eq!(menu(&view, cx), ["#45 Cache the prices", "#41 Login loops"]);
     cx.simulate_input("login");
     assert_eq!(menu(&view, cx), ["#41 Login loops"]);
@@ -297,7 +302,8 @@ fn a_hash_lists_github_s_items_alone_and_finds_them_by_number(cx: &mut TestAppCo
 
 #[gpui::test]
 fn a_late_number_leads_and_enter_still_sends_what_was_typed(cx: &mut TestAppContext) {
-    let (view, cx) = github_listing_of(vec![item(false, 1234, "Later", PrState::Open)], cx);
+    let (view, mut cx) = github_listing_of(vec![item(false, 1234, "Later", PrState::Open)], cx);
+    let cx = &mut cx;
     cx.simulate_keystrokes("backspace");
     cx.simulate_input("fixes #123");
     assert_eq!(finds(cx), [""; 0], "typing hasn't rested");
@@ -322,7 +328,8 @@ fn a_late_number_leads_and_enter_still_sends_what_was_typed(cx: &mut TestAppCont
 
 #[gpui::test]
 fn typing_on_asks_github_once_and_drops_the_older_answer(cx: &mut TestAppContext) {
-    let (view, cx) = github_listing(cx);
+    let (view, mut cx) = github_listing(cx);
+    let cx = &mut cx;
     for c in ["z", "o", "o"] {
         cx.simulate_input(c);
         rest(100, cx);
@@ -355,7 +362,8 @@ fn typing_on_asks_github_once_and_drops_the_older_answer(cx: &mut TestAppContext
 
 #[gpui::test]
 fn github_is_left_alone_after_a_failure_when_off_and_for_a_colour(cx: &mut TestAppContext) {
-    let (view, cx) = github_listing(cx);
+    let (view, mut cx) = github_listing(cx);
+    let cx = &mut cx;
     cx.simulate_input("fff");
     rest(3_000, cx);
     assert_eq!(finds(cx), [""; 0], "a colour");

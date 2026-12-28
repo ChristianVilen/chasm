@@ -821,9 +821,7 @@ pub(super) fn letter_icon(name: &str) -> Div {
 mod tests {
     use super::*;
 
-    fn svg() -> SvgRenderer {
-        SvgRenderer::new(Arc::new(()))
-    }
+    use crate::svg_draw::naming_files::renderer as svg;
 
     #[test]
     fn an_svg_shows_the_pictures_it_holds_and_opens_no_file() {

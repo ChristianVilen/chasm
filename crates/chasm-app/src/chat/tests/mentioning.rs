@@ -2,7 +2,8 @@ use super::*;
 
 #[gpui::test]
 fn ime_suspends_file_completion_through_a_delayed_search(cx: &mut TestAppContext) {
-    let (chat, cx) = asked(cx, commanding());
+    let (chat, mut cx) = asked(cx, commanding());
+    let cx = &mut cx;
     let names: Vec<String> = (0..5_000).map(|n| format!("f{n}.rs")).collect();
     let mut files: Vec<&str> = names.iter().map(String::as_str).collect();
     files.push("日本語.md");
@@ -24,7 +25,7 @@ fn ime_suspends_file_completion_through_a_delayed_search(cx: &mut TestAppContext
                 e.replace_and_mark_text_in_range(None, text, Some(selection), window, cx);
             });
         });
-        cx.run_until_parked();
+        cx.run_until_parked_with_frame();
         chat.read_with(cx, |c, _| {
             assert!(!c.completing.showing());
             assert!(c.completing.entries.is_empty());
@@ -43,7 +44,7 @@ fn ime_suspends_file_completion_through_a_delayed_search(cx: &mut TestAppContext
             e.replace_text_in_range(None, "日本", window, cx)
         });
     });
-    cx.run_until_parked();
+    cx.run_until_parked_with_frame();
     assert!(!editor.read_with(cx, |e, _| e.is_composing()));
     assert_eq!(menu(&chat, cx), ["[日本語.md]"]);
     assert_eq!(sent(cx), 0);
@@ -54,7 +55,8 @@ fn ime_suspends_file_completion_through_a_delayed_search(cx: &mut TestAppContext
 
 #[gpui::test]
 fn a_mention_is_a_chip_the_caret_and_backspace_take_whole(cx: &mut TestAppContext) {
-    let (chat, cx) = asked(cx, commanding());
+    let (chat, mut cx) = asked(cx, commanding());
+    let cx = &mut cx;
     let note = "Mobile Documents/Notes/Some note title.md";
     let dir = in_files(&chat, &[note], cx);
     let mention = format!("@\"{}\"", dir.path().join(note).display());
@@ -63,7 +65,7 @@ fn a_mention_is_a_chip_the_caret_and_backspace_take_whole(cx: &mut TestAppContex
         chat.editor
             .update(cx, |e, cx| e.paste_text(&draft, window, cx))
     });
-    cx.run_until_parked();
+    cx.run_until_parked_with_frame();
     let shown = editor_chips(&chat, cx);
     assert_eq!(shown.len(), 1);
     let chip = &shown[0];
@@ -85,14 +87,17 @@ fn a_mention_is_a_chip_the_caret_and_backspace_take_whole(cx: &mut TestAppContex
     cx.simulate_keystrokes("shift-left");
     assert_eq!(caret_range(&chat, cx), 0..mention.len());
     cx.simulate_keystrokes(chasm_editor::secondary!("c"));
-    let copied = cx.update(|_, cx| cx.read_from_clipboard().and_then(|c| c.text()));
+    let copied = cx.update(|_, cx| {
+        cx.read_clipboard(gpui::ClipboardKind::Standard)
+            .and_then(|c| c.text())
+    });
     assert_eq!(copied.as_deref(), Some(mention.as_str()));
     // Backspace after it deletes it whole, and undo brings it back.
     cx.simulate_keystrokes("right backspace");
     assert_eq!(text(&chat, cx), " hi");
     cx.simulate_keystrokes(chasm_editor::secondary!("z"));
     assert_eq!(text(&chat, cx), draft);
-    cx.run_until_parked();
+    cx.run_until_parked_with_frame();
     assert_eq!(editor_chips(&chat, cx).len(), 1);
     // Delete before it does too.
     cx.simulate_keystrokes(chasm_editor::by_platform!("cmd-up", "ctrl-home"));
@@ -141,14 +146,15 @@ fn insert(chat: &Entity<ChatView>, mention: &str, cx: &mut VisualTestContext) {
     chat.update_in(cx, |chat, window, cx| {
         chat.insert_mention(mention.to_owned(), window, cx)
     });
-    cx.run_until_parked();
+    cx.run_until_parked_with_frame();
 }
 
 const START: &str = chasm_editor::by_platform!("cmd-up", "ctrl-home");
 
 #[gpui::test]
 fn text_typed_against_a_chip_is_set_apart_from_it(cx: &mut TestAppContext) {
-    let (chat, cx) = asked(cx, commanding());
+    let (chat, mut cx) = asked(cx, commanding());
+    let cx = &mut cx;
     let _dir = in_files(&chat, MENTIONED, cx);
     for mention in mentions_of_each_kind() {
         insert(&chat, &mention, cx);
@@ -176,7 +182,8 @@ fn text_typed_against_a_chip_is_set_apart_from_it(cx: &mut TestAppContext) {
 
 #[gpui::test]
 fn a_space_a_chip_needs_is_stepped_over_not_deleted(cx: &mut TestAppContext) {
-    let (chat, cx) = asked(cx, commanding());
+    let (chat, mut cx) = asked(cx, commanding());
+    let cx = &mut cx;
     let _dir = in_files(&chat, MENTIONED, cx);
     let mention = "@src/lib.rs";
     cx.simulate_input("ab");
@@ -201,7 +208,8 @@ fn a_space_a_chip_needs_is_stepped_over_not_deleted(cx: &mut TestAppContext) {
 
 #[gpui::test]
 fn text_that_only_looks_like_a_mention_is_left_as_it_is(cx: &mut TestAppContext) {
-    let (chat, cx) = asked(cx, commanding());
+    let (chat, mut cx) = asked(cx, commanding());
+    let cx = &mut cx;
     let _dir = in_files(&chat, MENTIONED, cx);
     let code =
         r##"mail me@host.com, foo(@Bar) r#"@commit:{"hash":"6c15e8d0","subject":"x"}"# a@b"##;
@@ -209,7 +217,7 @@ fn text_that_only_looks_like_a_mention_is_left_as_it_is(cx: &mut TestAppContext)
         chat.editor
             .update(cx, |e, cx| e.paste_text(code, window, cx));
     });
-    cx.run_until_parked();
+    cx.run_until_parked_with_frame();
     assert_eq!(text(&chat, cx), code);
     assert_eq!(editor_chips(&chat, cx), []);
     assert_eq!(sent_chips(&chat, code, cx), 0);
@@ -224,7 +232,7 @@ fn text_that_only_looks_like_a_mention_is_left_as_it_is(cx: &mut TestAppContext)
     cx.simulate_keystrokes(chasm_editor::secondary!("a"));
     cx.simulate_input("@host.com");
     cx.simulate_keystrokes(START);
-    cx.run_until_parked();
+    cx.run_until_parked_with_frame();
     cx.simulate_input("me");
     assert_eq!(text(&chat, cx), "me@host.com");
     assert_eq!(editor_chips(&chat, cx), []);
@@ -232,7 +240,8 @@ fn text_that_only_looks_like_a_mention_is_left_as_it_is(cx: &mut TestAppContext)
 
 #[gpui::test]
 fn text_composed_against_a_chip_is_set_apart_once_committed(cx: &mut TestAppContext) {
-    let (chat, cx) = asked(cx, commanding());
+    let (chat, mut cx) = asked(cx, commanding());
+    let cx = &mut cx;
     let _dir = in_files(&chat, MENTIONED, cx);
     let editor = chat.read_with(cx, |c, _| c.editor.clone());
     let mention = "@src/lib.rs";
@@ -244,7 +253,7 @@ fn text_composed_against_a_chip_is_set_apart_once_committed(cx: &mut TestAppCont
                 e.replace_and_mark_text_in_range(None, candidate, None, window, cx)
             });
         });
-        cx.run_until_parked();
+        cx.run_until_parked_with_frame();
         assert_eq!(text(&chat, cx), format!("{mention}{candidate}"));
         assert_eq!(editor_chips(&chat, cx).len(), 1, "{mention}");
     }
@@ -253,7 +262,7 @@ fn text_composed_against_a_chip_is_set_apart_once_committed(cx: &mut TestAppCont
             e.replace_text_in_range(None, "日本", window, cx)
         });
     });
-    cx.run_until_parked();
+    cx.run_until_parked_with_frame();
     let draft = format!("{mention} 日本");
     assert_eq!(text(&chat, cx), draft);
     assert_eq!(caret_range(&chat, cx), draft.len()..draft.len());

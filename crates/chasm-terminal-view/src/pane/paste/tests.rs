@@ -111,6 +111,10 @@ fn next_input(socket: &mut IpcStream) -> InputEvent {
             Request::Input(InputEvent::Focus(_) | InputEvent::Theme { .. })
             | Request::Frames { .. }
             | Request::Resize { .. } => {}
+            Request::Input(InputEvent::Key {
+                kind: chasm_shim_protocol::KeyKind::Release,
+                ..
+            }) => {}
             Request::Input(event) => return event,
             other => panic!("unexpected {other:?}"),
         }
@@ -151,13 +155,14 @@ fn drops_target_the_hovered_pane_and_pastes_stay_with_their_run(cx: &mut gpui::T
         (pane, socket)
     };
     let mut sockets = Vec::new();
-    let (split, cx) = cx.add_window_view(|window, cx| {
+    let (split, mut cx) = cx.add_window_view(|window, cx| {
         Split([1, 2].map(|n| {
             let (pane, socket) = open(n, RunSeq(1), window, cx);
             sockets.push(socket);
             pane
         }))
     });
+    let cx = &mut cx;
     let [left, right] = split.read_with(cx, |split, _| split.0.clone());
     let mut b = sockets.pop().unwrap();
     let mut a = sockets.pop().unwrap();
@@ -165,7 +170,7 @@ fn drops_target_the_hovered_pane_and_pastes_stay_with_their_run(cx: &mut gpui::T
         window.focus(&left.read(cx).focus_handle.clone(), cx);
         point(window.viewport_size().width * 0.75, px(30.))
     });
-    cx.run_until_parked();
+    cx.run_until_parked_with_frame();
     cx.update(|_, cx| {
         cx.set_global(chasm_editor::ClipboardOverride(Some(
             ClipboardItem::new_string("before".into()),
@@ -232,7 +237,7 @@ fn drops_target_the_hovered_pane_and_pastes_stay_with_their_run(cx: &mut gpui::T
     cx.simulate_keystrokes(crate::keyboard::PASTE_KEY);
     assert_eq!(next_paste(&mut b), text);
     let image =
-        |bytes| ClipboardItem::new_image(&gpui::Image::from_bytes(gpui::ImageFormat::Bmp, bytes));
+        |bytes| ClipboardItem::new_image(&gpui::Image::from_bytes(gpui::ImageFormat::BMP, bytes));
     let mut copied = image(bitmap());
     copied
         .entries
@@ -257,7 +262,7 @@ fn drops_target_the_hovered_pane_and_pastes_stay_with_their_run(cx: &mut gpui::T
         window.focus(&left.read(cx).focus_handle.clone(), cx);
         right.update(cx, |p, cx| p.set_shown(false, cx));
     });
-    cx.run_until_parked();
+    cx.run_until_parked_with_frame();
     let word = next_paste(&mut b);
     assert_ne!(word, "later");
     assert_eq!(next_paste(&mut b), "later");
@@ -270,7 +275,7 @@ fn drops_target_the_hovered_pane_and_pastes_stay_with_their_run(cx: &mut gpui::T
         .unwrap()
         .path();
     assert_eq!(word, shell_path(&path).unwrap());
-    cx.executor().advance_clock(crate::pane::PARK_AFTER);
+    cx.advance_clock(crate::pane::PARK_AFTER);
     assert!(path.exists());
     for (pane, socket) in [(&left, &mut a), (&right, &mut b)] {
         pane.update(cx, |p, cx| p.paste_text("end".into(), cx));
@@ -287,7 +292,7 @@ fn drops_target_the_hovered_pane_and_pastes_stay_with_their_run(cx: &mut gpui::T
         drop(right);
         (replacement, socket)
     });
-    cx.run_until_parked();
+    cx.run_until_parked_with_frame();
     replacement.update(cx, |p, cx| p.paste_text("new run".into(), cx));
     assert_eq!(next_paste(&mut next), "new run");
     assert_eq!(dir.join(PASTES).read_dir().unwrap().count(), 1);
@@ -341,7 +346,7 @@ fn files_pasted_into_a_servers_terminal_go_there_first(cx: &mut gpui::TestAppCon
     let (viewer, mut socket) = attach(Target::for_channel("stable", id, RunSeq(1)));
     let sent = Sent::default();
     let host = sent.clone();
-    let (pane, cx) = cx.add_window_view(|window, cx| {
+    let (pane, mut cx) = cx.add_window_view(|window, cx| {
         let ready = gpui::Task::ready(());
         let viewer = Some(viewer);
         let mut pane =
@@ -349,20 +354,21 @@ fn files_pasted_into_a_servers_terminal_go_there_first(cx: &mut gpui::TestAppCon
         pane.set_send_files(move |files, cx| host.send(files, cx));
         pane
     });
+    let cx = &mut cx;
     pane.update(cx, TerminalPane::pump);
     let failed = |cx: &gpui::VisualTestContext| {
         pane.read_with(cx, |p, _| p.paste_failed.as_ref().map(|s| s.to_string()))
     };
     let click = |button: &'static str, cx: &mut gpui::VisualTestContext| {
         cx.update(|window, _| window.refresh());
-        cx.run_until_parked();
+        cx.run_until_parked_with_frame();
         let button = cx.debug_bounds(button).unwrap();
         cx.simulate_click(button.center(), gpui::Modifiers::none());
     };
     let paste = |files: &[&str], cx: &mut gpui::VisualTestContext| {
         let files = ExternalPaths(files.iter().map(PathBuf::from).collect());
         pane.update(cx, |p, cx| p.paste_paths(&files, cx));
-        cx.run_until_parked();
+        cx.run_until_parked_with_frame();
     };
     let type_later = |cx: &mut gpui::VisualTestContext| {
         pane.update(cx, |p, cx| p.paste_text("later".into(), cx));
@@ -382,7 +388,7 @@ fn files_pasted_into_a_servers_terminal_go_there_first(cx: &mut gpui::TestAppCon
     assert!(sent.asked.borrow().is_empty());
     done.try_send(Ok(vec!["/srv/1/a b.mov".into(), "/srv/2/c.png".into()]))
         .unwrap();
-    cx.run_until_parked();
+    cx.run_until_parked_with_frame();
     assert_eq!(next_paste(&mut socket), "/srv/1/a\\ b.mov /srv/2/c.png");
     assert_eq!(next_paste(&mut socket), "later");
     assert_eq!(shown(cx), None);
@@ -396,7 +402,7 @@ fn files_pasted_into_a_servers_terminal_go_there_first(cx: &mut gpui::TestAppCon
     assert_eq!(shown(cx), None);
     let (_, done) = sent.asked.borrow_mut().pop().unwrap();
     let _ = done.try_send(Ok(vec!["/srv/a".into()]));
-    cx.run_until_parked();
+    cx.run_until_parked_with_frame();
 
     // A failure stays on screen until dismissed.
     paste(&["/mac/a"], cx);
@@ -404,7 +410,7 @@ fn files_pasted_into_a_servers_terminal_go_there_first(cx: &mut gpui::TestAppCon
     let (_, done) = sent.asked.borrow_mut().pop().unwrap();
     done.try_send(Err("a didn't reach build-box".into()))
         .unwrap();
-    cx.run_until_parked();
+    cx.run_until_parked_with_frame();
     let why = "a didn't reach build-box. Subsequent input was not sent.";
     assert_eq!(failed(cx).as_deref(), Some(why));
     pane.update(cx, |p, _| p.notice = None);
@@ -413,11 +419,11 @@ fn files_pasted_into_a_servers_terminal_go_there_first(cx: &mut gpui::TestAppCon
 
     // An image goes as a file that is there until it has been sent.
     pane.update(cx, |p, cx| p.paste_image(|| Ok(bitmap()), cx));
-    cx.run_until_parked();
+    cx.run_until_parked_with_frame();
     let (files, done) = sent.asked.borrow_mut().pop().unwrap();
     assert_eq!(image::image_dimensions(&files[0]).unwrap(), (2, 3));
     done.try_send(Ok(vec!["/srv/3/image.png".into()])).unwrap();
-    cx.run_until_parked();
+    cx.run_until_parked_with_frame();
     assert_eq!(next_paste(&mut socket), "/srv/3/image.png");
     assert!(!files[0].exists());
 
@@ -425,7 +431,7 @@ fn files_pasted_into_a_servers_terminal_go_there_first(cx: &mut gpui::TestAppCon
     paste(&["/mac/a"], cx);
     let (_, done) = sent.asked.borrow_mut().pop().unwrap();
     done.try_send(Ok(vec!["/srv/a\nb".into()])).unwrap();
-    cx.run_until_parked();
+    cx.run_until_parked_with_frame();
     assert!(failed(cx).unwrap().contains("control characters"));
 
     // Losing the server ends it.

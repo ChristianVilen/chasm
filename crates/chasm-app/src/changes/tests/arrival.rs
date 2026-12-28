@@ -9,15 +9,16 @@ fn at_first(
     open: Option<bool>,
     wide: bool,
     cx: &mut TestAppContext,
-) -> (Entity<ChangesView>, &mut VisualTestContext) {
-    let (view, cx) = timeline::panel(history(4, 0), cx);
+) -> (Entity<ChangesView>, VisualTestContext) {
+    let (view, mut window_cx) = timeline::panel(history(4, 0), cx);
+    let cx = &mut window_cx;
     view.update(cx, |view, cx| {
         view.open_beside = open;
         view.set_all_files(true, cx);
         view.set_maximised(wide, cx);
     });
-    cx.run_until_parked();
-    (view, cx)
+    cx.run_until_parked_with_frame();
+    (view, window_cx)
 }
 
 /// The panel goes to `worktree`, of which the sidebar tells what it knows.
@@ -36,7 +37,7 @@ fn go(
         };
         view.set_standing(standing, cx);
     });
-    cx.run_until_parked();
+    cx.run_until_parked_with_frame();
 }
 
 /// Where the files and the diff start.
@@ -48,7 +49,8 @@ fn places(cx: &mut VisualTestContext) -> [Option<Pixels>; 2] {
 /// answered, waits for none of them and takes none of them for another's.
 #[gpui::test]
 fn a_quick_switch_and_back_waits_for_nothing_left_behind(cx: &mut TestAppContext) {
-    let (view, cx) = at_first(Some(true), false, cx);
+    let (view, mut cx) = at_first(Some(true), false, cx);
+    let cx = &mut cx;
     let before = places(cx);
     // Read again as the agent works, and not answered.
     view.update(cx, |view, cx| view.moved_on(cx));

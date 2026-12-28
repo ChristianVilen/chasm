@@ -671,6 +671,7 @@ impl TerminalView {
         let delta = match event.delta {
             ScrollDelta::Lines(l) => point(cell.width * l.x, cell.height * l.y),
             ScrollDelta::Pixels(p) => p,
+            ScrollDelta::Pages(_) => event.delta.pixel_delta(cell.height, g.bounds.size),
         };
         let scrolled = &mut self.pointer.scrolled;
         scrolled.y += f32::from(delta.y);
@@ -699,10 +700,10 @@ impl TerminalView {
                 }
             }
             Route::History => {
-                let lines = if event.delta.precise() {
-                    lines
-                } else {
+                let lines = if matches!(event.delta, ScrollDelta::Lines(_)) {
                     (lines as f32 * LINES_PER_NOTCH) as i32
+                } else {
+                    lines
                 };
                 if self.scroll_by(i64::from(lines), cx)
                     && matches!(self.pointer.gesture, Gesture::Select)
@@ -850,7 +851,7 @@ impl TerminalView {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use chasm_shim::frames::{ClientFrames, Snapshot};
     use chasm_shim::vt::Core;
     use chasm_shim_protocol::Features;
@@ -860,6 +861,12 @@ mod tests {
 
     use super::*;
     use crate::geometry::FontMetrics;
+
+    /// The next of `events` that is already here.
+    pub(crate) fn next<T: 'static>(events: &mut gpui::Observation<T>) -> Option<T> {
+        use futures_lite::{StreamExt as _, future};
+        future::block_on(future::poll_once(events.next())).flatten()
+    }
 
     /// A 20×4 view of what `bytes` draw, and its cells, 10×20 px.
     fn view_of(bytes: &[u8], cx: &mut TestAppContext) -> (Entity<TerminalView>, CellGeometry) {
@@ -916,7 +923,8 @@ mod tests {
     }
 
     fn clipboard(cx: &mut TestAppContext) -> Option<String> {
-        cx.read_from_clipboard().and_then(|item| item.text())
+        cx.read(|cx| cx.read_clipboard(gpui::ClipboardKind::Standard))
+            .and_then(|item| item.text())
     }
 
     /// Drags from `from` to `to` (cells), with `modifiers`, and returns
@@ -979,7 +987,7 @@ mod tests {
                 v.mouse_up(&up(at(&g, 2, 1), 1, m), &g, cx);
             });
             assert_eq!(
-                requests.try_recv().unwrap(),
+                next(&mut requests).unwrap(),
                 ViewRequest::OpenLink {
                     target: target.clone(),
                     inverted
@@ -1009,10 +1017,10 @@ mod tests {
             at: at(&g, col, row),
         };
         assert_eq!(
-            requests.try_recv().unwrap(),
+            next(&mut requests).unwrap(),
             menu(Some("http://example.com"), 6, 0)
         );
-        assert_eq!(requests.try_recv().unwrap(), menu(None, 2, 3));
+        assert_eq!(next(&mut requests).unwrap(), menu(None, 2, 3));
         assert!(view.read_with(cx, |v, _| v.has_selection()));
     }
 
@@ -1056,7 +1064,10 @@ mod tests {
 
     #[cfg(any(target_os = "linux", target_os = "freebsd"))]
     fn primary(cx: &mut TestAppContext) -> Option<String> {
-        cx.update(|cx| cx.read_from_primary().and_then(|item| item.text()))
+        cx.update(|cx| {
+            cx.read_clipboard(gpui::ClipboardKind::Primary)
+                .and_then(|item| item.text())
+        })
     }
 
     #[cfg(any(target_os = "linux", target_os = "freebsd"))]
@@ -1067,7 +1078,10 @@ mod tests {
                 copy_on_select: false,
                 ..TerminalSettings::default()
             });
-            cx.write_to_clipboard(ClipboardItem::new_string("clipboard-kept".into()));
+            cx.write_clipboard(
+                gpui::ClipboardKind::Standard,
+                ClipboardItem::new_string("clipboard-kept".into()),
+            );
         });
         let (view, g) = view_of(b"one two three four five", cx);
 
@@ -1139,11 +1153,11 @@ mod tests {
             v.mouse_down(&middle_down(at(&g, 2, 0), Modifiers::default()), &g, cx)
         });
         assert!(handled);
-        assert_eq!(requests.try_recv().unwrap(), ViewRequest::PastePrimary);
+        assert_eq!(next(&mut requests).unwrap(), ViewRequest::PastePrimary);
         view.update(cx, |v, cx| {
             v.mouse_up(&middle_up(at(&g, 2, 0), Modifiers::default()), &g, cx)
         });
-        assert!(requests.try_recv().is_err());
+        assert!(next(&mut requests).is_none());
 
         // Mouse reporting active: plain middle click forwards to PTY; Shift/Alt override pastes PRIMARY.
         let (view, g) = view_of(b"\x1b[?1000hhello world", cx);
@@ -1153,7 +1167,7 @@ mod tests {
             v.mouse_up(&middle_up(at(&g, 2, 0), Modifiers::default()), &g, cx);
         });
         assert!(matches!(
-            requests.try_recv().unwrap(),
+            next(&mut requests).unwrap(),
             ViewRequest::Input(InputEvent::Mouse {
                 button: Button::Middle,
                 kind: MouseKind::Press,
@@ -1161,7 +1175,7 @@ mod tests {
             })
         ));
         assert!(matches!(
-            requests.try_recv().unwrap(),
+            next(&mut requests).unwrap(),
             ViewRequest::Input(InputEvent::Mouse {
                 button: Button::Middle,
                 kind: MouseKind::Release,
@@ -1174,7 +1188,7 @@ mod tests {
                 v.mouse_down(&middle_down(at(&g, 2, 0), modifiers), &g, cx)
             });
             assert!(handled);
-            assert_eq!(requests.try_recv().unwrap(), ViewRequest::PastePrimary);
+            assert_eq!(next(&mut requests).unwrap(), ViewRequest::PastePrimary);
         }
     }
 }

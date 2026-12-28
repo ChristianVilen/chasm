@@ -554,14 +554,14 @@ mod tests {
         });
         let events = workspace_events_for_profile(cx, seq, vec![selection], Some("work".into()));
         hub.update(cx, |hub, cx| hub.apply_events(events, cx));
-        cx.run_until_parked();
+        cx.run_until_parked_with_frame();
         // The snapshot has no config, which is the default's.
         shell.update(cx, |shell, _| shell.interaction.popup_shell_scope = scope);
     }
 
     fn toggle(shell: &Entity<Shell>, cx: &mut VisualTestContext) {
         shell.update_in(cx, |shell, window, cx| shell.toggle_popup(window, cx));
-        cx.run_until_parked();
+        cx.run_until_parked_with_frame();
     }
 
     fn ensures(cx: &mut VisualTestContext) -> Vec<(ActionId, Action)> {
@@ -589,7 +589,8 @@ mod tests {
     /// its own again.
     #[gpui::test]
     fn the_global_popup_is_one_shell_over_every_worktree(cx: &mut TestAppContext) {
-        let (shell, cx) = mount(cx);
+        let (shell, mut cx) = mount(cx);
+        let cx = &mut cx;
         let hub = cx.update(|_, cx| SyncHub::global(cx));
         let rows = vec![
             Row::Daemon(DaemonRow {
@@ -646,7 +647,7 @@ mod tests {
             let index = hub.handle(&Topic::Index {}).unwrap();
             hub.apply_events(index_events(index, false, 1, vec![Row::Terminal(row)]), cx);
         });
-        cx.run_until_parked();
+        cx.run_until_parked_with_frame();
         ack(
             cx,
             *action,
@@ -703,7 +704,8 @@ mod tests {
         status: Option<i32>,
         signal: Option<i32>,
     ) -> Option<CommandShown> {
-        let (shell, cx) = command_exited(cx, status, signal);
+        let (shell, mut cx) = command_exited(cx, status, signal);
+        let cx = &mut cx;
         command_shown(&shell, cx)
     }
 
@@ -723,8 +725,9 @@ mod tests {
         cx: &mut TestAppContext,
         status: Option<i32>,
         signal: Option<i32>,
-    ) -> (Entity<Shell>, &mut VisualTestContext) {
-        let (shell, cx) = mount(cx);
+    ) -> (Entity<Shell>, VisualTestContext) {
+        let (shell, mut window_cx) = mount(cx);
+        let cx = &mut window_cx;
         let hub = cx.update(|_, cx| SyncHub::global(cx));
         let rows = vec![
             Row::Daemon(DaemonRow {
@@ -755,7 +758,7 @@ mod tests {
             };
             shell.open_command_popup(wt("p", "/repo"), run, window, cx);
         });
-        cx.run_until_parked();
+        cx.run_until_parked_with_frame();
         let [(action, _)] = (acted(cx).into_iter())
             .filter(|(_, a)| matches!(a, Action::RunPopup { .. }))
             .collect::<Vec<_>>()[..]
@@ -785,7 +788,7 @@ mod tests {
             let index = hub.handle(&Topic::Index {}).unwrap();
             hub.apply_events(index_events(index, false, 1, vec![Row::Terminal(row)]), cx);
         });
-        cx.run_until_parked();
+        cx.run_until_parked_with_frame();
         ack(
             cx,
             action,
@@ -794,7 +797,7 @@ mod tests {
                 draft_rev: None,
             },
         );
-        (shell, cx)
+        (shell, window_cx)
     }
 
     /// A command that failed before the popup showed it is shown anyway,
@@ -822,31 +825,40 @@ mod tests {
             panic!("{reads:?}");
         };
         hub.update(cx, |hub, cx| hub.answer(req, body, cx));
-        cx.run_until_parked();
+        cx.run_until_parked_with_frame();
     }
 
     /// The result is chasmd's to read, and its terminal stays until it is.
     #[gpui::test]
     fn a_command_succeeding_gives_its_result_and_closes(cx: &mut TestAppContext) {
-        let (shell, cx) = command_exited(cx, Some(0), None);
+        let (shell, mut cx) = command_exited(cx, Some(0), None);
+        let cx = &mut cx;
         let closes = |cx: &mut VisualTestContext| {
             let close =
                 |a: &Action| matches!(a, Action::CloseTerminal { terminal } if *terminal == id(41));
             acted(cx).iter().filter(|(_, a)| close(a)).count()
         };
         assert_eq!(closes(cx), 0);
-        cx.write_to_clipboard(gpui::ClipboardItem::new_string("before".into()));
+        cx.read(|cx| {
+            cx.write_clipboard(
+                gpui::ClipboardKind::Standard,
+                gpui::ClipboardItem::new_string("before".into()),
+            )
+        });
         let text = "src/a.rs\n".to_owned();
         answer_output(cx, Ok(FetchBody::PopupOutput { text }));
         assert_eq!(command_shown(&shell, cx), None);
         assert_eq!(closes(cx), 1);
-        let copied = cx.read_from_clipboard().and_then(|c| c.text());
+        let copied = cx
+            .read(|cx| cx.read_clipboard(gpui::ClipboardKind::Standard))
+            .and_then(|c| c.text());
         assert_eq!(copied.as_deref(), Some("src/a.rs\n"));
     }
 
     #[gpui::test]
     fn a_popup_says_why_its_result_cannot_be_read(cx: &mut TestAppContext) {
-        let (shell, cx) = command_exited(cx, Some(0), None);
+        let (shell, mut cx) = command_exited(cx, Some(0), None);
+        let cx = &mut cx;
         let message = "this chasmd doesn't support it".to_owned();
         answer_output(cx, Err(FetchError::Internal { message }));
         assert_eq!(command_shown(&shell, cx), None);
@@ -861,12 +873,20 @@ mod tests {
     /// Closed while its result is read, the popup gives it to nobody.
     #[gpui::test]
     fn a_popup_closed_meanwhile_drops_its_result(cx: &mut TestAppContext) {
-        let (shell, cx) = command_exited(cx, Some(0), None);
-        cx.write_to_clipboard(gpui::ClipboardItem::new_string("before".into()));
+        let (shell, mut cx) = command_exited(cx, Some(0), None);
+        let cx = &mut cx;
+        cx.read(|cx| {
+            cx.write_clipboard(
+                gpui::ClipboardKind::Standard,
+                gpui::ClipboardItem::new_string("before".into()),
+            )
+        });
         shell.update(cx, |shell, cx| shell.hide_popup(cx));
         let text = "late".to_owned();
         answer_output(cx, Ok(FetchBody::PopupOutput { text }));
-        let copied = cx.read_from_clipboard().and_then(|c| c.text());
+        let copied = cx
+            .read(|cx| cx.read_clipboard(gpui::ClipboardKind::Standard))
+            .and_then(|c| c.text());
         assert_eq!(copied.as_deref(), Some("before"));
     }
 
@@ -874,7 +894,8 @@ mod tests {
     /// lands beside its card.
     #[gpui::test]
     fn a_double_click_on_what_opens_a_popup_leaves_it_open(cx: &mut TestAppContext) {
-        let (shell, cx) = command_exited(cx, Some(1), None);
+        let (shell, mut cx) = command_exited(cx, Some(1), None);
+        let cx = &mut cx;
         let press = |click_count, cx: &mut VisualTestContext| {
             cx.simulate_event(MouseDownEvent {
                 position: gpui::point(gpui::px(4.), gpui::px(4.)),

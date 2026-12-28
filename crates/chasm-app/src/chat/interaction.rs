@@ -448,7 +448,7 @@ mod tests {
     fn show(
         cx: &mut gpui::TestAppContext,
         prompt: Prompt,
-    ) -> (Entity<ChatView>, &mut gpui::VisualTestContext) {
+    ) -> (Entity<ChatView>, gpui::VisualTestContext) {
         let mut live = running_live();
         live.draft.text = "follow up".into();
         live.state.open_requests.push(chasm_model::OpenRequest {
@@ -456,7 +456,8 @@ mod tests {
             req: Request::Interactive {},
             opened_ms: 0,
         });
-        let (chat, cx) = asked(cx, live);
+        let (chat, mut window_cx) = asked(cx, live);
+        let cx = &mut window_cx;
         let (hub, id) = chat.update(cx, |chat, _| {
             (
                 chat.hub.clone(),
@@ -474,13 +475,13 @@ mod tests {
             )
         });
         find::tests::frames(cx);
-        (chat, cx)
+        (chat, window_cx)
     }
 
     #[gpui::test]
     fn required_empty_fields_are_values(cx: &mut gpui::TestAppContext) {
         let fields=chasm_protocol::interaction::fields(&json!({"type":"object","properties":{"name":{"type":"string","default":""},"tags":{"type":"array","items":{"enum":["a"]}}},"required":["name","tags"]})).unwrap();
-        let (chat, cx) = show(
+        let (chat, mut cx) = show(
             cx,
             Prompt {
                 title: "Request".into(),
@@ -489,6 +490,7 @@ mod tests {
                 detail: Value::Null,
             },
         );
+        let cx = &mut cx;
         chat.read_with(cx, |chat, cx| {
             let inputs = &chat.interactions[&ask_id()].inputs;
             assert_eq!(inputs[0].value(&fields[0], cx), Some(json!("")));
@@ -499,7 +501,7 @@ mod tests {
     #[gpui::test]
     fn reconnect_inspects_again_without_resubmitting(cx: &mut gpui::TestAppContext) {
         use chasm_client::{ConnState, Event};
-        let (chat, cx) = show(
+        let (chat, mut cx) = show(
             cx,
             Prompt {
                 title: "Request".into(),
@@ -508,6 +510,7 @@ mod tests {
                 detail: Value::Null,
             },
         );
+        let cx = &mut cx;
         let hub = chat.read_with(cx, |chat, _| chat.hub.clone());
         hub.update(cx, |hub, cx| {
             hub.apply_events(vec![Event::State(ConnState::Disconnected)], cx)
@@ -535,7 +538,7 @@ mod tests {
         let fields = chasm_protocol::interaction::fields(&json!({
             "type":"object","properties":{"name":{"type":"string","minLength":3},"priority":{"type":"integer","default":2}},"required":["name","priority"]
         })).unwrap();
-        let (chat, cx) = show(
+        let (chat, mut cx) = show(
             cx,
             Prompt {
                 title: "Request".into(),
@@ -544,6 +547,7 @@ mod tests {
                 detail: Value::Null,
             },
         );
+        let cx = &mut cx;
         let hub = chat.read_with(cx, |chat, _| chat.hub.clone());
         assert!(cx.debug_bounds("invalid-input-0").is_none());
         let at = cx.debug_bounds("private-input-0").unwrap().center();
@@ -577,7 +581,7 @@ mod tests {
 
     #[gpui::test]
     fn browser_acceptance_requires_a_click_and_handoff(cx: &mut gpui::TestAppContext) {
-        let (chat, cx) = show(
+        let (chat, mut cx) = show(
             cx,
             Prompt {
                 title: "Sign in".into(),
@@ -586,6 +590,7 @@ mod tests {
                 detail: Value::Null,
             },
         );
+        let cx = &mut cx;
         let hub = chat.read_with(cx, |chat, _| chat.hub.clone());
         let decisions = |cx: &mut gpui::VisualTestContext| {
             hub.read_with(cx, |hub, _| {
@@ -629,7 +634,7 @@ mod tests {
     fn permission_requires_explicit_click_and_cannot_be_submitted_twice(
         cx: &mut gpui::TestAppContext,
     ) {
-        let (chat, cx) = show(
+        let (chat, mut cx) = show(
             cx,
             Prompt {
                 title: "Allow additional permissions?".into(),
@@ -638,6 +643,7 @@ mod tests {
                 detail: json!({"Permissions":{"network":{"enabled":true}}}),
             },
         );
+        let cx = &mut cx;
         let hub = chat.read_with(cx, |chat, _| chat.hub.clone());
         assert!(cx.debug_bounds("private-Allow for this turn").is_some());
         let grants = |cx: &mut gpui::VisualTestContext| {

@@ -5,7 +5,8 @@ fn a_long_approval_keeps_its_actions_in_view(cx: &mut TestAppContext) {
     let mut snapshot = live(1, "");
     let command = format!("echo {}\necho last", "wrapped text ".repeat(150));
     snapshot.state.open_requests = vec![approval("long", &command)];
-    let (chat, cx) = asked(cx, snapshot);
+    let (chat, mut cx) = asked(cx, snapshot);
+    let cx = &mut cx;
     // The host gives the active chat a third of the width.
     for (width, height, wrapped) in [(2700., 600., false), (915., 350., true)] {
         cx.simulate_resize(gpui::size(px(width), px(height)));
@@ -38,7 +39,8 @@ fn a_long_approval_keeps_its_actions_in_view(cx: &mut TestAppContext) {
 fn a_digit_picks_a_lone_question_s_option_then_answers(cx: &mut TestAppContext) {
     let mut live = asking(&[(3, false)]);
     live.state.commands = commanding().state.commands;
-    let (chat, cx) = asked(cx, live);
+    let (chat, mut cx) = asked(cx, live);
+    let cx = &mut cx;
     cx.simulate_keystrokes("escape");
     // With a modifier, it picks nothing.
     cx.simulate_keystrokes("cmd-2");
@@ -46,8 +48,8 @@ fn a_digit_picks_a_lone_question_s_option_then_answers(cx: &mut TestAppContext) 
     cx.simulate_keystrokes("2");
     assert_eq!(picks(&chat, cx), [vec!["o1".to_owned()]]);
     assert!(!answering(cx), "answered before the pick showed");
-    cx.executor().advance_clock(KEY_PICK_TIME);
-    cx.run_until_parked();
+    cx.advance_clock(KEY_PICK_TIME);
+    cx.run_until_parked_with_frame();
     assert!(answering(cx));
     // The composer took none of it.
     chat.read_with(cx, |chat, cx| assert_eq!(chat.editor.read(cx).text(), ""));
@@ -56,7 +58,8 @@ fn a_digit_picks_a_lone_question_s_option_then_answers(cx: &mut TestAppContext) 
 /// The image viewer takes the keys: a digit picks nothing under it.
 #[gpui::test]
 fn a_digit_picks_nothing_under_the_image_viewer(cx: &mut TestAppContext) {
-    let (chat, cx) = asked(cx, asking(&[(3, false)]));
+    let (chat, mut cx) = asked(cx, asking(&[(3, false)]));
+    let cx = &mut cx;
     let image = chasm_model::Attachment::Image {
         blob: "a".repeat(64).parse().unwrap(),
         media_type: "image/png".into(),
@@ -68,20 +71,21 @@ fn a_digit_picks_nothing_under_the_image_viewer(cx: &mut TestAppContext) {
         callouts: None,
     };
     chat.update_in(cx, |c, window, cx| c.open_image(image, window, cx));
-    cx.run_until_parked();
+    cx.run_until_parked_with_frame();
     cx.simulate_keystrokes("2 enter");
     assert!(picks(&chat, cx).is_empty());
     assert!(chat.read_with(cx, |c, _| c.viewer.is_some()));
     cx.simulate_keystrokes("escape");
     assert!(chat.read_with(cx, |c, _| c.viewer.is_none()));
-    cx.run_until_parked();
+    cx.run_until_parked_with_frame();
     cx.simulate_keystrokes("escape 2");
     assert_eq!(picks(&chat, cx), [vec!["o1".to_owned()]]);
 }
 
 #[gpui::test]
 fn digits_pick_through_several_questions(cx: &mut TestAppContext) {
-    let (chat, cx) = asked(cx, asking(&[(2, false), (3, true)]));
+    let (chat, mut cx) = asked(cx, asking(&[(2, false), (3, true)]));
+    let cx = &mut cx;
     cx.simulate_keystrokes("escape 2 1 3");
     assert_eq!(
         picks(&chat, cx),
@@ -93,14 +97,15 @@ fn digits_pick_through_several_questions(cx: &mut TestAppContext) {
     // The last question's pick toggles; Answer sends.
     cx.simulate_keystrokes("3");
     assert_eq!(picks(&chat, cx)[1], ["o0"]);
-    cx.executor().advance_clock(KEY_PICK_TIME);
-    cx.run_until_parked();
+    cx.advance_clock(KEY_PICK_TIME);
+    cx.run_until_parked_with_frame();
     assert!(!answering(cx));
 }
 
 #[gpui::test]
 fn digits_type_while_a_text_field_has_focus_and_pick_after_esc(cx: &mut TestAppContext) {
-    let (chat, cx) = asked(cx, asking(&[(3, false)]));
+    let (chat, mut cx) = asked(cx, asking(&[(3, false)]));
+    let cx = &mut cx;
     // An empty composer takes a digit as text.
     cx.simulate_keystrokes("1");
     assert!(picks(&chat, cx).is_empty());

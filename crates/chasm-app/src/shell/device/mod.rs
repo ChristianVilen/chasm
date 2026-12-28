@@ -473,7 +473,10 @@ impl DevicePane {
                 let asked = self.copies.contains(&req);
                 self.copies.retain(|r| *r != req);
                 if asked && !text.0.is_empty() {
-                    cx.write_to_clipboard(ClipboardItem::new_string(text.0));
+                    cx.write_clipboard(
+                        gpui::ClipboardKind::Standard,
+                        ClipboardItem::new_string(text.0),
+                    );
                 }
                 return;
             }

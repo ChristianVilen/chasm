@@ -174,20 +174,21 @@ mod tests {
     const DARK: ThemeId = ThemeId::Default;
 
     /// A shell whose config follows a light OS: Catppuccin Latte shows.
-    fn following_the_system(cx: &mut TestAppContext) -> (Entity<Shell>, &mut VisualTestContext) {
+    fn following_the_system(cx: &mut TestAppContext) -> (Entity<Shell>, VisualTestContext) {
         cx.update(theme::init);
-        let (shell, cx) = mount(cx);
+        let (shell, mut window_cx) = mount(cx);
+        let cx = &mut window_cx;
         cx.update(|_, cx| {
             theme::set_system_dark(false, cx);
             theme::set_theme_config(ThemeSetting::System, LIGHT, DARK, cx);
             assert_eq!(theme::resolved(cx), LIGHT);
         });
-        (shell, cx)
+        (shell, window_cx)
     }
 
     fn run(shell: &Entity<Shell>, cmd: Cmd, cx: &mut VisualTestContext) {
         shell.update_in(cx, |shell, window, cx| shell.run(cmd, window, cx));
-        cx.run_until_parked();
+        cx.run_until_parked_with_frame();
     }
 
     /// The themes written as `ui.theme`.
@@ -222,14 +223,15 @@ mod tests {
 
     #[gpui::test]
     fn enter_keeps_the_highlighted_theme_and_writes_it(cx: &mut TestAppContext) {
-        let (shell, cx) = following_the_system(cx);
+        let (shell, mut cx) = following_the_system(cx);
+        let cx = &mut cx;
         run(&shell, Cmd::SelectTheme, cx);
         cx.dispatch_action(Next);
         cx.dispatch_action(Next);
-        cx.run_until_parked();
+        cx.run_until_parked_with_frame();
         let kept = themes::step(themes::step(LIGHT, true, &[]), true, &[]);
         cx.dispatch_action(Confirm);
-        cx.run_until_parked();
+        cx.run_until_parked_with_frame();
         assert!(!open(&shell, cx), "the picker stayed");
         assert_eq!(theme_writes(&shell, cx), [kept.as_str()]);
         // It stays shown over the old config until chasmd has written it.
@@ -244,7 +246,7 @@ mod tests {
 
     fn config(setting: ThemeSetting, cx: &mut VisualTestContext) {
         cx.update(|_, cx| theme::set_theme_config(setting, LIGHT, DARK, cx));
-        cx.run_until_parked();
+        cx.run_until_parked_with_frame();
     }
 
     /// Has chasmd answer the oldest write it hasn't.
@@ -256,7 +258,7 @@ mod tests {
                 .expect("a write to answer");
             hub.apply_events(vec![Event::Ack { action_id, result }], cx);
         });
-        cx.run_until_parked();
+        cx.run_until_parked_with_frame();
     }
 
     fn refused() -> ActResult {
@@ -275,12 +277,13 @@ mod tests {
     fn a_refused_theme_shows_no_longer_even_after_the_picker_that_was_open(
         cx: &mut TestAppContext,
     ) {
-        let (shell, cx) = following_the_system(cx);
+        let (shell, mut cx) = following_the_system(cx);
+        let cx = &mut cx;
         run(&shell, Cmd::StepTheme { forward: true }, cx);
         // The picker writes the step, and tries another theme over it.
         run(&shell, Cmd::SelectTheme, cx);
         cx.dispatch_action(Next);
-        cx.run_until_parked();
+        cx.run_until_parked_with_frame();
         let tried = shown(cx);
         answer(&shell, refused(), cx);
         assert_eq!(shown(cx), tried, "the one tried shows on");
@@ -290,18 +293,19 @@ mod tests {
             toasts(&shell, cx)
         );
         cx.dispatch_action(Dismiss);
-        cx.run_until_parked();
+        cx.run_until_parked_with_frame();
         assert_eq!(shown(cx), LIGHT);
     }
 
     #[gpui::test]
     fn the_theme_chosen_last_wins_over_one_still_being_written(cx: &mut TestAppContext) {
-        let (shell, cx) = following_the_system(cx);
+        let (shell, mut cx) = following_the_system(cx);
+        let cx = &mut cx;
         let (a, b) = (ThemeId::Nord, ThemeId::Dracula);
         config(ThemeSetting::Fixed(a), cx);
         let keep = |id, cx: &mut VisualTestContext| {
             shell.update(cx, |shell, cx| shell.keep_theme(id, Target::Theme, cx));
-            cx.run_until_parked();
+            cx.run_until_parked_with_frame();
         };
         // The theme the config has needs no writing, unless another is on
         // its way there.
@@ -320,7 +324,8 @@ mod tests {
 
     #[gpui::test]
     fn steps_wrap_say_where_they_are_and_write_once_they_pause(cx: &mut TestAppContext) {
-        let (shell, cx) = following_the_system(cx);
+        let (shell, mut cx) = following_the_system(cx);
+        let cx = &mut cx;
         let order = themes::order(&[]);
         let n = order.len();
         // From the theme the system shows, backwards then around the end.
@@ -341,22 +346,19 @@ mod tests {
             [format!("Theme: {} (1 of {n})", order[0].label())]
         );
         // Nothing is written while the steps go on.
-        cx.executor()
-            .advance_clock(themes::SAVE_AFTER - std::time::Duration::from_millis(1));
-        cx.run_until_parked();
+        cx.advance_clock(themes::SAVE_AFTER - std::time::Duration::from_millis(1));
+        cx.run_until_parked_with_frame();
         assert!(theme_writes(&shell, cx).is_empty());
         run(&shell, Cmd::StepTheme { forward: true }, cx);
-        cx.executor()
-            .advance_clock(themes::SAVE_AFTER - std::time::Duration::from_millis(1));
-        cx.run_until_parked();
+        cx.advance_clock(themes::SAVE_AFTER - std::time::Duration::from_millis(1));
+        cx.run_until_parked_with_frame();
         assert!(theme_writes(&shell, cx).is_empty());
         // Once they pause, the theme reached is written, once.
-        cx.executor()
-            .advance_clock(std::time::Duration::from_millis(2));
-        cx.run_until_parked();
+        cx.advance_clock(std::time::Duration::from_millis(2));
+        cx.run_until_parked_with_frame();
         assert_eq!(theme_writes(&shell, cx), [order[1].as_str()]);
-        cx.executor().advance_clock(themes::SAVE_AFTER * 2);
-        cx.run_until_parked();
+        cx.advance_clock(themes::SAVE_AFTER * 2);
+        cx.run_until_parked_with_frame();
         assert_eq!(theme_writes(&shell, cx).len(), 1);
         cx.update(|_, cx| {
             assert_eq!(theme::preview(cx), None);
@@ -366,15 +368,16 @@ mod tests {
 
     #[gpui::test]
     fn the_picker_writes_a_pending_step_and_esc_keeps_it(cx: &mut TestAppContext) {
-        let (shell, cx) = following_the_system(cx);
+        let (shell, mut cx) = following_the_system(cx);
+        let cx = &mut cx;
         run(&shell, Cmd::StepTheme { forward: true }, cx);
         let stepped = themes::step(LIGHT, true, &[]);
         run(&shell, Cmd::SelectTheme, cx);
         assert_eq!(theme_writes(&shell, cx), [stepped.as_str()]);
         cx.dispatch_action(Next);
-        cx.run_until_parked();
+        cx.run_until_parked_with_frame();
         cx.dispatch_action(Dismiss);
-        cx.run_until_parked();
+        cx.run_until_parked_with_frame();
         assert_eq!(cx.update(|_, cx| theme::resolved(cx)), stepped);
         assert_eq!(theme_writes(&shell, cx), [stepped.as_str()]);
     }
@@ -383,7 +386,7 @@ mod tests {
         shell.update_in(cx, |shell, window, cx| {
             shell.pick_theme(target, false, window, cx)
         });
-        cx.run_until_parked();
+        cx.run_until_parked_with_frame();
     }
 
     fn shown(cx: &mut VisualTestContext) -> ThemeId {
@@ -392,28 +395,29 @@ mod tests {
 
     #[gpui::test]
     fn a_theme_for_light_or_dark_mode_is_written_as_that_modes(cx: &mut TestAppContext) {
-        let (shell, cx) = following_the_system(cx);
+        let (shell, mut cx) = following_the_system(cx);
+        let cx = &mut cx;
         // The dark mode's theme shows while it is chosen for, among the
         // dark ones, and goes as it isn't the mode in force.
         pick(&shell, Target::Dark, cx);
         assert_eq!(shown(cx), DARK);
         cx.dispatch_action(Previous);
-        cx.run_until_parked();
+        cx.run_until_parked_with_frame();
         let dark = shown(cx);
         assert!(dark.is_dark(), "{dark} is listed for dark mode");
         cx.dispatch_action(Confirm);
-        cx.run_until_parked();
+        cx.run_until_parked_with_frame();
         assert_eq!(writes(&shell, Target::Dark, cx), [dark.as_str()]);
         assert_eq!(shown(cx), LIGHT);
 
         // The light mode's is in force, so it stays until the config has it.
         pick(&shell, Target::Light, cx);
         cx.dispatch_action(Next);
-        cx.run_until_parked();
+        cx.run_until_parked_with_frame();
         let light = shown(cx);
         assert!(!light.is_dark(), "{light} is listed for light mode");
         cx.dispatch_action(Confirm);
-        cx.run_until_parked();
+        cx.run_until_parked_with_frame();
         assert_eq!(writes(&shell, Target::Light, cx), [light.as_str()]);
         cx.update(|_, cx| {
             assert_eq!(theme::resolved(cx), light);

@@ -12,9 +12,9 @@ use crate::sidebar::model::tests as index;
 
 /// `session(1)`'s chat, active and typed into, and what chasmd would say
 /// of its workers.
-struct Lead<'a> {
+struct Lead {
     chat: Entity<ChatView>,
-    cx: &'a mut VisualTestContext,
+    cx: VisualTestContext,
     seq: u64,
     requests: HashMap<(SessionId, RequestId), RequestOutcome>,
     fetches: usize,
@@ -55,15 +55,16 @@ fn worker(n: u8, open: &[&str]) -> SessionSummary {
     s
 }
 
-fn lead_with(cx: &mut TestAppContext, own: chasm_protocol::LiveSnapshot) -> Lead<'_> {
-    let (chat, cx) = asked(cx, own);
+fn lead_with(cx: &mut TestAppContext, own: chasm_protocol::LiveSnapshot) -> Lead {
+    let (chat, mut window_cx) = asked(cx, own);
+    let cx = &mut window_cx;
     chat.update(cx, |chat, cx| {
         chat.facts = Some(facts(Harness::Claude, String::new()));
         cx.notify();
     });
     let mut lead = Lead {
         chat,
-        cx,
+        cx: window_cx,
         seq: 0,
         requests: HashMap::new(),
         fetches: 0,
@@ -76,22 +77,22 @@ fn lead_with(cx: &mut TestAppContext, own: chasm_protocol::LiveSnapshot) -> Lead
     lead
 }
 
-fn lead(cx: &mut TestAppContext) -> Lead<'_> {
+fn lead(cx: &mut TestAppContext) -> Lead {
     lead_with(cx, live(1, ""))
 }
 
-impl Lead<'_> {
+impl Lead {
     fn index(&mut self, rows: Vec<Row>) {
         self.seq += 1;
         let seq = self.seq;
         let hub = self.cx.update(|_, cx| SyncHub::global(cx));
-        let handle = hub.read_with(self.cx, |hub, _| hub.handle(&Topic::Index {}).unwrap());
+        let handle = hub.read_with(&self.cx, |hub, _| hub.handle(&Topic::Index {}).unwrap());
         let msg = ServerMsg::Delta {
             sub: SubId(99),
             seq,
             ops: rows.into_iter().map(|r| Op::Upsert(Box::new(r))).collect(),
         };
-        hub.update(self.cx, |hub, cx| {
+        hub.update(&mut self.cx, |hub, cx| {
             hub.apply_events(vec![Event::Topic { handle, msg }], cx)
         });
         self.reply();
@@ -100,9 +101,9 @@ impl Lead<'_> {
     /// Answers what the strip asked chasmd since.
     fn reply(&mut self) {
         loop {
-            self.cx.run_until_parked();
+            self.cx.run_until_parked_with_frame();
             let hub = self.cx.update(|_, cx| SyncHub::global(cx));
-            let asked = hub.read_with(self.cx, |hub, _| hub.asked()[self.fetches..].to_vec());
+            let asked = hub.read_with(&self.cx, |hub, _| hub.asked()[self.fetches..].to_vec());
             if asked.is_empty() {
                 break;
             }
@@ -117,10 +118,10 @@ impl Lead<'_> {
                 let body = (self.requests.get(&(session, request)))
                     .map(|o| FetchBody::RequestOutcome(Box::new(o.clone())))
                     .ok_or(FetchError::NotFound {});
-                hub.update(self.cx, |hub, cx| hub.answer(id, body, cx));
+                hub.update(&mut self.cx, |hub, cx| hub.answer(id, body, cx));
             }
         }
-        frames(self.cx);
+        frames(&mut self.cx);
     }
 
     fn knows(&mut self, n: u8, provider: &str, req: Request) {
@@ -153,7 +154,7 @@ impl Lead<'_> {
     }
 
     fn pass(&mut self, time: Duration) {
-        self.cx.executor().advance_clock(time);
+        self.cx.advance_clock(time);
         self.reply();
     }
 
@@ -162,7 +163,7 @@ impl Lead<'_> {
     }
 
     fn at(&mut self, selector: &'static str) -> Option<Bounds<Pixels>> {
-        frames(self.cx);
+        frames(&mut self.cx);
         self.cx.debug_bounds(selector)
     }
 
@@ -173,8 +174,10 @@ impl Lead<'_> {
     }
 
     fn strip<T>(&mut self, read: impl FnOnce(&Workers) -> T) -> T {
-        let strip = self.chat.read_with(self.cx, |chat, _| chat.workers.clone());
-        strip.read_with(self.cx, |strip, _| read(strip))
+        let strip = self
+            .chat
+            .read_with(&self.cx, |chat, _| chat.workers.clone());
+        strip.read_with(&self.cx, |strip, _| read(strip))
     }
 
     /// The rows' workers and what each now says: open, sent, or how it was
@@ -222,8 +225,8 @@ impl Lead<'_> {
     /// chasmd's reply to the latest action.
     fn ack(&mut self, result: ActResult) {
         let hub = self.cx.update(|_, cx| SyncHub::global(cx));
-        let action_id = hub.read_with(self.cx, |hub, _| hub.acted().last().unwrap().0);
-        hub.update(self.cx, |hub, cx| {
+        let action_id = hub.read_with(&self.cx, |hub, _| hub.acted().last().unwrap().0);
+        hub.update(&mut self.cx, |hub, cx| {
             hub.apply_events(vec![Event::Ack { action_id, result }], cx)
         });
         self.reply();
@@ -379,17 +382,19 @@ fn keys_and_drafts_never_answer_a_worker(cx: &mut TestAppContext) {
         allow: Some("⌃F Y".into()),
         deny: Some("⌃F U".into()),
     };
-    lead.chat.update(lead.cx, |chat, cx| {
+    lead.chat.update(&mut lead.cx, |chat, cx| {
         chat.set_reply_keys(true, Some(keys), cx)
     });
     lead.waits(11, "a", runs("ls"));
     lead.settle();
     assert!(lead.at("approve-keys").is_none() && lead.at("deny-keys").is_none());
     for reply in [ApprovalReply::Allow, ApprovalReply::Deny] {
-        let replied = lead.chat.update(lead.cx, |chat, cx| chat.reply(reply, cx));
+        let replied = lead
+            .chat
+            .update(&mut lead.cx, |chat, cx| chat.reply(reply, cx));
         assert!(replied.is_err());
     }
-    let waits = (lead.chat).read_with(lead.cx, |chat, cx| chat.approval_waits(cx));
+    let waits = (lead.chat).read_with(&lead.cx, |chat, cx| chat.approval_waits(cx));
     assert!(!waits);
     // A click elsewhere in the strip leaves the keys where they were.
     lead.click("worker-request");
@@ -581,7 +586,7 @@ fn a_request_outlives_a_restart_of_chasmd(cx: &mut TestAppContext) {
     lead.waits(11, "a", runs("ls"));
     lead.settle();
     let hub = lead.cx.update(|_, cx| SyncHub::global(cx));
-    hub.update(lead.cx, |hub, cx| {
+    hub.update(&mut lead.cx, |hub, cx| {
         hub.apply_events(vec![Event::State(ConnState::Connecting)], cx)
     });
     lead.reply();
@@ -598,8 +603,8 @@ fn a_strip_back_on_screen_settles_again(cx: &mut TestAppContext) {
     lead.settle();
     for on in [false, true] {
         lead.chat
-            .update(lead.cx, |chat, cx| chat.set_reply_keys(on, None, cx));
-        frames(lead.cx);
+            .update(&mut lead.cx, |chat, cx| chat.set_reply_keys(on, None, cx));
+        frames(&mut lead.cx);
     }
     lead.click("worker-allow");
     assert_eq!(lead.answers(), []);

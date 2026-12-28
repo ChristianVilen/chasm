@@ -27,30 +27,27 @@ pub(super) fn server(name: &str) -> HostId {
     HostId::Remote(ServerId::parse(format!("srv-{name}")).unwrap())
 }
 
-pub(super) fn mount<'a>(
-    servers: &[&str],
-    cx: &'a mut TestAppContext,
-) -> (Machines, &'a mut VisualTestContext) {
+pub(super) fn mount(servers: &[&str], cx: &mut TestAppContext) -> (Machines, VisualTestContext) {
     mount_after(Default::default(), servers, cx)
 }
 
 /// [`mount`] once an app that showed `place` quit.
-fn mount_after<'a>(
+fn mount_after(
     place: crate::last_place::Place,
     servers: &[&str],
-    cx: &'a mut TestAppContext,
-) -> (Machines, &'a mut VisualTestContext) {
+    cx: &mut TestAppContext,
+) -> (Machines, VisualTestContext) {
     mount_with(place, None, servers, cx)
 }
 
 /// [`mount_after`], with the servers' records kept in `store`, and those an
 /// app before left there besides `servers`.
-fn mount_with<'a>(
+fn mount_with(
     place: crate::last_place::Place,
     store: Option<&std::path::Path>,
     servers: &[&str],
-    cx: &'a mut TestAppContext,
-) -> (Machines, &'a mut VisualTestContext) {
+    cx: &mut TestAppContext,
+) -> (Machines, VisualTestContext) {
     let dir = tempfile::tempdir().unwrap();
     let reg = cx.update(|cx| {
         chasm_ui::theme::init(cx);
@@ -76,15 +73,16 @@ fn mount_with<'a>(
         crate::last_place::init(&paths.data_dir, cx);
         crate::last_place::set(place, cx);
     });
-    let (root, cx) = cx.add_window_view(|window, cx| Root::new(paths, window, cx));
-    cx.run_until_parked();
+    let (root, mut window_cx) = cx.add_window_view(|window, cx| Root::new(paths, window, cx));
+    let cx = &mut window_cx;
+    cx.run_until_parked_with_frame();
     (
         Machines {
             root,
             reg,
             _dir: dir,
         },
-        cx,
+        window_cx,
     )
 }
 
@@ -165,7 +163,7 @@ impl Machines {
             events.push(Event::DaemonReady);
             hub.apply_events(events, cx);
         });
-        cx.run_until_parked();
+        cx.run_until_parked_with_frame();
     }
 
     /// chasmd on `host` shows the chat `at`.
@@ -175,7 +173,7 @@ impl Machines {
             let rev = 100 + hub.state().snapshots(workspace);
             hub.apply_events(snapshot(workspace, showing(at, rev)), cx);
         });
-        cx.run_until_parked();
+        cx.run_until_parked_with_frame();
     }
 
     /// Answers the pane and worktree selections `host` was last asked for,
@@ -196,7 +194,7 @@ impl Machines {
                 .collect();
             hub.apply_events(events, cx);
         });
-        cx.run_until_parked();
+        cx.run_until_parked_with_frame();
     }
 
     /// The user picks the chat `n` of `host` in the sidebar.
@@ -205,7 +203,7 @@ impl Machines {
             let target = Hosted::new(host.clone(), Selection::Agent(sid(n)));
             root.open_selection(target, window, cx);
         });
-        cx.run_until_parked();
+        cx.run_until_parked_with_frame();
         self.grant(host, n, cx);
         assert_eq!(
             self.shown(cx),
@@ -217,7 +215,7 @@ impl Machines {
         self.hub(host, cx).update(cx, |hub, cx| {
             hub.apply_events(vec![Event::State(ConnState::Disconnected)], cx)
         });
-        cx.run_until_parked();
+        cx.run_until_parked_with_frame();
     }
 
     /// Answers the last fetch of `host` that `kind` takes.
@@ -233,7 +231,7 @@ impl Machines {
             let req = asked.expect("nothing was asked").0;
             hub.apply_events(vec![Event::Fetched { req, body }], cx);
         });
-        cx.run_until_parked();
+        cx.run_until_parked_with_frame();
     }
 
     /// The index of `host` is `rows` now.
@@ -242,7 +240,7 @@ impl Machines {
             let index = hub.handle(&Topic::Index {}).unwrap();
             hub.apply_events(snapshot(index, TopicSnapshot::Index { rows }), cx);
         });
-        cx.run_until_parked();
+        cx.run_until_parked_with_frame();
     }
 
     /// `rows` as [`Self::index`] has them, and then without those of `keys`:
@@ -264,7 +262,7 @@ impl Machines {
         let msg = ServerMsg::Delta { sub, seq: 1, ops };
         for events in [events, vec![Event::Topic { handle, msg }]] {
             hub.update(cx, |hub, cx| hub.apply_events(events, cx));
-            cx.run_until_parked();
+            cx.run_until_parked_with_frame();
         }
     }
 
@@ -372,7 +370,8 @@ fn while_away_lists_each_thing_once_over_restarts(cx: &mut TestAppContext) {
     let mut rows = chats(&[1]);
 
     let mut app = cx.new_app();
-    let (m, app) = mount_with(Default::default(), Some(store.path()), &["build"], &mut app);
+    let (m, mut app) = mount_with(Default::default(), Some(store.path()), &["build"], &mut app);
+    let app = &mut app;
     m.connect(&build, rows.clone(), 1, app);
     assert_eq!(m.catch_up(&build, app), None);
     // All this happens before the user's eyes.
@@ -382,14 +381,15 @@ fn while_away_lists_each_thing_once_over_restarts(cx: &mut TestAppContext) {
         waiting(titled(4, "x"), AttentionReason::Question {}, 30),
     ]);
     m.index(&build, rows.clone(), app);
-    app.executor().advance_clock(SAVE_KNOWN);
-    app.run_until_parked();
+    app.advance_clock(SAVE_KNOWN);
+    app.run_until_parked_with_frame();
     m.answer_activity(&build, 7, app);
 
     rows.extend([failed(5, 5), done(6, 6)]);
     for listed in [&[4, 5, 6][..], &[4]] {
         let mut app = cx.new_app();
-        let (m, app) = mount_with(Default::default(), Some(store.path()), &[], &mut app);
+        let (m, mut app) = mount_with(Default::default(), Some(store.path()), &[], &mut app);
+        let app = &mut app;
         m.connect(&build, rows.clone(), 1, app);
         let asked = m.hub(&build, app).read_with(app, |hub, _| {
             let asked = hub.asked().iter().rev();
@@ -408,7 +408,8 @@ fn while_away_lists_each_thing_once_over_restarts(cx: &mut TestAppContext) {
 
 #[gpui::test]
 fn while_away_drops_what_was_answered_or_read(cx: &mut TestAppContext) {
-    let (m, cx) = mount(&["build"], cx);
+    let (m, mut cx) = mount(&["build"], cx);
+    let cx = &mut cx;
     let build = server("build");
     m.connect(&build, chats(&[1, 2, 3]), 1, cx);
     m.catch_up(&build, cx);
@@ -444,11 +445,12 @@ fn while_away_drops_what_was_answered_or_read(cx: &mut TestAppContext) {
 
 #[gpui::test]
 fn the_bar_counts_and_opens_every_connected_machines_agents(cx: &mut TestAppContext) {
-    let (m, cx) = mount(&["build"], cx);
+    let (m, mut cx) = mount(&["build"], cx);
+    let cx = &mut cx;
     let build = server("build");
     m.connect(&HostId::Local, chats(&[1]), 1, cx);
     let counted = |cx: &mut VisualTestContext| {
-        cx.run_until_parked();
+        cx.run_until_parked_with_frame();
         m.root.read_with(cx, |root, cx| {
             let bar = root.active_shell().read(cx).status_bar.read(cx);
             let agents = bar.state().agents.unwrap();
@@ -468,7 +470,7 @@ fn the_bar_counts_and_opens_every_connected_machines_agents(cx: &mut TestAppCont
         shell.update(cx, |shell, cx| {
             shell.status_bar_asked(&status_bar::bar::Asked::Open(agent), cx)
         });
-        cx.run_until_parked();
+        cx.run_until_parked_with_frame();
         m.root.read_with(cx, |root, _| root.active_host().clone())
     };
     assert_eq!(open(&build, 3, cx), build);
@@ -484,7 +486,8 @@ const FORWARD: &str = chasm_editor::by_platform!("cmd-]", "ctrl-pagedown");
 
 #[gpui::test]
 fn back_and_forward_go_from_machine_to_machine(cx: &mut TestAppContext) {
-    let (m, cx) = mount(&["build"], cx);
+    let (m, mut cx) = mount(&["build"], cx);
+    let cx = &mut cx;
     let (here, build) = (HostId::Local, server("build"));
     m.connect(&here, chats(&[1, 2]), 1, cx);
     m.connect(&build, chats(&[1, 2, 3]), 3, cx);
@@ -496,7 +499,7 @@ fn back_and_forward_go_from_machine_to_machine(cx: &mut TestAppContext) {
 
     let step = |key: &str, host: &HostId, n, cx: &mut VisualTestContext| {
         cx.simulate_keystrokes(key);
-        cx.run_until_parked();
+        cx.run_until_parked_with_frame();
         assert_eq!(m.root.read_with(cx, |r, _| r.active_host().clone()), *host);
         m.grant(host, n, cx);
         assert_eq!(m.shown(cx), at(host, n));
@@ -522,27 +525,28 @@ fn back_and_forward_go_from_machine_to_machine(cx: &mut TestAppContext) {
     m.reg.update(cx, |reg, cx| {
         reg.remove_remote(build.remote_id().unwrap(), cx).unwrap()
     });
-    cx.run_until_parked();
+    cx.run_until_parked_with_frame();
     step(FORWARD, &here, 2, cx);
 }
 
 #[gpui::test]
 fn back_leads_to_the_chat_a_servers_heading_was_opened_from(cx: &mut TestAppContext) {
-    let (m, cx) = mount(&["build"], cx);
+    let (m, mut cx) = mount(&["build"], cx);
+    let cx = &mut cx;
     let (here, build) = (HostId::Local, server("build"));
     m.connect(&here, chats(&[1]), 1, cx);
     m.connect(&build, chats(&[2, 3]), 3, cx);
     let host = build.clone();
     m.root
         .update_in(cx, |root, window, cx| root.activate_host(host, window, cx));
-    cx.run_until_parked();
+    cx.run_until_parked_with_frame();
     let at = |host: &HostId, n| (host.clone(), Some(Selection::Agent(sid(n))));
     assert_eq!(m.shown(cx), at(&build, 3));
     cx.simulate_keystrokes(BACK);
-    cx.run_until_parked();
+    cx.run_until_parked_with_frame();
     assert_eq!(m.shown(cx), at(&here, 1));
     cx.simulate_keystrokes(FORWARD);
-    cx.run_until_parked();
+    cx.run_until_parked_with_frame();
     assert_eq!(m.shown(cx), at(&build, 3));
 }
 
@@ -551,7 +555,8 @@ fn back_leads_to_the_chat_a_servers_heading_was_opened_from(cx: &mut TestAppCont
 #[gpui::test]
 fn a_project_copied_for_a_send_opens_on_its_server(cx: &mut TestAppContext) {
     use chasm_protocol::layout::{LayoutAction, PlaceResource};
-    let (m, cx) = mount(&["build"], cx);
+    let (m, mut cx) = mount(&["build"], cx);
+    let cx = &mut cx;
     let (here, build) = (HostId::Local, server("build"));
     m.connect(&here, chats(&[1]), 1, cx);
     let mut rows = chats(&[2]);
@@ -568,7 +573,7 @@ fn a_project_copied_for_a_send_opens_on_its_server(cx: &mut TestAppContext) {
     shell.update(cx, |_, cx| {
         cx.emit(WindowEvent::ListRemoteWorktree(id, worktree.clone()))
     });
-    cx.run_until_parked();
+    cx.run_until_parked_with_frame();
     let placed: Vec<_> = m.hub(&build, cx).read_with(cx, |hub, _| {
         (hub.acted().iter())
             .filter_map(|(_, action)| match action {
@@ -597,7 +602,8 @@ fn a_window_opens_on_the_server_the_last_one_showed(cx: &mut TestAppContext) {
     };
     let place = crate::last_place::Place::new(&build, Some(page));
     let kept = |cx: &mut VisualTestContext| cx.update(|_, cx| crate::last_place::get(cx));
-    let (m, cx) = mount_after(place.clone(), &["build"], cx);
+    let (m, mut cx) = mount_after(place.clone(), &["build"], cx);
+    let cx = &mut cx;
     // The page's port is forwarded without an `ssh` to the server.
     let id = build.remote_id().unwrap().clone();
     let forwards = std::sync::Arc::new(FakeForwards::default());
@@ -624,18 +630,18 @@ fn a_server_that_cant_be_reached_doesnt_hold_the_window(cx: &mut TestAppContext)
     let place = crate::last_place::Place::new(&build, None);
     for touched in [false, true] {
         let mut cx = cx.new_app();
-        let (m, cx) = mount_after(place.clone(), &["build"], &mut cx);
+        let (m, mut cx) = mount_after(place.clone(), &["build"], &mut cx);
+        let cx = &mut cx;
         m.connect(&HostId::Local, chats(&[1]), 1, cx);
         assert_eq!(m.shown(cx).0, build);
-        cx.executor()
-            .advance_clock(std::time::Duration::from_secs(4));
-        cx.run_until_parked();
+        cx.advance_clock(std::time::Duration::from_secs(4));
+        cx.run_until_parked_with_frame();
         assert_eq!(m.shown(cx).0, HostId::Local);
         // The next window tries the server again.
         assert_eq!(cx.update(|_, cx| crate::last_place::get(cx)), place);
         if touched {
             cx.simulate_click(gpui::point(px(500.), px(300.)), gpui::Modifiers::none());
-            cx.run_until_parked();
+            cx.run_until_parked_with_frame();
         }
         m.connect(&build, chats(&[1, 2]), 2, cx);
         let expected = if touched {
@@ -651,16 +657,16 @@ fn a_server_that_cant_be_reached_doesnt_hold_the_window(cx: &mut TestAppContext)
 fn a_key_while_waiting_for_a_server_doesnt_leave_its_empty_page(cx: &mut TestAppContext) {
     let build = server("build");
     let place = crate::last_place::Place::new(&build, None);
-    let (m, cx) = mount_after(place, &["build"], cx);
+    let (m, mut cx) = mount_after(place, &["build"], cx);
+    let cx = &mut cx;
     m.connect(&HostId::Local, chats(&[1]), 1, cx);
     let wait = |cx: &mut VisualTestContext| {
-        cx.executor()
-            .advance_clock(std::time::Duration::from_secs(4));
-        cx.run_until_parked();
+        cx.advance_clock(std::time::Duration::from_secs(4));
+        cx.run_until_parked_with_frame();
     };
     cx.simulate_keystrokes("x");
     cx.simulate_click(gpui::point(px(500.), px(300.)), gpui::Modifiers::none());
-    cx.run_until_parked();
+    cx.run_until_parked_with_frame();
     assert_eq!(m.shown(cx).0, build);
     wait(cx);
     assert_eq!(m.shown(cx), (HostId::Local, Some(Selection::Agent(sid(1)))));
@@ -675,21 +681,21 @@ fn what_is_opened_while_waiting_for_a_server_stays_until_closed(cx: &mut TestApp
     let place = crate::last_place::Place::new(&build, None);
     for comes in [false, true] {
         let mut cx = cx.new_app();
-        let (m, cx) = mount_after(place.clone(), &["build"], &mut cx);
+        let (m, mut cx) = mount_after(place.clone(), &["build"], &mut cx);
+        let cx = &mut cx;
         m.connect(&HostId::Local, chats(&[1]), 1, cx);
         let shell = m.shell(&build, cx);
         cx.simulate_keystrokes("x");
         shell.update_in(cx, |s, window, cx| s.open_history(window, cx));
-        cx.executor()
-            .advance_clock(std::time::Duration::from_secs(4));
-        cx.run_until_parked();
+        cx.advance_clock(std::time::Duration::from_secs(4));
+        cx.run_until_parked_with_frame();
         assert_eq!(m.shown(cx).0, build);
         assert!(shell.read_with(cx, |s, _| s.history.is_some()));
         if comes {
             m.connect(&build, chats(&[1, 2]), 2, cx);
         }
         cx.simulate_keystrokes("escape");
-        cx.run_until_parked();
+        cx.run_until_parked_with_frame();
         assert!(shell.read_with(cx, |s, _| s.history.is_none()));
         let expected = if comes { build.clone() } else { HostId::Local };
         assert_eq!(m.shown(cx).0, expected);
@@ -704,17 +710,19 @@ fn a_folded_machine_stays_folded_in_the_next_window(cx: &mut TestAppContext) {
             let fold = crate::sidebar::hosts::HostAction::ToggleCollapse(host.clone());
             root.handle_host_action(fold, window, cx)
         });
-        cx.run_until_parked();
+        cx.run_until_parked_with_frame();
         cx.update(|_, cx| crate::last_place::get(cx))
     };
     let mut first = cx.new_app();
-    let (m, first) = mount(&["build", "lab"], &mut first);
+    let (m, mut first) = mount(&["build", "lab"], &mut first);
+    let first = &mut first;
     fold(&m, &HostId::Local, first);
     let place = fold(&m, &build, first);
     let written = serde_json::to_vec(&place).unwrap();
     let place = serde_json::from_slice(&written).unwrap();
 
-    let (m, cx) = mount_after(place, &["build", "lab"], cx);
+    let (m, mut cx) = mount_after(place, &["build", "lab"], cx);
+    let cx = &mut cx;
     let folded = |cx: &mut VisualTestContext| {
         m.root
             .read_with(cx, |root, _| root.collapsed_hosts().clone())
@@ -758,7 +766,8 @@ fn started(m: &Machines, host: &HostId, cx: &mut VisualTestContext) -> usize {
 
 #[gpui::test]
 fn history_acts_on_a_rows_own_machine(cx: &mut TestAppContext) {
-    let (m, cx) = mount(&["build"], cx);
+    let (m, mut cx) = mount(&["build"], cx);
+    let cx = &mut cx;
     let (here, build) = (HostId::Local, server("build"));
     m.connect(&here, chats(&[1]), 1, cx);
     let shell = m.shell(&here, cx);
@@ -778,7 +787,7 @@ fn history_acts_on_a_rows_own_machine(cx: &mut TestAppContext) {
     list(&here, 2, cx);
     // Its first row, the server's, is selected.
     cx.simulate_keystrokes("enter");
-    cx.run_until_parked();
+    cx.run_until_parked_with_frame();
     assert_eq!(m.root.read_with(cx, |r, _| r.active_host().clone()), build);
     assert_eq!((started(&m, &build, cx), started(&m, &here, cx)), (1, 0));
     assert!(shell.read_with(cx, |s, _| s.history.is_none()));
@@ -786,7 +795,8 @@ fn history_acts_on_a_rows_own_machine(cx: &mut TestAppContext) {
 
 #[gpui::test]
 fn history_stays_when_the_rows_machine_cant_act(cx: &mut TestAppContext) {
-    let (m, cx) = mount(&["build"], cx);
+    let (m, mut cx) = mount(&["build"], cx);
+    let cx = &mut cx;
     let (here, build) = (HostId::Local, server("build"));
     m.connect(&here, chats(&[1]), 1, cx);
     m.connect(&build, chats(&[1]), 1, cx);
@@ -797,7 +807,7 @@ fn history_stays_when_the_rows_machine_cant_act(cx: &mut TestAppContext) {
         let act = crate::history::HistoryAct::Continue(Box::new(past(1)));
         s.act_on_past(Hosted::new(build.clone(), act), window, cx)
     });
-    cx.run_until_parked();
+    cx.run_until_parked_with_frame();
     assert_eq!(m.root.read_with(cx, |r, _| r.active_host().clone()), here);
     assert!(shell.read_with(cx, |s, _| s.history.is_some()));
     // A directory of this machine that is gone is found out from a
@@ -816,14 +826,15 @@ fn history_stays_when_the_rows_machine_cant_act(cx: &mut TestAppContext) {
         let act = crate::history::HistoryAct::Continue(Box::new(gone));
         s.act_on_past(Hosted::new(here.clone(), act), window, cx)
     });
-    cx.run_until_parked();
+    cx.run_until_parked_with_frame();
     assert_eq!(m.root.read_with(cx, |r, _| r.active_host().clone()), build);
     assert!(there.read_with(cx, |s, _| s.history.is_some()));
 }
 
 #[gpui::test]
 fn an_archived_session_is_restored_on_its_machine(cx: &mut TestAppContext) {
-    let (m, cx) = mount(&["build"], cx);
+    let (m, mut cx) = mount(&["build"], cx);
+    let cx = &mut cx;
     let (here, build) = (HostId::Local, server("build"));
     m.connect(&here, chats(&[]), 1, cx);
     let mut rows = chats(&[1]);
@@ -839,9 +850,9 @@ fn an_archived_session_is_restored_on_its_machine(cx: &mut TestAppContext) {
         let menu = SidebarEvent::OpenMenu(MenuTarget::Archived, Default::default());
         s.sidebar_event(menu, cx)
     });
-    cx.run_until_parked();
+    cx.run_until_parked_with_frame();
     cx.simulate_keystrokes("o l d enter");
-    cx.run_until_parked();
+    cx.run_until_parked_with_frame();
     assert_eq!(m.root.read_with(cx, |r, _| r.active_host().clone()), build);
     m.hub(&build, cx).read_with(cx, |hub, _| {
         let restores =
@@ -852,7 +863,8 @@ fn an_archived_session_is_restored_on_its_machine(cx: &mut TestAppContext) {
 
 #[gpui::test]
 fn history_follows_servers_as_they_come_and_go(cx: &mut TestAppContext) {
-    let (m, cx) = mount(&["build"], cx);
+    let (m, mut cx) = mount(&["build"], cx);
+    let cx = &mut cx;
     let (here, build) = (HostId::Local, server("build"));
     m.connect(&here, chats(&[1]), 1, cx);
     m.connect(&build, chats(&[1]), 1, cx);
@@ -882,9 +894,8 @@ fn history_follows_servers_as_they_come_and_go(cx: &mut TestAppContext) {
     // though no machine has answered it yet.
     m.drop_connection(&build, cx);
     cx.simulate_keystrokes("y");
-    cx.executor()
-        .advance_clock(std::time::Duration::from_millis(500));
-    cx.run_until_parked();
+    cx.advance_clock(std::time::Duration::from_millis(500));
+    cx.run_until_parked_with_frame();
     assert_eq!(browses(cx), [""]);
     m.connect(&build, chats(&[1]), 1, cx);
     assert_eq!(browses(cx), ["", "y"]);
@@ -917,14 +928,15 @@ fn history_follows_servers_as_they_come_and_go(cx: &mut TestAppContext) {
     m.reg.update(cx, |reg, cx| {
         reg.remove_remote(build.remote_id().unwrap(), cx).unwrap()
     });
-    cx.run_until_parked();
+    cx.run_until_parked_with_frame();
     assert_eq!(previewed(cx), Some(here));
 }
 
 #[gpui::test]
 fn a_side_chat_on_a_server_takes_the_attachments(cx: &mut TestAppContext) {
     use chasm_model::Attachment;
-    let (m, cx) = mount(&["build"], cx);
+    let (m, mut cx) = mount(&["build"], cx);
+    let cx = &mut cx;
     let build = server("build");
     m.connect(&HostId::Local, chats(&[1]), 1, cx);
     m.connect(&build, chats(&[2, 3]), 2, cx);
@@ -976,7 +988,7 @@ fn a_side_chat_on_a_server_takes_the_attachments(cx: &mut TestAppContext) {
         };
         hub.apply_events(vec![ack], cx);
     });
-    cx.run_until_parked();
+    cx.run_until_parked_with_frame();
     let attached = |session, cx: &mut VisualTestContext| {
         actions.read_with(cx, |a, _| {
             (a.draft(session))
@@ -990,7 +1002,8 @@ fn a_side_chat_on_a_server_takes_the_attachments(cx: &mut TestAppContext) {
 
 #[gpui::test]
 fn the_usage_page_is_of_the_machine_in_view(cx: &mut TestAppContext) {
-    let (m, cx) = mount(&["build"], cx);
+    let (m, mut cx) = mount(&["build"], cx);
+    let cx = &mut cx;
     let (here, build) = (HostId::Local, server("build"));
     m.connect(&here, chats(&[1]), 1, cx);
     m.connect(&build, chats(&[2]), 1, cx);
@@ -999,7 +1012,7 @@ fn the_usage_page_is_of_the_machine_in_view(cx: &mut TestAppContext) {
         .update_in(cx, |root, window, cx| root.activate_host(host, window, cx));
     let shell = m.shell(&build, cx);
     shell.update_in(cx, |s, window, cx| s.open_usage(None, window, cx));
-    cx.run_until_parked();
+    cx.run_until_parked_with_frame();
     let asked = |host: &HostId, kind: fn(&FetchReq) -> bool, cx: &mut VisualTestContext| {
         (m.hub(host, cx)).read_with(cx, |hub, _| hub.asked().iter().any(|(_, what)| kind(what)))
     };
@@ -1016,7 +1029,7 @@ fn the_usage_page_is_of_the_machine_in_view(cx: &mut TestAppContext) {
             crate::usage::figures::ChatKey::Outside(chasm_protocol::Harness::Claude, "s1".into()),
         ))
     });
-    cx.run_until_parked();
+    cx.run_until_parked_with_frame();
     let session: fn(&FetchReq) -> bool = |what| matches!(what, FetchReq::HistorySession { .. });
     assert!(!asked(&here, session, cx));
     let hit = Box::new(past(1));

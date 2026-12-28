@@ -904,7 +904,7 @@ mod tests {
                 cx,
             )
         });
-        cx.run_until_parked();
+        cx.run_until_parked_with_frame();
     }
 
     fn action() -> Action {

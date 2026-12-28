@@ -426,7 +426,7 @@ mod tests {
             .unwrap();
             hub.answer(req, Ok(FetchBody::InspectWorktree { inspection }), cx);
         });
-        cx.run_until_parked();
+        cx.run_until_parked_with_frame();
     }
 
     /// The worktree the tests merge and remove.
@@ -440,14 +440,10 @@ mod tests {
     /// Starts the merge and removal of clean `/w/1`, and confirms the merge.
     fn start_merge(
         cx: &mut TestAppContext,
-    ) -> (
-        Entity<Shell>,
-        Entity<SyncHub>,
-        ActionId,
-        &mut VisualTestContext,
-    ) {
+    ) -> (Entity<Shell>, Entity<SyncHub>, ActionId, VisualTestContext) {
         cx.update(crate::remove_worktree::init);
-        let (shell, cx) = mount(cx);
+        let (shell, mut window_cx) = mount(cx);
+        let cx = &mut window_cx;
         let hub = cx.update(|_, cx| SyncHub::global(cx));
         let workspace = crate::shell::tests::workspace_events(cx, 0, vec![]);
         hub.update(cx, |hub, cx| {
@@ -466,7 +462,7 @@ mod tests {
                 shell.run(Cmd::MergeAndRemoveWorktree, window, cx);
             });
         });
-        cx.run_until_parked();
+        cx.run_until_parked_with_frame();
         assert_removal_sheet(&shell, &hub, &target, "branch-001", Some("develop"), cx);
         answer_inspection(&hub, "before", &[], cx);
         cx.simulate_keystrokes("enter");
@@ -491,7 +487,7 @@ mod tests {
             assert!(!s.modal_open());
             assert_eq!(s.background_removals.len(), 1);
         });
-        (shell, hub, id, cx)
+        (shell, hub, id, window_cx)
     }
 
     fn ack(hub: &Entity<SyncHub>, id: ActionId, result: ActResult, cx: &mut VisualTestContext) {
@@ -504,7 +500,7 @@ mod tests {
                 cx,
             );
         });
-        cx.run_until_parked();
+        cx.run_until_parked_with_frame();
     }
 
     fn done() -> ActResult {
@@ -540,7 +536,8 @@ mod tests {
     #[gpui::test]
     fn worktree_commands_keep_the_selected_project_at_a_shared_path(cx: &mut TestAppContext) {
         cx.update(crate::remove_worktree::init);
-        let (shell, cx) = mount(cx);
+        let (shell, mut cx) = mount(cx);
+        let cx = &mut cx;
         let hub = cx.update(|_, cx| SyncHub::global(cx));
         let workspace = crate::shell::tests::workspace_events(cx, 0, vec![]);
         hub.update(cx, |h, cx| {
@@ -623,7 +620,7 @@ mod tests {
                 let before = hub.read_with(cx, |h, _| h.asked().len());
                 for cmd in [Cmd::RemoveWorktree, Cmd::MergeAndRemoveWorktree] {
                     cx.update(|window, cx| shell.update(cx, |s, cx| s.run(cmd, window, cx)));
-                    cx.run_until_parked();
+                    cx.run_until_parked_with_frame();
                     shell.read_with(cx, |s, _| {
                         assert!(!s.modal_open());
                         assert_eq!(s.hint.as_ref().unwrap().0.as_ref(), why);
@@ -634,7 +631,7 @@ mod tests {
                 cx.update(|window, cx| {
                     shell.update(cx, |s, cx| s.run(Cmd::RemoveWorktree, window, cx))
                 });
-                cx.run_until_parked();
+                cx.run_until_parked_with_frame();
                 assert_removal_sheet(&shell, &hub, &target, "branch-001", None, cx);
                 answer_inspection(&hub, "direct", &[], cx);
                 let removal = hub.read_with(cx, |h, _| {
@@ -658,7 +655,7 @@ mod tests {
             });
             cx.notify();
         });
-        cx.run_until_parked();
+        cx.run_until_parked_with_frame();
         assert_removal_sheet(&shell, &hub, &missing, "1", Some("its base"), cx);
     }
 
@@ -667,14 +664,15 @@ mod tests {
             .debug_bounds("worktree-op-/w/1")
             .expect("the worktree's line shows the removal");
         cx.simulate_click(button.center(), gpui::Modifiers::none());
-        cx.run_until_parked();
+        cx.run_until_parked_with_frame();
     }
 
     #[gpui::test]
     fn workspace_shows_local_and_external_merges_until_they_end(cx: &mut TestAppContext) {
         use chasm_protocol::layout::WorkspaceSelection;
         use chasm_protocol::{Op, ServerMsg, SubId};
-        let (shell, cx) = mount(cx);
+        let (shell, mut cx) = mount(cx);
+        let cx = &mut cx;
         let hub = cx.update(|_, cx| SyncHub::global(cx));
         let handle = hub.read_with(cx, |h, _| h.handle(&Topic::Index {}).unwrap());
         let worktree = WorktreeRef {
@@ -699,7 +697,7 @@ mod tests {
             hub.update(cx, |h, cx| {
                 h.apply_events(vec![chasm_client::Event::Topic { handle, msg }], cx)
             });
-            cx.run_until_parked();
+            cx.run_until_parked_with_frame();
         };
         let start = |id| {
             Op::Upsert(Box::new(Row::WorktreeMerge(WorktreeMergeRow {
@@ -733,7 +731,7 @@ mod tests {
         assert_eq!(shell.read_with(cx, |s, _| s.merge_blocked()), None);
 
         shell.update(cx, |s, cx| s.merge_worktree(cx));
-        cx.run_until_parked();
+        cx.run_until_parked_with_frame();
         let local = shell.read_with(cx, |s, _| *s.merging.keys().next().unwrap());
         assert!(shown(cx).is_some());
         delta(3, start(local), cx);
@@ -750,9 +748,10 @@ mod tests {
     fn beside_agent(
         status: chasm_protocol::SessionStatus,
         cx: &mut TestAppContext,
-    ) -> (Entity<Shell>, Entity<SyncHub>, &mut VisualTestContext) {
+    ) -> (Entity<Shell>, Entity<SyncHub>, VisualTestContext) {
         cx.update(crate::rebase_busy::init);
-        let (shell, cx) = mount(cx);
+        let (shell, mut window_cx) = mount(cx);
+        let cx = &mut window_cx;
         let hub = cx.update(|_, cx| SyncHub::global(cx));
         let workspace = crate::shell::tests::workspace_events(cx, 0, vec![]);
         let mut rows = shared_rows();
@@ -766,9 +765,9 @@ mod tests {
             hub.apply_events(index_events(handle, true, 0, rows), cx);
             hub.apply_events(workspace, cx);
         });
-        cx.run_until_parked();
+        cx.run_until_parked_with_frame();
         shell.update(cx, |s, _| s.worktree = Some(w1()));
-        (shell, hub, cx)
+        (shell, hub, window_cx)
     }
 
     /// The merges sent, each with whether it may rebase under an agent.
@@ -798,7 +797,8 @@ mod tests {
 
     #[gpui::test]
     fn an_agent_at_work_blocks_a_rebase_and_a_removal_but_no_merge(cx: &mut TestAppContext) {
-        let (shell, _, cx) = beside_agent(chasm_protocol::SessionStatus::Working {}, cx);
+        let (shell, _, mut cx) = beside_agent(chasm_protocol::SessionStatus::Working {}, cx);
+        let cx = &mut cx;
         let turn = Some("An agent in this worktree is running a turn.");
         shell.read_with(cx, |s, _| {
             assert_eq!(s.rebase_blocked(), turn);
@@ -809,7 +809,8 @@ mod tests {
 
     #[gpui::test]
     fn a_merge_that_must_rebase_under_an_agent_asks_first(cx: &mut TestAppContext) {
-        let (shell, hub, cx) = beside_agent(chasm_protocol::SessionStatus::Working {}, cx);
+        let (shell, hub, mut cx) = beside_agent(chasm_protocol::SessionStatus::Working {}, cx);
+        let cx = &mut cx;
         let agent = shell.read_with(cx, |s, _| s.model.agents().next().unwrap().id);
         shell.update(cx, |s, cx| s.merge_worktree(cx));
         let first = merges(&hub, cx);
@@ -832,7 +833,8 @@ mod tests {
     /// Asked for long ago, a merge doesn't take the keys to ask.
     #[gpui::test]
     fn a_merge_that_must_rebase_late_asks_from_the_banner(cx: &mut TestAppContext) {
-        let (shell, hub, cx) = beside_agent(chasm_protocol::SessionStatus::Working {}, cx);
+        let (shell, hub, mut cx) = beside_agent(chasm_protocol::SessionStatus::Working {}, cx);
+        let cx = &mut cx;
         let agent = shell.read_with(cx, |s, _| s.model.agents().next().unwrap().id);
         shell.update(cx, |s, cx| {
             s.merge_worktree(cx);
@@ -869,7 +871,8 @@ mod tests {
     /// alone once its worktree is removed or holds newer work.
     #[gpui::test]
     fn an_ended_merge_shows_while_there_is_something_to_say(cx: &mut TestAppContext) {
-        let (shell, cx) = mount(cx);
+        let (shell, mut cx) = mount(cx);
+        let cx = &mut cx;
         let hub = cx.update(|_, cx| SyncHub::global(cx));
         let handle = hub.read_with(cx, |h, _| h.handle(&Topic::Index {}).unwrap());
         let workspace = crate::shell::tests::workspace_events(cx, 0, vec![]);
@@ -920,7 +923,7 @@ mod tests {
                 h.apply_events(index_events(handle, seq == 0, seq, all), cx)
             });
             seq += 1;
-            cx.run_until_parked();
+            cx.run_until_parked_with_frame();
             shell.update(cx, |s, cx| {
                 s.worktree = Some(w1());
                 let op = s.worktree_ops(cx).remove(&w1());
@@ -967,7 +970,8 @@ mod tests {
     #[gpui::test]
     fn removing_a_clean_worktree_never_shows_the_sheet(cx: &mut TestAppContext) {
         cx.update(crate::remove_worktree::init);
-        let (shell, cx) = mount(cx);
+        let (shell, mut cx) = mount(cx);
+        let cx = &mut cx;
         let hub = cx.update(|_, cx| SyncHub::global(cx));
         let workspace = crate::shell::tests::workspace_events(cx, 0, vec![]);
         hub.update(cx, |hub, cx| {
@@ -977,7 +981,7 @@ mod tests {
         });
         let focused = cx.update(|window, cx| window.focused(cx));
         let no_sheet = |cx: &mut VisualTestContext| {
-            cx.run_until_parked();
+            cx.run_until_parked_with_frame();
             cx.update(|window, cx| window.draw(cx).clear(cx));
             assert!(cx.debug_bounds("remove-sheet").is_none());
             shell.read_with(cx, |s, _| assert!(!s.modal_open()));
@@ -992,8 +996,7 @@ mod tests {
         no_sheet(cx);
         assert_eq!(state(&shell, cx), Some(WorktreeOpState::Removing));
         // However long the check takes.
-        cx.executor()
-            .advance_clock(std::time::Duration::from_secs(5));
+        cx.advance_clock(std::time::Duration::from_secs(5));
         no_sheet(cx);
         // Asked again meanwhile, it still doesn't show.
         cx.update(|window, cx| shell.update(cx, |s, cx| s.run(Cmd::RemoveWorktree, window, cx)));
@@ -1017,7 +1020,8 @@ mod tests {
     #[gpui::test]
     fn a_worktree_with_work_only_there_shows_the_sheet_once_checked(cx: &mut TestAppContext) {
         cx.update(crate::remove_worktree::init);
-        let (shell, cx) = mount(cx);
+        let (shell, mut cx) = mount(cx);
+        let cx = &mut cx;
         let hub = cx.update(|_, cx| SyncHub::global(cx));
         let workspace = crate::shell::tests::workspace_events(cx, 0, vec![]);
         hub.update(cx, |hub, cx| {
@@ -1031,7 +1035,7 @@ mod tests {
                 s.run(Cmd::RemoveWorktree, window, cx);
             })
         });
-        cx.run_until_parked();
+        cx.run_until_parked_with_frame();
         shell.read_with(cx, |s, _| assert!(!s.modal_open()));
         answer_inspection(&hub, "dirty", &["notes.txt"], cx);
         shell.read_with(cx, |s, _| {
@@ -1053,7 +1057,8 @@ mod tests {
 
     #[gpui::test]
     fn a_failed_background_merge_keeps_the_worktree_and_can_be_retried(cx: &mut TestAppContext) {
-        let (shell, hub, merge, cx) = start_merge(cx);
+        let (shell, hub, merge, mut cx) = start_merge(cx);
+        let cx = &mut cx;
         open_details(cx);
         cx.simulate_keystrokes("escape");
         assert!(shell.read_with(cx, |s, _| !s.modal_open()));
@@ -1094,7 +1099,8 @@ mod tests {
 
     #[gpui::test]
     fn a_background_merge_finishes_without_closing_another_sheet(cx: &mut TestAppContext) {
-        let (shell, hub, merge, cx) = start_merge(cx);
+        let (shell, hub, merge, mut cx) = start_merge(cx);
+        let cx = &mut cx;
         hub.update(cx, |hub, cx| {
             let handle = hub.handle(&Topic::Index {}).unwrap();
             let row = Row::WorktreeMerge(WorktreeMergeRow {
@@ -1103,7 +1109,7 @@ mod tests {
             });
             hub.apply_events(index_events(handle, false, 1, vec![row]), cx);
         });
-        cx.run_until_parked();
+        cx.run_until_parked_with_frame();
         let op = shell.read_with(cx, |s, cx| s.worktree_ops(cx).remove(&w1()).unwrap());
         assert!(op.sheet, "the removal shows its merge");
         assert!(cx.debug_bounds("worktree-op-/w/1").is_some());
@@ -1111,7 +1117,7 @@ mod tests {
             s.pending_sheet = Some(PendingSheet::RecentlyRemoved(ProjectId("p".into())));
             cx.notify();
         });
-        cx.run_until_parked();
+        cx.run_until_parked_with_frame();
         let showing = shell.read_with(cx, |s, _| s.sheet.as_ref().unwrap().0.entity_id());
         ack(&hub, merge, done(), cx);
         answer_inspection(&hub, "after", &[], cx);
@@ -1148,7 +1154,8 @@ mod tests {
 
     #[gpui::test]
     fn new_work_after_a_background_merge_waits_for_review(cx: &mut TestAppContext) {
-        let (shell, hub, merge, cx) = start_merge(cx);
+        let (shell, hub, merge, mut cx) = start_merge(cx);
+        let cx = &mut cx;
         ack(&hub, merge, done(), cx);
         answer_inspection(&hub, "after", &["notes.txt"], cx);
         assert_eq!(state(&shell, cx), Some(WorktreeOpState::Review));

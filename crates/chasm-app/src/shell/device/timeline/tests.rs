@@ -61,7 +61,7 @@ fn tell_of(pane: &Entity<DevicePane>, story: Story, cx: &mut VisualTestContext) 
         let focus = pane.read(cx).focus.clone();
         window.focus(&focus, cx);
     });
-    cx.run_until_parked();
+    cx.run_until_parked_with_frame();
 }
 
 /// Opens the timeline as its button does, and where its track is.
@@ -69,7 +69,7 @@ fn open(cx: &mut VisualTestContext) -> gpui::Bounds<gpui::Pixels> {
     assert!(cx.debug_bounds("device-track").is_none());
     let button = cx.debug_bounds("device-look-back").expect("a button");
     cx.simulate_click(button.center(), Modifiers::none());
-    cx.run_until_parked();
+    cx.run_until_parked_with_frame();
     cx.debug_bounds("device-track").expect("a track")
 }
 
@@ -80,7 +80,8 @@ fn at(pane: &Entity<DevicePane>, cx: &mut VisualTestContext) -> Option<f64> {
 #[gpui::test]
 fn looking_back_never_reaches_the_device(cx: &mut TestAppContext) {
     let shim = Shim::start();
-    let (pane, cx) = mount(&shim.paths, cx);
+    let (pane, mut cx) = mount(&shim.paths, cx);
+    let cx = &mut cx;
     go_live(&pane, cx);
     tell(&pane, cx);
     assert_eq!(at(&pane, cx), None);
@@ -115,12 +116,12 @@ fn looking_back_never_reaches_the_device(cx: &mut TestAppContext) {
         p.press_button(Button::Home, cx);
         p.rotate(Orientation::LandscapeLeft, cx);
     });
-    cx.run_until_parked();
+    cx.run_until_parked_with_frame();
 
     // One key back, and then a touch is the device's again.
     cx.simulate_keystrokes("escape");
     assert_eq!(at(&pane, cx), None);
-    cx.run_until_parked();
+    cx.run_until_parked_with_frame();
     assert!(cx.debug_bounds("device-track").is_none());
     let screen = pane.read_with(cx, |p, _| p.placed.get().unwrap().screen);
     assert_eq!(screen, live);
@@ -133,7 +134,8 @@ fn looking_back_never_reaches_the_device(cx: &mut TestAppContext) {
 #[gpui::test]
 fn what_is_held_is_let_go_of_before_looking_back(cx: &mut TestAppContext) {
     let shim = Shim::start();
-    let (pane, cx) = mount(&shim.paths, cx);
+    let (pane, mut cx) = mount(&shim.paths, cx);
+    let cx = &mut cx;
     go_live(&pane, cx);
     tell(&pane, cx);
     let screen = pane.read_with(cx, |p, _| p.placed.get().unwrap().screen);
@@ -156,7 +158,8 @@ fn what_is_held_is_let_go_of_before_looking_back(cx: &mut TestAppContext) {
 #[gpui::test]
 fn the_moment_leads_to_the_turn_of_the_agent_before_it(cx: &mut TestAppContext) {
     let shim = Shim::start();
-    let (pane, cx) = mount(&shim.paths, cx);
+    let (pane, mut cx) = mount(&shim.paths, cx);
+    let cx = &mut cx;
     go_live(&pane, cx);
     tell(&pane, cx);
     let said = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
@@ -174,7 +177,7 @@ fn the_moment_leads_to_the_turn_of_the_agent_before_it(cx: &mut TestAppContext) 
         p.look_at(8 * SECOND, cx);
         p.show_cause(true, cx);
     });
-    cx.run_until_parked();
+    cx.run_until_parked_with_frame();
     assert_eq!(
         *said.borrow(),
         [DeviceEvent::Turn {
@@ -188,11 +191,12 @@ fn the_moment_leads_to_the_turn_of_the_agent_before_it(cx: &mut TestAppContext) 
 #[gpui::test]
 fn looking_back_and_inspecting_leave_each_other(cx: &mut TestAppContext) {
     let shim = Shim::start();
-    let (pane, cx) = mount(&shim.paths, cx);
+    let (pane, mut cx) = mount(&shim.paths, cx);
+    let cx = &mut cx;
     go_live(&pane, cx);
     tell(&pane, cx);
     let modes = |cx: &mut VisualTestContext| {
-        cx.run_until_parked();
+        cx.run_until_parked_with_frame();
         pane.read_with(cx, |p, _| (p.looking_back(), p.inspecting()))
     };
     let inspect = |cx: &mut VisualTestContext| {
@@ -203,8 +207,7 @@ fn looking_back_and_inspecting_leave_each_other(cx: &mut TestAppContext) {
     assert_eq!(modes(cx), (true, false));
     inspect(cx);
     // The screen hasn't changed meanwhile, so no picture comes.
-    cx.executor()
-        .advance_clock(std::time::Duration::from_millis(150));
+    cx.advance_clock(std::time::Duration::from_millis(150));
     assert_eq!(modes(cx), (false, true));
     assert!(cx.debug_bounds("device-inspect-strip").is_some());
 
@@ -218,8 +221,7 @@ fn looking_back_and_inspecting_leave_each_other(cx: &mut TestAppContext) {
     pane.update(cx, |p, cx| p.look_at(SECOND, cx));
     inspect(cx);
     cx.simulate_keystrokes("escape");
-    cx.executor()
-        .advance_clock(std::time::Duration::from_millis(150));
+    cx.advance_clock(std::time::Duration::from_millis(150));
     assert_eq!(modes(cx), (false, false));
     assert_eq!(shim.input(), []);
 }
@@ -232,9 +234,11 @@ fn a_moment_from_the_chat_is_found_in_the_run_it_was_in(cx: &mut TestAppContext)
     let shim = Shim::start();
     past_run(&shim.paths, "first", "/w", BEGAN - 60_000, 30_000);
     past_run(&shim.paths, "second", "/w", BEGAN, 30_000);
+    use gpui::TestBackgroundExecutorExt as _;
     cx.executor().allow_parking();
-    let (pane, cx) =
+    let (pane, mut cx) =
         cx.add_window_view(|w, cx| DevicePane::new(shim.paths.clone(), worktree(), w, cx));
+    let cx = &mut cx;
     let failed = std::rc::Rc::new(std::cell::Cell::new(false));
     let heard = failed.clone();
     cx.update(|_, cx| {
@@ -289,9 +293,11 @@ fn a_pane_just_opened_looks_back_once_it_knows_on_what(cx: &mut TestAppContext) 
     let shim = Shim::start();
     past_run(&shim.paths, "older", "/w", BEGAN - 60_000, 5_000);
     past_run(&shim.paths, "last", "/w", BEGAN - 30_000, 5_000);
+    use gpui::TestBackgroundExecutorExt as _;
     cx.executor().allow_parking();
-    let (pane, cx) =
+    let (pane, mut cx) =
         cx.add_window_view(|w, cx| DevicePane::new(shim.paths.clone(), worktree(), w, cx));
+    let cx = &mut cx;
     let look = |cx: &mut VisualTestContext| {
         pane.update(cx, |p, cx| {
             p.look_back_once_known(cx);
@@ -325,7 +331,7 @@ fn use_screen(pane: &Entity<DevicePane>, cx: &mut VisualTestContext) {
         p.insert_text("words", cx);
         p.press_button(Button::Home, cx);
     });
-    cx.run_until_parked();
+    cx.run_until_parked_with_frame();
 }
 
 #[gpui::test]
@@ -333,7 +339,8 @@ fn another_recording_is_looked_back_on_from_the_pick_on(cx: &mut TestAppContext)
     let shim = Shim::start();
     // Nothing can be read of it, so that reading it takes for ever.
     past_run(&shim.paths, "first", "/w", 1_700_000_000_000, 30_000);
-    let (pane, cx) = mount(&shim.paths, cx);
+    let (pane, mut cx) = mount(&shim.paths, cx);
+    let cx = &mut cx;
     go_live(&pane, cx);
     tell(&pane, cx);
     let kept = run::kept(&shim.paths);
@@ -347,7 +354,7 @@ fn another_recording_is_looked_back_on_from_the_pick_on(cx: &mut TestAppContext)
         });
         assert_eq!(back(cx), !from_live);
         pane.update(cx, |p, cx| p.open_kept(first, cx));
-        cx.run_until_parked();
+        cx.run_until_parked_with_frame();
         assert!(back(cx));
         assert!(cx.debug_bounds("device-live").is_some());
         use_screen(&pane, cx);
@@ -355,7 +362,7 @@ fn another_recording_is_looked_back_on_from_the_pick_on(cx: &mut TestAppContext)
     // One key goes to the device, whose first input is what comes then.
     cx.simulate_keystrokes("escape");
     assert!(!back(cx));
-    cx.run_until_parked();
+    cx.run_until_parked_with_frame();
     assert_eq!(shim.input(), []);
     use_screen(&pane, cx);
     wait("input", cx, |_| !shim.input().is_empty());
@@ -364,7 +371,8 @@ fn another_recording_is_looked_back_on_from_the_pick_on(cx: &mut TestAppContext)
 #[gpui::test]
 fn a_device_that_starts_again_leaves_what_is_looked_at(cx: &mut TestAppContext) {
     let shim = Shim::start();
-    let (pane, cx) = mount(&shim.paths, cx);
+    let (pane, mut cx) = mount(&shim.paths, cx);
+    let cx = &mut cx;
     go_live(&pane, cx);
     tell(&pane, cx);
     let on_show = |cx: &mut VisualTestContext| {
@@ -380,7 +388,7 @@ fn a_device_that_starts_again_leaves_what_is_looked_at(cx: &mut TestAppContext) 
             let run_id = "run-2".into();
             p.set_lease(Lease::Running(Target { run_id, ..target() }), cx);
         });
-        cx.run_until_parked();
+        cx.run_until_parked_with_frame();
     };
     pane.update(cx, |p, cx| p.look_at(SECOND, cx));
     next(cx);
@@ -393,7 +401,8 @@ fn a_device_that_starts_again_leaves_what_is_looked_at(cx: &mut TestAppContext) 
 #[gpui::test]
 fn an_agent_reads_of_the_user_and_not_of_itself(cx: &mut TestAppContext) {
     let shim = Shim::start();
-    let (pane, cx) = mount(&shim.paths, cx);
+    let (pane, mut cx) = mount(&shim.paths, cx);
+    let cx = &mut cx;
     let control = |from, to| Entry::Control {
         from,
         to,
@@ -449,7 +458,8 @@ fn crashed(ago_s: u64) -> Story {
 #[gpui::test]
 fn a_crash_is_told_once_an_agent_has_its_answer(cx: &mut TestAppContext) {
     let shim = Shim::start();
-    let (pane, cx) = mount(&shim.paths, cx);
+    let (pane, mut cx) = mount(&shim.paths, cx);
+    let cx = &mut cx;
     go_live(&pane, cx);
     let screen = pane.read_with(cx, |p, _| p.placed.get().unwrap().screen);
     cx.simulate_click(screen.center(), Modifiers::none());
@@ -464,7 +474,7 @@ fn a_crash_is_told_once_an_agent_has_its_answer(cx: &mut TestAppContext) {
             p.tell(told, cx);
             cx.notify();
         });
-        cx.run_until_parked();
+        cx.run_until_parked_with_frame();
     };
     let says = |cx: &mut VisualTestContext| {
         ["device-ask", "device-crashed"].map(|id| cx.debug_bounds(id).is_some())
@@ -502,10 +512,10 @@ fn a_crash_is_told_once_an_agent_has_its_answer(cx: &mut TestAppContext) {
         (240., None),
     ] {
         cx.simulate_resize(gpui::size(px(width), px(760.)));
-        cx.run_until_parked();
+        cx.run_until_parked_with_frame();
         // What there is room for is known a frame later.
         pane.update(cx, |_, cx| cx.notify());
-        cx.run_until_parked();
+        cx.run_until_parked_with_frame();
         let line = cx.debug_bounds("device-crashed").unwrap();
         for words in ["Quay crashed", "App crashed", "Crashed"] {
             let shown = cx.debug_bounds(words);

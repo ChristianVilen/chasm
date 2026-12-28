@@ -940,17 +940,18 @@ mod tests {
             shell.sidebar_rev += 1;
             cx.notify();
         });
-        cx.run_until_parked();
+        cx.run_until_parked_with_frame();
     }
 
     fn mount_with(
         cx: &mut TestAppContext,
         github: ProjectGithub,
-    ) -> (Entity<Shell>, &mut VisualTestContext) {
-        let (shell, cx) = mount(cx);
+    ) -> (Entity<Shell>, VisualTestContext) {
+        let (shell, mut window_cx) = mount(cx);
+        let cx = &mut window_cx;
         cx.update(|_, cx| chasm_ui::menu::init(cx));
         list(&shell, cx, "acme", Some(github));
-        (shell, cx)
+        (shell, window_cx)
     }
 
     #[track_caller]
@@ -963,7 +964,7 @@ mod tests {
     fn click(cx: &mut VisualTestContext, name: &'static str) {
         let at = bounds(cx, name).center();
         cx.simulate_click(at, Modifiers::none());
-        cx.run_until_parked();
+        cx.run_until_parked_with_frame();
     }
 
     fn fetches(cx: &mut VisualTestContext) -> Vec<FetchId> {
@@ -981,7 +982,7 @@ mod tests {
         hub.update(cx, |hub, cx| {
             hub.answer(req, Ok(FetchBody::GithubInbox { items }), cx)
         });
-        cx.run_until_parked();
+        cx.run_until_parked_with_frame();
     }
 
     /// The items each `MarkGithubSeen` sent, in order.
@@ -1005,7 +1006,8 @@ mod tests {
 
     #[gpui::test]
     fn closing_marks_only_the_new_items_listed(cx: &mut TestAppContext) {
-        let (shell, cx) = mount_with(cx, summary(2, 0, GithubLevel::Everything));
+        let (shell, mut cx) = mount_with(cx, summary(2, 0, GithubLevel::Everything));
+        let cx = &mut cx;
         click(cx, "github-p");
         assert!(is_open(&shell, cx));
         let popover = bounds(cx, "github-popover");
@@ -1021,18 +1023,19 @@ mod tests {
         answer(cx, req, items);
         assert_eq!(marked(cx), Vec::<Vec<_>>::new());
         cx.simulate_keystrokes("escape");
-        cx.run_until_parked();
+        cx.run_until_parked_with_frame();
         assert!(!is_open(&shell, cx));
         assert_eq!(marked(cx), [vec![(9, false), (8, true)]]);
     }
 
     #[gpui::test]
     fn an_answer_after_closing_does_nothing(cx: &mut TestAppContext) {
-        let (shell, cx) = mount_with(cx, summary(1, 0, GithubLevel::Everything));
+        let (shell, mut cx) = mount_with(cx, summary(1, 0, GithubLevel::Everything));
+        let cx = &mut cx;
         click(cx, "github-p");
         let late = *fetches(cx).last().unwrap();
         cx.simulate_keystrokes("escape");
-        cx.run_until_parked();
+        cx.run_until_parked_with_frame();
         answer(cx, late, vec![item(9, true, None)]);
         assert!(!is_open(&shell, cx));
 
@@ -1044,35 +1047,37 @@ mod tests {
             };
             shell.github_fetched(late, Ok(body), cx);
         });
-        cx.run_until_parked();
+        cx.run_until_parked_with_frame();
         assert!(cx.debug_bounds("github-row-9").is_none());
         cx.simulate_keystrokes("escape");
-        cx.run_until_parked();
+        cx.run_until_parked_with_frame();
         assert_eq!(marked(cx), Vec::<Vec<_>>::new());
     }
 
     #[gpui::test]
     fn the_tick_marks_one_item_and_keeps_its_row_in_place(cx: &mut TestAppContext) {
-        let (_, cx) = mount_with(cx, summary(2, 0, GithubLevel::Everything));
+        let (_, mut cx) = mount_with(cx, summary(2, 0, GithubLevel::Everything));
+        let cx = &mut cx;
         click(cx, "github-p");
         let req = *fetches(cx).last().unwrap();
         answer(cx, req, vec![item(9, true, None), item(8, true, None)]);
         let before = bounds(cx, "github-row-9");
         cx.simulate_mouse_move(before.center(), None, Modifiers::none());
-        cx.run_until_parked();
+        cx.run_until_parked_with_frame();
         click(cx, "github-seen-9");
         assert_eq!(marked(cx), [vec![(9, false)]]);
         assert_eq!(bounds(cx, "github-row-9"), before);
         assert!(cx.debug_bounds("github-seen-9").is_none());
 
         cx.simulate_keystrokes("escape");
-        cx.run_until_parked();
+        cx.run_until_parked_with_frame();
         assert_eq!(marked(cx), [vec![(9, false)], vec![(8, false)]]);
     }
 
     #[gpui::test]
     fn another_repository_drops_it_and_marks_nothing(cx: &mut TestAppContext) {
-        let (shell, cx) = mount_with(cx, summary(1, 0, GithubLevel::Everything));
+        let (shell, mut cx) = mount_with(cx, summary(1, 0, GithubLevel::Everything));
+        let cx = &mut cx;
         click(cx, "github-p");
         let req = *fetches(cx).last().unwrap();
         answer(cx, req, vec![item(9, true, None)]);
@@ -1090,7 +1095,8 @@ mod tests {
     #[gpui::test]
     fn a_summary_that_goes_and_comes_back_marks_nothing(cx: &mut TestAppContext) {
         let github = || Some(summary(1, 0, GithubLevel::Everything));
-        let (shell, cx) = mount_with(cx, github().unwrap());
+        let (shell, mut cx) = mount_with(cx, github().unwrap());
+        let cx = &mut cx;
         click(cx, "github-p");
         let req = *fetches(cx).last().unwrap();
         answer(cx, req, vec![item(9, true, None)]);
@@ -1103,13 +1109,14 @@ mod tests {
         let req = *fetches(cx).last().unwrap();
         answer(cx, req, vec![item(9, true, None)]);
         cx.simulate_keystrokes("escape");
-        cx.run_until_parked();
+        cx.run_until_parked_with_frame();
         assert_eq!(marked(cx), [vec![(9, false)]]);
     }
 
     #[gpui::test]
     fn closing_marks_what_a_level_before_listed(cx: &mut TestAppContext) {
-        let (shell, cx) = mount_with(cx, summary(3, 0, GithubLevel::Everything));
+        let (shell, mut cx) = mount_with(cx, summary(3, 0, GithubLevel::Everything));
+        let cx = &mut cx;
         click(cx, "github-p");
         let req = *fetches(cx).last().unwrap();
         let mine = || item(8, true, Some(Involves::Assigned));
@@ -1119,7 +1126,7 @@ mod tests {
         let req = *fetches(cx).last().unwrap();
         answer(cx, req, vec![mine()]);
         cx.simulate_keystrokes("escape");
-        cx.run_until_parked();
+        cx.run_until_parked_with_frame();
         assert_eq!(marked(cx), [vec![(9, false), (8, true)]]);
     }
 
@@ -1189,8 +1196,9 @@ mod tests {
 
     /// The popover of project `p`, open over the chat of its main
     /// checkout, listing issue 9 and pull request 12.
-    fn open_popover(cx: &mut TestAppContext) -> (Entity<Shell>, &mut VisualTestContext) {
-        let (shell, cx) = shown(cx, Start::Placed);
+    fn open_popover(cx: &mut TestAppContext) -> (Entity<Shell>, VisualTestContext) {
+        let (shell, mut window_cx) = shown(cx, Start::Placed);
+        let cx = &mut window_cx;
         cx.update(|_, cx| chasm_ui::menu::init(cx));
         shell.update_in(cx, |shell, window, cx| {
             let project = ProjectId("p".into());
@@ -1199,8 +1207,8 @@ mod tests {
             let items = vec![item(9, true, None), pull(12)];
             shell.github_fetched(req, Ok(FetchBody::GithubInbox { items }), cx);
         });
-        cx.run_until_parked();
-        (shell, cx)
+        cx.run_until_parked_with_frame();
+        (shell, window_cx)
     }
 
     fn start(
@@ -1212,7 +1220,7 @@ mod tests {
         shell.update(cx, |shell, cx| {
             shell.start_on_github_item(number, action, cx)
         });
-        cx.run_until_parked();
+        cx.run_until_parked_with_frame();
     }
 
     /// The new agent's chat shows.
@@ -1277,10 +1285,11 @@ mod tests {
 
     #[gpui::test]
     fn the_button_fills_in_a_new_chat_and_sees_the_item(cx: &mut TestAppContext) {
-        let (shell, cx) = open_popover(cx);
+        let (shell, mut cx) = open_popover(cx);
+        let cx = &mut cx;
         let row = bounds(cx, "github-row-9").center();
         cx.simulate_mouse_move(row, None, Modifiers::none());
-        cx.run_until_parked();
+        cx.run_until_parked_with_frame();
         click(cx, "github-start-9");
         assert!(!is_open(&shell, cx));
         assert_eq!(marked(cx), [vec![(9, false), (12, false)]]);
@@ -1294,7 +1303,8 @@ mod tests {
 
     #[gpui::test]
     fn an_action_that_sends_does_once_and_a_refused_one_keeps_its_prompt(cx: &mut TestAppContext) {
-        let (shell, cx) = open_popover(cx);
+        let (shell, mut cx) = open_popover(cx);
+        let cx = &mut cx;
         start(&shell, cx, 9, &action("Fix it", false, true));
         assert_eq!(placed_harness(cx), Harness::Codex);
         show_chat(cx);
@@ -1327,7 +1337,7 @@ mod tests {
         let reason = Rejection::NotFound {};
         ack(cx, create, ActResult::Rejected { reason });
         shell.update(cx, |_, cx| cx.notify());
-        cx.run_until_parked();
+        cx.run_until_parked_with_frame();
         check_form(&shell, cx, 2, true);
         assert_eq!(draft(cx), prompt);
         assert_eq!(starts(cx).len(), 1);
@@ -1335,8 +1345,9 @@ mod tests {
 
     /// Starts an action that sends in the main checkout, and returns what
     /// its prompt waits on: its model's and its effort's choice.
-    fn hold(cx: &mut TestAppContext) -> (Entity<Shell>, &mut VisualTestContext, [ActionId; 2]) {
-        let (shell, cx) = open_popover(cx);
+    fn hold(cx: &mut TestAppContext) -> (Entity<Shell>, VisualTestContext, [ActionId; 2]) {
+        let (shell, mut window_cx) = open_popover(cx);
+        let cx = &mut window_cx;
         start(&shell, cx, 12, &action("Ask", true, true));
         show_chat(cx);
         check_form(&shell, cx, 2, false);
@@ -1360,7 +1371,7 @@ mod tests {
         assert_eq!((m.as_str(), e.as_str()), ("gpt-5.6", "high"));
         assert_eq!(starts(cx), [], "sent before its model was taken");
         let choices = [*model, *effort];
-        (shell, cx, choices)
+        (shell, window_cx, choices)
     }
 
     /// [`hold`], its model and effort answered with `model` and `effort`.
@@ -1368,12 +1379,13 @@ mod tests {
         cx: &mut TestAppContext,
         model: ActResult,
         effort: ActResult,
-    ) -> (Entity<Shell>, &mut VisualTestContext) {
-        let (shell, cx, [set_model, set_effort]) = hold(cx);
+    ) -> (Entity<Shell>, VisualTestContext) {
+        let (shell, mut window_cx, [set_model, set_effort]) = hold(cx);
+        let cx = &mut window_cx;
         ack(cx, set_model, model);
         assert_eq!(starts(cx), [], "sent before its effort was taken");
         ack(cx, set_effort, effort);
-        (shell, cx)
+        (shell, window_cx)
     }
 
     const ASKED: &str = "/fix https://github.com/acme/app/pull/12 (12)";
@@ -1392,7 +1404,8 @@ mod tests {
 
     #[gpui::test]
     fn an_action_in_the_main_checkout_sends_once_its_choices_are_taken(cx: &mut TestAppContext) {
-        let (_, cx) = start_in_main(cx, taken(), taken());
+        let (_, mut cx) = start_in_main(cx, taken(), taken());
+        let cx = &mut cx;
         match &starts(cx)[..] {
             [Action::Send { text, .. }] => assert_eq!(text, ASKED),
             other => panic!("{other:?}"),
@@ -1401,7 +1414,8 @@ mod tests {
 
     #[gpui::test]
     fn a_refused_effort_doesnt_hide_a_refused_model(cx: &mut TestAppContext) {
-        let (_, cx) = start_in_main(cx, refused(), refused());
+        let (_, mut cx) = start_in_main(cx, refused(), refused());
+        let cx = &mut cx;
         assert_eq!(starts(cx), []);
         assert_eq!(draft(cx), ASKED);
         let said = notice(cx);
@@ -1419,13 +1433,14 @@ mod tests {
         touch: impl FnOnce(&Entity<Shell>, &mut VisualTestContext),
         left: &str,
     ) {
-        let (shell, cx, choices) = hold(cx);
+        let (shell, mut cx, choices) = hold(cx);
+        let cx = &mut cx;
         touch(&shell, cx);
         for id in choices {
             ack(cx, id, taken());
         }
         shell.update(cx, |_, cx| cx.notify());
-        cx.run_until_parked();
+        cx.run_until_parked_with_frame();
         assert_eq!(starts(cx), []);
         assert_eq!(draft(cx), left);
     }
@@ -1435,7 +1450,7 @@ mod tests {
         f: impl FnOnce(&mut crate::actions::Actions, &mut Context<crate::actions::Actions>),
     ) {
         cx.update(|_, cx| crate::actions::Actions::global(cx).update(cx, f));
-        cx.run_until_parked();
+        cx.run_until_parked_with_frame();
     }
 
     #[gpui::test]
@@ -1452,9 +1467,9 @@ mod tests {
             let chat = shell.selected_chat().unwrap().clone();
             chat.update(cx, |chat, cx| chat.focus_composer(window, cx));
         });
-        cx.run_until_parked();
+        cx.run_until_parked_with_frame();
         cx.dispatch_action(crate::chat::composer::RecallBack);
-        cx.run_until_parked();
+        cx.run_until_parked_with_frame();
         let hub = cx.update(|_, cx| SyncHub::global(cx));
         hub.read_with(cx, |hub, _| {
             (hub.asked().iter())
@@ -1473,7 +1488,7 @@ mod tests {
                 let prompts = vec!["Drop the database".to_owned()];
                 hub.answer(req, Ok(FetchBody::PromptHistory { prompts }), cx)
             });
-            cx.run_until_parked();
+            cx.run_until_parked_with_frame();
         };
         stays_after(cx, recalled, ASKED);
     }
@@ -1510,7 +1525,8 @@ mod tests {
 
     #[gpui::test]
     fn a_pull_request_is_checked_out(cx: &mut TestAppContext) {
-        let (shell, cx) = open_popover(cx);
+        let (shell, mut cx) = open_popover(cx);
+        let cx = &mut cx;
         start(&shell, cx, 12, &action("Review", false, true));
         show_chat(cx);
         match &starts(cx)[..] {
@@ -1527,7 +1543,8 @@ mod tests {
 
     #[gpui::test]
     fn a_rejected_start_leaves_nothing_behind(cx: &mut TestAppContext) {
-        let (shell, cx) = open_popover(cx);
+        let (shell, mut cx) = open_popover(cx);
+        let cx = &mut cx;
         start(&shell, cx, 9, &action("Fix it", false, true));
         let launch = sent(cx, Start::Placed);
         let reason = Rejection::NotFound {};
@@ -1538,7 +1555,7 @@ mod tests {
             let main = shell.main_worktree(&ProjectId("p".into())).unwrap();
             shell.place_agent(main, cx);
         });
-        cx.run_until_parked();
+        cx.run_until_parked_with_frame();
         show_chat(cx);
         check_form(&shell, cx, 2, false);
         assert_eq!(draft(cx), "");

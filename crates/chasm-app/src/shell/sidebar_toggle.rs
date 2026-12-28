@@ -166,7 +166,7 @@ pub(super) mod tests {
 
     fn press(cx: &mut VisualTestContext, cmd: prefix::Cmd) {
         cx.dispatch_action(Run(cmd));
-        cx.run_until_parked();
+        cx.run_until_parked_with_frame();
     }
 
     fn hidden(shell: &Entity<Shell>, cx: &mut VisualTestContext) -> bool {
@@ -175,8 +175,9 @@ pub(super) mod tests {
 
     #[gpui::test]
     fn hiding_from_the_sidebar_gives_the_keys_to_the_main_area(cx: &mut TestAppContext) {
-        let (shell, cx) = mount(cx);
-        cx.run_until_parked();
+        let (shell, mut cx) = mount(cx);
+        let cx = &mut cx;
+        cx.run_until_parked_with_frame();
         // A click in the sidebar leaves the keys with the window.
         let root = shell.read_with(cx, |s, _| s.focus.clone());
         cx.update(|window, cx| window.focus(&root, cx));
@@ -185,10 +186,11 @@ pub(super) mod tests {
             shell.focus_selected
         });
         assert!(parked, "the selected pane takes the keys");
+        cx.run_until_parked_with_frame();
 
         // Keys already in the main area stay there.
         shell.update_in(cx, |shell, window, cx| shell.toggle_changes(window, cx));
-        cx.run_until_parked();
+        cx.run_until_parked_with_frame();
         let moved = shell.update_in(cx, |shell, window, cx| {
             shell.set_sidebar_hidden(false, window, cx);
             shell.focus_selected = false;
@@ -267,13 +269,14 @@ pub(super) mod tests {
                 cx,
             );
         });
-        cx.run_until_parked();
+        cx.run_until_parked_with_frame();
     }
 
     #[gpui::test]
     fn a_window_opens_with_the_sidebar_as_it_was_kept(cx: &mut TestAppContext) {
         cx.update(chasm_ui::theme::init);
-        let (shell, cx) = mount(cx);
+        let (shell, mut cx) = mount(cx);
+        let cx = &mut cx;
         load(cx, 0, r#"{"text_size_offset":1,"sidebar_hidden":true}"#);
         assert!(hidden(&shell, cx));
         assert!(
@@ -310,7 +313,8 @@ pub(super) mod tests {
         assert_eq!(SortChoice::read(Some("not json")), None);
 
         cx.update(chasm_ui::theme::init);
-        let (shell, cx) = mount(cx);
+        let (shell, mut cx) = mount(cx);
+        let cx = &mut cx;
         let config = |sort| {
             let mut c = crate::shell::tests::theme_app_config(
                 Default::default(),

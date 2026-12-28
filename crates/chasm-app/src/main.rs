@@ -251,7 +251,7 @@ fn run_shell(links: Vec<String>) -> Result<()> {
     let windowed = controlled
         || launch.is_none_or(|l| l.window)
         || !app_window::may_start_windowless(&paths.channel);
-    let open_shell = move |cx: &mut App| -> Result<_> {
+    let open_shell = move |cx: &mut App| -> gpui::Task<Result<_>> {
         // First, so a banner click that launched the app reaches it.
         chasm_ui::notify::init(cx);
         #[cfg(feature = "demo-capture")]
@@ -296,27 +296,37 @@ fn run_shell(links: Vec<String>) -> Result<()> {
             let paths = paths.clone();
             move |front, cx: &mut App| open_window(&paths, &title, controlled, front, cx)
         };
+        app_window::init(open, cx);
         // An app started in place of another opens as that one was; a
         // window the user opens later comes to the front.
-        let window = windowed
-            .then(|| open(!background, cx))
-            .transpose()?
-            .map(gpui::AnyWindowHandle::from);
-        app_window::init(move |cx| open(true, cx), cx);
-        Ok((paths, window))
+        let window = windowed.then(|| app_window::open(!background, cx));
+        cx.spawn(async move |_| {
+            let window = match window {
+                Some(opening) => Some(gpui::AnyWindowHandle::from(opening.await?)),
+                None => None,
+            };
+            Ok((paths, window))
+        })
     };
 
     #[cfg(all(target_os = "linux", feature = "demo-capture"))]
     if controlled {
         return dev_control::run_headless(move |cx| {
-            let (paths, window) = open_shell(cx)?;
-            dev_control::start(&paths, anyhow::Context::context(window, "no window")?, cx)
+            let opening = open_shell(cx);
+            cx.spawn(async move |cx| {
+                let (paths, window) = opening.await?;
+                let window = anyhow::Context::context(window, "no window")?;
+                cx.update(|cx| dev_control::start(&paths, window, cx))
+            })
         });
     }
 
     #[cfg(target_os = "linux")]
     if !controlled {
-        return linux::run(icons::Assets, move |cx| open_shell(cx).map(|_| ()));
+        return linux::run(icons::Assets, move |cx| {
+            let opening = open_shell(cx);
+            cx.spawn(async move |_| opening.await.map(|_| ()))
+        });
     }
 
     let mut app = gpui_platform::application().with_assets(icons::Assets);
@@ -337,23 +347,27 @@ fn run_shell(links: Vec<String>) -> Result<()> {
     }
     // Clicking the Dock icon with no window open.
     app.on_reopen(|cx| {
-        if app_window::show(cx).is_some() {
-            cx.activate(true);
-        }
+        app_window::show(cx, |_, cx| cx.activate(true));
     });
     app.run(move |cx| {
-        let (paths, window) = open_shell(cx).expect("open window");
-        let Some(window) = window.filter(|_| controlled) else {
-            if !background {
-                cx.activate(true);
-            }
-            return;
-        };
-        if let Err(err) = dev_control::start(&paths, window, cx) {
-            // Hidden, it would be out of reach.
-            eprintln!("chasm-app: no dev control: {err:#}");
-            cx.quit();
-        }
+        let opening = open_shell(cx);
+        cx.spawn(async move |cx| {
+            let (paths, window) = opening.await.expect("open window");
+            cx.update(|cx| {
+                let Some(window) = window.filter(|_| controlled) else {
+                    if !background {
+                        cx.activate(true);
+                    }
+                    return;
+                };
+                if let Err(err) = dev_control::start(&paths, window, cx) {
+                    // Hidden, it would be out of reach.
+                    eprintln!("chasm-app: no dev control: {err:#}");
+                    cx.quit();
+                }
+            })
+        })
+        .detach();
     });
     Ok(())
 }
@@ -384,7 +398,7 @@ fn open_window(
     controlled: bool,
     front: bool,
     cx: &mut App,
-) -> Result<gpui::WindowHandle<shell::Root>> {
+) -> gpui::Task<Result<gpui::WindowHandle<shell::Root>>> {
     let mut place = window_state::placement(cx);
     // Going full screen would switch the user to its space.
     let full_screen_later =
@@ -434,7 +448,8 @@ fn open_window(
         },
         ..Default::default()
     };
-    let window = cx.open_window(options, |window, cx| {
+    let paths = paths.clone();
+    let opening = cx.open_window(options, move |window, cx| {
         #[cfg(target_os = "macos")]
         macos::trim_occluded_drawables(window, cx);
         // Drafts are saved before the window goes.
@@ -444,13 +459,18 @@ fn open_window(
             if full_screen_later {
                 full_screen_once_active(window, cx);
             }
-            shell::Root::new(paths.clone(), window, cx)
+            shell::Root::new(paths, window, cx)
         })
-    })?;
-    notifications::Notifier::attach(window, cx);
-    #[cfg(feature = "demo-capture")]
-    launch_demo::record(window.into(), cx);
-    Ok(window)
+    });
+    cx.spawn(async move |cx| {
+        let window = opening.await?;
+        cx.update(|cx| {
+            notifications::Notifier::attach(window, cx);
+            #[cfg(feature = "demo-capture")]
+            launch_demo::record(window.into(), cx);
+        });
+        Ok(window)
+    })
 }
 
 #[cfg(test)]

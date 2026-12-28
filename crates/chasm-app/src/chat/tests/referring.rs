@@ -18,7 +18,7 @@ fn refer(
     let done = chat.update_in(cx, |chat, window, cx| {
         chat.refer(references, true, window, cx)
     });
-    cx.run_until_parked();
+    cx.run_until_parked_with_frame();
     done
 }
 
@@ -30,7 +30,8 @@ fn labels(chat: &Entity<ChatView>, cx: &mut VisualTestContext) -> Vec<String> {
 
 #[gpui::test]
 fn selected_text_is_kept_and_several_references_are_one_edit(cx: &mut TestAppContext) {
-    let (chat, cx) = asked(cx, commanding());
+    let (chat, mut cx) = asked(cx, commanding());
+    let cx = &mut cx;
     cx.simulate_input("compare");
     cx.simulate_keystrokes(chasm_editor::secondary!("a"));
     let both = [typo(), typo(), GitReference::uncommitted()];

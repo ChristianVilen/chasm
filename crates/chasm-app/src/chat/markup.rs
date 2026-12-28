@@ -596,7 +596,9 @@ impl Markup {
         let at = event.position;
         let held = event.modifiers.platform || event.modifiers.control;
         match event.delta {
-            ScrollDelta::Lines(lines) => self.magnify((lines.y * 0.2).exp(), at, window, cx),
+            ScrollDelta::Lines(by) | ScrollDelta::Pages(by) => {
+                self.magnify((by.y * 0.2).exp(), at, window, cx)
+            }
             ScrollDelta::Pixels(by) if held => {
                 self.magnify((f32::from(by.y) * 0.01).exp(), at, window, cx)
             }
@@ -1785,11 +1787,12 @@ mod tests {
         cx: &mut TestAppContext,
     ) -> (
         Entity<ChatView>,
-        &mut VisualTestContext,
+        VisualTestContext,
         tempfile::TempDir,
         Attachment,
     ) {
-        let (chat, cx) = asked(cx, live(1, ""));
+        let (chat, mut window_cx) = asked(cx, live(1, ""));
+        let cx = &mut window_cx;
         let (home, paths) = store(cx);
         let mut png = Vec::new();
         image::RgbaImage::from_pixel(400, 300, image::Rgba([200, 200, 200, 255]))
@@ -1806,8 +1809,8 @@ mod tests {
                 a.set_attachments(session, vec![image.clone()], cx)
             });
         });
-        cx.run_until_parked();
-        (chat, cx, home, image)
+        cx.run_until_parked_with_frame();
+        (chat, window_cx, home, image)
     }
 
     fn open(
@@ -1816,7 +1819,7 @@ mod tests {
         cx: &mut VisualTestContext,
     ) -> Entity<Markup> {
         chat.update_in(cx, |chat, window, cx| chat.open_markup(image, window, cx));
-        cx.run_until_parked();
+        cx.run_until_parked_with_frame();
         chat.read_with(cx, |chat, _| chat.markup_view())
             .expect("the markup opens")
     }
@@ -1855,12 +1858,13 @@ mod tests {
             cx.simulate_mouse_move(at, MouseButton::Left, Modifiers::none());
         }
         cx.simulate_mouse_up(to, MouseButton::Left, Modifiers::none());
-        cx.run_until_parked();
+        cx.run_until_parked_with_frame();
     }
 
     #[gpui::test]
     fn done_puts_the_marked_image_in_the_draft_as_one_undo_step(cx: &mut TestAppContext) {
-        let (chat, cx, _home, image) = drafted(cx);
+        let (chat, mut cx, _home, image) = drafted(cx);
+        let cx = &mut cx;
         let markup = open(&chat, &image, cx);
         assert_eq!(markup.read_with(cx, |m, _| m.tool()), Tool::Arrow);
         let (a, b) = (on_picture(cx, 0.2, 0.2), on_picture(cx, 0.6, 0.5));
@@ -1884,7 +1888,7 @@ mod tests {
         assert_eq!(markup.read_with(cx, |m, _| m.marks().len()), 3);
 
         cx.simulate_keystrokes(chasm_editor::secondary!("enter"));
-        cx.run_until_parked();
+        cx.run_until_parked_with_frame();
         assert!(chat.read_with(cx, |chat, _| chat.markup_view()).is_none());
         let marked = chips(&chat, cx);
         let [
@@ -1922,18 +1926,19 @@ mod tests {
         // Taking every mark away puts the image back as it was.
         markup.update(cx, |m, _| m.marks.edit(|l| l.clear()));
         cx.simulate_keystrokes(chasm_editor::secondary!("enter"));
-        cx.run_until_parked();
+        cx.run_until_parked_with_frame();
         assert_eq!(chips(&chat, cx), std::slice::from_ref(&image));
     }
 
     #[gpui::test]
     fn cancel_changes_nothing_and_its_undo_reopens_the_marks(cx: &mut TestAppContext) {
-        let (chat, cx, _home, image) = drafted(cx);
+        let (chat, mut cx, _home, image) = drafted(cx);
+        let cx = &mut cx;
         let discarded = count_discards(&chat, cx);
         // Closed unchanged, it says nothing.
         open(&chat, &image, cx);
         cx.simulate_keystrokes("escape");
-        cx.run_until_parked();
+        cx.run_until_parked_with_frame();
         assert!(chat.read_with(cx, |chat, _| chat.markup_view()).is_none());
         assert_eq!(discarded.get(), 0);
 
@@ -1953,13 +1958,13 @@ mod tests {
         cx.simulate_mouse_up(b, MouseButton::Left, Modifiers::none());
         assert_eq!(markup.read_with(cx, |m, _| m.marks().len()), 1);
         cx.simulate_keystrokes("escape");
-        cx.run_until_parked();
+        cx.run_until_parked_with_frame();
         assert!(chat.read_with(cx, |chat, _| chat.markup_view()).is_none());
         assert_eq!(chips(&chat, cx), std::slice::from_ref(&image));
         assert_eq!(discarded.get(), 1);
 
         chat.update(cx, |chat, cx| chat.reopen_markup(cx));
-        cx.run_until_parked();
+        cx.run_until_parked_with_frame();
         let markup = chat.read_with(cx, |chat, _| chat.markup_view()).unwrap();
         assert!(matches!(
             markup.read_with(cx, |m, _| m.marks().to_vec())[..],
@@ -1970,13 +1975,14 @@ mod tests {
         ));
         // Cancelled again, they are still changes the image hasn't got.
         cx.simulate_keystrokes("escape");
-        cx.run_until_parked();
+        cx.run_until_parked_with_frame();
         assert_eq!(discarded.get(), 2);
     }
 
     #[gpui::test]
     fn undo_while_a_callout_is_typed_leaves_no_stale_index(cx: &mut TestAppContext) {
-        let (chat, cx, _home, image) = drafted(cx);
+        let (chat, mut cx, _home, image) = drafted(cx);
+        let cx = &mut cx;
         let markup = open(&chat, &image, cx);
         let (a, b) = (on_picture(cx, 0.2, 0.2), on_picture(cx, 0.6, 0.5));
         drag(cx, a, b);
@@ -1990,19 +1996,20 @@ mod tests {
         markup.update_in(cx, |m, window, cx| {
             m.type_callout(Some(1), point(0., 0.), window, cx)
         });
-        cx.run_until_parked();
+        cx.run_until_parked_with_frame();
         let undo = cx
             .debug_bounds("markup-undo")
             .expect("the undo button shows");
         cx.simulate_click(undo.center(), Modifiers::none());
-        cx.run_until_parked();
+        cx.run_until_parked_with_frame();
         assert!(!markup.read_with(cx, |m, _| m.typing()));
         assert_eq!(markup.read_with(cx, |m, _| m.marks().len()), 1);
     }
 
     #[gpui::test]
     fn undo_during_a_move_drag_drops_the_drag(cx: &mut TestAppContext) {
-        let (chat, cx, _home, image) = drafted(cx);
+        let (chat, mut cx, _home, image) = drafted(cx);
+        let cx = &mut cx;
         let markup = open(&chat, &image, cx);
         let (a, b) = (on_picture(cx, 0.2, 0.2), on_picture(cx, 0.6, 0.5));
         drag(cx, a, b);
@@ -2018,25 +2025,26 @@ mod tests {
         let rest = on_picture(cx, 0.5, 0.6);
         cx.simulate_mouse_move(rest, MouseButton::Left, Modifiers::none());
         cx.simulate_mouse_up(rest, MouseButton::Left, Modifiers::none());
-        cx.run_until_parked();
+        cx.run_until_parked_with_frame();
         assert_eq!(markup.read_with(cx, |m, _| m.marks().len()), 1);
     }
 
     #[gpui::test]
     fn cancel_while_typing_a_callout_says_it_was_discarded(cx: &mut TestAppContext) {
-        let (chat, cx, _home, image) = drafted(cx);
+        let (chat, mut cx, _home, image) = drafted(cx);
+        let cx = &mut cx;
         let discarded = count_discards(&chat, cx);
         open(&chat, &image, cx);
         cx.simulate_keystrokes("t");
         let at = on_picture(cx, 0.5, 0.5);
         cx.simulate_click(at, Modifiers::none());
-        cx.run_until_parked();
+        cx.run_until_parked_with_frame();
         cx.simulate_input("unsaved");
         let cancel = cx
             .debug_bounds("markup-cancel")
             .expect("the cancel button shows");
         cx.simulate_click(cancel.center(), Modifiers::none());
-        cx.run_until_parked();
+        cx.run_until_parked_with_frame();
         assert!(chat.read_with(cx, |chat, _| chat.markup_view()).is_none());
         assert_eq!(discarded.get(), 1);
         assert_eq!(chips(&chat, cx), std::slice::from_ref(&image));
@@ -2044,7 +2052,8 @@ mod tests {
 
     #[gpui::test]
     fn images_marked_up_back_to_back_are_both_replaced(cx: &mut TestAppContext) {
-        let (chat, cx, _home, first) = drafted(cx);
+        let (chat, mut cx, _home, first) = drafted(cx);
+        let cx = &mut cx;
         let paths = cx
             .update(|_, cx| super::super::attachments::paths(cx))
             .unwrap();
@@ -2065,7 +2074,7 @@ mod tests {
             let list = vec![first.clone(), second.clone()];
             (chat.actions).update(cx, |a, cx| a.set_attachments(session, list, cx));
         });
-        cx.run_until_parked();
+        cx.run_until_parked_with_frame();
         let markup = open(&chat, &first, cx);
         let (a, b) = (on_picture(cx, 0.2, 0.2), on_picture(cx, 0.6, 0.5));
         drag(cx, a, b);
@@ -2077,7 +2086,7 @@ mod tests {
             chat.finish_markup(list.clone(), window, cx);
             assert!(chat.composer_importing(cx));
         });
-        cx.run_until_parked();
+        cx.run_until_parked_with_frame();
         let marked = chips(&chat, cx);
         assert_eq!(marked.len(), 2);
         assert!(marked.iter().all(|a| a != &first && a != &second));

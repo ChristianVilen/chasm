@@ -201,14 +201,14 @@ static PLAIN: LazyLock<Vec<Pixmap>> = LazyLock::new(|| pixmaps(false));
 static DOTTED: LazyLock<Vec<Pixmap>> = LazyLock::new(|| pixmaps(true));
 
 fn pixmaps(dotted: bool) -> Vec<Pixmap> {
-    let Some(icon) = crate::linux::window_icon() else {
+    let Some(icon) = crate::linux::icon() else {
         return Vec::new();
     };
     SIZES
         .iter()
         .map(|&side| {
             let filter = image::imageops::FilterType::Lanczos3;
-            let mut small = image::imageops::resize(&*icon, side, side, filter);
+            let mut small = image::imageops::resize(&icon, side, side, filter);
             if dotted {
                 dot(&mut small);
             }

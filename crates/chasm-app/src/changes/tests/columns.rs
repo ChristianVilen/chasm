@@ -25,14 +25,15 @@ const SECOND: &[&str] = &[" far", "-old far", "+new far", " end"];
 const OLD: &str = "keep one\nwait(limit, 30);\nthe end\nkeep two\nfar\nold far\nend";
 const NEW: &str = "keep one\none\ntwo\nthree\nwait(limit, 60);\nlast\nkeep two\nfar\nnew far\nend";
 
-fn side_by_side<'a>(
+fn side_by_side(
     hunks: &[&[&str]],
-    cx: &'a mut TestAppContext,
-) -> (Entity<ChangesView>, &'a mut VisualTestContext) {
-    let (view, cx) = tree_panel(&["a.txt"], cx);
+    cx: &mut TestAppContext,
+) -> (Entity<ChangesView>, VisualTestContext) {
+    let (view, mut window_cx) = tree_panel(&["a.txt"], cx);
+    let cx = &mut window_cx;
     view.update(cx, |view, cx| view.set_split(true, cx));
     cx.simulate_resize(gpui::size(px(1600.), px(1000.)));
-    cx.run_until_parked();
+    cx.run_until_parked_with_frame();
     let req = view.read_with(cx, |view, _| view.asked.first().map(|a| a.id));
     let patch = FilePatch::Hunks {
         hunks: (hunks.iter().enumerate())
@@ -49,9 +50,9 @@ fn side_by_side<'a>(
     };
     let body = Ok(FetchBody::ChangedFile { patch });
     answer(&view, req.expect("the patch asked for"), body, cx);
-    cx.run_until_parked();
+    cx.run_until_parked_with_frame();
     view.read_with(cx, |view, _| assert!(view.split_on));
-    (view, cx)
+    (view, window_cx)
 }
 
 /// Where row `row` is drawn in `side`'s column: at its code's start, or past
@@ -85,18 +86,24 @@ fn drag(from: Point<Pixels>, to: Point<Pixels>, cx: &mut VisualTestContext) {
     cx.simulate_mouse_down(from, LEFT, Modifiers::none());
     cx.simulate_mouse_move(to, LEFT, Modifiers::none());
     cx.simulate_mouse_up(to, LEFT, Modifiers::none());
-    cx.run_until_parked();
+    cx.run_until_parked_with_frame();
 }
 
 /// What copying puts on the test's clipboard; the text a search in files
 /// would be filled with is the same.
 fn copied(view: &Entity<ChangesView>, cx: &mut VisualTestContext) -> String {
     cx.update(|window, cx| {
-        cx.write_to_clipboard(ClipboardItem::new_string(String::new()));
+        cx.write_clipboard(
+            gpui::ClipboardKind::Standard,
+            ClipboardItem::new_string(String::new()),
+        );
         window.dispatch_action(Box::new(CopySelection), cx);
     });
-    cx.run_until_parked();
-    let text = cx.update(|_, cx| cx.read_from_clipboard().and_then(|c| c.text()));
+    cx.run_until_parked_with_frame();
+    let text = cx.update(|_, cx| {
+        cx.read_clipboard(gpui::ClipboardKind::Standard)
+            .and_then(|c| c.text())
+    });
     let text = text.unwrap_or_default();
     let focused = view.update_in(cx, |view, window, cx| view.focused_text(window, cx));
     assert_eq!(focused.unwrap_or_default(), text);
@@ -106,7 +113,7 @@ fn copied(view: &Entity<ChangesView>, cx: &mut VisualTestContext) -> String {
 /// The columns the selection is drawn in.
 fn drawn(view: &Entity<ChangesView>, cx: &mut VisualTestContext) -> Vec<usize> {
     cx.update(|window, _| window.refresh());
-    cx.run_until_parked();
+    cx.run_until_parked_with_frame();
     let mut columns: Vec<usize> = view.read_with(cx, |view, cx| {
         let selection = view.selection.read(cx);
         (selection.selection_rects().iter())
@@ -120,7 +127,8 @@ fn drawn(view: &Entity<ChangesView>, cx: &mut VisualTestContext) -> Vec<usize> {
 
 #[gpui::test]
 fn a_drag_copies_the_column_it_began_in(cx: &mut TestAppContext) {
-    let (view, cx) = side_by_side(&[FIRST, SECOND], cx);
+    let (view, mut cx) = side_by_side(&[FIRST, SECOND], cx);
+    let cx = &mut cx;
     for (side, text, column) in [(Side::Old, OLD, 1), (Side::New, NEW, 2)] {
         let other = match side {
             Side::Old => Side::New,
@@ -148,7 +156,8 @@ fn a_drag_copies_the_column_it_began_in(cx: &mut TestAppContext) {
 
 #[gpui::test]
 fn a_drag_ends_at_a_blank_or_beside_the_other_column(cx: &mut TestAppContext) {
-    let (view, cx) = side_by_side(&[FIRST, SECOND], cx);
+    let (view, mut cx) = side_by_side(&[FIRST, SECOND], cx);
+    let cx = &mut cx;
     let old = |row, end, cx: &mut VisualTestContext| at(&view, row, Side::Old, end, cx);
     // Row 4's left half is blank.
     let (top, blank) = (old(0, false, cx), old(4, true, cx));

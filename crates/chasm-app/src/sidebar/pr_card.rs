@@ -786,7 +786,7 @@ mod tests {
         let hub = cx.update(crate::sync::SyncHub::init_offline);
         let session = "01MA2318KE9T8NNKF3A7QMDMKD".parse().unwrap();
         let url = "https://github.com/acme/widget/actions/runs/7";
-        let (demo, cx) = cx.add_window_view(|_, _| {
+        let (demo, mut cx) = cx.add_window_view(|_, _| {
             Demo(PullRequest {
                 number: 7,
                 checks: Some(Checks::Failing),
@@ -803,15 +803,16 @@ mod tests {
                 ..Default::default()
             })
         });
+        let cx = &mut cx;
         assert!(cx.debug_bounds("Watching CI").is_some());
         let check = cx.debug_bounds("ci-check-0").unwrap();
         cx.simulate_click(check.center(), gpui::Modifiers::none());
-        assert_eq!(cx.opened_url().as_deref(), Some(url));
+        assert_eq!(cx.platform().opened_url().as_deref(), Some(url));
         demo.update(cx, |v, cx| {
             v.0.watch.as_mut().unwrap().interrupted = true;
             cx.notify()
         });
-        cx.run_until_parked();
+        cx.run_until_parked_with_frame();
         assert!(cx.debug_bounds("CI interrupted").is_some());
         let stop = cx.debug_bounds("stop-ci").unwrap();
         cx.simulate_click(stop.center(), gpui::Modifiers::none());

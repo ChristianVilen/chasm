@@ -449,7 +449,10 @@ impl ChatView {
         if quote {
             self.append_quote(&menu.quote, window, cx);
         } else {
-            cx.write_to_clipboard(ClipboardItem::new_string(menu.copy));
+            cx.write_clipboard(
+                gpui::ClipboardKind::Standard,
+                ClipboardItem::new_string(menu.copy),
+            );
         }
         cx.notify();
     }

@@ -337,8 +337,9 @@ mod tests {
             keep(("/w".into(), u64::MAX), then, cx);
         });
         let shows = image.clone();
-        let (cards, cx) = cx.add_window_view(|_, _| Cards { shows, asks: 0 });
-        cx.run_until_parked();
+        let (cards, mut cx) = cx.add_window_view(|_, _| Cards { shows, asks: 0 });
+        let cx = &mut cx;
+        cx.run_until_parked_with_frame();
         assert!(cx.update(|window, _| window.has_image_atlas_entry(&image)));
         cards.update(cx, |cards, cx| {
             let other = image::RgbaImage::new(4, 4);
@@ -346,7 +347,7 @@ mod tests {
             cards.asks = KEPT;
             cx.notify();
         });
-        cx.run_until_parked();
+        cx.run_until_parked_with_frame();
         assert!(!cx.update(|window, _| window.has_image_atlas_entry(&image)));
     }
 }

@@ -2,7 +2,8 @@ use super::*;
 
 #[gpui::test]
 fn leaving_active_saves_the_draft_now(cx: &mut TestAppContext) {
-    let (host, cx) = mount(cx);
+    let (host, mut cx) = mount(cx);
+    let cx = &mut cx;
     let (left, right) = cx.update(|_, cx| {
         let host = host.read(cx);
         (host.left.clone(), host.right.clone())
@@ -39,7 +40,7 @@ fn leaving_active_saves_the_draft_now(cx: &mut TestAppContext) {
     right.update(cx, |chat, cx| chat.set_mode(Mode::Active, cx));
     assert!(due(cx, session(1)).is_some_and(|d| d <= Instant::now()));
     assert!(due(cx, session(2)).is_some_and(|d| d >= later));
-    cx.run_until_parked();
+    cx.run_until_parked_with_frame();
     cx.update(|window, cx| {
         assert!(
             host.read(cx).focus.is_focused(window),

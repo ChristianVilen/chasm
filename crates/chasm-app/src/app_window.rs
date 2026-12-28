@@ -8,7 +8,7 @@
 use std::rc::Rc;
 
 use anyhow::Result;
-use gpui::{App, Global, KeyContext, QuitMode, Window, WindowHandle, WindowId};
+use gpui::{App, Global, KeyContext, QuitMode, Task, Window, WindowHandle, WindowId};
 
 use crate::actions::Actions;
 use crate::notifications::Notifier;
@@ -48,10 +48,14 @@ pub fn configured(channel: &str) -> Option<chasm_config::Config> {
     chasm_config::parse(&text, channel, home).config
 }
 
-type Open = Rc<dyn Fn(&mut App) -> Result<WindowHandle<Root>>>;
+type Open = Rc<dyn Fn(bool, &mut App) -> Task<Result<WindowHandle<Root>>>>;
 
 /// Opens a new shell window.
-struct Opener(Open);
+struct Opener {
+    open: Open,
+    /// While one opens, who else asked for it.
+    waiting: Option<Vec<async_channel::Sender<WindowHandle<Root>>>>,
+}
 
 impl Global for Opener {}
 
@@ -62,10 +66,16 @@ struct Quitting(bool);
 
 impl Global for Quitting {}
 
-/// Keeps `open` for opening the shell's window again, and decides what
-/// closing a window does.
-pub fn init(open: impl Fn(&mut App) -> Result<WindowHandle<Root>> + 'static, cx: &mut App) {
-    cx.set_global(Opener(Rc::new(open)));
+/// Keeps `open` for opening the shell's window, told whether it comes to
+/// the front, and decides what closing a window does.
+pub fn init(
+    open: impl Fn(bool, &mut App) -> Task<Result<WindowHandle<Root>>> + 'static,
+    cx: &mut App,
+) {
+    cx.set_global(Opener {
+        open: Rc::new(open),
+        waiting: None,
+    });
     cx.set_global(Quitting::default());
     // `closed` decides instead of GPUI, which quits with the last window
     // everywhere but on macOS.
@@ -140,19 +150,55 @@ pub fn key_contexts(window: &Window, cx: &App) -> Vec<KeyContext> {
     window.context_stack()
 }
 
-/// The shell's window, opening one if none is open.
-pub fn show(cx: &mut App) -> Option<WindowHandle<Root>> {
+/// Opens the shell's window, which none is open for. The task carries on
+/// only while it is held or detached.
+pub fn open(front: bool, cx: &mut App) -> Task<Result<WindowHandle<Root>>> {
+    let opener = cx.global_mut::<Opener>();
+    opener.waiting = Some(Vec::new());
+    let open = opener.open.clone();
+    let opening = open(front, cx);
+    cx.spawn(async move |cx| {
+        let opened = opening.await;
+        let waiting = cx.update(|cx| cx.global_mut::<Opener>().waiting.take());
+        if let Ok(window) = opened {
+            for asked in waiting.into_iter().flatten() {
+                let _ = asked.try_send(window);
+            }
+        }
+        opened
+    })
+}
+
+/// Hands `then` the shell's window, at once if one is open, or else once it
+/// has opened.
+pub fn show(cx: &mut App, then: impl FnOnce(WindowHandle<Root>, &mut App) + 'static) {
     if let Some(window) = current(cx) {
-        return Some(window);
+        return then(window, cx);
     }
-    let open = cx.try_global::<Opener>()?.0.clone();
-    open(cx)
-        .inspect_err(|err| {
+    if !cx.has_global::<Opener>() {
+        return;
+    }
+    if let Some(waiting) = &mut cx.global_mut::<Opener>().waiting {
+        let (asked, opened) = async_channel::bounded(1);
+        waiting.push(asked);
+        cx.spawn(async move |cx| {
+            if let Ok(window) = opened.recv().await {
+                cx.update(|cx| then(window, cx));
+            }
+        })
+        .detach();
+        return;
+    }
+    let opening = open(true, cx);
+    cx.spawn(async move |cx| match opening.await {
+        Ok(window) => cx.update(|cx| then(window, cx)),
+        Err(err) => {
             eprintln!("chasm-app: couldn't open the window: {err:#}");
             // Nothing else could show it either; the next launch starts
             // afresh instead of asking this app in vain.
             #[cfg(target_os = "linux")]
-            quit_unless_open(cx);
-        })
-        .ok()
+            cx.update(quit_unless_open);
+        }
+    })
+    .detach();
 }

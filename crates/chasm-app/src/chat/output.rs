@@ -282,7 +282,10 @@ impl ChatView {
             | CopyOf::Diff(_)
             | CopyOf::Error(_) => text,
         };
-        cx.write_to_clipboard(ClipboardItem::new_string(text));
+        cx.write_clipboard(
+            gpui::ClipboardKind::Standard,
+            ClipboardItem::new_string(text),
+        );
         self.settle_copy(of, Copying::Copied, COPIED_SHOWN, cx);
     }
 

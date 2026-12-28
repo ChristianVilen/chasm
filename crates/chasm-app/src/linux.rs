@@ -1,21 +1,28 @@
 use std::cell::Cell;
+use std::ffi::OsString;
 use std::rc::Rc;
 use std::sync::{Arc, LazyLock};
 
 use anyhow::{Context as _, Result, bail, ensure};
-use gpui::{App, AssetSource, GraphicalEnvironment, WindowingModes, WindowingRequest};
+use gpui::{
+    App, AssetSource, BgraImage, GraphicalEnvironment, Task, WindowingModes, WindowingRequest,
+};
 
 /// The app icon for X11's `_NET_WM_ICON`, which panels and window switchers
 /// show for a window when no desktop entry matches it. Wayland ignores it
 /// and finds the icon through the desktop entry its app ID names.
-pub fn window_icon() -> Option<Arc<image::RgbaImage>> {
-    static ICON: LazyLock<Option<Arc<image::RgbaImage>>> = LazyLock::new(|| {
-        let png = include_bytes!("../../../assets/icon/chasm-128.png");
-        image::load_from_memory_with_format(png, image::ImageFormat::Png)
-            .ok()
-            .map(|icon| Arc::new(icon.into_rgba8()))
-    });
+pub fn window_icon() -> Option<Arc<BgraImage>> {
+    static ICON: LazyLock<Option<Arc<BgraImage>>> =
+        LazyLock::new(|| BgraImage::from_rgba(icon()?).ok().map(Arc::new));
     ICON.clone()
+}
+
+/// The app icon's pixels.
+pub fn icon() -> Option<image::RgbaImage> {
+    let png = include_bytes!("../../../assets/icon/chasm-128.png");
+    image::load_from_memory_with_format(png, image::ImageFormat::Png)
+        .ok()
+        .map(image::DynamicImage::into_rgba8)
 }
 
 /// Who the window asks to draw its title bar and frame
@@ -29,14 +36,15 @@ pub fn window_decorations(channel: &str) -> gpui::WindowDecorations {
 }
 
 fn display_diagnostic(env: &GraphicalEnvironment) -> Result<&'static str> {
-    match env.guess_compositor() {
-        "Wayland" => Ok("cannot connect to Wayland. Check WAYLAND_DISPLAY and XDG_RUNTIME_DIR"),
-        "X11" => Ok(
-            "cannot connect to X11. Check DISPLAY and X11 authorization in your graphical session",
-        ),
-        _ => bail!(
+    let named = |display: &Option<OsString>| display.as_ref().is_some_and(|d| !d.is_empty());
+    if named(&env.wayland_display) {
+        Ok("cannot connect to Wayland. Check WAYLAND_DISPLAY and XDG_RUNTIME_DIR")
+    } else if named(&env.x11_display) {
+        Ok("cannot connect to X11. Check DISPLAY and X11 authorization in your graphical session")
+    } else {
+        bail!(
             "no Linux display. Launch chasm-app from a graphical session with WAYLAND_DISPLAY or DISPLAY set"
-        ),
+        )
     }
 }
 
@@ -45,7 +53,7 @@ fn display_diagnostic(env: &GraphicalEnvironment) -> Result<&'static str> {
 /// error, so we can report it before starting any shell services.
 pub fn run(
     assets: impl AssetSource,
-    open: impl FnOnce(&mut App) -> Result<()> + 'static,
+    open: impl FnOnce(&mut App) -> Task<Result<()>> + 'static,
 ) -> Result<()> {
     // GPUI drops the inherited connection when starting headless. Never
     // silently substitute a different compositor from WAYLAND_DISPLAY.
@@ -66,10 +74,10 @@ pub fn run(
         .run(move |cx| {
             let connect = cx.request_windowing(WindowingRequest::Windowed(environment));
             cx.spawn(async move |cx| {
-                let result = connect
-                    .await
-                    .context(diagnostic)
-                    .and_then(|()| cx.update(open).context("open Chasm window"));
+                let result = match connect.await.context(diagnostic) {
+                    Ok(()) => cx.update(open).await.context("open Chasm window"),
+                    Err(error) => Err(error),
+                };
                 if let Err(error) = result {
                     report.set(Some(error));
                     cx.update(|cx| cx.quit());

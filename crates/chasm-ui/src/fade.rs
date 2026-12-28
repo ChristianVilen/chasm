@@ -81,14 +81,6 @@ struct Appearance {
     key: SharedString,
 }
 
-impl IntoElement for Appearance {
-    type Element = Self;
-
-    fn into_element(self) -> Self {
-        self
-    }
-}
-
 impl Element for Appearance {
     type RequestLayoutState = ();
     type PrepaintState = ();
@@ -243,14 +235,6 @@ struct LoadingLine {
 
 /// When a [`LoadingLine`] was first drawn.
 struct Waiting(Instant);
-
-impl IntoElement for LoadingLine {
-    type Element = Self;
-
-    fn into_element(self) -> Self {
-        self
-    }
-}
 
 impl Element for LoadingLine {
     /// Whether the line is drawn.

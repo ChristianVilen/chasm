@@ -20,7 +20,8 @@ fn chat_in(
     rows: Vec<chasm_protocol::TimelineRow>,
     cx: &mut TestAppContext,
 ) -> (Fixture, Viewed, VisualTestContext) {
-    let (it, cx) = fixture_with(live(1, ""), rows, cx);
+    let (it, mut cx) = fixture_with(live(1, ""), rows, cx);
+    let cx = &mut cx;
     let viewed: Viewed = Rc::default();
     let seen = viewed.clone();
     cx.update(|_, cx| {
@@ -165,9 +166,9 @@ fn an_image_a_reply_shows_comes_from_the_server(cx: &mut TestAppContext) {
     let (it, _, mut cx) = chat_in(here.path(), rows, cx);
     let cx = &mut cx;
     let bounds = |cx: &mut VisualTestContext| {
-        cx.run_until_parked();
+        cx.run_until_parked_with_frame();
         it.chat.update(cx, |_, cx| cx.notify());
-        cx.run_until_parked();
+        cx.run_until_parked_with_frame();
         cx.debug_bounds("markdown-image")
     };
     assert!(bounds(cx).is_none());
@@ -216,8 +217,8 @@ fn at_completes_the_servers_files(cx: &mut TestAppContext) {
     let there = here.path().join("sub/main-there.rs");
     it.server.serve(there.to_str().unwrap(), b"x", 1);
     cx.simulate_input("@main");
-    cx.run_until_parked();
-    cx.run_until_parked();
+    cx.run_until_parked_with_frame();
+    cx.run_until_parked_with_frame();
     let shown = it.chat.read_with(cx, |chat, _| {
         (chat.completing.entries.iter())
             .map(|entry| match &entry.choice {
@@ -262,7 +263,7 @@ fn commit_hashes_link_to_the_servers_commits(cx: &mut TestAppContext) {
         .detach();
     });
     let asked = |cx: &mut VisualTestContext| {
-        cx.run_until_parked();
+        cx.run_until_parked_with_frame();
         it.hub.read_with(cx, |hub, _| {
             let asked = hub.asked().iter().filter_map(|(req, what)| match what {
                 FetchReq::NamedCommits { hashes, worktree } => {
@@ -300,7 +301,7 @@ fn commit_hashes_link_to_the_servers_commits(cx: &mut TestAppContext) {
         .collect();
     let body = Ok(FetchBody::NamedCommits { commits });
     it.hub.update(cx, |hub, cx| hub.answer(*req, body, cx));
-    cx.run_until_parked();
+    cx.run_until_parked_with_frame();
     assert!(it.cited(&local, cx).is_none());
     let link = it.cited(&there[..7], cx);
     it.click(link, cx);
@@ -311,6 +312,6 @@ fn commit_hashes_link_to_the_servers_commits(cx: &mut TestAppContext) {
     let (req, _) = asked(cx).pop().unwrap();
     let old = Err(FetchError::Unsupported {});
     it.hub.update(cx, |hub, cx| hub.answer(req, old, cx));
-    cx.run_until_parked();
+    cx.run_until_parked_with_frame();
     assert!(it.cited("abcdef12", cx).is_none());
 }

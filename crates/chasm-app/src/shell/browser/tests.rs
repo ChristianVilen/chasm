@@ -22,7 +22,8 @@ fn comment_keeps_the_draft_and_retries_only_after_refusal(cx: &mut TestAppContex
         Actions::global(cx).update(cx, |a, cx| a.edited(owner, "unfinished", cx));
         hub
     });
-    let (pane, cx) = cx.add_window_view(|w, cx| Browser::new(owner, w, cx));
+    let (pane, mut cx) = cx.add_window_view(|w, cx| Browser::new(owner, w, cx));
+    let cx = &mut cx;
     for cancel in [true, false] {
         let frame = Frame::new(600, 400, vec![255; 600*400*4],
             br#"{"width":600,"height":400,"elements":[{"bounds":[20,20,50,48],"selector":"button"}]}"#
@@ -37,7 +38,7 @@ fn comment_keeps_the_draft_and_retries_only_after_refusal(cx: &mut TestAppContex
             };
             cx.notify();
         });
-        cx.run_until_parked();
+        cx.run_until_parked_with_frame();
         let origin = pane.read_with(cx, |b, _| b.bounds.get().origin);
         cx.simulate_mouse_down(
             origin + point(px(10.), px(10.)),
@@ -64,7 +65,7 @@ fn comment_keeps_the_draft_and_retries_only_after_refusal(cx: &mut TestAppContex
     for reject in [true, false] {
         cx.simulate_keystrokes(chasm_editor::secondary!("enter"));
         cx.simulate_keystrokes(chasm_editor::secondary!("enter"));
-        cx.run_until_parked();
+        cx.run_until_parked_with_frame();
         let action_id = pane.read_with(cx, |b, cx| {
             let actions = Actions::global(cx).read(cx);
             let prompts = actions.prompts.all(owner).collect::<Vec<_>>();
@@ -101,7 +102,7 @@ fn comment_keeps_the_draft_and_retries_only_after_refusal(cx: &mut TestAppContex
         hub.update(cx, |h, cx| {
             h.apply_events(vec![Event::Ack { action_id, result }], cx)
         });
-        cx.run_until_parked();
+        cx.run_until_parked_with_frame();
         if !reject {
             assert!(cx.update(|w, cx| pane.read(cx).focus.is_focused(w)));
         }
@@ -118,15 +119,11 @@ fn comment_keeps_the_draft_and_retries_only_after_refusal(cx: &mut TestAppContex
 }
 
 /// A pane on `owner`'s chat, connected, with a frozen 600 × 400 page.
-fn frozen_pane<'a>(
+fn frozen_pane(
     owner: SessionId,
     home: &std::path::Path,
-    cx: &'a mut TestAppContext,
-) -> (
-    Entity<Browser>,
-    Entity<SyncHub>,
-    &'a mut gpui::VisualTestContext,
-) {
+    cx: &mut TestAppContext,
+) -> (Entity<Browser>, Entity<SyncHub>, gpui::VisualTestContext) {
     let hub = cx.update(|cx| {
         chasm_editor::init(cx);
         bind_keys(cx);
@@ -141,9 +138,10 @@ fn frozen_pane<'a>(
         });
         hub
     });
-    let (pane, cx) = cx.add_window_view(|w, cx| Browser::new(owner, w, cx));
+    let (pane, mut window_cx) = cx.add_window_view(|w, cx| Browser::new(owner, w, cx));
+    let cx = &mut window_cx;
     freeze_pane(&pane, cx);
-    (pane, hub, cx)
+    (pane, hub, window_cx)
 }
 
 fn freeze_pane(pane: &Entity<Browser>, cx: &mut gpui::VisualTestContext) {
@@ -164,7 +162,7 @@ fn freeze_pane(pane: &Entity<Browser>, cx: &mut gpui::VisualTestContext) {
         };
         cx.notify();
     });
-    cx.run_until_parked();
+    cx.run_until_parked_with_frame();
 }
 
 fn mark(
@@ -177,14 +175,15 @@ fn mark(
     let at = |(x, y): (f32, f32)| origin + point(px(x), px(y));
     cx.simulate_mouse_down(at(from), MouseButton::Left, Modifiers::none());
     cx.simulate_mouse_up(at(to), MouseButton::Left, Modifiers::none());
-    cx.run_until_parked();
+    cx.run_until_parked_with_frame();
 }
 
 #[gpui::test]
 fn kept_notes_go_together_numbered_in_one_prompt(cx: &mut TestAppContext) {
     let home = tempfile::tempdir().unwrap();
     let owner: SessionId = format!("{:026}", 1).parse().unwrap();
-    let (pane, hub, cx) = frozen_pane(owner, home.path(), cx);
+    let (pane, hub, mut cx) = frozen_pane(owner, home.path(), cx);
+    let cx = &mut cx;
     // Add note needs words, as Send does.
     mark(&pane, (10., 10.), (160., 80.), cx);
     cx.simulate_keystrokes("alt-enter");
@@ -226,7 +225,7 @@ fn kept_notes_go_together_numbered_in_one_prompt(cx: &mut TestAppContext) {
     cx.simulate_keystrokes("t h r e e");
     pane.update(cx, |b, _| b.page = Some("localhost:5173/invoices".into()));
     cx.simulate_keystrokes(chasm_editor::secondary!("enter"));
-    cx.run_until_parked();
+    cx.run_until_parked_with_frame();
     let action_id = pane.read_with(cx, |b, cx| {
         let actions = Actions::global(cx).read(cx);
         let prompts = actions.prompts.all(owner).collect::<Vec<_>>();
@@ -263,7 +262,7 @@ fn kept_notes_go_together_numbered_in_one_prompt(cx: &mut TestAppContext) {
             cx,
         )
     });
-    cx.run_until_parked();
+    cx.run_until_parked_with_frame();
     pane.read_with(cx, |b, _| {
         assert!(matches!(b.mode, Mode::Live));
         assert!(b.notes.notes.is_empty());
@@ -274,7 +273,8 @@ fn kept_notes_go_together_numbered_in_one_prompt(cx: &mut TestAppContext) {
 fn removed_notes_come_back_and_closing_with_notes_asks(cx: &mut TestAppContext) {
     let home = tempfile::tempdir().unwrap();
     let owner: SessionId = format!("{:026}", 1).parse().unwrap();
-    let (pane, _, cx) = frozen_pane(owner, home.path(), cx);
+    let (pane, _, mut cx) = frozen_pane(owner, home.path(), cx);
+    let cx = &mut cx;
     for (n, word) in ["a l p h a", "b e t a", "g a m m a"].iter().enumerate() {
         let y = 10. + 100. * n as f32;
         mark(&pane, (10., y), (100., y + 50.), cx);
@@ -298,9 +298,9 @@ fn removed_notes_come_back_and_closing_with_notes_asks(cx: &mut TestAppContext) 
     };
     // The keys move between rows, edit one and remove another.
     pane.update_in(cx, |b, w, cx| b.show_notes(w, cx));
-    cx.run_until_parked();
+    cx.run_until_parked_with_frame();
     cx.simulate_keystrokes("down enter");
-    cx.run_until_parked();
+    cx.run_until_parked_with_frame();
     pane.read_with(cx, |b, _| {
         assert_eq!(b.notes.editing, Some(b.notes.notes[1].id))
     });
@@ -331,7 +331,8 @@ fn removed_notes_come_back_and_closing_with_notes_asks(cx: &mut TestAppContext) 
 fn the_card_keeps_room_for_itself_within_a_prompt(cx: &mut TestAppContext) {
     let home = tempfile::tempdir().unwrap();
     let owner: SessionId = format!("{:026}", 1).parse().unwrap();
-    let (pane, _, cx) = frozen_pane(owner, home.path(), cx);
+    let (pane, _, mut cx) = frozen_pane(owner, home.path(), cx);
+    let cx = &mut cx;
     for n in 0..notes::MAX_NOTES {
         let x = 10. + 25. * n as f32;
         mark(&pane, (x, 10.), (x + 20., 50.), cx);
@@ -350,8 +351,9 @@ fn agent_browser_requests_reveal_the_pane_without_replacing_work(cx: &mut TestAp
         chasm_editor::init(cx);
         SyncHub::init_offline(cx);
     });
-    let (pane, cx) =
+    let (pane, mut cx) =
         cx.add_window_view(|w, cx| Browser::new(format!("{:026}", 1).parse().unwrap(), w, cx));
+    let cx = &mut cx;
     let url = chasm_protocol::BrowserUrl::try_from("http://localhost:5173/".to_owned()).unwrap();
     pane.update(cx, |b, cx| {
         b.collapsed = true;
@@ -381,7 +383,8 @@ fn agent_browser_requests_reveal_the_pane_without_replacing_work(cx: &mut TestAp
 fn marking_another_area_replaces_the_crop_and_keeps_the_note(cx: &mut TestAppContext) {
     let home = tempfile::tempdir().unwrap();
     let owner: SessionId = format!("{:026}", 1).parse().unwrap();
-    let (pane, _, cx) = frozen_pane(owner, home.path(), cx);
+    let (pane, _, mut cx) = frozen_pane(owner, home.path(), cx);
+    let cx = &mut cx;
     let summary = |cx: &mut gpui::VisualTestContext| {
         pane.read_with(cx, |b, _| match &b.mode {
             Mode::Frozen {
@@ -424,8 +427,9 @@ mod in_the_shell {
 
     /// A shell showing agent 0's chat in `/w/0`, the composer focused,
     /// and its browser open beside it, live on a page that has loaded.
-    fn shown(cx: &mut TestAppContext) -> (Entity<Shell>, Entity<Browser>, &mut VisualTestContext) {
-        let (shell, cx) = mount(cx);
+    fn shown(cx: &mut TestAppContext) -> (Entity<Shell>, Entity<Browser>, VisualTestContext) {
+        let (shell, mut window_cx) = mount(cx);
+        let cx = &mut window_cx;
         cx.update(|_, cx| crate::shell::init(cx));
         let worktree = WorktreeRef {
             project: ProjectId("p".into()),
@@ -454,14 +458,14 @@ mod in_the_shell {
             hub.apply_events(index_events(index, true, 0, rows(1, 0)), cx);
             hub.apply_events(workspace, cx);
         });
-        cx.run_until_parked();
+        cx.run_until_parked_with_frame();
         serve_chats(cx);
         let agent: SessionId = id(0);
         shell.update_in(cx, |s, w, cx| s.open_browser(agent, w, cx));
-        cx.run_until_parked();
+        cx.run_until_parked_with_frame();
         let browser = shell.read_with(cx, |s, _| s.browsers[&agent].clone());
         focus_composer(&shell, cx);
-        (shell, browser, cx)
+        (shell, browser, window_cx)
     }
 
     fn focus_composer(shell: &Entity<Shell>, cx: &mut VisualTestContext) {
@@ -470,7 +474,7 @@ mod in_the_shell {
             let focus = chat.read(cx).composer_focus(cx).expect("an active chat");
             window.focus(&focus, cx);
         });
-        cx.run_until_parked();
+        cx.run_until_parked_with_frame();
     }
 
     fn load(browser: &Entity<Browser>, cx: &mut VisualTestContext) {
@@ -481,7 +485,7 @@ mod in_the_shell {
             b.loaded = true;
             cx.notify();
         });
-        cx.run_until_parked();
+        cx.run_until_parked_with_frame();
     }
 
     fn hint(shell: &Entity<Shell>, cx: &mut VisualTestContext) -> Option<String> {
@@ -490,7 +494,8 @@ mod in_the_shell {
 
     #[gpui::test]
     fn the_annotate_key_works_from_the_chat_and_does_nothing_elsewhere(cx: &mut TestAppContext) {
-        let (shell, browser, cx) = shown(cx);
+        let (shell, browser, mut cx) = shown(cx);
+        let cx = &mut cx;
         let composer = cx.update(|window, cx| window.focused(cx)).unwrap();
         let mode = |cx: &mut VisualTestContext| {
             browser.read_with(cx, |b, _| match b.mode {
@@ -580,7 +585,7 @@ mod in_the_shell {
 
         // Hidden, the browser's page can't be annotated.
         shell.update_in(cx, |s, w, cx| s.open_browser(id(0), w, cx));
-        cx.run_until_parked();
+        cx.run_until_parked_with_frame();
         focus_composer(&shell, cx);
         cx.simulate_keystrokes(ANNOTATE);
         assert_eq!(mode(cx), "live");
@@ -611,7 +616,8 @@ mod in_the_shell {
     /// that command's in the pane too.
     #[gpui::test]
     fn the_reload_key_reloads_the_page_where_the_pane_has_the_keyboard(cx: &mut TestAppContext) {
-        let (_shell, browser, cx) = shown(cx);
+        let (_shell, browser, mut cx) = shown(cx);
+        let cx = &mut cx;
         load(&browser, cx);
         let reloaded = |cx: &mut VisualTestContext| {
             browser.read_with(cx, |b, _| b.status.as_deref() == Some(LOADING) && !b.loaded)
@@ -690,7 +696,8 @@ mod in_the_shell {
     #[gpui::test]
     fn page_dialogs_go_to_the_user_unless_an_agent_acts(cx: &mut TestAppContext) {
         use super::super::{Ask, Event};
-        let (_shell, browser, cx) = shown(cx);
+        let (_shell, browser, mut cx) = shown(cx);
+        let cx = &mut cx;
         load(&browser, cx);
         browser.update_in(cx, |b, w, cx| b.focus(w, cx));
         let ask = |ask: Ask, cx: &mut VisualTestContext| {
@@ -703,7 +710,7 @@ mod in_the_shell {
                 };
                 b.hear(event, w, cx)
             });
-            cx.run_until_parked();
+            cx.run_until_parked_with_frame();
         };
         let has_keys = |cx: &mut VisualTestContext| {
             browser.update_in(cx, |b, w, cx| {
@@ -766,7 +773,8 @@ mod in_the_shell {
     #[gpui::test]
     fn dialogs_answered_for_an_agent_are_told_as_they_came(cx: &mut TestAppContext) {
         use super::super::{Ask, Event};
-        let (_shell, browser, cx) = shown(cx);
+        let (_shell, browser, mut cx) = shown(cx);
+        let cx = &mut cx;
         load(&browser, cx);
         let ask = |n: u32, cx: &mut VisualTestContext| {
             browser.update_in(cx, |b, w, cx| {
@@ -825,7 +833,8 @@ mod in_the_shell {
     #[gpui::test]
     fn the_history_keys_stay_the_texts_in_a_dialogs_field(cx: &mut TestAppContext) {
         use super::super::{Ask, Event, SaveNote};
-        let (_shell, browser, cx) = shown(cx);
+        let (_shell, browser, mut cx) = shown(cx);
+        let cx = &mut cx;
         load(&browser, cx);
         // Stands for the editor's own action on the keys, which Linux's
         // editor doesn't bind, bound before the pane's as the editor's are.
@@ -846,7 +855,7 @@ mod in_the_shell {
             };
             b.hear(event, w, cx)
         });
-        cx.run_until_parked();
+        cx.run_until_parked_with_frame();
         assert!(cx.update(|w, cx| browser.read(cx).dialog_field.focus_handle(cx).is_focused(w)));
         assert_eq!(resolved(BACK_KEY, cx), Some("browser::SaveNote"));
         assert_eq!(resolved(FORWARD_KEY, cx), Some("browser::SaveNote"));
@@ -860,7 +869,8 @@ mod in_the_shell {
     /// user's system browser; the agent is told its address.
     #[gpui::test]
     fn a_new_window_an_agent_opens_stays_closed(cx: &mut TestAppContext) {
-        let (_shell, browser, cx) = shown(cx);
+        let (_shell, browser, mut cx) = shown(cx);
+        let cx = &mut cx;
         load(&browser, cx);
         browser.update(cx, |b, _| b.agent_calls = 1);
         browser.update_in(cx, |b, w, cx| {
@@ -870,8 +880,8 @@ mod in_the_shell {
                 cx,
             )
         });
-        cx.run_until_parked();
-        assert_eq!(cx.opened_url(), None);
+        cx.run_until_parked_with_frame();
+        assert_eq!(cx.platform().opened_url(), None);
         browser.read_with(cx, |b, _| {
             assert_eq!(
                 b.answered,
@@ -892,21 +902,22 @@ mod in_the_shell {
     /// the web goes nowhere.
     #[gpui::test]
     fn a_new_window_off_this_computer_opens_in_the_system_browser(cx: &mut TestAppContext) {
-        let (_shell, browser, cx) = shown(cx);
+        let (_shell, browser, mut cx) = shown(cx);
+        let cx = &mut cx;
         load(&browser, cx);
         let open = |url: &str, cx: &mut VisualTestContext| {
             let url = url.to_owned();
             browser.update_in(cx, |b, w, cx| b.hear(super::super::Event::Open(url), w, cx));
-            cx.run_until_parked();
+            cx.run_until_parked_with_frame();
         };
         open("javascript:alert(1)", cx);
         open("file:///etc/passwd", cx);
-        assert_eq!(cx.opened_url(), None);
+        assert_eq!(cx.platform().opened_url(), None);
         assert_eq!(browser.read_with(cx, |b, _| b.notice.clone()), None);
 
         open("https://example.test/docs", cx);
         assert_eq!(
-            cx.opened_url().as_deref(),
+            cx.platform().opened_url().as_deref(),
             Some("https://example.test/docs")
         );
         browser.read_with(cx, |b, _| {
@@ -932,10 +943,11 @@ mod in_the_shell {
     #[cfg(target_os = "linux")]
     #[gpui::test]
     fn a_pressed_page_takes_the_keys_until_a_press_elsewhere(cx: &mut TestAppContext) {
-        let (_shell, browser, cx) = shown(cx);
+        let (_shell, browser, mut cx) = shown(cx);
+        let cx = &mut cx;
         load(&browser, cx);
         cx.update(|window, _| window.activate_window());
-        cx.run_until_parked();
+        cx.run_until_parked_with_frame();
         let page = browser.read_with(cx, |b, _| b.bounds.get());
         let chat = point(page.left() - px(200.), page.center().y);
         let keys = |cx: &mut VisualTestContext| {
@@ -955,7 +967,7 @@ mod in_the_shell {
         assert_eq!(browser.read_with(cx, |b, _| b.host.pressed.get()), 1);
         cx.simulate_mouse_up(chat, MouseButton::Left, Modifiers::none());
         assert_eq!(browser.read_with(cx, |b, _| b.host.pressed.get()), 0);
-        cx.simulate_keystrokes("x");
+        crate::chat::tests::hold(cx, "x");
         assert!(typed("x", cx));
 
         // Annotate from the page: it keeps the keys, and what shows only
@@ -969,7 +981,7 @@ mod in_the_shell {
         assert!(!typed("z", cx));
         // The capture fails, as there is no helper here, and the keys stay
         // with the page.
-        cx.run_until_parked();
+        cx.run_until_parked_with_frame();
         assert_eq!(keys(cx), (true, true));
         // Esc puts a capture away and gives the page its keys back.
         browser.update_in(cx, |b, w, cx| {
@@ -1000,7 +1012,7 @@ mod in_the_shell {
         // From the browser's own handle, as after an address is entered,
         // a press gives the page the keys and they stay.
         browser.update_in(cx, |b, w, cx| w.focus(&b.focus, cx));
-        cx.run_until_parked();
+        cx.run_until_parked_with_frame();
         assert_eq!(keys(cx), (false, false));
         cx.simulate_mouse_down(page.center(), MouseButton::Left, Modifiers::none());
         cx.simulate_mouse_up(page.center(), MouseButton::Left, Modifiers::none());
@@ -1009,13 +1021,13 @@ mod in_the_shell {
         // Another app's window takes them, however often the page paints,
         // until this one is active again.
         cx.deactivate_window();
-        cx.run_until_parked();
+        cx.run_until_parked_with_frame();
         assert_eq!(keys(cx), (true, false));
         browser.update(cx, |_, cx| cx.notify());
-        cx.run_until_parked();
+        cx.run_until_parked_with_frame();
         assert_eq!(keys(cx), (true, false));
         cx.update(|window, _| window.activate_window());
-        cx.run_until_parked();
+        cx.run_until_parked_with_frame();
         assert_eq!(keys(cx), (true, true));
 
         // A press over the chat takes them; typing no longer reaches it.
@@ -1029,10 +1041,10 @@ mod in_the_shell {
     /// Lets the frames asked for draw.
     fn settle(cx: &mut VisualTestContext) {
         for _ in 0..2 {
-            cx.run_until_parked();
-            cx.update(|w, cx| w.simulate_next_frame(cx));
+            cx.run_until_parked_with_frame();
+            cx.run_frame();
         }
-        cx.run_until_parked();
+        cx.run_until_parked_with_frame();
     }
 
     fn run(shell: &Entity<Shell>, cmd: prefix::Cmd, cx: &mut VisualTestContext) {
@@ -1052,7 +1064,8 @@ mod in_the_shell {
     /// it, and `maximise-browser` opens a hidden one.
     #[gpui::test]
     fn closing_a_maximised_browser_shows_the_chat(cx: &mut TestAppContext) {
-        let (shell, browser, cx) = shown(cx);
+        let (shell, browser, mut cx) = shown(cx);
+        let cx = &mut cx;
         load(&browser, cx);
         run(&shell, prefix::Cmd::ToggleBrowser, cx);
         assert!(!shell.read_with(cx, |s, cx| s.browser_open(id(0), cx)));
@@ -1075,7 +1088,8 @@ mod in_the_shell {
     /// browser do there, whatever had them and with whatever is selected.
     #[gpui::test]
     fn what_covers_the_tabs_takes_the_keys(cx: &mut TestAppContext) {
-        let (shell, browser, cx) = shown(cx);
+        let (shell, browser, mut cx) = shown(cx);
+        let cx = &mut cx;
         load(&browser, cx);
         shell.update(cx, |s, _| s.window_visible = true);
         let gone = cx.update(|_, cx| cx.focus_handle());
@@ -1124,7 +1138,8 @@ mod in_the_shell {
 
     #[gpui::test]
     fn a_sheet_hides_the_page(cx: &mut TestAppContext) {
-        let (shell, browser, cx) = shown(cx);
+        let (shell, browser, mut cx) = shown(cx);
+        let cx = &mut cx;
         load(&browser, cx);
         #[cfg(target_os = "linux")]
         assert!(draws(&browser, cx));

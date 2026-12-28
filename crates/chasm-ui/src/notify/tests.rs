@@ -101,7 +101,7 @@ fn click(fake: &Fake, cx: &mut TestAppContext, identifier: &str) {
         .unwrap()
         .try_send((identifier.to_owned(), None))
         .unwrap();
-    cx.run_until_parked();
+    cx.run_until_parked_with_frame();
 }
 
 #[test]
@@ -130,7 +130,7 @@ async fn posts_only_after_opt_in_completes_with_authorization(cx: &mut TestAppCo
     let fake = setup(cx, true);
     // The startup read finds an earlier grant; still not opted in.
     assert_eq!(complete(&fake.reads, GRANTED), 1);
-    cx.run_until_parked();
+    cx.run_until_parked_with_frame();
 
     assert_eq!(post_ping(cx), PostOutcome::NotOptedIn);
 
@@ -139,9 +139,9 @@ async fn posts_only_after_opt_in_completes_with_authorization(cx: &mut TestAppCo
     assert_eq!(post_ping(cx), PostOutcome::NotAuthorized);
     assert!(fake.delivered.borrow().is_empty());
     assert_eq!(complete(&fake.requests, Ok(true)), 1);
-    cx.run_until_parked();
+    cx.run_until_parked_with_frame();
     assert_eq!(complete(&fake.reads, GRANTED), 1);
-    cx.run_until_parked();
+    cx.run_until_parked_with_frame();
     assert_eq!(opted.await, Ok(GRANTED));
 
     assert_eq!(post_ping(cx), PostOutcome::Posted);
@@ -164,16 +164,16 @@ async fn opt_out_cancels_a_pending_opt_in(cx: &mut TestAppContext) {
     drop(cx.update(opt_in));
     cx.update(opt_out);
     complete(&fake.requests, Ok(true));
-    cx.run_until_parked();
+    cx.run_until_parked_with_frame();
     complete(&fake.reads, GRANTED);
-    cx.run_until_parked();
+    cx.run_until_parked_with_frame();
     assert!(!cx.update(|cx| opted_in(cx)));
 
     drop(cx.update(opt_in));
     complete(&fake.requests, Ok(true));
-    cx.run_until_parked();
+    cx.run_until_parked_with_frame();
     complete(&fake.reads, GRANTED);
-    cx.run_until_parked();
+    cx.run_until_parked_with_frame();
     assert!(cx.update(|cx| opted_in(cx)));
 }
 
@@ -184,10 +184,10 @@ async fn a_late_older_read_does_not_overwrite_a_newer_one(cx: &mut TestAppContex
     let startup = fake.reads.lock().unwrap().pop().unwrap();
     let refreshed = cx.update(refresh);
     complete(&fake.reads, GRANTED);
-    cx.run_until_parked();
+    cx.run_until_parked_with_frame();
     assert_eq!(refreshed.await, GRANTED);
     startup(Status::NotDetermined);
-    cx.run_until_parked();
+    cx.run_until_parked_with_frame();
     assert_eq!(cx.update(|cx| status(cx)), Some(GRANTED));
 }
 
@@ -247,6 +247,6 @@ async fn a_view_can_register_from_its_constructor(cx: &mut TestAppContext) {
         });
         Probe(Vec::new())
     });
-    cx.run_until_parked();
+    cx.run_until_parked_with_frame();
     assert_eq!(cx.read_entity(&probe, |probe, _| probe.0.clone()), ["cold"]);
 }

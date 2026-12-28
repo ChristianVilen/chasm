@@ -23,7 +23,7 @@ static TURNED_AWAY: AtomicUsize = AtomicUsize::new(0);
 /// Holds room for `n` more requests; [`Admission::Full`], holding none and
 /// noting them turned away, if there is no room for them all.
 pub fn admit(n: usize) -> Admission {
-    let taken = WAITING.fetch_update(Ordering::SeqCst, Ordering::SeqCst, |waiting| {
+    let taken = WAITING.try_update(Ordering::SeqCst, Ordering::SeqCst, |waiting| {
         (waiting + n <= MAX_WAITING).then_some(waiting + n)
     });
     match taken {

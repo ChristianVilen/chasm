@@ -668,7 +668,7 @@ impl<'a> Pen<'a> {
                 let turn = spin.map(|every| {
                     let every = seconds(every);
                     let turn = chasm_ui::spin::turn(every, cx);
-                    Transformation::rotate(gpui::percentage(turn))
+                    Transformation::rotate(gpui::turns(turn))
                 });
                 let drawn = match icon {
                     Art::Named { name } => self.named(name, piece.color, *size, *original, turn),
@@ -1110,26 +1110,34 @@ mod tests {
         }
     }
 
-    struct Stage<'a> {
+    struct Stage {
         view: Entity<PictureView>,
-        cx: &'a mut VisualTestContext,
+        cx: VisualTestContext,
     }
 
-    fn stage(place: Place, cx: &mut TestAppContext) -> Stage<'_> {
+    fn stage(place: Place, cx: &mut TestAppContext) -> Stage {
         cx.update(chasm_ui::theme::init);
         cx.update(|cx| cx.set_reduce_motion(false));
-        let (host, cx) = cx.add_window_view(|_, cx| Host(cx.new(|cx| PictureView::new(place, cx))));
-        cx.run_until_parked();
+        let (host, mut window_cx) =
+            cx.add_window_view(|_, cx| Host(cx.new(|cx| PictureView::new(place, cx))));
+        let cx = &mut window_cx;
+        cx.run_until_parked_with_frame();
         let view = host.read_with(cx, |host, _| host.0.clone());
-        Stage { view, cx }
+        Stage {
+            view,
+            cx: window_cx,
+        }
     }
 
-    impl Stage<'_> {
+    impl Stage {
         fn show(&mut self, pieces: &str) {
             let pieces = read(pieces);
             self.view
-                .update(self.cx, |view, cx| view.show(&pieces, false, cx));
-            self.cx.run_until_parked();
+                .update(&mut self.cx, |view, cx| view.show(&pieces, false, cx));
+            // One frame asks for the drawings, the next has them.
+            for _ in 0..2 {
+                self.cx.run_until_parked_with_frame();
+            }
         }
 
         fn bounds(&mut self) -> Bounds<Pixels> {
@@ -1138,12 +1146,12 @@ mod tests {
 
         fn says(&self) -> String {
             self.view
-                .read_with(self.cx, |view, _| words(&view.shown.pieces))
+                .read_with(&self.cx, |view, _| words(&view.shown.pieces))
         }
 
         /// The image of the first SVG shown.
         fn image(&self) -> Option<Arc<RenderImage>> {
-            self.view.read_with(self.cx, |view, _| {
+            self.view.read_with(&self.cx, |view, _| {
                 match view.kept.get(view.shown.asks.first()?)? {
                     Kept::Drawn(drawn) => Some(drawn.image.clone()),
                     _ => None,
@@ -1206,12 +1214,12 @@ mod tests {
         assert!(stage.uploaded(&one), "the old drawing went early");
         HOLDS.set(false);
         HELD.take().into_iter().for_each(|work| work());
-        stage.cx.run_until_parked();
+        stage.cx.run_until_parked_with_frame();
         assert_eq!(stage.says(), "four");
         assert!(!stage.uploaded(&one));
         stage
             .view
-            .read_with(stage.cx, |view, _| assert!(view.kept.is_empty()));
+            .read_with(&stage.cx, |view, _| assert!(view.kept.is_empty()));
     }
 
     #[gpui::test]
@@ -1220,8 +1228,8 @@ mod tests {
         HOLDS.set(true);
         stage.show(&format!(r#"{}, "slow""#, square("#111")));
         assert_eq!(stage.says(), "");
-        stage.cx.executor().advance_clock(PATIENCE);
-        stage.cx.run_until_parked();
+        stage.cx.advance_clock(PATIENCE);
+        stage.cx.run_until_parked_with_frame();
         assert_eq!(stage.says(), "slow");
         assert!(stage.image().is_none());
 
@@ -1233,7 +1241,7 @@ mod tests {
         // Once it is done, what was left out is drawn after all.
         HOLDS.set(false);
         HELD.take().into_iter().for_each(|work| work());
-        stage.cx.run_until_parked();
+        stage.cx.run_until_parked_with_frame();
         assert!(stage.image().is_some());
     }
 }

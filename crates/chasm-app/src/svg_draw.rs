@@ -1,24 +1,46 @@
 //! What the SVGs the app draws itself share: the fonts for their text, and
 //! their pixels as GPUI takes them.
 
-use std::sync::{Arc, OnceLock};
+use std::sync::{Arc, LazyLock};
 
-use resvg::{tiny_skia, usvg::fontdb::Database};
+use resvg::tiny_skia;
+use resvg::usvg::{self, FontdbResolver, fontdb::Database};
 
 /// The system's fonts, read once.
-pub fn fonts() -> Arc<Database> {
-    static FONTS: OnceLock<Arc<Database>> = OnceLock::new();
-    FONTS
-        .get_or_init(|| {
-            let mut db = Database::new();
-            #[cfg(test)]
-            if load_one_font(&mut db) {
-                return Arc::new(db);
-            }
-            db.load_system_fonts();
-            Arc::new(db)
-        })
-        .clone()
+static DATABASE: LazyLock<Arc<Database>> = LazyLock::new(|| {
+    let mut db = Database::new();
+    #[cfg(test)]
+    if load_one_font(&mut db) {
+        return Arc::new(db);
+    }
+    db.load_system_fonts();
+    Arc::new(db)
+});
+
+/// Finds them for an SVG's text.
+static FONTS: LazyLock<FontdbResolver> = LazyLock::new(|| FontdbResolver::new(|| DATABASE.clone()));
+
+/// The system's fonts, and what finds them for an SVG's text.
+pub fn fonts() -> (&'static Database, &'static FontdbResolver) {
+    (&DATABASE, &FONTS)
+}
+
+/// Reads the system's fonts ahead of the first text.
+pub fn warm() {
+    LazyLock::force(&DATABASE);
+}
+
+/// Parses `svg`, which never makes the parser open a file: only the pictures
+/// it holds as `data:` URLs are drawn.
+pub fn parse(svg: &str) -> Result<usvg::Tree, usvg::Error> {
+    let resolvers = usvg::Resolvers {
+        image_href: usvg::ImageHrefResolver {
+            resolve_string: Box::new(|_, _, _| None),
+            ..Default::default()
+        },
+        font: &*FONTS,
+    };
+    usvg::Tree::from_str(svg, &usvg::Options::default(), &resolvers)
 }
 
 /// Loads one common system font. Each test runs in a process of its own, and
@@ -58,12 +80,19 @@ pub fn straight_bgra(pixmap: tiny_skia::Pixmap) -> Vec<u8> {
 pub mod naming_files {
     use std::io::Write as _;
     use std::path::Path;
+    use std::sync::Arc;
 
-    use gpui::RenderImage;
+    use gpui::{NoopTextSystem, RenderImage, SvgRenderer, TextSystem};
 
     /// Which of the drawing's cells show: its own shape, a picture it holds
     /// and one held by an SVG it holds.
     pub const SHOWN: [bool; 9] = [true, true, false, false, false, false, false, true, true];
+
+    /// GPUI's renderer, without assets or fonts.
+    pub fn renderer() -> SvgRenderer {
+        let text = Arc::new(TextSystem::new(Arc::new(NoopTextSystem::new())));
+        SvgRenderer::new(Arc::new(()), text)
+    }
 
     /// The drawing, a row of square cells, with the picture file it names
     /// written to `dir`.

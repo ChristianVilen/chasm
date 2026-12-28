@@ -69,26 +69,20 @@ pub(crate) fn built_helper_sha256() -> io::Result<&'static str> {
 }
 
 /// The helper with this digest in the build tree `exe` is in. Its directory,
-/// `<profile>/build/chasm-app-<hash>/out`, can't be known when chasm-app
+/// `<profile>/build/chasm-app/<hash>/out`, can't be known when chasm-app
 /// compiles, and helpers of earlier builds stay in others like it.
 fn find_built(exe: &Path, sha256: &str) -> Option<PathBuf> {
     use sha2::Digest;
+    let package = Path::new("build/chasm-app");
     let dir = exe.parent()?;
-    // Tests run from `<profile>/deps`.
-    let profile = if dir.ends_with("deps") {
-        dir.parent()?
-    } else {
-        dir
+    // Tests run from a directory like the helper's.
+    let builds = match dir.parent().and_then(Path::parent) {
+        Some(builds) if builds.ends_with(package) => builds.to_path_buf(),
+        _ => dir.join(package),
     };
-    let builds = std::fs::read_dir(profile.join("build")).ok()?;
-    builds
+    std::fs::read_dir(builds)
+        .ok()?
         .flatten()
-        .filter(|entry| {
-            entry
-                .file_name()
-                .to_string_lossy()
-                .starts_with("chasm-app-")
-        })
         .map(|entry| entry.path().join("out").join(HELPER_NAME))
         .find(|helper| {
             std::fs::read(helper).is_ok_and(|bytes| {

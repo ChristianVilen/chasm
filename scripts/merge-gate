@@ -131,7 +131,7 @@ case $status in
 esac
 
 # The directories of the GPUI crates and of every workspace or vendored package
-# they depend on, also through a crate from elsewhere, as resvg on vendor/usvg.
+# they depend on, also through a crate from elsewhere.
 # shellcheck disable=SC2016
 reaching_query='
   ($names | split("\n") | map(select(. != ""))) as $gpui

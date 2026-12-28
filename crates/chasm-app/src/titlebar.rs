@@ -59,7 +59,11 @@ enum Side {
 
 impl Controls {
     pub fn for_window(window: &Window, cx: &gpui::App) -> Self {
-        if window.is_fullscreen() || window.is_simple_fullscreen() {
+        if window.is_fullscreen() {
+            return Self::None;
+        }
+        #[cfg(target_os = "macos")]
+        if window.is_simple_fullscreen() {
             return Self::None;
         }
         if cfg!(target_os = "macos") {
@@ -514,14 +518,6 @@ pub fn fit_corners<E: Element + Styled>(el: E) -> FitCorners<E> {
 /// See [`fit_corners`].
 pub struct FitCorners<E>(E);
 
-impl<E: Element + Styled> IntoElement for FitCorners<E> {
-    type Element = Self;
-
-    fn into_element(self) -> Self {
-        self
-    }
-}
-
 impl<E: Element + Styled> Element for FitCorners<E> {
     type RequestLayoutState = E::RequestLayoutState;
     type PrepaintState = E::PrepaintState;
@@ -644,7 +640,8 @@ pub fn content_bounds(window: &Window) -> gpui::Bounds<Pixels> {
 /// compositor can change either at any time.
 pub fn frame(content: gpui::AnyElement, window: &mut Window) -> gpui::AnyElement {
     let Some(tiling) = client_tiling(window) else {
-        if cfg!(target_os = "linux") {
+        #[cfg(target_os = "linux")]
+        {
             window.set_client_inset(px(0.));
             window.set_client_corner_radii(gpui::Corners::default());
         }
@@ -652,6 +649,7 @@ pub fn frame(content: gpui::AnyElement, window: &mut Window) -> gpui::AnyElement
     };
     let corners = free_corners(tiling, RADIUS);
     window.set_client_inset(SHADOW);
+    #[cfg(target_os = "linux")]
     window.set_client_corner_radii(corners);
     let resizable = window.is_resizable();
     let inner = rounded(div(), corners)

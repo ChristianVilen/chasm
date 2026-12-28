@@ -1095,8 +1095,9 @@ mod tests {
     fn shown(
         cx: &mut TestAppContext,
         state: WorktreeOpState,
-    ) -> (Entity<Shell>, &mut VisualTestContext) {
-        let (shell, cx) = mount(cx);
+    ) -> (Entity<Shell>, VisualTestContext) {
+        let (shell, mut window_cx) = mount(cx);
+        let cx = &mut window_cx;
         let hub = cx.update(|_, cx| SyncHub::global(cx));
         let selected = Row::WorkspaceSelection(WorkspaceSelection {
             rev: LayoutRev(1),
@@ -1130,8 +1131,8 @@ mod tests {
             hub.apply_events(index_events(index, true, 0, rows), cx);
             hub.apply_events(workspace, cx);
         });
-        cx.run_until_parked();
-        (shell, cx)
+        cx.run_until_parked_with_frame();
+        (shell, window_cx)
     }
 
     fn new() -> WorktreeRef {
@@ -1142,7 +1143,7 @@ mod tests {
     }
 
     fn drawn(cx: &mut VisualTestContext, selector: &'static str) -> bool {
-        cx.run_until_parked();
+        cx.run_until_parked_with_frame();
         cx.debug_bounds(selector).is_some()
     }
 
@@ -1168,7 +1169,8 @@ mod tests {
 
     #[gpui::test]
     fn what_can_be_done_goes_with_how_far_it_is(cx: &mut TestAppContext) {
-        let (_, cx) = shown(cx, WorktreeOpState::Running {});
+        let (_, mut cx) = shown(cx, WorktreeOpState::Running {});
+        let cx = &mut cx;
         let buttons = |cx: &mut VisualTestContext| {
             [
                 "setup-cancel",
@@ -1207,7 +1209,8 @@ mod tests {
 
     #[gpui::test]
     fn cancelling_goes_back_and_says_so(cx: &mut TestAppContext) {
-        let (shell, cx) = shown(cx, WorktreeOpState::Running {});
+        let (shell, mut cx) = shown(cx, WorktreeOpState::Running {});
+        let cx = &mut cx;
         let placed = WorktreeOpRow {
             placed: true,
             ..at(origin(), 0, 0, None)
@@ -1245,15 +1248,16 @@ mod tests {
     }
 
     fn click(cx: &mut VisualTestContext, selector: &'static str) {
-        cx.run_until_parked();
+        cx.run_until_parked_with_frame();
         let at = cx.debug_bounds(selector).expect(selector).center();
         cx.simulate_click(at, gpui::Modifiers::default());
-        cx.run_until_parked();
+        cx.run_until_parked_with_frame();
     }
 
     #[gpui::test]
     fn a_warning_outlasts_the_setup_until_dismissed(cx: &mut TestAppContext) {
-        let (shell, cx) = shown(cx, WorktreeOpState::Running {});
+        let (shell, mut cx) = shown(cx, WorktreeOpState::Running {});
+        let cx = &mut cx;
         let warned = WorktreeOpRow {
             warning: Some("may be out of date".into()),
             ..setup(WorktreeOpState::Running {})

@@ -188,10 +188,11 @@ mod tests {
 
     #[gpui::test]
     fn a_refused_side_chat_puts_its_question_back(cx: &mut TestAppContext) {
-        let (chat, cx) = asked(cx, live(1, ""));
+        let (chat, mut cx) = asked(cx, live(1, ""));
+        let cx = &mut cx;
         cx.simulate_input("/btw why?");
         cx.simulate_keystrokes("enter");
-        cx.run_until_parked();
+        cx.run_until_parked_with_frame();
         assert_eq!(text(&chat, cx), "");
         chat.update(cx, |c, cx| c.restore_side_chat_draft("/btw why?", cx));
         assert_eq!(text(&chat, cx), "/btw why?");
@@ -214,23 +215,25 @@ mod tests {
 
     #[gpui::test]
     fn picking_the_command_in_the_menu_and_enter_asks_for_a_side_chat(cx: &mut TestAppContext) {
-        let (chat, cx) = asked(cx, live(1, ""));
+        let (chat, mut cx) = asked(cx, live(1, ""));
+        let cx = &mut cx;
         let asked = requests(&chat, cx);
         cx.simulate_input("/si");
-        cx.run_until_parked();
+        cx.run_until_parked_with_frame();
         cx.simulate_keystrokes("enter");
-        cx.run_until_parked();
+        cx.run_until_parked_with_frame();
         assert_eq!(text(&chat, cx), "/side ");
         assert!(asked.borrow().is_empty());
         cx.simulate_keystrokes("enter");
-        cx.run_until_parked();
+        cx.run_until_parked_with_frame();
         assert_eq!(*asked.borrow(), [""]);
         assert_eq!(sends(cx), 0);
     }
 
     #[gpui::test]
     fn attachments_go_with_the_command_alone_only(cx: &mut TestAppContext) {
-        let (chat, cx) = asked(cx, live(1, ""));
+        let (chat, mut cx) = asked(cx, live(1, ""));
+        let cx = &mut cx;
         let taken = Rc::new(RefCell::new(Vec::new()));
         let sink = taken.clone();
         cx.update(|_, cx| {
@@ -257,7 +260,7 @@ mod tests {
         });
         cx.simulate_input("/side why?");
         cx.simulate_keystrokes("enter");
-        cx.run_until_parked();
+        cx.run_until_parked_with_frame();
         assert!(taken.borrow().is_empty());
         assert_eq!(text(&chat, cx), "/side why?", "the draft stays");
         assert!(notice(&chat, cx).unwrap().contains("Send /side on its own"));
@@ -268,7 +271,7 @@ mod tests {
         });
         cx.simulate_input("/side");
         cx.simulate_keystrokes("enter");
-        cx.run_until_parked();
+        cx.run_until_parked_with_frame();
         assert_eq!(*taken.borrow(), [vec![image]]);
         assert_eq!(sends(cx), 0);
     }

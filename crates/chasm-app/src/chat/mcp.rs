@@ -338,7 +338,7 @@ impl ChatView {
                             button(("mcp-callback", i), "Paste callback URL").on_click(
                                 cx.listener(move |chat, _, _, cx| {
                                     let url = cx
-                                        .read_from_clipboard()
+                                        .read_clipboard(gpui::ClipboardKind::Standard)
                                         .and_then(|c| c.text())
                                         .and_then(|s| {
                                             BrowserAuth::try_from(s.trim().to_owned()).ok()
@@ -623,7 +623,7 @@ mod tests {
     fn mount(
         cx: &mut gpui::TestAppContext,
         empty: bool,
-    ) -> (gpui::Entity<ChatView>, &mut gpui::VisualTestContext) {
+    ) -> (gpui::Entity<ChatView>, gpui::VisualTestContext) {
         let mut live = running_live();
         live.state.run = RunState::Running { run: RunSeq(1) };
         if !empty {
@@ -638,13 +638,14 @@ mod tests {
                 account: false,
             });
         }
-        let (chat, cx) = asked(cx, live);
+        let (chat, mut window_cx) = asked(cx, live);
+        let cx = &mut window_cx;
         chat.update(cx, |chat, cx| {
             chat.facts = Some(facts(Harness::Claude, String::new()));
             chat.sync_mcp(cx);
             chat.mcp.open = true;
         });
-        (chat, cx)
+        (chat, window_cx)
     }
     fn server(status: McpStatus, sign_in_failed: bool) -> McpServer {
         McpServer {
@@ -684,7 +685,8 @@ mod tests {
 
     #[gpui::test]
     fn mcp_login_during_refresh(cx: &mut gpui::TestAppContext) {
-        let (chat, cx) = mount(cx, false);
+        let (chat, mut cx) = mount(cx, false);
+        let cx = &mut cx;
         chat.update(cx, |chat, cx| {
             let refresh = chat.mcp.pending.unwrap();
             let key = chat.live_ref(cx).unwrap().mcp[0].key.clone();
@@ -694,7 +696,8 @@ mod tests {
     }
     #[gpui::test]
     fn mcp_rejected_callback(cx: &mut gpui::TestAppContext) {
-        let (chat, cx) = mount(cx, false);
+        let (chat, mut cx) = mount(cx, false);
+        let cx = &mut cx;
         let (hub, id) = chat.update(cx, |chat, cx| {
             chat.mcp.pending = None;
             let key = chat.live_ref(cx).unwrap().mcp[0].key.clone();
@@ -709,12 +712,13 @@ mod tests {
         hub.update(cx, |hub, cx| {
             hub.answer(id, Err(chasm_protocol::FetchError::NotFound {}), cx)
         });
-        cx.run_until_parked();
+        cx.run_until_parked_with_frame();
         chat.update(cx, |chat, _| assert!(chat.mcp.waiting.is_none()));
     }
     #[gpui::test]
     fn mcp_silent_login(cx: &mut gpui::TestAppContext) {
-        let (chat, cx) = mount(cx, false);
+        let (chat, mut cx) = mount(cx, false);
+        let cx = &mut cx;
         let (hub, id) = chat.update(cx, |chat, cx| {
             chat.mcp.pending = None;
             let key = chat.live_ref(cx).unwrap().mcp[0].key.clone();
@@ -731,7 +735,7 @@ mod tests {
                 cx,
             )
         });
-        cx.run_until_parked();
+        cx.run_until_parked_with_frame();
         chat.update(cx, |chat, _| assert!(chat.mcp.waiting.is_none()));
     }
 }

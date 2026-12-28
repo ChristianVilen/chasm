@@ -114,8 +114,12 @@ fn main() {
                 window_bounds: Some(WindowBounds::Windowed(bounds)),
                 ..Default::default()
             };
-            cx.open_window(options, |window, cx| cx.new(|cx| Replay::new(window, cx)))
-                .expect("open window");
-            cx.activate(true);
+            let opening =
+                cx.open_window(options, |window, cx| cx.new(|cx| Replay::new(window, cx)));
+            cx.spawn(async move |cx| {
+                opening.await.expect("open window");
+                cx.update(|cx| cx.activate(true));
+            })
+            .detach();
         });
 }

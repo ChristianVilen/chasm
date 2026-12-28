@@ -90,7 +90,7 @@ build() {
     [[ ! -d "target/release/$name.dSYM" ]] || dsyms+=("$name.dSYM")
   done < <(scripts/bundle-files --names)
   ((${#dsyms[@]})) || die "the build has no debug symbols"
-  # target/release/NAME.dSYM links to deps/; -h packs what it points at.
+  # target/release/NAME.dSYM links into build/; -h packs what it points at.
   dsym="$out/chasm-$version-macos-aarch64-dsym.tar.gz"
   COPYFILE_DISABLE=1 /usr/bin/tar -czhf "$dsym" -C target/release "${dsyms[@]}"
   for name in "${dsyms[@]}"; do

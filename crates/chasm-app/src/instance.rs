@@ -163,14 +163,13 @@ pub fn hand_over(start: impl FnOnce(Option<&ChannelPaths>) -> Result<()>) -> Res
 /// Shows the window, opening one if none is open, and brings the app to
 /// the front; a controlled app stays where it is.
 fn show(cx: &mut App) {
-    let Some(window) = app_window::show(cx) else {
-        return;
-    };
-    if crate::dev_control::enabled() {
-        return;
-    }
-    cx.activate(true);
-    let _ = window.update(cx, |_, window, _| window.activate_window());
+    app_window::show(cx, |window, cx| {
+        if crate::dev_control::enabled() {
+            return;
+        }
+        cx.activate(true);
+        let _ = window.update(cx, |_, window, _| window.activate_window());
+    });
 }
 
 #[cfg(all(test, unix))]
