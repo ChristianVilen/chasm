@@ -137,6 +137,9 @@ impl Core {
     /// Whether anything is left to do, and whether a simulator that exists
     /// is.
     fn empty_trash(&self) -> (bool, bool) {
+        // Read before the simulators are listed: one made and given up during
+        // the listing isn't in it, and would be taken for gone.
+        let trash = store::trash(&self.db()).unwrap_or_default();
         let sims = match self.sims.list() {
             Ok(sims) => sims,
             Err(e) => {
@@ -148,8 +151,6 @@ impl Core {
         self.state().unlisted = None;
         self.note_unrecorded(&sims);
         let (mut left, mut standing) = (false, false);
-        // Not in the loop's head, which would hold the lock throughout.
-        let trash = store::trash(&self.db()).unwrap_or_default();
         for t in trash {
             if self.leaving() {
                 return (true, true);

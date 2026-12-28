@@ -1133,7 +1133,6 @@ fn a_session_that_moves_away_gives_up_the_device_it_took() {
 }
 
 #[test]
-#[ignore = "flaky"]
 fn a_base_can_be_made_anew_and_deleted() {
     let w = World::new();
     w.opened("a");
@@ -1151,6 +1150,30 @@ fn a_base_can_be_made_anew_and_deleted() {
     w.ask("a", delete).unwrap();
     // A device made from it doesn't need it.
     w.opened("a");
+    w.wait_for("deleted", || w.fake.sims().len() == 1);
+}
+
+#[test]
+fn what_is_made_and_given_up_during_a_listing_is_deleted() {
+    let w = World::with(Some(2), |_| ());
+    w.opened("a");
+    let base = w.core.snapshot().bases[0].id.clone();
+    let (begun, begins) = std::sync::mpsc::channel();
+    let (end, ends) = std::sync::mpsc::channel::<()>();
+    let ends = std::sync::Mutex::new(ends);
+    w.fake.after("list", move |_| {
+        let _ = begun.send(());
+        let _ = ends.lock().unwrap().recv_timeout(Duration::from_secs(20));
+        Ok(())
+    });
+    begins.recv_timeout(Duration::from_secs(20)).unwrap();
+    let refresh = DeviceCommand::RefreshBase { base: base.clone() };
+    w.ask("a", refresh).unwrap();
+    w.wait("made anew", |s| {
+        matches!(s.bases[0].state, DeviceBaseState::Ready { .. })
+    });
+    w.ask("a", DeviceCommand::DeleteBase { base }).unwrap();
+    end.send(()).unwrap();
     w.wait_for("deleted", || w.fake.sims().len() == 1);
 }
 

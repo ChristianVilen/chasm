@@ -328,9 +328,8 @@ impl Simulators for Fake {
     }
 
     fn list(&self) -> Result<Vec<Sim>, SimError> {
-        self.call("list", "")?;
-        let w = self.world();
-        Ok((w.sims.iter())
+        let then = self.call("list", "")?;
+        let sims = (self.world().sims.iter())
             .filter(|s| s.copied_from.is_none())
             .map(|s| Sim {
                 udid: s.udid.clone(),
@@ -340,7 +339,9 @@ impl Simulators for Fake {
                     None => Power::Off,
                 },
             })
-            .collect())
+            .collect();
+        then.map_or(Ok(()), |then| then(self))?;
+        Ok(sims)
     }
 
     fn booted(&self) -> Result<HashMap<String, u64>, SimError> {
