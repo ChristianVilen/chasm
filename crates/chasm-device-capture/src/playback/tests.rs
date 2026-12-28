@@ -265,6 +265,14 @@ fn a_run_becomes_one_plain_movie() {
     export(&out, (480, 640), &parts, None, &|_| true).unwrap();
     assert_eq!(std::fs::read(&other).unwrap(), b"mine");
     assert_eq!(files(), before + 1);
+    // The pictures are copied, also beside a card that is encoded here.
+    let Part::Film { index, .. } = &parts[0] else {
+        unreachable!()
+    };
+    let mut film = std::fs::File::open(index.path()).unwrap();
+    let picture = index.read(&mut film, 5).unwrap();
+    let movie = std::fs::read(&out).unwrap();
+    assert!(movie.windows(picture.len()).any(|part| part == picture));
 
     // Read by another program's eyes, where there is one.
     let probe = std::process::Command::new("/usr/bin/avmediainfo")

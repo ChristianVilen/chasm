@@ -823,6 +823,12 @@ fn the_field_for_a_link_has_the_keys_and_the_device_gets_none(cx: &mut TestAppCo
     copy("quay://boat/cedar", cx);
     asks_for_link(&pane, cx);
     assert_eq!(link_text(&pane, cx), "quay://boat/cedar");
+    // Beside the card, where a click doesn't put it away.
+    let strip = cx.debug_bounds("device-strip").unwrap();
+    cx.simulate_click(strip.center(), Modifiers::none());
+    cx.run_until_parked();
+    assert!(cx.debug_bounds("device-link").is_some());
+    asks_for_link(&pane, cx);
     // Typing takes the place of what was filled in.
     cx.simulate_input("a");
     assert_eq!(link_text(&pane, cx), "a");
@@ -958,27 +964,6 @@ fn files_dropped_while_a_device_starts_wait_for_it_each_once(cx: &mut TestAppCon
 fn look_away(cx: &mut VisualTestContext) {
     cx.update(|window, cx| window.blur(cx));
     cx.run_until_parked();
-}
-
-#[gpui::test]
-fn the_card_for_a_link_keeps_the_keys_from_the_device(cx: &mut TestAppContext) {
-    let shim = Shim::start();
-    let (pane, cx) = mount(&shim.paths, cx);
-    go_live(&pane, cx);
-    asks_for_link(&pane, cx);
-    // Beside the card, where a click doesn't put it away.
-    let strip = cx.debug_bounds("device-strip").unwrap();
-    cx.simulate_click(strip.center(), Modifiers::none());
-    cx.run_until_parked();
-    assert!(cx.debug_bounds("device-link").is_some());
-    cx.simulate_input("quay");
-    cx.simulate_keystrokes("backspace");
-    assert_eq!(link_text(&pane, cx), "qua");
-    cx.simulate_keystrokes("escape");
-    cx.run_until_parked();
-    assert!(cx.debug_bounds("device-link").is_none());
-    assert_eq!(shim.input(), []);
-    assert_eq!(control(&pane, cx), None);
 }
 
 #[gpui::test]

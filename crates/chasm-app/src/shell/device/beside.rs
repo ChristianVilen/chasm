@@ -55,6 +55,10 @@ impl Devices {
             ..Self::default()
         }
     }
+
+    pub(in crate::shell) fn saves_video(&self, cx: &gpui::App) -> bool {
+        (self.panes.values()).any(|pane| pane.read(cx).saves_video())
+    }
 }
 
 impl Shell {

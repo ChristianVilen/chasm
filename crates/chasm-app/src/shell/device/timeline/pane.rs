@@ -584,6 +584,7 @@ impl DevicePane {
                 timeline.age_news(cx);
                 let past = timeline.run.as_ref().is_some_and(|run| run.past);
                 if past && timeline.story.is_empty() {
+                    timeline.clip_wanted = false;
                     timeline.failed = Some("Nothing was recorded".into());
                 }
                 let sought = timeline.sought;
@@ -615,7 +616,10 @@ impl DevicePane {
                     .logs_scroll
                     .scroll_to_item(at, gpui::ScrollStrategy::Center);
             }
-            Found::Failed(why) => timeline.failed = Some(why),
+            Found::Failed(why) => {
+                timeline.failed = Some(why);
+                timeline.clip_wanted = false;
+            }
         }
         cx.notify();
     }

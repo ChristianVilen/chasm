@@ -334,8 +334,9 @@ impl Story {
         let Place::Picture { film, number } = self.place(t) else {
             return Some(t);
         };
-        let input = |m: &&Moment| m.t > t && matches!(m.what, What::Input { .. });
-        let end = (self.moments.iter().find(input).map(|m| m.t).into_iter())
+        let input = |m: &&Moment| matches!(m.what, What::Input { .. });
+        let later = &self.moments[self.moments.partition_point(|m| m.t <= t)..];
+        let end = (later.iter().find(input).map(|m| m.t).into_iter())
             .chain(self.deeds.next_after(t))
             .chain(self.gaps.iter().map(|gap| gap.from).find(|from| *from > t))
             .chain([t + SETTLES])

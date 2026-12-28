@@ -186,6 +186,12 @@ fn write(
         decoding: None,
         composer: None,
         encoding: None,
+        // What is copied goes on in the same file, whose header depends on
+        // the pace that the recorder encoded with.
+        pace: match anew || drawn.is_some() {
+            true => Pace::Unhurried,
+            false => Pace::Live,
+        },
     };
     let mut start = 0;
     let mut copied: Option<(&Path, usize)> = None;
@@ -316,6 +322,7 @@ struct Making<'a> {
     decoding: Option<Decoding<'a>>,
     composer: Option<Composer>,
     encoding: Option<Encoding>,
+    pace: Pace,
 }
 
 impl<'a> Making<'a> {
@@ -332,7 +339,7 @@ impl<'a> Making<'a> {
         let before = self.encoding.take();
         Ok(self.encoding.insert(match before {
             Some(before) => before,
-            None => Encoding::new(self.size)?,
+            None => Encoding::new(self.size, self.pace)?,
         }))
     }
 
@@ -463,9 +470,9 @@ struct Encoding {
 }
 
 impl Encoding {
-    fn new(size: (u32, u32)) -> Result<Self, ExportError> {
+    fn new(size: (u32, u32), pace: Pace) -> Result<Self, ExportError> {
         let quality = RecordingConfig::DEFAULT_QUALITY;
-        let encoder = Encoder::new(size.0, size.1, quality, Pace::Unhurried);
+        let encoder = Encoder::new(size.0, size.1, quality, pace);
         Ok(Self {
             shows: None,
             composing: VecDeque::new(),

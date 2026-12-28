@@ -394,6 +394,10 @@ impl DevicePane {
         cx.notify();
     }
 
+    pub(in crate::shell::device) fn saves_video(&self) -> bool {
+        self.timeline.saving.is_some()
+    }
+
     /// Calls off the video that is being saved.
     pub(super) fn stop_saving(&mut self) {
         if let Some(saving) = &self.timeline.saving {

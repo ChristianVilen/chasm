@@ -100,6 +100,9 @@ impl Shell {
         if (self.renaming.as_ref()).is_some_and(|r| r.editor.read(cx).text() != r.initial) {
             return Some("the name you are typing is entered");
         }
+        if self.devices.saves_video(cx) {
+            return Some("the video of the device is saved");
+        }
         let adding_folder = (self.settings.as_ref())
             .is_some_and(|s| s.view.read(cx).adding_folder(cx))
             || (self.chooser.as_ref())

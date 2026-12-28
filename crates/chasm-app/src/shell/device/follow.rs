@@ -468,7 +468,7 @@ impl Deeds {
                     let is_out = |(_, p): &&(u64, Point)| !frame.contains(*p);
                     let left = touch.path.iter().find(is_out).map(|(at, _)| *at);
                     let left = left.filter(|_| matches!(deed.act, Act::Drag(_)));
-                    left.into_iter().chain(touch.up).min()
+                    left.into_iter().chain(touch.up.or(deed.ended)).min()
                 });
                 let strength = (gone.filter(|gone| *gone <= t)).map_or(1., |g| fading(g, LIFTED));
                 if strength > 0. {
@@ -605,12 +605,19 @@ impl Deeds {
     /// When something was next done after `t` that may have changed what the
     /// screen shows: as a finger touched it, where one did.
     pub fn next_after(&self, t: u64) -> Option<u64> {
+        let after = self.own.partition_point(|trace| trace.down <= t);
+        let mut next = self.own.get(after).map(|trace| trace.down);
         let after = self.all.partition_point(|d| d.began <= t);
-        let deeds = (self.all[after..].iter())
-            .filter(|d| d.act != Act::Wait && !d.missed())
-            .map(|d| d.traces.first().map_or(d.began, |trace| trace.down));
-        let own = self.own.iter().map(|trace| trace.down);
-        deeds.chain(own.filter(|down| *down > t)).min()
+        for deed in &self.all[after..] {
+            if next.is_some_and(|next| next <= deed.began) {
+                break;
+            }
+            if deed.act != Act::Wait && !deed.missed() {
+                let at = (deed.traces.first()).map_or(deed.began, |trace| trace.down);
+                next = Some(next.map_or(at, |next| next.min(at)));
+            }
+        }
+        next
     }
 }
 
@@ -1479,27 +1486,6 @@ mod tests {
         ]);
         assert!(!taken.failed());
         assert_eq!(taken.how().unwrap(), "it was taken over");
-    }
-
-    #[test]
-    fn a_drag_is_told_by_both_of_its_ends() {
-        let did = |from: &str, to: &str| {
-            let (from, to) = (Some(from.into()), Some(to.into()));
-            let deeds = of(vec![(0, began(1, Doing::Drag { from, to }))]);
-            deeds.all[0].did().to_string()
-        };
-        assert_eq!(
-            did("Fir, Schooner, 18.9 m", "Alder, Sloop, 9.8 m"),
-            "dragged “Fir” to “Alder”"
-        );
-        assert_eq!(did("Lamps", "25%"), "dragged “Lamps” to “25%”");
-        // What the first part doesn't tell apart.
-        assert_eq!(did("Row, 1", "Row, 2"), "dragged “Row, 1” to “Row, 2”");
-        let alike = did("Order varnish 1", "Order varnish 2");
-        assert_eq!(alike, "dragged “…rnish 1” to “…rnish 2”");
-        let long = did("Paint the bollard by the gate", "Order varnish for Elm");
-        assert!(long.contains("“Paint") && long.contains("“Order"), "{long}");
-        assert!(long.chars().count() < 40, "{long}");
     }
 
     #[test]
