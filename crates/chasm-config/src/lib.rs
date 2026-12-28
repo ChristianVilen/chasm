@@ -225,30 +225,12 @@ pub struct Worktree {
     /// `worktree.cleanup.disposable`: names of ignored files and
     /// directories that removing a worktree may delete without asking,
     /// wherever they are in it: build output, dependencies, caches.
+    /// Default [`chasm_model::config::DISPOSABLE`].
     pub cleanup_disposable: Vec<String>,
     /// `worktree.remove_on_merge`: names of the projects whose worktrees
     /// chasmd removes when their pull request merges and nothing holds
     /// them. Default none.
     pub remove_on_merge: Vec<String>,
-}
-
-impl Worktree {
-    /// [`Worktree::cleanup_disposable`]'s default.
-    pub const DISPOSABLE: [&str; 13] = [
-        "target",
-        "node_modules",
-        ".venv",
-        "dist",
-        "build",
-        ".next",
-        ".DS_Store",
-        "__pycache__",
-        ".pytest_cache",
-        ".mypy_cache",
-        ".ruff_cache",
-        ".turbo",
-        ".cache",
-    ];
 }
 
 /// `ui`: the app's look.
@@ -784,7 +766,9 @@ impl Default for Config {
                 },
                 hook_timeout: Duration::from_secs(10 * 60),
                 cleanup_idle_after: Duration::from_secs(14 * 86_400),
-                cleanup_disposable: Worktree::DISPOSABLE.map(String::from).to_vec(),
+                cleanup_disposable: (chasm_model::config::DISPOSABLE.iter())
+                    .map(|name| (*name).to_owned())
+                    .collect(),
                 remove_on_merge: Vec::new(),
             },
             ui: Ui {

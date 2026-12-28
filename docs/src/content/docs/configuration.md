@@ -335,7 +335,7 @@ worktree:
     - my-app
 ```
 
-`cleanup.disposable` matches a file or folder of that name anywhere in the worktree. Your list replaces the default one: `target`, `node_modules`, `.venv`, `dist`, `build`, `.next`, `.DS_Store`, `__pycache__`, `.pytest_cache`, `.mypy_cache`, `.ruff_cache`, `.turbo` and `.cache`. To add a name, repeat the defaults you want to keep. Otherwise [bulk cleanup](/worktrees/#bulk-cleanup) and automatic removal treat a worktree with a `target` folder as holding files to keep. [Removing a single worktree](/worktrees/#removing-a-single-worktree) never asks about common build folders like `target`, listed or not.
+`cleanup.disposable` matches a file or folder of that name anywhere in the worktree. Your list replaces the default one: `target`, `node_modules`, `.venv`, `dist`, `build`, `.next`, `.DS_Store`, `__pycache__`, `.pytest_cache`, `.mypy_cache`, `.ruff_cache`, `.turbo`, `.cache`, `.astro`, `.nuxt`, `.svelte-kit`, `.docusaurus`, `.angular`, `.parcel-cache`, `.vite`, `.eslintcache`, `.nyc_output`, `venv`, `.tox`, `.nox`, `.gradle`, `.stack-work` and `.zig-cache`. To add a name, repeat the defaults you want to keep. Otherwise [bulk cleanup](/worktrees/#bulk-cleanup) and automatic removal treat a worktree with a `target` folder as holding files to keep. [Removing a single worktree](/worktrees/#removing-a-single-worktree) never asks about the default names, whether your list has them or not, nor about `out`, `coverage`, `tmp` and `.direnv`.
 
 ## Project configuration (`.chasm.yaml`)
 

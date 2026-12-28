@@ -30,6 +30,41 @@ pub const DEFAULT_LIGHT_THEME: ThemeId = ThemeId::CatppuccinLatte;
 /// Default value of `ui.dark_theme`.
 pub const DEFAULT_DARK_THEME: ThemeId = ThemeId::Default;
 
+/// Default value of `worktree.cleanup.disposable`: names of ignored files
+/// and directories that a build, an install or a tool makes again. A name
+/// belongs here only if nobody uses it for their own files and no tool keeps
+/// state, credentials or a database under it.
+pub const DISPOSABLE: &[&str] = &[
+    "target",
+    "node_modules",
+    ".venv",
+    "dist",
+    "build",
+    ".next",
+    ".DS_Store",
+    "__pycache__",
+    ".pytest_cache",
+    ".mypy_cache",
+    ".ruff_cache",
+    ".turbo",
+    ".cache",
+    ".astro",
+    ".nuxt",
+    ".svelte-kit",
+    ".docusaurus",
+    ".angular",
+    ".parcel-cache",
+    ".vite",
+    ".eslintcache",
+    ".nyc_output",
+    "venv",
+    ".tox",
+    ".nox",
+    ".gradle",
+    ".stack-work",
+    ".zig-cache",
+];
+
 /// The values of `ui.theme`: a fixed theme, or `system` to follow
 /// the OS appearance using `ui.light_theme` and `ui.dark_theme`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]

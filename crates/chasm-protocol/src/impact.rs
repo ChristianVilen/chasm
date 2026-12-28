@@ -1,35 +1,13 @@
 //! What removing a worktree loses and stops, counted once for every client.
 
+use chasm_model::config::DISPOSABLE;
+
 use crate::{SessionId, WorktreeAgentState, WorktreeInspection};
 
-/// Names of ignored files and directories that a build or an install
-/// makes again, so losing them isn't worth a mention. chasmd leaves those
-/// the user's `worktree.cleanup.disposable` names out of the inspection.
-const REGENERABLE: &[&str] = &[
-    "node_modules",
-    "target",
-    "dist",
-    "build",
-    "out",
-    "coverage",
-    "tmp",
-    ".next",
-    ".nuxt",
-    ".svelte-kit",
-    ".turbo",
-    ".parcel-cache",
-    ".cache",
-    ".gradle",
-    ".venv",
-    "venv",
-    ".direnv",
-    "__pycache__",
-    ".pytest_cache",
-    ".mypy_cache",
-    ".ruff_cache",
-    ".tox",
-    ".DS_Store",
-];
+/// Names that removing a single worktree passes over besides
+/// [`DISPOSABLE`]. They are too plain, or too likely to hold something of the
+/// user's, for cleanup to delete them unasked in many worktrees at once.
+const ALSO_REGENERABLE: &[&str] = &["out", "coverage", "tmp", ".direnv"];
 
 /// An agent that removing the worktree interrupts.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -146,7 +124,9 @@ impl WorktreeInspection {
 }
 
 /// The ignored paths worth a mention: what isn't build output, a cache or
-/// installed packages. An `.env` file is the example when there is one.
+/// installed packages, by the default names even if the user's own
+/// `worktree.cleanup.disposable` leaves them out. An `.env` file is
+/// the example when there is one.
 pub fn notable_ignored(ignored: &[String]) -> Option<NotableIgnored> {
     let name = |path: &str| {
         let path = path.trim_end_matches('/');
@@ -156,7 +136,8 @@ pub fn notable_ignored(ignored: &[String]) -> Option<NotableIgnored> {
         .iter()
         .filter(|path| {
             let name = name(path);
-            !REGENERABLE.contains(&name.as_str())
+            !DISPOSABLE.contains(&name.as_str())
+                && !ALSO_REGENERABLE.contains(&name.as_str())
                 && ![".pyc", ".log", ".tsbuildinfo"]
                     .iter()
                     .any(|ext| name.ends_with(ext))
