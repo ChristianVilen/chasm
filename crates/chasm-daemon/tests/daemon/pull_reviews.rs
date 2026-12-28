@@ -632,8 +632,14 @@ fn a_review_opened_again_soon_is_not_read_again() {
     let mut app = App::new(&live);
     open(&mut app);
     assert_eq!(review.lines("reads"), 1);
+    let handle = app.subscribe(topic.clone());
+    let first = wait(&mut app, handle, "the threads", |r| r.at.is_some());
     ok(app.act(Action::ReadReview { worktree }));
-    support::wait_until("another read", || review.lines("reads") == 2);
+    // To its end: an app that starts during a read waits for that one.
+    wait(&mut app, handle, "another read", |r| {
+        r.at != first.at && !r.reading
+    });
+    assert_eq!(review.lines("reads"), 2);
     drop(app);
     let mut app = App::new(&live);
     open(&mut app);
