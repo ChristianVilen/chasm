@@ -523,10 +523,13 @@ def spoiled(checkout, sha):
     return None
 
 
-def head_moves(checkout):
-    """Grows when HEAD moves, even away and back."""
-    log = git(checkout, "rev-parse", "--path-format=absolute", "--git-path", "logs/HEAD")
-    return os.path.getsize(log) if os.path.exists(log) else 0
+def last_move(checkout):
+    """The newest entry in HEAD's log, another one once HEAD has moved, even
+    away and back. `git gc` rewrites the log: it drops old entries and ends
+    one without a message in a tab."""
+    log = Path(git(checkout, "rev-parse", "--path-format=absolute", "--git-path", "logs/HEAD"))
+    entries = log.read_bytes().splitlines() if log.exists() else []
+    return entries[-1].rstrip() if entries else None
 
 
 def check_env(check):
@@ -544,7 +547,7 @@ def run_check(checkout, sha, store, name):
     own = place and take(store.path(name, ".lock"), 2)
     if not own or store.load(name):
         return
-    moves = head_moves(checkout)
+    moved = last_move(checkout)
     problem = spoiled(checkout, sha)
     if problem:
         return
@@ -596,7 +599,7 @@ def run_check(checkout, sha, store, name):
             if status or problem:
                 break
     problem = problem or look()
-    if not problem and head_moves(checkout) != moves:
+    if not problem and last_move(checkout) != moved:
         problem = "the checkout moved and came back"
     record |= {"exit": status, "spoiled": problem, "ended": time.time()}
     store.save(name, record)

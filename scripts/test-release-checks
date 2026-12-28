@@ -508,6 +508,21 @@ class EndToEnd(unittest.TestCase):
         verdict, jobs = self.status()
         self.assertEqual((verdict, jobs[BUILD]["accepted_by"]), ("wait", None))
 
+    def test_git_housekeeping_moves_nothing(self):
+        # A worktree's first log entry has no message, and gc adds a tab to it.
+        self.git("worktree", "add", "-q", "--detach", str(self.work / "tree"))
+        self.repo = self.work / "tree"
+        log = Path(self.git("rev-parse", "--path-format=absolute", "--git-path", "logs/HEAD"))
+        before = log.read_bytes()
+        (self.state / "hold-just").touch()
+        self.hosted(attempt(shell=("never_ran", 902)))
+        process = self.background()
+        self.until("local check", lambda: self.calls())
+        self.git("gc", "-q")
+        self.assertNotEqual(log.read_bytes(), before)
+        (self.state / "go").touch()
+        self.assertEqual(process.wait(30), 0)
+
     def test_a_renamed_job(self):
         jobs = attempt()
         jobs[3]["name"] = "macOS app"
