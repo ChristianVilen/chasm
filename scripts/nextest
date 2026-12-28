@@ -9,4 +9,7 @@ here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 # shellcheck source=scripts/lib/route-direct.sh
 source "$here/lib/route-direct.sh"
 route_direct nextest "$@"
+# shellcheck source=scripts/lib/frontend-threads.sh
+source "$here/lib/frontend-threads.sh"
+frontend_threads
 exec python3 -I "$here/nextest.py" "$@"

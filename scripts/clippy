@@ -17,6 +17,9 @@ here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 # shellcheck source=scripts/lib/route-direct.sh
 source "$here/lib/route-direct.sh"
 route_direct clippy "$@"
+# shellcheck source=scripts/lib/frontend-threads.sh
+source "$here/lib/frontend-threads.sh"
+frontend_threads
 
 export CHASM_BUILD_ID=${CHASM_BUILD_ID:-check} CHASM_BUILD_SEQ=${CHASM_BUILD_SEQ:-1}
 # See lib/bin/chasm-pkg-config.

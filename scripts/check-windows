@@ -6,6 +6,9 @@
 # compiled; see windows-cc.
 set -euo pipefail
 here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
+# shellcheck source=scripts/lib/frontend-threads.sh
+source "$here/lib/frontend-threads.sh"
+frontend_threads
 export CHASM_BUILD_ID=${CHASM_BUILD_ID:-check} CHASM_BUILD_SEQ=${CHASM_BUILD_SEQ:-1}
 CARGO_TARGET_DIR="$(dirname "$here")/target/windows"
 export CARGO_TARGET_DIR

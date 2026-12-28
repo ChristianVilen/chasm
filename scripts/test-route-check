@@ -10,7 +10,7 @@ repo=$work/repo bin=$work/bin
 mkdir -p "$repo/scripts/lib" "$repo/subdir" "$work/outside" "$bin"
 cp "$here"/{route-check,routed.py,check-command,prepare-check.py,changed-packages,bless} \
   "$here"/{nextest,clippy,clippy-darwin} "$repo/scripts/"
-cp "$here"/lib/{route-direct.sh,shared-features.sh,gpui-packages} "$repo/scripts/lib/"
+cp "$here"/lib/{route-direct.sh,frontend-threads.sh,shared-features.sh,gpui-packages} "$repo/scripts/lib/"
 for tool in bash git dirname python3 env awk cat grep sort rm sed mktemp chmod mkdir sleep; do
   ln -s "$(command -v "$tool")" "$bin/"
 done
@@ -112,6 +112,16 @@ expect "$repo"$'\nunset\n'"$lint" env RROUTE=0 scripts/clippy
 for side in local remote; do
   expect "$repo"$'\n'"$side"$'\n'"$lint" env RROUTE_SIDE=$side scripts/clippy
 done
+# rustc's threads are for the worker only, and keep the caller's flags.
+threads() {
+  # shellcheck disable=SC2016 # for the inner bash
+  env -u RUSTC_BOOTSTRAP -u RUSTFLAGS "$@" bash -c 'source scripts/lib/frontend-threads.sh
+    frontend_threads; echo "${RUSTC_BOOTSTRAP-unset} ${RUSTFLAGS-unset}"'
+}
+expect '1 -Zthreads=8' threads RROUTE_SIDE=remote
+expect '1 -Cx=y -Zthreads=8' threads RROUTE_SIDE=remote RUSTFLAGS=-Cx=y
+expect 'unset unset' threads RROUTE_SIDE=local
+expect 'unset unset' threads -u RROUTE_SIDE
 reject env RROUTE=1 scripts/clippy
 reject env RROUTE=1 scripts/clippy-darwin
 darwin=$'\n--target\naarch64-apple-darwin\n--target-dir\n'$repo/target/clippy-darwin

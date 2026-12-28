@@ -46,6 +46,11 @@ Every gate also type-checks the workspace for Windows on the worker. To run
 that alone:
 `scripts/route-check exec --exclude history -- scripts/check-windows --locked`.
 
+On the worker, rustc checks each crate on eight threads, an unstable feature
+that CI and releases don't use; see `scripts/lib/frontend-threads.sh`. If
+rustc crashes or hangs in a check there, run it once without: empty
+`frontend_threads` in that checkout first.
+
 Commands from one checkout take turns on the worker, so clippy waits while
 that checkout's tests run there.
 
