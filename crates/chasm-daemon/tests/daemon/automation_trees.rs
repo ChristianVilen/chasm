@@ -601,6 +601,12 @@ fn a_run_whose_worktree_is_removed_was_stopped() {
     let run = t.rig.detail(&id).unwrap().runs.remove(0);
     wait_until("its work", || path(&run).join("note").exists());
     let session = run.session.unwrap();
+    // The fake lists a foreground command as a task after 3s, or once told
+    // to. One listed between the inspection and the removal refuses that.
+    fs::write(t.rig.live.fake.path().join("task"), "").unwrap();
+    wait_until("its task", || {
+        !(t.rig.live.live_state(&session.to_string()).tasks).is_empty()
+    });
     t.rig.wake_up(session);
     t.remove(&run, true);
     let run = t.released(&id);
