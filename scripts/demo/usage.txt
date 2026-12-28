@@ -28,6 +28,7 @@ Usage:
   scripts/demo-app page --state DIR SESSION -- COMMAND [ARG...]
   scripts/demo-app cli --state DIR SESSION|none PATH -- ARG...
   scripts/demo-app drag --state DIR X Y X2 Y2 [hold]
+  scripts/demo-app press --state DIR X Y
   scripts/demo-app release --state DIR X Y
   scripts/demo-app paste --state DIR [--as-text] FILE
   scripts/demo-app drop --state DIR X Y FILE...
@@ -381,6 +382,9 @@ permission:
                flick does.
                With hold, the button stays down and the window draws
                the drag, for a shot of it; release lets it go at X, Y.
+  press        Move to X, Y and press the left button there, and keep it
+               down with the pointer still, as to hold a finger on a
+               device; move and release go on from there.
   paste        Paste FILE into the focused view as ⌘V would: an image by
                its extension, a video as Finder copies one, or else its
                text. With --as-text, as ⇧⌘V

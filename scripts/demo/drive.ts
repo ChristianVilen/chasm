@@ -34,6 +34,7 @@ const ARGUMENTS: Record<Driving, [number, number]> = {
   click: [2, 4],
   scroll: [4, 4],
   drag: [4, 5],
+  press: [2, 2],
   release: [2, 2],
   "wait-id": [1, 1],
   "click-id": [1, 1],
@@ -104,6 +105,7 @@ export async function drive(command: Driving, options: Options): Promise<void> {
     case "relaunch":
       return control(`${command} ${args.join(" ")}`);
     case "drag":
+    case "press":
     case "release":
       if (!args.every((arg) => NUMBER.test(arg) || (command === "drag" && arg === "hold"))) usage();
       return ask(`${command} ${args.join(" ")}`);

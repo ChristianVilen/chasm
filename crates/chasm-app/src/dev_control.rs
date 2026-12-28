@@ -59,6 +59,8 @@
 //! - `drag X Y X2 Y2 hold` presses there, moves to (X2, Y2) with a frame
 //!   after the drag starts and another once it is there, and keeps the
 //!   button down, so a shot shows the drag; `release X Y` lets it go.
+//! - `press X Y` presses there and keeps the button down, with the pointer
+//!   still; `move` and `release` go on from there.
 //! - `scroll X Y DX DY COUNT INTERVAL_MS` sends COUNT scroll events of
 //!   (DX, DY) pixels at (X, Y), INTERVAL_MS apart, as a trackpad would;
 //!   hover follows the pointer, so `move` there first.
@@ -744,6 +746,36 @@ async fn run(line: &str, window: AnyWindowHandle, cx: &mut AsyncApp) -> Result<S
             drawn(window, cx).await?;
             window.update(cx, |_, window, cx| {
                 window.dispatch_event(moved(to, Some(button)), cx);
+            })?;
+            drawn(window, cx).await?;
+            Ok(String::new())
+        }
+        (Some("press"), [x, y]) => {
+            let at = parse_point(x, y)?;
+            inside(window, at, cx)?;
+            let modifiers = Modifiers::default();
+            window.update(cx, |_, window, cx| {
+                window.dispatch_event(
+                    PlatformInput::MouseMove(MouseMoveEvent {
+                        position: at,
+                        pressed_button: None,
+                        modifiers,
+                    }),
+                    cx,
+                );
+            })?;
+            drawn(window, cx).await?;
+            window.update(cx, |_, window, cx| {
+                window.dispatch_event(
+                    PlatformInput::MouseDown(MouseDownEvent {
+                        button: MouseButton::Left,
+                        position: at,
+                        modifiers,
+                        click_count: 1,
+                        first_mouse: false,
+                    }),
+                    cx,
+                );
             })?;
             drawn(window, cx).await?;
             Ok(String::new())
