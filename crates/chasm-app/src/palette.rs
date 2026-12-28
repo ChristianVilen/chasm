@@ -431,6 +431,18 @@ const SPECS: &[Spec] = &[
         "ios simulator element view source code annotate note point pick",
     ),
     spec(
+        "relaunch-device-app",
+        "Relaunch app on device",
+        Group::Panes,
+        "ios simulator iphone ipad restart launch again start run",
+    ),
+    spec(
+        "open-device-link",
+        "Open link on device…",
+        Group::Panes,
+        "ios simulator iphone ipad url deep universal scheme browser",
+    ),
+    spec(
         "close-device",
         "Close device",
         Group::Panes,

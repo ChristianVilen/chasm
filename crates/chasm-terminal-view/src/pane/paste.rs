@@ -29,15 +29,18 @@ mod macos;
 #[cfg(target_os = "macos")]
 pub(super) use macos::clipboard_image;
 
-// GPUI turns FileDrop into mouse events *after* checking input modality.
-// Restore hover after typing before or during a drag so on_drop can hit-test.
-pub(super) fn file_drag(event: &DragMoveEvent<ExternalPaths>, window: &mut Window, cx: &mut App) {
+/// Has files that are dragged over an element after typing be dropped on it:
+/// GPUI turns a drop into mouse events only after it looked at what was used
+/// last, and finds nothing under the pointer while that is the keyboard. For
+/// `on_drag_move`.
+pub fn file_drag(event: &DragMoveEvent<ExternalPaths>, window: &mut Window, cx: &mut App) {
     if window.last_input_was_keyboard() && event.bounds.contains(&event.event.position) {
         restore_drag_hover(window, cx);
     }
 }
 
-pub(super) fn restore_drag_hover(window: &Window, cx: &mut App) {
+/// The same as a key is pressed during the drag.
+pub fn restore_drag_hover(window: &Window, cx: &mut App) {
     window.defer(cx, move |window, cx| {
         if cx.has_active_drag() && window.last_input_was_keyboard() {
             window.dispatch_event(

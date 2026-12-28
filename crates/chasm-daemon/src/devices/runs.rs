@@ -541,8 +541,9 @@ impl Run {
 
     /// As [`Self::note_step`], of a step that begins. Where only some shims
     /// know it, which one there is is waited for: nothing may be done before
-    /// that. A run that can't be served has none to be too old.
-    pub fn begin_step(&self, step: Step) -> Result<(), NotBegun> {
+    /// that. A run that can't be served has none to be too old, unless the
+    /// step `has_to_arrive`, as one by which the user takes control.
+    pub fn begin_step(&self, step: Step, has_to_arrive: bool) -> Result<(), NotBegun> {
         let request = Request::Step(Box::new(step));
         let needs = request.required_features();
         let deadline = Instant::now() + START;
@@ -554,10 +555,17 @@ impl Run {
                     if !features.contains(needs) {
                         return Err(NotBegun::TooOld);
                     }
-                    let _ = write_gated(stream, features, &request);
-                    return Ok(());
+                    let written = write_gated(stream, features, &request);
+                    return match written {
+                        Err(_) if has_to_arrive => Err(NotBegun::NoShim),
+                        _ => Ok(()),
+                    };
                 }
-                if needs.is_empty() || matches!(inner.link, DeviceLink::Unavailable { .. }) {
+                let unavailable = matches!(inner.link, DeviceLink::Unavailable { .. });
+                if has_to_arrive && unavailable {
+                    return Err(NotBegun::NoShim);
+                }
+                if !has_to_arrive && (needs.is_empty() || unavailable) {
                     return Ok(());
                 }
             }

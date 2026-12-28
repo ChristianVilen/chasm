@@ -8,9 +8,10 @@
 //! ([`Driver::act`]), such as for a crash, and iOS may end an app over a
 //! permission.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
+use std::sync::atomic::Ordering;
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -25,6 +26,7 @@ use super::super::core::{Core, lock};
 use super::super::runs::Run;
 use super::super::sim::SimError;
 use super::super::{check_bundle, store};
+use super::by_hand::in_words;
 use super::{
     Driver, ERROR_TEXT, Early, LOOK, STEP_TEXT, not_done, plain, quoted, report, shown_expectation,
     verdict,
@@ -91,7 +93,7 @@ fn usage_keys(service: &str) -> &'static [&'static str] {
 
 impl Core {
     /// The ID of the running device whose simulator is `udid`.
-    fn device_of(&self, udid: &str) -> Option<String> {
+    pub(super) fn device_of(&self, udid: &str) -> Option<String> {
         let st = self.state();
         let is = |l: &super::super::core::Live| l.udid.as_deref() == Some(udid);
         (st.live.iter().find(|(_, l)| is(l))).map(|(id, _)| id.clone())
@@ -353,7 +355,15 @@ impl Driver<'_> {
 
     /// Why a setting couldn't be made.
     fn not_set(&self, e: &SimError) -> Box<DeviceReport> {
-        let p = e.problem();
+        let mut p = e.problem();
+        if self.by_hand {
+            p.message = in_words(e);
+            let outcome = match e {
+                SimError::TimedOut(_) | SimError::Half(_) => DeviceOutcome::Unsure,
+                _ => DeviceOutcome::NotDone,
+            };
+            return Box::new(report(outcome, p.message, p.hint));
+        }
         match e {
             SimError::TimedOut(_) => self.unread(e),
             SimError::Half(_) => Box::new(report(DeviceOutcome::Unsure, p.message, LOOK)),
@@ -363,6 +373,9 @@ impl Driver<'_> {
 
     /// What to say of a setting that was made and can't be read back.
     fn unread(&self, e: &SimError) -> Box<DeviceReport> {
+        if self.by_hand {
+            return Box::new(report(DeviceOutcome::Unsure, in_words(e), ""));
+        }
         let why = self.plain(&e.problem().message, ERROR_TEXT);
         let what = format!("{why}, so it may be done or not.");
         Box::new(report(DeviceOutcome::Unsure, what, LOOK))
@@ -552,10 +565,15 @@ impl Driver<'_> {
             return Err(Box::new(not_done("No file was named.", "")));
         }
         let _turn = lock(&self.run.shown.settings.adding);
+        if self.gone.load(Ordering::SeqCst) {
+            // Whoever asked may have taken the files away.
+            return Err(Box::new(not_done("Nobody waited for them.", "")));
+        }
         let sims = &self.core.sims;
         let all: Vec<PathBuf> = photos.iter().chain(&videos).cloned().collect();
         let names = all.iter().filter_map(|f| f.file_name());
-        let names: Vec<_> = names.map(|n| n.to_string_lossy().into_owned()).collect();
+        let names: BTreeSet<_> = names.map(|n| n.to_string_lossy().into_owned()).collect();
+        let names: Vec<_> = names.into_iter().collect();
         let before = sims.photos(self.udid, &names);
         // A photo and a video of one name may be one live photo.
         let mut stems = BTreeMap::<_, [u64; 2]>::new();
@@ -569,9 +587,18 @@ impl Driver<'_> {
         let end = Instant::now() + ARRIVES;
         let came = loop {
             let now = sims.photos(self.udid, &names);
-            let came = (now.zip(before)).map(|(now, before)| now.saturating_sub(before));
-            let over = added.is_err() || Instant::now() >= end;
-            if over || came.is_none_or(|came| came >= least) {
+            let came = now.zip(before.as_ref()).map(|(now, before)| {
+                let more = now
+                    .iter()
+                    .zip(before)
+                    .map(|(now, b)| now.saturating_sub(*b));
+                more.collect::<Vec<_>>()
+            });
+            let over = added.is_err() && came.is_some() || Instant::now() >= end;
+            // Setting its library up for the first ones, the device can't have
+            // it read.
+            let all = (came.as_ref()).is_some_and(|c| c.iter().sum::<u64>() >= least);
+            if over || all || before.is_none() {
                 break came;
             }
             thread::sleep(POLL);
@@ -584,30 +611,54 @@ impl Driver<'_> {
         let what = [some(photos.len(), "photo"), some(videos.len(), "video")];
         let what = what.into_iter().flatten().collect::<Vec<_>>().join(" and ");
         let why = added.err();
-        match (came, &why) {
-            (Some(0) | None, Some(e)) => Err(self.not_set(e)),
-            (Some(came), None) if came >= least => {
+        let missing = |came: &[u64]| {
+            let came: BTreeMap<_, _> = names
+                .iter()
+                .map(String::as_str)
+                .zip(came.iter().copied())
+                .collect();
+            left_out(&all, &came)
+        };
+        let missing = came.as_deref().map(missing).unwrap_or_default();
+        let came = came.map(|came| came.iter().sum::<u64>());
+        let mut answer = match (came, &why) {
+            (Some(0) | None, Some(e)) => *self.not_set(e),
+            (Some(came), _) if came >= least => {
                 let what = format!(
                     "Added {what} to the library. The photo picker shows the newest first, by \
                      when each was taken."
                 );
-                Ok(report(DeviceOutcome::Done, what, ""))
+                report(DeviceOutcome::Done, what, "")
             }
-            (None, None) => Ok(report(
+            (None, None) => report(
                 DeviceOutcome::Unsure,
                 format!("The device took {what}, but its library can't be read."),
                 "See in the app's photo picker whether they are there",
-            )),
+            ),
             (Some(came), _) => {
-                let why = why.map(|e| self.plain(&e.problem().message, ERROR_TEXT));
-                let why = why.map_or(String::new(), |why| format!(" It says: {why}."));
-                Err(Box::new(report(
+                let why = match &why {
+                    Some(e) if self.by_hand => format!(" {}", in_words(e)),
+                    Some(e) => {
+                        let why = self.plain(&e.problem().message, ERROR_TEXT);
+                        format!(" It says: {why}.")
+                    }
+                    None => String::new(),
+                };
+                let named: BTreeSet<_> = missing.iter().collect();
+                let named: Vec<_> = named.iter().map(|name| plain(name, STEP_TEXT)).collect();
+                let named = match &named[..] {
+                    [] => String::new(),
+                    named => format!(" Missing: {}.", plain(&named.join(", "), ERROR_TEXT)),
+                };
+                report(
                     DeviceOutcome::Unsure,
-                    format!("Of {what} only {came} came into the library.{why}"),
+                    format!("Of {what} only {came} came into the library.{named}{why}"),
                     "Add those that are missing one by one, to see which the device can't read",
-                )))
+                )
             }
-        }
+        };
+        answer.left_out = missing;
+        Ok(answer)
     }
 
     fn quit(&self, bundle: &str) -> Early<DeviceReport> {
@@ -655,6 +706,36 @@ impl Driver<'_> {
         };
         found().unwrap_or_else(|early| *early)
     }
+}
+
+/// The names of the `files` that didn't come, going by how many `came` of
+/// each name: one as often as files of it are missing. A photo and a video of
+/// one name may be one live photo, which has the name of either.
+fn left_out(files: &[PathBuf], came: &BTreeMap<&str, u64>) -> Vec<String> {
+    let name = |file: &Path| {
+        let name = file.file_name().unwrap_or_default();
+        name.to_string_lossy().into_owned()
+    };
+    let kind = |file: &Path| DeviceMedia::of(&file.to_string_lossy());
+    let mut came: BTreeMap<String, u64> = came.iter().map(|(n, c)| ((*n).to_owned(), *c)).collect();
+    let paired = |file: &Path| {
+        let mut others = (files.iter())
+            .filter(|other| other.file_stem() == file.file_stem() && kind(other) != kind(file));
+        others.any(|other| came.get(&name(other)).is_some_and(|c| *c > 0))
+    };
+    let singles: Vec<_> = files
+        .iter()
+        .filter(|f| !paired(f))
+        .map(|f| name(f))
+        .collect();
+    let mut left = Vec::new();
+    for name in singles {
+        match came.get_mut(&name) {
+            Some(more) if *more > 0 => *more -= 1,
+            _ => left.push(name),
+        }
+    }
+    left
 }
 
 /// Whether an app came with the system.
@@ -705,4 +786,25 @@ fn changed(
         }
     }
     (users, others)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn each_file_that_did_not_come_is_named() {
+        let left = |files: &[&str], came: &[(&str, u64)]| {
+            let files: Vec<_> = files.iter().map(PathBuf::from).collect();
+            left_out(&files, &came.iter().copied().collect())
+        };
+        let twins = ["x/a.png", "y/a.png"];
+        assert_eq!(left(&twins, &[("a.png", 0)]), ["a.png", "a.png"]);
+        assert_eq!(left(&twins, &[("a.png", 1)]), ["a.png"]);
+        assert!(left(&twins, &[("a.png", 2)]).is_empty());
+        // One live photo.
+        let pair = ["a.jpg", "a.mov"];
+        assert!(left(&pair, &[("a.jpg", 1), ("a.mov", 0)]).is_empty());
+        assert_eq!(left(&pair, &[]), ["a.jpg", "a.mov"]);
+    }
 }

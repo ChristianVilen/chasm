@@ -127,6 +127,7 @@ impl World {
             actor,
             verb,
             probe: false,
+            by_hand: false,
             gone: &Default::default(),
         };
         drive::run(&self.core, &asked)

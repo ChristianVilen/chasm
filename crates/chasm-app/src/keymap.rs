@@ -723,6 +723,8 @@ impl Cmd {
             "close-device" => CloseDevice,
             "look-back-device" => LookBackDevice,
             "inspect-device" => InspectDevice,
+            "relaunch-device-app" => RelaunchDeviceApp,
+            "open-device-link" => OpenDeviceLink,
             "choose-device" => ChooseDevice,
             "maximise-browser" => MaximiseBrowser,
             "clear-browser-data" => ClearBrowserData,

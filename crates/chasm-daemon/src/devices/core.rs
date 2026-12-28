@@ -972,6 +972,7 @@ impl Core {
                         problem: None,
                         profile: None,
                         location: None,
+                        launched: None,
                     };
                     store::add_device(&db, &device)?;
                     id

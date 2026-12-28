@@ -224,6 +224,8 @@ fn needs_panes(cmd: Cmd) -> bool {
                 | Cmd::CloseDevice
                 | Cmd::LookBackDevice
                 | Cmd::InspectDevice
+                | Cmd::RelaunchDeviceApp
+                | Cmd::OpenDeviceLink
                 | Cmd::ChooseDevice
         )
 }
@@ -424,6 +426,8 @@ impl Shell {
             }
             Cmd::LookBackDevice => return self.look_back_on_device(window, cx),
             Cmd::InspectDevice => return self.inspect_device(window, cx),
+            Cmd::RelaunchDeviceApp => return self.relaunch_on_device(window, cx),
+            Cmd::OpenDeviceLink => return self.open_link_on_device(window, cx),
             Cmd::ChooseDevice => return self.open_palette(Some(List::Devices), window, cx),
             Cmd::ShowProcesses => return self.toggle_all_processes(window, cx),
             Cmd::MaximiseChanges => return self.maximise_changes(None, window, cx),

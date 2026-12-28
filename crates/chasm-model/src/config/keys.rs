@@ -376,6 +376,8 @@ pub const COMMAND_NAMES: &[&str] = &[
     "close-device",
     "look-back-device",
     "inspect-device",
+    "relaunch-device-app",
+    "open-device-link",
     "choose-device",
 ];
 

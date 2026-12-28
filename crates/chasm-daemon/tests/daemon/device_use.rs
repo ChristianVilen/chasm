@@ -146,6 +146,7 @@ impl World {
         let request = ctl::Request::Device(Box::new(DeviceUse {
             worktree: None,
             from: Some(self.agent),
+            by_hand: false,
             verb,
         }));
         match self.fx.live.ctl(request) {
@@ -772,14 +773,19 @@ impl World {
 
     /// The user does it, as in the pane.
     fn user_sets(&self, setting: DeviceSetting) -> DeviceReport {
+        self.by_hand(DeviceVerb::Set {
+            setting,
+            expect: None,
+            limit_ms: None,
+        })
+    }
+
+    fn by_hand(&self, verb: DeviceVerb) -> DeviceReport {
         let request = ctl::Request::Device(Box::new(DeviceUse {
             worktree: self.row().map(|r| r.worktree),
             from: None,
-            verb: DeviceVerb::Set {
-                setting,
-                expect: None,
-                limit_ms: None,
-            },
+            by_hand: true,
+            verb,
         }));
         match self.fx.live.ctl(request) {
             ctl::Response::Device(report) => *report,
@@ -935,6 +941,82 @@ fn photos_are_done_once_they_are_in_the_library() {
     let files = vec!["/nowhere/a.png".to_owned()];
     let missing = w.set(DeviceSetting::AddPhotos { files });
     assert!(missing.message.contains("isn't a file"), "{missing:?}");
+    // Which didn't come is told by name, those of a name there already too.
+    let half = add(&["a.png", "broken.png", "d.jpg"]);
+    assert_eq!(half.outcome, DeviceOutcome::Unsure, "{half:?}");
+    assert_eq!(half.left_out, ["broken.png"]);
+    assert!(half.message.contains("Missing: broken.png."), "{half:?}");
+}
+
+fn by_hand(input: DeviceInput) -> DeviceVerb {
+    DeviceVerb::Act {
+        input,
+        expect: None,
+        limit_ms: None,
+    }
+}
+
+#[test]
+fn a_link_the_user_opens_takes_control_from_an_agent_and_keeps_it() {
+    let mut w = World::new();
+    assert_eq!(w.tap("Sign in", None).outcome, DeviceOutcome::Done);
+    let row = w.wait("the agent to have control", |r| {
+        r.run.as_ref().is_some_and(|run| run.control.is_some())
+    });
+    assert!(!in_control(&row));
+    let url = "app://list".to_owned();
+    let opened = w.by_hand(by_hand(DeviceInput::OpenUrl { url }));
+    assert_eq!(opened.outcome, DeviceOutcome::Done, "{opened:?}");
+    w.wait("the user to have control", in_control);
+    let refused = w.tap("Ada", None);
+    assert_eq!(refused.outcome, DeviceOutcome::NotInControl, "{refused:?}");
+}
+
+#[test]
+fn the_app_launched_last_is_launched_again_after_a_close_too() {
+    let mut w = World::new();
+    let relaunch = || by_hand(DeviceInput::Relaunch {});
+    let none = w.by_hand(relaunch());
+    assert_eq!(none.outcome, DeviceOutcome::NotDone, "{none:?}");
+    assert!(!in_control(&w.row().unwrap()), "nothing was done");
+    let app = "/build/App.app".into();
+    w.command(Some(w.agent), DeviceCommand::Install { app });
+    w.act(
+        DeviceInput::Launch {
+            bundle: "test.App".into(),
+            args: vec!["-token=hunter2horse".into()],
+            env: Default::default(),
+        },
+        None,
+    );
+    let row = w.wait("the app to be known", |r| r.launched.is_some());
+    assert_eq!(row.launched.as_deref(), Some("App"));
+    let again = w.by_hand(relaunch());
+    assert_eq!(again.outcome, DeviceOutcome::Done, "{again:?}");
+    w.wait("the user to have control", in_control);
+    let steps = steps_of(&w);
+    let launch = StepPart::Began {
+        doing: Doing::Launch { app: "App".into() },
+    };
+    assert_eq!(steps.last().unwrap().0[0], launch);
+
+    w.command(None, DeviceCommand::Close { delete: false });
+    let off = w.wait("it to be off", |r| r.phase == DevicePhase::Off {});
+    assert_eq!(off.launched.as_deref(), Some("App"));
+    w.open();
+    let again = w.by_hand(relaunch());
+    assert_eq!(again.outcome, DeviceOutcome::Done, "{again:?}");
+}
+
+#[test]
+fn a_link_too_long_for_a_device_is_refused_whoever_opens_it() {
+    let w = World::new();
+    let url = format!("app://{}", "x".repeat(chasm_protocol::DEVICE_LINK_MAX));
+    let input = || DeviceInput::OpenUrl { url: url.clone() };
+    for told in [w.act(input(), None), w.by_hand(by_hand(input()))] {
+        assert_eq!(told.outcome, DeviceOutcome::NotDone, "{told:?}");
+        assert!(told.message.contains("too long"), "{told:?}");
+    }
 }
 
 #[test]
@@ -943,6 +1025,7 @@ fn what_the_user_waits_for_after_a_setting_leaves_the_device_to_the_agent() {
     let request = ctl::Request::Device(Box::new(DeviceUse {
         worktree: Some(w.wait("a row", |_| true).worktree),
         from: None,
+        by_hand: false,
         verb: DeviceVerb::Set {
             setting: appearance(DeviceAppearance::Dark),
             expect: Some(DeviceExpect::Appears("Nowhere".into())),

@@ -12,7 +12,7 @@
 //! [`containment`](Simulators::containment) checks the result after every
 //! boot, since a system may keep paths somewhere else one day.
 
-use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fs;
 use std::io::{self, BufRead, BufReader, Read};
 use std::path::{Path, PathBuf};
@@ -848,7 +848,7 @@ impl Simulators for Simctl {
     fn open_url(&self, udid: &str, url: &str) -> Result<(), SimError> {
         // A URL has a scheme, so it can't be taken for an option.
         if url::Url::parse(url).is_err() {
-            return Err(SimError::Failed(
+            return Err(SimError::Refused(
                 "that isn't a URL with a scheme, such as https: or the app's own".to_owned(),
             ));
         }
@@ -856,7 +856,7 @@ impl Simulators for Simctl {
         opened.map(drop).map_err(|e| match e {
             SimError::Failed(why) if is_unclaimed(&why) => {
                 let scheme = url.split(':').next().unwrap_or_default();
-                SimError::Failed(format!("no app on the device opens `{scheme}:` links"))
+                SimError::Refused(format!("no app on the device opens `{scheme}:` links"))
             }
             e => e,
         })
@@ -940,28 +940,16 @@ impl Simulators for Simctl {
         added.map_err(|e| match e {
             // How `simctl` ends over a file that isn't what its name says.
             SimError::Failed(why) if why.contains("uncaught exception") => {
-                failed("the device couldn't read a file: it isn't what its name says")
+                let why = "the device couldn't read a file: it isn't what its name says";
+                SimError::Refused(why.to_owned())
             }
             e => e,
         })
     }
 
-    fn photos(&self, udid: &str, names: &[String]) -> Option<u64> {
+    fn photos(&self, udid: &str, names: &[String]) -> Option<Vec<u64>> {
         let library = self.device(udid).join("data/Media/PhotoData/Photos.sqlite");
-        if !library.exists() {
-            return Some(0);
-        }
-        let flags = OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX;
-        let db = Connection::open_with_flags(library, flags).ok()?;
-        db.busy_timeout(Duration::from_secs(2)).ok()?;
-        let count = "SELECT count(*) FROM ZASSET a \
-                     JOIN ZADDITIONALASSETATTRIBUTES b ON b.ZASSET = a.Z_PK \
-                     WHERE a.ZTRASHEDSTATE = 0 AND b.ZORIGINALFILENAME = ?1";
-        let mut count = db.prepare(count).ok()?;
-        let names: BTreeSet<_> = names.iter().collect();
-        (names.iter())
-            .map(|name| count.query_row([name], |r| r.get::<_, u64>(0)).ok())
-            .sum()
+        photos_named(&library, names)
     }
 
     fn quit(&self, udid: &str, bundle: &str) -> Result<(), SimError> {
@@ -1044,6 +1032,30 @@ impl Simulators for Simctl {
     }
 }
 
+/// How many photos and videos that aren't deleted came from files of each of
+/// these names, if the library can be read.
+fn photos_named(library: &Path, names: &[String]) -> Option<Vec<u64>> {
+    if !library.exists() {
+        return Some(vec![0; names.len()]);
+    }
+    let flags = OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX;
+    let db = Connection::open_with_flags(library, flags).ok()?;
+    db.busy_timeout(Duration::from_secs(2)).ok()?;
+    // A device begins with a library of an older make, whose table has
+    // another name, and renews it when it first uses it.
+    let mut count = ["ZASSET", "ZGENERICASSET"].iter().find_map(|assets| {
+        let count = format!(
+            "SELECT count(*) FROM {assets} a \
+             JOIN ZADDITIONALASSETATTRIBUTES b ON b.ZASSET = a.Z_PK \
+             WHERE a.ZTRASHEDSTATE = 0 AND b.ZORIGINALFILENAME = ?1"
+        );
+        db.prepare(&count).ok()
+    })?;
+    (names.iter())
+        .map(|name| count.query_row([name], |r| r.get::<_, u64>(0)).ok())
+        .collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1078,6 +1090,28 @@ mod tests {
             "today": {"iconLists": [[]]},
         });
         assert_eq!(icons, left);
+    }
+
+    #[test]
+    fn a_photo_library_is_read_before_the_device_first_used_it_too() {
+        let dir = tempfile::tempdir().unwrap();
+        let library = dir.path().join("Photos.sqlite");
+        let names = ["a.png".to_owned(), "b.png".to_owned()];
+        assert_eq!(photos_named(&library, &names), Some(vec![0, 0]));
+        let db = Connection::open(&library).unwrap();
+        db.execute_batch(
+            "CREATE TABLE ZGENERICASSET (Z_PK INTEGER PRIMARY KEY, ZTRASHEDSTATE INTEGER);
+             CREATE TABLE ZADDITIONALASSETATTRIBUTES (ZASSET INTEGER, ZORIGINALFILENAME TEXT);
+             INSERT INTO ZGENERICASSET VALUES (1, 0), (2, 1);
+             INSERT INTO ZADDITIONALASSETATTRIBUTES VALUES (1, 'a.png'), (2, 'b.png');",
+        )
+        .unwrap();
+        assert_eq!(photos_named(&library, &names), Some(vec![1, 0]));
+        db.execute_batch("ALTER TABLE ZGENERICASSET RENAME TO ZASSET")
+            .unwrap();
+        assert_eq!(photos_named(&library, &names), Some(vec![1, 0]));
+        db.execute_batch("DROP TABLE ZASSET").unwrap();
+        assert_eq!(photos_named(&library, &names), None);
     }
 
     #[test]

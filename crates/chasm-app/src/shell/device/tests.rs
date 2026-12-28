@@ -774,3 +774,130 @@ fn the_key_beside_hand_back_hands_back(cx: &mut TestAppContext) {
     wait("no control", cx, |cx| control(&pane, cx).is_none());
     assert_eq!(left.get(), 1);
 }
+
+/// The user asks for a link to open.
+fn asks_for_link(pane: &Entity<DevicePane>, cx: &mut VisualTestContext) {
+    cx.update(|window, cx| pane.update(cx, |p, cx| p.ask_for_link(window, cx)));
+    cx.run_until_parked();
+}
+
+fn link_text(pane: &Entity<DevicePane>, cx: &mut VisualTestContext) -> String {
+    pane.read_with(cx, |p, cx| p.by_hand.link.editor.read(cx).text().to_owned())
+}
+
+#[gpui::test]
+fn the_field_for_a_link_has_the_keys_and_the_device_gets_none(cx: &mut TestAppContext) {
+    let shim = Shim::start();
+    let (pane, cx) = mount(&shim.paths, cx);
+    go_live(&pane, cx);
+    let copy = |text: &str, cx: &mut VisualTestContext| {
+        let item = ClipboardItem::new_string(text.to_owned());
+        cx.update(|_, cx| cx.write_to_clipboard(item));
+    };
+    let has_keys = |cx: &mut VisualTestContext| {
+        cx.run_until_parked();
+        cx.update(|window, cx| pane.read(cx).focus.is_focused(window))
+    };
+    copy("quay://boat/cedar", cx);
+    asks_for_link(&pane, cx);
+    assert_eq!(link_text(&pane, cx), "quay://boat/cedar");
+    // Typing takes the place of what was filled in.
+    cx.simulate_input("a");
+    assert_eq!(link_text(&pane, cx), "a");
+    cx.simulate_keystrokes("escape");
+    assert!(cx.debug_bounds("device-link").is_none());
+    assert!(has_keys(cx));
+
+    // What isn't a link isn't offered.
+    copy("some words", cx);
+    asks_for_link(&pane, cx);
+    assert_eq!(link_text(&pane, cx), "");
+    cx.simulate_keystrokes("enter");
+    assert!(cx.debug_bounds("device-link").is_some(), "nothing to open");
+    // A click on the device only puts the card away.
+    let placed = pane.read_with(cx, |p, _| p.placed.get().unwrap());
+    let at = placed.to_window(DevicePoint::new(20., 20.));
+    cx.simulate_click(at, Modifiers::none());
+    assert!(cx.debug_bounds("device-link").is_none());
+    assert!(has_keys(cx));
+    assert_eq!(shim.input(), []);
+    assert_eq!(control(&pane, cx), None);
+}
+
+#[gpui::test]
+fn a_link_that_could_not_be_opened_stays_with_the_reason(cx: &mut TestAppContext) {
+    let shim = Shim::start();
+    let (pane, cx) = mount(&shim.paths, cx);
+    go_live(&pane, cx);
+    asks_for_link(&pane, cx);
+    cx.simulate_input("quay://boat");
+    // No chasmd answers.
+    cx.simulate_keystrokes("enter");
+    let failed =
+        |cx: &mut VisualTestContext| pane.read_with(cx, |p, _| p.by_hand.link.error.is_some());
+    wait("the reason", cx, failed);
+    assert_eq!(link_text(&pane, cx), "quay://boat");
+    let focused = cx.update(|window, cx| {
+        let editor = pane.read(cx).by_hand.link.editor.clone();
+        gpui::Focusable::focus_handle(editor.read(cx), cx).is_focused(window)
+    });
+    assert!(focused);
+    // It goes with the device.
+    pane.update(cx, |p, cx| {
+        p.set_lease(Lease::Held(Card::default()), cx);
+    });
+    cx.run_until_parked();
+    assert!(cx.debug_bounds("device-link").is_none());
+}
+
+/// Drops the files of these names on the pane.
+fn drops(names: &[&str], cx: &mut VisualTestContext) {
+    let position = point(px(200.), px(300.));
+    let paths = names.iter().map(PathBuf::from).collect::<Vec<_>>();
+    cx.simulate_event(gpui::FileDropEvent::Entered {
+        position,
+        paths: gpui::ExternalPaths(paths.into()),
+    });
+    cx.simulate_event(gpui::FileDropEvent::Pending { position });
+    cx.run_until_parked();
+    assert!(cx.debug_bounds("device-drop").is_some());
+    cx.simulate_event(gpui::FileDropEvent::Submit { position });
+    cx.run_until_parked();
+    assert!(cx.debug_bounds("device-drop").is_none());
+}
+
+#[gpui::test]
+fn files_are_added_only_to_a_device_that_shows_what_it_is_at(cx: &mut TestAppContext) {
+    let shim = Shim::start();
+    let (pane, cx) = mount(&shim.paths, cx);
+    go_live(&pane, cx);
+    let says = |cx: &mut VisualTestContext| {
+        pane.read_with(cx, |p, _| {
+            p.by_hand.says().map(|told| told.says.to_string())
+        })
+    };
+    // Typing before a drag must not keep it from being dropped.
+    cx.update(|window, cx| window.focus(&pane.read(cx).focus.clone(), cx));
+    cx.simulate_keystrokes("a");
+    drops(&["/nowhere/notes.txt"], cx);
+    assert!(says(cx).unwrap().starts_with("notes.txt isn't"));
+    drops(&["/nowhere/a.png"], cx);
+    let told = |cx: &mut VisualTestContext| says(cx).is_some_and(|s| s.contains("couldn't be"));
+    wait("what became of it", cx, told);
+
+    let failed = std::rc::Rc::new(std::cell::Cell::new(0));
+    let counts = failed.clone();
+    cx.update(|window, cx| {
+        cx.subscribe(&pane, move |_, event: &DeviceEvent, _| {
+            if matches!(event, DeviceEvent::Failed(_)) {
+                counts.set(counts.get() + 1);
+            }
+        })
+        .detach();
+        pane.update(cx, |p, cx| p.toggle_inspecting(window, cx));
+    });
+    let before = says(cx);
+    drops(&["/nowhere/a.png"], cx);
+    assert_eq!(failed.get(), 1, "it is said, and nothing is begun");
+    assert_eq!(says(cx), before);
+}

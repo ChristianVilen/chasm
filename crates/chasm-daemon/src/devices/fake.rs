@@ -54,6 +54,9 @@ pub(crate) struct FakeSim {
     pub ended: BTreeSet<String>,
     #[serde(default)]
     pub photos: Vec<String>,
+    /// Set by an import, for the library to be found unreadable once.
+    #[serde(default)]
+    pub library_busy: bool,
 }
 
 type Then = Arc<dyn Fn(&Fake) -> Result<(), SimError> + Send + Sync>;
@@ -618,13 +621,20 @@ impl Simulators for Fake {
         let names = files.iter().filter_map(|f| f.file_name());
         let names = names.map(|name| name.to_string_lossy().into_owned());
         let taken: Vec<_> = names.filter(|name| !name.contains("broken")).collect();
-        self.with(udid, |s| s.photos.extend(taken))?;
+        self.with(udid, |s| {
+            s.photos.extend(taken);
+            s.library_busy = true;
+        })?;
         self.told(then)
     }
 
-    fn photos(&self, udid: &str, names: &[String]) -> Option<u64> {
-        let named = |s: &mut FakeSim| s.photos.iter().filter(|p| names.contains(p)).count();
-        self.with(udid, named).ok().map(|n| n as u64)
+    fn photos(&self, udid: &str, names: &[String]) -> Option<Vec<u64>> {
+        let has = |s: &FakeSim, name| s.photos.iter().filter(|p| *p == name).count() as u64;
+        let each = |s: &mut FakeSim| {
+            let busy = std::mem::take(&mut s.library_busy);
+            (!busy).then(|| names.iter().map(|name| has(s, name)).collect())
+        };
+        self.with(udid, each).ok().flatten()
     }
 
     fn quit(&self, udid: &str, bundle: &str) -> Result<(), SimError> {

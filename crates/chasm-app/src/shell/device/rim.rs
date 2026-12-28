@@ -98,6 +98,13 @@ impl Rim {
         self.around.len() == 4 && self.notch.is_empty()
     }
 
+    /// Covers the screen itself, with a line of `width` along its edge.
+    pub fn cover(&self, over: Rgba, line: Rgba, width: Pixels, window: &mut Window) {
+        paint(std::slice::from_ref(&self.around), over, window);
+        let inside = beside(&self.around, -width);
+        band(self.around.clone(), inside, line, window);
+    }
+
     /// Covers what the screen doesn't have of a picture painted over its
     /// whole rectangle, and paints the frame around it.
     pub fn paint(&self, colors: Colors, window: &mut Window) {

@@ -357,6 +357,7 @@ mod tests {
             inspection: None,
             settings: None,
             data: None,
+            left_out: Vec::new(),
         }
     }
 

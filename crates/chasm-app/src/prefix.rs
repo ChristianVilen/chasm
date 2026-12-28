@@ -350,6 +350,11 @@ pub enum Cmd {
     /// Points at something on the device beside the chat to get the code
     /// that made it, or goes back to using the device.
     InspectDevice,
+    /// Launches the app that was launched last on the device beside the chat
+    /// again.
+    RelaunchDeviceApp,
+    /// Asks for a link to open on the device beside the chat.
+    OpenDeviceLink,
     /// Lists the kinds of devices to open one.
     ChooseDevice,
     /// Runs a configured popup: the call `n` of the keymap.

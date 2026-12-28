@@ -9,6 +9,7 @@
 //! The picture is an iOS Simulator's, so only macOS has the pane.
 
 mod beside;
+mod by_hand;
 mod fitting;
 mod follow;
 mod frames;
@@ -67,6 +68,7 @@ use gpui::{
 };
 
 pub(super) use beside::Devices;
+use by_hand::ByHand;
 use fitting::Fitting;
 use frames::Frames;
 use geometry::{Placed, Shape};
@@ -88,10 +90,12 @@ use timeline::{MomentNote, Timeline};
 pub(crate) use timeline::{MomentPicture, then};
 use way::Way;
 
-actions!(device, [Leave]);
+actions!(device, [Leave, OpenLink, CloseLink]);
 
 /// The pane's key context.
 pub(super) const KEY_CONTEXT: &str = "Device";
+/// The key context around the field of a link to open.
+const LINK_CONTEXT: &str = "DeviceLink";
 /// Gives the device back to agents, if the user has control, and the keyboard
 /// back to the chat. Esc alone is the device's.
 const LEAVE_KEY: &str = "shift-escape";
@@ -101,7 +105,12 @@ const PRESS: Duration = Duration::from_millis(60);
 const COMPLAINT: Duration = Duration::from_secs(4);
 
 pub(super) fn bind_keys(cx: &mut App) {
-    cx.bind_keys([KeyBinding::new(LEAVE_KEY, Leave, Some(KEY_CONTEXT))]);
+    let link = format!("{LINK_CONTEXT} > Editor");
+    cx.bind_keys([
+        KeyBinding::new(LEAVE_KEY, Leave, Some(KEY_CONTEXT)),
+        KeyBinding::new("enter", OpenLink, Some(&link)),
+        KeyBinding::new("escape", CloseLink, Some(&link)),
+    ]);
 }
 
 /// What the pane asks of the window.
@@ -155,6 +164,8 @@ enum Menu {
     More,
     /// The features that are off, a level into it.
     Off,
+    /// How apps look, a level into it.
+    Appearance,
 }
 
 /// A device that the side button put to sleep.
@@ -220,6 +231,7 @@ struct DevicePane {
     /// Until when that may be waited for.
     waits: Option<Task<()>>,
     inspector: Inspector,
+    by_hand: ByHand,
     /// The last shape known, kept so the outline stays as it is while
     /// nothing says what the screen is.
     shape: Shape,
@@ -318,6 +330,7 @@ impl DevicePane {
             kept: None,
             waits: None,
             inspector: Inspector::new(cx),
+            by_hand: ByHand::new(cx),
             shape: Shape::PHONE,
             shape_of: SharedString::default(),
             way: Way::default(),
@@ -420,6 +433,7 @@ impl DevicePane {
     fn disconnect(&mut self, cx: &App) {
         self.way.leave();
         self.menu = None;
+        self.by_hand.link.open = false;
         self.link = None;
         self.hears = None;
         self.connection = Connection::Connecting;
@@ -516,8 +530,9 @@ impl DevicePane {
 
     fn lose(&mut self, cx: &mut Context<Self>) {
         self.way.had = Some(self.who());
-        // It is drawn only while the device runs, and would come back.
+        // They are drawn only while the device runs, and would come back.
         self.menu = None;
+        self.by_hand.link.open = false;
         self.forget_input();
         self.frames.set_service(None);
         self.copies.clear();
@@ -621,6 +636,7 @@ impl DevicePane {
         self.wheel = None;
         // They would come back with the pane.
         self.menu = None;
+        self.by_hand.link.open = false;
         self.timeline.menu = None;
     }
 
@@ -715,6 +731,9 @@ impl DevicePane {
     }
 
     fn key_down(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        if cx.has_active_drag() {
+            chasm_terminal_view::restore_drag_hover(window, cx);
+        }
         if self.inspector.soon {
             self.inspector.soon = event.keystroke.key != "escape";
             return cx.stop_propagation();
@@ -902,6 +921,7 @@ impl DevicePane {
         if self.leaving_hands_back() {
             self.hand_back(cx);
         }
+        self.by_hand.link.open = false;
         cx.emit(DeviceEvent::Leave);
     }
 

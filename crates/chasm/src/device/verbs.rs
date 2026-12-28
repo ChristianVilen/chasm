@@ -503,6 +503,7 @@ impl Cli<'_> {
         let request = ctl::Request::Device(Box::new(DeviceUse {
             worktree: Some(worktree.clone()),
             from: crate::agent::me(),
+            by_hand: false,
             verb,
         }));
         let mut session = chasm_client::ctl::Session::connect(self.paths)?;
@@ -535,6 +536,7 @@ fn lost(e: &io::Error) -> DeviceReport {
         inspection: None,
         settings: None,
         data: None,
+        left_out: Vec::new(),
     }
 }
 

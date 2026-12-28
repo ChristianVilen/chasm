@@ -4,13 +4,17 @@
 use std::time::Instant;
 
 use chasm_device_protocol::{Actor, Button, Capabilities, Orientation, Point as DevicePoint};
-use chasm_protocol::DeviceFeature;
+use chasm_protocol::{
+    DEVICE_TEXT_SIZE, DEVICE_TEXT_SIZES, DeviceAppearance, DeviceFeature, DeviceSetting,
+    DeviceSettings,
+};
 use chasm_ui::menu::{Leads, MenuItem, MenuPanel, MenuTrigger as _, anchored_menu, menu_panel};
 use chasm_ui::tip::Beside as _;
 use gpui::{
-    Anchor, Bounds, ClickEvent, Context, Div, FontWeight, IntoElement, MouseButton, MouseDownEvent,
-    MouseMoveEvent, MouseUpEvent, PinchEvent, Pixels, Render, Rgba, ScrollDelta, ScrollEvent,
-    SharedString, Stateful, Window, canvas, div, fill, point, prelude::*, px, size,
+    Anchor, Bounds, ClickEvent, Context, Div, DragMoveEvent, ExternalPaths, Focusable as _,
+    FontWeight, IntoElement, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, PinchEvent,
+    Pixels, Render, Rgba, ScrollDelta, ScrollEvent, SharedString, Stateful, Window, canvas, div,
+    fill, point, prelude::*, px, size,
 };
 
 use super::fitting::Fitting;
@@ -24,11 +28,15 @@ use super::rim::{self, Rim};
 use super::text::{DeviceInput, byte_offset};
 use super::timeline::Room;
 use super::way::Says;
-use super::{DeviceEvent, DevicePane, KEY_CONTEXT, Leave, Menu, Shot};
+use super::{
+    CloseLink, DeviceEvent, DevicePane, KEY_CONTEXT, LINK_CONTEXT, Leave, Menu, OpenLink, Shot,
+    by_hand,
+};
 use crate::chat::ui;
 use crate::dev_control::maybe_target;
 use crate::icons::{Icon, icon};
 use crate::prefix::Cmd;
+use crate::shell::browser::{note_shadows, trouble};
 use crate::style::{self, Typed as _};
 
 /// The least space around the device, in design pixels.
@@ -74,6 +82,13 @@ enum Pick {
     LookBack,
     AddScreenshot,
     CopyScreenshot,
+    Relaunch,
+    OpenLink,
+    Look(DeviceAppearance),
+    /// One of [`DEVICE_TEXT_SIZES`].
+    TextSize(&'static str),
+    ClearLocation,
+    Defaults,
     /// Goes to another menu in this one's place.
     Menu(Menu),
 }
@@ -81,9 +96,7 @@ enum Pick {
 /// The features `off` on the device, by what they are and the name that
 /// keeps them.
 fn off_items(off: &[DeviceFeature]) -> Vec<MenuItem<Pick>> {
-    let back = MenuItem::action("Turned off to save memory", Pick::Menu(Menu::More))
-        .icon(Icon::ChevronLeft.path(), 14.)
-        .leads(Leads::Back);
+    let back = back("Turned off to save memory");
     let keep = MenuItem::heading("To turn one on, list its name under devices.keep in .chasm.yaml");
     let feature = |f: &DeviceFeature| {
         MenuItem::action(crate::fmt::capitalised(&f.what), Pick::Menu(Menu::Off))
@@ -94,6 +107,70 @@ fn off_items(off: &[DeviceFeature]) -> Vec<MenuItem<Pick>> {
         .into_iter()
         .chain(off.iter().map(feature))
         .collect()
+}
+
+/// The way back from a menu that is a level in.
+fn back(label: &'static str) -> MenuItem<Pick> {
+    MenuItem::action(label, Pick::Menu(Menu::More))
+        .icon(Icon::ChevronLeft.path(), 14.)
+        .leads(Leads::Back)
+}
+
+/// How a device looks, with what is `set` checked.
+fn appearance_items(set: &DeviceSettings) -> Vec<MenuItem<Pick>> {
+    const LARGER: &str = "accessibility-";
+    let look = |label: &'static str, to| {
+        MenuItem::action(label, Pick::Look(to)).checked(set.appearance == Some(to))
+    };
+    let size = |to: &'static str| {
+        let label = match to.trim_start_matches(LARGER) {
+            "extra-small" => "Extra small",
+            "small" => "Small",
+            "medium" => "Medium",
+            "large" => "Large",
+            "extra-large" => "Extra large",
+            "extra-extra-large" => "2× extra large",
+            _ => "3× extra large",
+        };
+        let item = MenuItem::action(label, Pick::TextSize(to));
+        match to == DEVICE_TEXT_SIZE {
+            true => item.detail("default"),
+            false => item,
+        }
+        .checked(set.text_size.as_deref() == Some(to))
+    };
+    let (larger, usual): (Vec<_>, Vec<_>) =
+        (DEVICE_TEXT_SIZES.into_iter()).partition(|to| to.starts_with(LARGER));
+    let mut items = vec![
+        back("Appearance"),
+        MenuItem::separator(),
+        look("Light", DeviceAppearance::Light),
+        look("Dark", DeviceAppearance::Dark),
+        MenuItem::separator(),
+        MenuItem::heading("Text size"),
+    ];
+    items.extend(usual.into_iter().map(size));
+    items.push(MenuItem::heading("Accessibility sizes"));
+    items.extend(larger.into_iter().map(size));
+    items
+}
+
+/// What the user can do to the device other than on its screen.
+fn setup_items(set: &DeviceSettings, relaunches: bool) -> Vec<MenuItem<Pick>> {
+    let mut items = vec![
+        MenuItem::action("Relaunch app", Pick::Relaunch).enabled(relaunches),
+        MenuItem::action("Open link…", Pick::OpenLink),
+        MenuItem::action("Appearance", Pick::Menu(Menu::Appearance)).leads(Leads::In),
+    ];
+    if let Some(place) = set.location {
+        let clear = MenuItem::action("Clear location", Pick::ClearLocation);
+        items.push(clear.detail(place.to_string()));
+    }
+    if !by_hand::to_defaults(set).is_empty() {
+        items.push(MenuItem::action("Back to defaults", Pick::Defaults));
+    }
+    items.push(MenuItem::separator());
+    items
 }
 
 /// The menu of `able` with all the toolbar has, which hides what a narrow
@@ -216,6 +293,10 @@ impl DevicePane {
             }
             return;
         }
+        // What is beside the card only puts it away.
+        if self.by_hand.link.open {
+            return self.close_link(window, cx);
+        }
         window.focus(&self.focus, cx);
         // The click that brings the window forward isn't one on the device,
         // which would take it from an agent.
@@ -248,7 +329,8 @@ impl DevicePane {
 
     fn scrolled(&mut self, event: &ScrollEvent, _: &mut Window, cx: &mut Context<Self>) {
         let phase = gesture::Phase::from(event.touch_phase);
-        let placed = self.placed.get().filter(|_| self.phase().is_live());
+        let usable = self.phase().is_live() && !self.by_hand.link.open;
+        let placed = self.placed.get().filter(|_| usable);
         let Some(placed) = placed else { return };
         // The end of a scroll counts wherever the pointer is by then.
         if phase != gesture::Phase::Ended && !placed.body().contains(&event.position) {
@@ -274,7 +356,8 @@ impl DevicePane {
 
     fn pinched(&mut self, event: &PinchEvent, _: &mut Window, cx: &mut Context<Self>) {
         let phase = event.phase.into();
-        let placed = self.placed.get().filter(|_| self.phase().is_live());
+        let usable = self.phase().is_live() && !self.by_hand.link.open;
+        let placed = self.placed.get().filter(|_| usable);
         let Some(placed) = placed else { return };
         cx.stop_propagation();
         if event.delta != 0. && !self.touch_works(cx) {
@@ -293,6 +376,24 @@ impl DevicePane {
             Pick::LookBack => self.toggle_looking_back(cx),
             Pick::AddScreenshot => self.screenshot(Shot::Attach(self.chat_id()), cx),
             Pick::CopyScreenshot => self.screenshot(Shot::Copy, cx),
+            Pick::Relaunch => self.relaunch(window, cx),
+            Pick::OpenLink => self.ask_for_link(window, cx),
+            Pick::Look(to) => {
+                let set = vec![DeviceSetting::Appearance { to }];
+                self.set_by_hand(set, "The appearance couldn't be changed", cx)
+            }
+            Pick::TextSize(to) => {
+                let set = vec![DeviceSetting::TextSize { to: to.to_owned() }];
+                self.set_by_hand(set, "The text size couldn't be changed", cx)
+            }
+            Pick::ClearLocation => {
+                let set = vec![DeviceSetting::Location { to: None }];
+                self.set_by_hand(set, "The location couldn't be cleared", cx)
+            }
+            Pick::Defaults => {
+                let set = by_hand::to_defaults(&self.told.settings);
+                self.set_by_hand(set, "Not all is back to the defaults", cx)
+            }
             Pick::Menu(menu) => self.menu = Some(menu),
         }
     }
@@ -475,7 +576,13 @@ impl DevicePane {
             let able = self.state.as_ref().map(|s| &s.capabilities);
             let off = &self.told.off;
             let items = match menu {
-                Menu::More => menu_items(able, self.has_past(), self.orientation(), off),
+                Menu::More => {
+                    let set = &self.told.settings;
+                    let mut items = setup_items(set, self.relaunch_blocked().is_none());
+                    items.extend(menu_items(able, self.has_past(), self.orientation(), off));
+                    items
+                }
+                Menu::Appearance => appearance_items(&self.told.settings),
                 Menu::Off => off_items(off),
             };
             anchored_menu(Self::menu(OWNER, &items, |p| p.menu = None, Self::pick, cx))
@@ -494,7 +601,10 @@ impl DevicePane {
                             cx.listener(|this, _: &ClickEvent, _, cx| {
                                 this.menu = match this.menu {
                                     Some(_) => None,
-                                    None => Some(Menu::More),
+                                    None => {
+                                        this.read_settings(cx);
+                                        Some(Menu::More)
+                                    }
                                 };
                                 cx.notify();
                             }),
@@ -545,6 +655,8 @@ impl DevicePane {
         let crash = (self.timeline.fresh_crash())
             .filter(|_| live)
             .and_then(|m| Some((m.crashed()?.clone(), m.crash()?)));
+        let done = self.by_hand.says().filter(|_| live);
+        let crash = crash.filter(|_| done.is_none());
         let crashed = crash.is_some();
         let hands_back = self.leaving_hands_back();
         let (way_out, leaves) = match hands_back {
@@ -578,6 +690,7 @@ impl DevicePane {
         // Its word gives way too: the dot is plain by itself. What an agent
         // does needs more room than who has control.
         let brief = crashed
+            || done.is_some()
             || match agent {
                 true => room < Room::Wider && !self.tells_of_a_halt(),
                 false => tight || user && room == Room::Narrow,
@@ -596,7 +709,9 @@ impl DevicePane {
             .when(live, |strip| {
                 strip
                     .children((!nobody).then(|| ui::halo_dot(color)))
-                    .child(if let Some((app, full)) = crash {
+                    .child(if let Some(done) = done {
+                        said_by_hand(done)
+                    } else if let Some((app, full)) = crash {
                         let full = match nobody {
                             true => full,
                             false => format!("{full}. {who_says}").into(),
@@ -1122,6 +1237,119 @@ impl DevicePane {
         )
     }
 
+    /// What dropping the files that are held over the pane does, or why it
+    /// does nothing.
+    fn drop_card(&self) -> Option<Div> {
+        let over = self.by_hand.over.as_ref()?;
+        let says = match self.photos_blocked() {
+            Some(why) => why.to_owned(),
+            None => over.offers(),
+        };
+        let card = div()
+            .debug_selector(|| "device-drop".into())
+            .max_w(self.card_room())
+            .text_center()
+            .ty(style::ty::BODY)
+            .font_weight(FontWeight::SEMIBOLD)
+            .text_color(on_black(1.))
+            .child(together(&says));
+        Some(
+            div()
+                .absolute()
+                .inset_0()
+                .flex()
+                .items_center()
+                .justify_center()
+                .px(style::space::S16)
+                .child(card),
+        )
+    }
+
+    /// The card that asks for a link to open.
+    fn link_card(&self, window: &Window, cx: &Context<Self>) -> Option<Div> {
+        /// The widest it is, in design pixels.
+        const WIDE: f32 = 320.;
+        let link = &self.by_hand.link;
+        if !link.open || self.by_hand.over.is_some() {
+            return None;
+        }
+        let opening = link.opening.is_some();
+        let focused = link.editor.focus_handle(cx).is_focused(window);
+        let empty = link.editor.read(cx).text().trim().is_empty();
+        let ready = !opening && !empty;
+        let field = div()
+            .key_context(LINK_CONTEXT)
+            .debug_selector(|| "device-link-field".into())
+            .relative()
+            .h(style::r(30.))
+            .px(style::space::S8)
+            .flex()
+            .items_center()
+            .rounded(style::radius::R6)
+            .border_1()
+            .border_color(match focused {
+                true => style::accent(),
+                false => style::edge(),
+            })
+            .bg(style::bg())
+            .child(div().flex_1().min_w_0().child(link.editor.clone()))
+            .children(maybe_target(|| "device-link-field"));
+        let cancel = ui::button("device-link-cancel", "Cancel", ui::Tone::Secondary, true)
+            .relative()
+            .children(maybe_target(|| "device-link-cancel"))
+            .on_click(cx.listener(|this, _: &ClickEvent, window, cx| this.close_link(window, cx)));
+        let label = if opening { "Opening…" } else { "Open" };
+        let open = ui::button("device-link-open", label, ui::Tone::Primary, ready)
+            .relative()
+            .children(maybe_target(|| "device-link-open"))
+            .when(ready, |open| {
+                open.on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.open_link(cx)))
+            });
+        let card = div()
+            .debug_selector(|| "device-link".into())
+            .w_full()
+            .max_w(style::r(WIDE))
+            .p(style::space::S14)
+            .flex()
+            .flex_col()
+            .gap(style::space::S12)
+            .rounded(style::radius::R10)
+            .border_1()
+            .border_color(style::edge())
+            .bg(style::panel2())
+            .shadow(note_shadows())
+            // A press on the card is not one on the screen under it.
+            .occlude()
+            .cursor_default()
+            .child(
+                div()
+                    .ty(style::ty::UI)
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(style::text())
+                    .child("Open link"),
+            )
+            .child(field)
+            .children(link.error.as_deref().map(trouble))
+            .child(
+                div()
+                    .flex()
+                    .justify_end()
+                    .gap(style::space::S8)
+                    .child(cancel)
+                    .child(open),
+            );
+        Some(
+            div()
+                .absolute()
+                .inset_0()
+                .flex()
+                .items_center()
+                .justify_center()
+                .px(style::space::S16)
+                .child(card),
+        )
+    }
+
     /// The text an input method is composing, over the device's lower end.
     fn composing(&self) -> Option<Div> {
         let preedit = self.preedit.as_ref()?;
@@ -1170,6 +1398,7 @@ impl DevicePane {
             && self.faded_in(cx) == 1.
             && self.preedit.is_none()
             && !self.covered
+            && !self.by_hand.link.open
             && !cx.has_active_drag()
     }
 
@@ -1181,6 +1410,9 @@ impl DevicePane {
         let inspecting = self.inspecting();
         let held = self.inspector.still();
         let outlined = self.outlined();
+        let over = self.by_hand.over.is_some();
+        let takes = (self.by_hand.over.as_ref()).is_some_and(|over| !over.is_empty())
+            && self.photos_blocked().is_none();
         let kept = self.kept.as_ref().map(|kept| kept.picture.clone());
         let (past, now) = match back {
             true => (Some(self.past_painter()), None),
@@ -1285,6 +1517,14 @@ impl DevicePane {
                     outlined.paint(placed, window);
                 }
                 marks::paint(&marks::drawn(&shapes, placed), window);
+                if over {
+                    let line = if takes {
+                        style::accent()
+                    } else {
+                        style::edge()
+                    };
+                    rim.cover(gpui::black().opacity(0.7).into(), line, px(3.), window);
+                }
                 rim.paint(
                     rim::Colors {
                         behind: style::bg(),
@@ -1328,6 +1568,26 @@ fn follow_press(pane: &gpui::WeakEntity<DevicePane>, window: &mut Window) {
             });
         }
     });
+}
+
+/// How what the user did from the pane went, on two lines where it is long.
+fn said_by_hand(told: by_hand::Told) -> Stateful<Div> {
+    let full = told.says.clone();
+    div()
+        .id("device-by-hand")
+        .debug_selector(|| "device-by-hand".into())
+        .flex_1()
+        .min_w_0()
+        // Two lines have room in the strip.
+        .line_height(style::ty::CAPTION.line)
+        .line_clamp(2)
+        .text_ellipsis()
+        .text_color(match told.failed {
+            true => style::fail(),
+            false => style::text(),
+        })
+        .tooltip_beside(move |_, cx| crate::tooltip::text(full.clone(), cx))
+        .child(told.says)
 }
 
 /// What the agent does, in one line of which the name is cut short first.
@@ -1465,6 +1725,10 @@ impl Render for DevicePane {
         let phase = self.phase();
         let inspecting = self.inspecting();
         self.keep_keys(window, cx);
+        self.keep_link_keys(window, cx);
+        if !cx.has_active_drag() {
+            self.by_hand.over = None;
+        }
         self.follow_way(&phase, cx);
         let faded_in = self.faded_in(cx);
         if self.way_shows() && faded_in < 1. {
@@ -1489,6 +1753,7 @@ impl Render for DevicePane {
             .child(self.screen(&phase, window, cx))
             .children(
                 match back {
+                    _ if self.by_hand.over.is_some() => None,
                     true => self.gap_card(),
                     false if inspecting => None,
                     false => (self.underway(&phase, cx))
@@ -1518,6 +1783,9 @@ impl Render for DevicePane {
                     .child(text)
             }))
             .children(self.inspection(window, cx))
+            .children(self.link_card(window, cx))
+            // Over any card.
+            .children(self.drop_card())
             .children(maybe_target(|| "device-screen"))
             .when(inspecting, |body| {
                 body.cursor(gpui::CursorStyle::Crosshair)
@@ -1542,6 +1810,17 @@ impl Render for DevicePane {
             .key_context(KEY_CONTEXT)
             .track_focus(&self.focus)
             .on_action(cx.listener(|this, _: &Leave, _, cx| this.leave(cx)))
+            .on_action(cx.listener(|this, _: &OpenLink, _, cx| this.open_link(cx)))
+            .on_action(cx.listener(|this, _: &CloseLink, window, cx| this.close_link(window, cx)))
+            .on_drag_move(
+                cx.listener(|this, event: &DragMoveEvent<ExternalPaths>, window, cx| {
+                    let over = event.bounds.contains(&event.event.position);
+                    let files = over.then(|| event.drag(cx).clone());
+                    this.drag_files(files.as_ref(), cx);
+                    chasm_terminal_view::file_drag(event, window, cx);
+                }),
+            )
+            .on_drop(cx.listener(|this, files: &ExternalPaths, _, cx| this.drop_files(files, cx)))
             // Bound outside every context, for what the window undoes; the
             // device has its own.
             .on_action(Self::edit::<chasm_editor::Undo>(cx, |p, _| {

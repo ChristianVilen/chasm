@@ -21,6 +21,10 @@ use crate::{
     WorktreeRef,
 };
 
+/// The longest link a device opens, in bytes. `simctl` cuts a longer one and
+/// says nothing.
+pub const DEVICE_LINK_MAX: usize = 2047;
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DeviceUse {
     /// Whose device: `None` for that of the worktree `from` works in.
@@ -30,6 +34,11 @@ pub struct DeviceUse {
     /// `None` for the user.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub from: Option<SessionId>,
+    /// The user does it in the device's pane, as good as by hand: launching
+    /// an app or opening a link takes control as a touch does, at once and
+    /// to keep, and [`DeviceReport::message`] is for people.
+    #[serde(default, skip_serializing_if = "is_default")]
+    pub by_hand: bool,
     pub verb: DeviceVerb,
 }
 
@@ -108,7 +117,7 @@ impl DeviceVerb {
         matches!(
             self,
             Self::Act {
-                input: DeviceInput::Launch { .. },
+                input: DeviceInput::Launch { .. } | DeviceInput::Relaunch {},
                 ..
             }
         )
@@ -222,6 +231,7 @@ pub enum DeviceInput {
         to: DeviceTurn,
     },
     OpenUrl {
+        /// At most [`DEVICE_LINK_MAX`] bytes.
         url: String,
     },
     /// Launch an app, ending the one that runs.
@@ -232,6 +242,9 @@ pub enum DeviceInput {
         #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
         env: BTreeMap<String, String>,
     },
+    /// Launch the app that was launched last on the device again
+    /// ([`DeviceRow::launched`](crate::DeviceRow::launched)), as it was then.
+    Relaunch {},
     /// Only wait.
     Wait {},
 }
@@ -275,7 +288,8 @@ pub enum DeviceExpect {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct DeviceReport {
     pub outcome: DeviceOutcome,
-    /// What happened, in a sentence or two of Chasm's.
+    /// What happened, in a sentence or two of Chasm's. Empty for what was done
+    /// by hand and failed for a reason that only a tool's words tell.
     pub message: String,
     /// What to do about it.
     #[serde(default, skip_serializing_if = "String::is_empty")]
@@ -306,6 +320,10 @@ pub struct DeviceReport {
     pub settings: Option<DeviceSettings>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub data: Option<DeviceData>,
+    /// The names of the files that should have come into the library and
+    /// didn't, each as often as files of it are missing.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub left_out: Vec<String>,
 }
 
 /// Where an app keeps its data on the Mac's disk.

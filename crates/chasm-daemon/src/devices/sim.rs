@@ -58,6 +58,8 @@ pub(crate) enum SimError {
     /// [`Watch::stopped`] said to stop.
     Stopped,
     Failed(String),
+    /// It can't be done, for a reason that is told in Chasm's own words.
+    Refused(String),
     /// A part of it was done.
     Half(String),
 }
@@ -90,7 +92,7 @@ impl SimError {
                 "The Mac may be too busy; try again when it is quieter",
             ),
             SimError::Stopped => ("stopped".to_owned(), ""),
-            SimError::Failed(e) | SimError::Half(e) => (e.clone(), ""),
+            SimError::Failed(e) | SimError::Refused(e) | SimError::Half(e) => (e.clone(), ""),
         };
         DeviceProblem {
             message,
@@ -222,9 +224,10 @@ pub(crate) trait Simulators: Send + Sync {
     /// Whether the app at `app` has any of `keys` in its `Info.plist`.
     fn declares(&self, app: &Path, keys: &[&str]) -> bool;
     fn add_photos(&self, udid: &str, files: &[PathBuf]) -> Result<(), SimError>;
-    /// How many photos and videos in the library came from files of these
-    /// names, if it can be read. iOS adds some of its own after a first boot.
-    fn photos(&self, udid: &str, names: &[String]) -> Option<u64>;
+    /// How many photos and videos in the library came from files of each of
+    /// these names, if it can be read. iOS adds some of its own after a first
+    /// boot.
+    fn photos(&self, udid: &str, names: &[String]) -> Option<Vec<u64>>;
     /// Ends an app. An error if it doesn't run.
     fn quit(&self, udid: &str, bundle: &str) -> Result<(), SimError>;
     /// Where an app keeps its data, if it is installed and has any. Not

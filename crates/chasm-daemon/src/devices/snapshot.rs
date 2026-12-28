@@ -191,6 +191,7 @@ impl Core {
                         .or_else(|| asked.map(|p| Profile::named(p).on(&d.system)))
                         .unwrap_or(Profile::Stock);
                     DeviceRow {
+                        launched: d.launched.map(|app| app.name),
                         settings: DeviceSettings {
                             location: d.location,
                             ..live.map(|l| l.settings.clone()).unwrap_or_default()

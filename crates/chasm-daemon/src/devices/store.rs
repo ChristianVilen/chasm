@@ -8,6 +8,8 @@
 use super::asks::Ask;
 use chasm_protocol::{DeviceLocation, DeviceProblem, ProjectId, WorktreeRef};
 use rusqlite::{Connection, OptionalExtension, Row, TransactionBehavior, params};
+use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) struct Device {
@@ -24,6 +26,17 @@ pub(super) struct Device {
     pub profile: Option<String>,
     /// Where it was set to say it is.
     pub location: Option<DeviceLocation>,
+    pub launched: Option<Launched>,
+}
+
+/// An app that was launched, and how.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub(super) struct Launched {
+    pub bundle: String,
+    /// What people call it.
+    pub name: String,
+    pub args: Vec<String>,
+    pub env: BTreeMap<String, String>,
 }
 
 /// The simulator made for a device or a base.
@@ -139,6 +152,8 @@ pub(super) fn devices(db: &Connection) -> Result<Vec<Device>> {
             problem: problem(r, "problem")?,
             profile: r.get("profile")?,
             location: (r.get::<_, Option<String>>("location")?).and_then(|l| l.parse().ok()),
+            launched: (r.get::<_, Option<String>>("launched")?)
+                .and_then(|app| serde_json::from_str(&app).ok()),
         })
     })
 }
@@ -271,6 +286,15 @@ pub(super) fn set_location(
     db.execute(
         "UPDATE devices SET location = ?2 WHERE device_id = ?1",
         params![id, location.map(|l| l.to_string())],
+    )
+    .map(drop)
+}
+
+pub(super) fn set_launched(db: &Connection, id: &str, app: Option<&Launched>) -> Result<()> {
+    let app = app.map(|app| serde_json::to_string(app).expect("strings encode"));
+    db.execute(
+        "UPDATE devices SET launched = ?2 WHERE device_id = ?1",
+        params![id, app],
     )
     .map(drop)
 }
@@ -493,7 +517,10 @@ pub(super) fn drop_sim(db: &mut Connection, of: Of<'_>, now: i64) -> Result<()> 
         let (sql, id) = of.update("sim_name = NULL, udid = NULL, booted_in = NULL");
         tx.execute(&sql, [id])?;
         match of {
-            Of::Device(id) => set_location(&tx, id, None)?,
+            Of::Device(id) => {
+                set_location(&tx, id, None)?;
+                set_launched(&tx, id, None)?;
+            }
             Of::Base(id) => prepared(&tx, id, None)?,
         }
     }

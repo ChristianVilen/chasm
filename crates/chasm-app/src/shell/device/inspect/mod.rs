@@ -129,16 +129,19 @@ fn drop_crop(chosen: Option<Chosen>, cx: &mut App) {
     }
 }
 
-/// Has chasmd do `verb` for the user, on the device of `worktree`.
-fn ask(
+/// Has chasmd do `verb` for the user, on the device of `worktree`, as good as
+/// by hand ([`DeviceUse::by_hand`]) or as a command would.
+pub(super) fn ask(
     paths: &ChannelPaths,
     worktree: WorktreeRef,
+    by_hand: bool,
     verb: DeviceVerb,
     patience: Duration,
 ) -> Result<Box<DeviceReport>, String> {
     let ask = Request::Device(Box::new(DeviceUse {
         worktree: Some(worktree),
         from: None,
+        by_hand,
         verb,
     }));
     let session = chasm_client::ctl::Session::connect(paths)
@@ -219,7 +222,7 @@ impl DevicePane {
         cx.notify();
         let (paths, worktree) = (self.paths.clone(), self.worktree.clone());
         let answer = cx.background_spawn(async move {
-            let report = ask(&paths, worktree, DeviceVerb::Inspect {}, PATIENCE)?;
+            let report = ask(&paths, worktree, false, DeviceVerb::Inspect {}, PATIENCE)?;
             match report.inspection {
                 Some(screen) => Ok(screen),
                 None => Err(format!("{} {}", report.message, report.next)),
@@ -312,7 +315,7 @@ impl DevicePane {
                 expect: None,
                 limit_ms: None,
             };
-            let report = ask(&paths, worktree, verb, LAUNCH)?;
+            let report = ask(&paths, worktree, false, verb, LAUNCH)?;
             match report.outcome {
                 // One that never rests has been launched all the same.
                 DeviceOutcome::Done | DeviceOutcome::Unmet | DeviceOutcome::Unsure => Ok(()),

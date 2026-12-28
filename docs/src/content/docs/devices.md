@@ -21,6 +21,16 @@ Agents use `chasm device` to build, install, launch, tap, type, scroll, take scr
 
 Click, drag, scroll, pinch (`Option`-drag), type, paste (`⌘V`), and copy text (`⌘C` / `⌘X`) directly on the screen. The toolbar and **⋯** menu hold hardware buttons (**Home**, **Side button**, volume), **Show or hide keyboard**, **Rotate**, **Add screenshot to chat**, and **Copy screenshot**.
 
+The **⋯** menu also sets the device up:
+
+- **Relaunch app** launches the app that Chasm launched last on the device again, with the same arguments, whatever is in front.
+- **Open link…** opens a URL, also one of your app's own scheme. The field is filled in from the clipboard if that holds a link, and otherwise with the last one you opened.
+- **Appearance** switches between light and dark, and changes the text size. **Clear location** and **Back to defaults** appear when a location is set or something differs from a new device.
+
+Drop photos and videos on the pane to add them to the device's Photos library.
+
+Relaunching and opening a link take control as a click does. Changing the appearance or adding photos leaves an agent at its work.
+
 A border around the frame and the strip below show who has control and what the agent is doing. Clicking the screen takes control and stops the agent's current action. Agents can still read the screen and logs while waiting; if one asks for control, choose **Hand over** or **Not now**. Click **Hand back** or press `⇧Esc` to return control (`⇧Esc` also focuses the chat; clicking the chat keeps control). Control returns 30 seconds after you hide the pane or switch away.
 
 ## Inspect elements and send notes

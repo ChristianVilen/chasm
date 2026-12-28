@@ -236,6 +236,7 @@ pub(crate) fn drive(shared: &Arc<Shared>, used: &DeviceUse, gone: &AtomicBool) -
             actor,
             verb: &used.verb,
             probe,
+            by_hand: used.by_hand && used.from.is_none(),
             gone,
         },
     )

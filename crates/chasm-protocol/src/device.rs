@@ -147,6 +147,9 @@ pub struct DeviceRow {
     /// How it is set up, as last read while it runs.
     #[serde(default, skip_serializing_if = "DeviceSettings::is_unknown")]
     pub settings: DeviceSettings,
+    /// The name of the app that Chasm launched last on it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub launched: Option<String>,
 }
 
 /// Something apps can do that needs services of its own.

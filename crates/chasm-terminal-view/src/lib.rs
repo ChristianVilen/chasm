@@ -41,7 +41,7 @@ pub use keyboard::{
 pub use links::{Target as LinkTarget, openable, split_citation};
 pub use pane::{
     ReconnectOutcome, START_GRACE, Sending, TerminalEndpoint, TerminalPane, TerminalPaneEvent,
-    TerminalSettings,
+    TerminalSettings, file_drag, restore_drag_hover,
 };
 pub use pointer::Copy;
 pub use selection::Selection;

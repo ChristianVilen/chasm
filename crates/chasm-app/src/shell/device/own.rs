@@ -139,6 +139,53 @@ impl Shell {
         }
     }
 
+    /// Why no app can be launched again on the device.
+    pub(in crate::shell) fn device_relaunch_blocked(&self, cx: &App) -> Option<&'static str> {
+        self.device_blocked(cx)
+            .or_else(|| match self.shown_device_pane(cx) {
+                Some(pane) => pane.read(cx).relaunch_blocked(),
+                None => Some("Show the device to relaunch its app."),
+            })
+    }
+
+    /// Launches the app that was launched last on the device beside the chat
+    /// again.
+    pub(in crate::shell) fn relaunch_on_device(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(why) = self.device_relaunch_blocked(cx) {
+            return self.hint(why, cx);
+        }
+        if let Some(pane) = self.shown_device_pane(cx).cloned() {
+            pane.update(cx, |pane, cx| pane.relaunch(window, cx));
+        }
+    }
+
+    /// Why no link can be opened on the device.
+    pub(in crate::shell) fn device_link_blocked(&self, cx: &App) -> Option<&'static str> {
+        self.device_blocked(cx)
+            .or_else(|| match self.shown_device_pane(cx) {
+                Some(pane) => pane.read(cx).link_blocked(),
+                None => Some("Show the device to open a link on it."),
+            })
+    }
+
+    /// Asks for a link to open on the device beside the chat.
+    pub(in crate::shell) fn open_link_on_device(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(why) = self.device_link_blocked(cx) {
+            return self.hint(why, cx);
+        }
+        if let Some(pane) = self.shown_device_pane(cx).cloned() {
+            pane.update(cx, |pane, cx| pane.ask_for_link(window, cx));
+        }
+    }
+
     fn device_active(&self, worktree: &WorktreeRef, cx: &App) -> bool {
         let row = (self.devices_known(cx)).and_then(|all| lease::row_of(all, worktree));
         row.is_some_and(lease::is_active)

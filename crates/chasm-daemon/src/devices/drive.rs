@@ -31,11 +31,11 @@ use chasm_protocol::{
     DeviceSide, DeviceTurn, DeviceVerb, SourceCertainty, WorktreeRef,
 };
 
+mod by_hand;
 mod settings;
 
 use super::core::{Core, lock};
 use super::hold::{Barred, Holder, Permit, THEIRS, session_of};
-use super::probe::Launch;
 use super::runs::{self, Answer, NoAnswer, NotBegun, Run};
 use super::screen::{self, Found, Said, Screen, plain};
 use super::scrub::Scrub;
@@ -136,6 +136,8 @@ pub(super) struct Asked<'a> {
     pub verb: &'a DeviceVerb,
     /// Apps are launched so that they tell where their views come from.
     pub probe: bool,
+    /// [`DeviceUse::by_hand`](chasm_protocol::DeviceUse::by_hand)
+    pub by_hand: bool,
     /// Set once nobody waits for the answer.
     pub gone: &'a AtomicBool,
 }
@@ -159,6 +161,7 @@ pub(super) fn report(
         inspection: None,
         settings: None,
         data: None,
+        left_out: Vec::new(),
     }
 }
 
@@ -222,6 +225,7 @@ pub(super) fn run(core: &Arc<Core>, asked: &Asked<'_>) -> DeviceReport {
                 actor: &asked.actor,
                 worktree: Path::new(&asked.worktree.path),
                 probe: asked.probe,
+                by_hand: asked.by_hand,
                 gone: asked.gone,
                 step: ulid::Ulid::generate().0,
             };
@@ -242,7 +246,29 @@ pub(super) fn run(core: &Arc<Core>, asked: &Asked<'_>) -> DeviceReport {
                     expect,
                     limit_ms,
                 } => {
-                    let act = || driver.act(input, expect.as_ref(), *limit_ms);
+                    // The one it was as the user asked, whatever an agent
+                    // that is still to end launches meanwhile.
+                    let last = match input {
+                        DeviceInput::Relaunch {} => core.launched(udid),
+                        _ => None,
+                    };
+                    let last = last.map(|app| DeviceInput::Launch {
+                        bundle: app.bundle,
+                        args: app.args,
+                        env: app.env,
+                    });
+                    let input = last.as_ref().unwrap_or(input);
+                    let at_hand = matches!(
+                        input,
+                        DeviceInput::Launch { .. } | DeviceInput::OpenUrl { .. }
+                    );
+                    let act = || match input {
+                        DeviceInput::Relaunch {} => {
+                            not_done("No app was launched on this device yet.", "")
+                        }
+                        _ if at_hand && asked.by_hand => driver.act_by_hand(input),
+                        _ => driver.act(input, expect.as_ref(), *limit_ms),
+                    };
                     match asked.verb.launches() {
                         true => driver.with_settings(act),
                         false => act(),
@@ -274,6 +300,7 @@ struct Driver<'a> {
     actor: &'a Actor,
     worktree: &'a Path,
     probe: bool,
+    by_hand: bool,
     gone: &'a AtomicBool,
     /// What people follow the command by.
     step: u128,
@@ -774,17 +801,25 @@ impl Driver<'_> {
     /// Tells that the step begins. Nothing may be done before: one that the
     /// open device's shim is too old for is refused here.
     fn begin(&self, doing: Doing) -> Early<()> {
+        let takes = matches!(doing, Doing::Launch { .. } | Doing::OpenUrl { .. });
         let step = self.step(StepPart::Began { doing });
-        self.run.begin_step(step).map_err(|why| {
-            Box::new(match why {
-                NotBegun::TooOld => too_old(),
-                NotBegun::NoShim => report(
-                    DeviceOutcome::NoDevice,
-                    "The device's viewer doesn't answer. Nothing was done.",
-                    "`chasm device list` shows its state",
-                ),
+        self.run
+            .begin_step(step, self.by_hand && takes)
+            .map_err(|why| {
+                Box::new(match why {
+                    NotBegun::TooOld if self.by_hand => not_done(
+                        "The device was opened by an older version of Chasm. Close it and open it \
+                     again to do this.",
+                        "",
+                    ),
+                    NotBegun::TooOld => too_old(),
+                    NotBegun::NoShim => report(
+                        DeviceOutcome::NoDevice,
+                        "The device's viewer doesn't answer. Nothing was done.",
+                        "`chasm device list` shows its state",
+                    ),
+                })
             })
-        })
     }
 
     /// Does `work` as a step that people can follow, with the leave to act.
@@ -869,7 +904,8 @@ impl Driver<'_> {
             DeviceInput::Launch { bundle, .. } => Doing::Launch {
                 app: self.app_name(bundle),
             },
-            DeviceInput::Wait {} => Doing::Wait {},
+            // One that nothing is known for does nothing.
+            DeviceInput::Relaunch {} | DeviceInput::Wait {} => Doing::Wait {},
         }
     }
 
@@ -1234,7 +1270,7 @@ impl Driver<'_> {
                 },
             },
             DeviceInput::OpenUrl { url } => {
-                (self.core.sims.open_url(self.udid, url)).map_err(|e| {
+                self.open_link(url).map_err(|e| {
                     let mut p = e.problem();
                     if p.hint.is_empty() {
                         p.hint = self.installed();
@@ -1254,17 +1290,7 @@ impl Driver<'_> {
             DeviceInput::Launch { bundle, args, env } => {
                 super::check_bundle(bundle).map_err(|p| self.failed(&p))?;
                 super::check_env(env).map_err(|p| self.failed(&p))?;
-                let output = self.run.state().and_then(|s| s.output);
-                let launch = Launch {
-                    output: output.as_ref(),
-                    worktree: self.worktree,
-                    udid: self.udid,
-                    bundle,
-                    args,
-                    env,
-                    probe: self.probe,
-                };
-                let running = (self.core.probes.launch(&*self.core.sims, &launch))
+                let running = (self.launch(bundle, args, env))
                     .map_err(|e| self.not_launched(bundle, &e.problem()))?;
                 said = format!("Launched {bundle} (pid {}).", running.pid);
                 if let Some(note) = running.note {
@@ -1276,7 +1302,7 @@ impl Driver<'_> {
                     }),
                 }
             }
-            DeviceInput::Wait {} => Action::Wait { after: None },
+            DeviceInput::Relaunch {} | DeviceInput::Wait {} => Action::Wait { after: None },
         };
         let waits = matches!(action, Action::Wait { .. });
         let aimed: Vec<ElementRef> = match &action {
@@ -2535,6 +2561,7 @@ mod old_shim {
             actor: &Actor::User,
             worktree: dir.path(),
             probe: false,
+            by_hand: false,
             gone: &gone,
             step: 1,
         };
