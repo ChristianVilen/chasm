@@ -1289,8 +1289,7 @@ pub(super) fn point(text: &str) -> Option<Point> {
 
 /// The share that `75%` is of a slider, from 0 to 1.
 pub(super) fn share(text: &str) -> Option<f32> {
-    let percent: f32 = text.trim().strip_suffix('%')?.trim_end().parse().ok()?;
-    (0.0..=100.0).contains(&percent).then_some(percent / 100.0)
+    chasm_device_protocol::percent(text).map(|share| share as f32)
 }
 
 /// Whether what scrolls around `from` did so as a finger went to `to`, and

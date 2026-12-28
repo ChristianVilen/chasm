@@ -480,12 +480,12 @@ impl Cli<'_> {
         if let (Some(asked), Some(taken)) = (picture, &mut told.picture) {
             let (points, full) = (taken.size[0], asked.full);
             save(taken, asked)?;
-            told.message = format!(
-                "{}\n{}{}",
-                taken.file,
-                // The path is alone on its line, for scripts to take.
-                std::mem::take(&mut mark),
-                about(taken.size, points, full)
+            let about = about(taken.size, points, full);
+            told.message = pictured(
+                &taken.file,
+                &std::mem::take(&mut mark),
+                &about,
+                &told.message,
             );
         }
         if json {
@@ -538,6 +538,14 @@ fn lost(e: &io::Error) -> DeviceReport {
         data: None,
         left_out: Vec::new(),
     }
+}
+
+/// What is printed of a picture: its path, alone on its line for scripts to
+/// take, what it is, and what chasmd `said`, which it says only once.
+fn pictured(file: &str, mark: &str, about: &str, said: &str) -> String {
+    format!("{file}\n{mark}{about} {said}")
+        .trim_end()
+        .to_owned()
 }
 
 /// What is said of a picture of `w` by `h` pixels, `points` wide.
@@ -597,6 +605,24 @@ mod tests {
         for wrong in ["1", "0", "-2", "11", "nan", "inf", "two"] {
             assert!(percent(wrong).is_err(), "{wrong}");
         }
+    }
+
+    #[test]
+    fn a_picture_drops_nothing_that_chasmd_said() {
+        let told = pictured(
+            "/x.png",
+            "[device] ",
+            "Screenshot.",
+            "The user set it to dark.",
+        );
+        assert_eq!(
+            told,
+            "/x.png\n[device] Screenshot. The user set it to dark."
+        );
+        assert_eq!(
+            pictured("/x.png", "", "Screenshot.", ""),
+            "/x.png\nScreenshot."
+        );
     }
 
     #[test]

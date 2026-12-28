@@ -467,6 +467,7 @@ fn while_paused(entry: Entry) -> Option<Entry> {
             result.unseen.clear();
             result.noisy.clear();
             result.errors.clear();
+            result.times.clear();
             Some(Entry::ActionFinished { id, result })
         }
         other => Some(other),

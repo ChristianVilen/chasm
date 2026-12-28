@@ -24,8 +24,8 @@ use chasm_device_protocol::journal::{
     ActionNote, ControlCause, EndReason, Entry, LogLevel, MediaEntry,
 };
 use chasm_device_protocol::{
-    Act, Action, ActionResult, Actor, Aim, Delivered, Doing, Event, InputEvent, MAX_COPIED, Power,
-    Refusal, RequestId, Step, StepPart, Stop, UiTree, clip, count_errors,
+    Act, Action, ActionResult, Actor, Aim, Counted, Delivered, Doing, Event, InputEvent,
+    MAX_COPIED, Power, Refusal, RequestId, Step, StepPart, Stop, UiTree, clip, count_errors,
 };
 use chasm_run::fence::{Fence, StaleEpoch};
 
@@ -56,7 +56,7 @@ pub(crate) struct Shim {
     pub reports: Arc<Reports>,
     gate: Mutex<Gate>,
     /// What went wrong on the device since the running action began.
-    errors: Mutex<Option<Vec<String>>>,
+    errors: Mutex<Option<Vec<Counted>>>,
     presence: Mutex<Presence>,
     present: Condvar,
 }
@@ -742,6 +742,7 @@ impl Shim {
                 unseen: outcome.unseen,
                 noisy: outcome.noisy,
                 errors: Vec::new(),
+                times: Vec::new(),
             },
             Ok(Err(e)) => ActionResult::stopped(e.into(), partly),
             Err(_) => {
@@ -771,7 +772,7 @@ impl Shim {
             return;
         };
         self.lift(gate, |hold| hold.source == Source::Action(running.id));
-        result.errors = lock(&self.errors).take().unwrap_or_default();
+        result.set_errors(lock(&self.errors).take().unwrap_or_default());
         self.journal.hide_in_result(&mut result);
         result.bound();
         self.note(Entry::ActionFinished {
@@ -911,6 +912,10 @@ impl Shim {
         self.secrets.known().hide(&mut error);
         clip(&mut error);
         if let Some(errors) = &mut *lock(&self.errors) {
+            let error = Counted {
+                text: error,
+                times: 1,
+            };
             count_errors(errors, [error]);
             errors.truncate(MAX_ERRORS);
         }

@@ -23,7 +23,7 @@ use chasm_device_protocol::journal::{Crash, Cursor, Entry, Kinds};
 use chasm_device_protocol::{
     Act, Action, ActionResult, Actor, Button, Delivered, Doing, Edge, ElementRef, Expectation,
     Expected, Mods, Orientation, Outside, Point, Rect, Refusal, Selector, Side, Step, StepPart,
-    Stop, Target, Typed, UiTree, count_errors, counted, key_without_text, shown_link,
+    Stop, Target, Typed, UiTree, count_errors, key_without_text, shown_link,
 };
 use chasm_protocol::{
     DeviceExpect, DeviceExpected, DeviceInput, DeviceInspection, DeviceLogLine, DeviceLogs,
@@ -1812,7 +1812,7 @@ impl Driver<'_> {
                 break;
             }
             let (waited, came) = self.wait_until(&|tree| holds(tree) || asks(tree), left())?;
-            count_errors(&mut result.errors, waited.errors);
+            result.add_errors(&waited);
             result.stop = waited.stop;
             if came && arrived.is_some_and(|tree| self.stays(&tree, expect, before)) {
                 result.stop = Stop::Settled;
@@ -1822,7 +1822,7 @@ impl Driver<'_> {
             }
             if came {
                 let still = self.perform(Action::Wait { after: None }, left().max(1))?;
-                count_errors(&mut result.errors, still.errors);
+                result.add_errors(&still);
                 result.stop = still.stop;
             }
             over = !came;
@@ -1914,8 +1914,8 @@ impl Driver<'_> {
                 _ => self.drag(to, on, true)?,
             };
             let mut result = self.perform(action, limit_ms)?;
-            count_errors(&mut errors, result.errors);
-            result.errors = errors.clone();
+            count_errors(&mut errors, result.counted());
+            result.set_errors(errors.clone());
             if !result.stop.ran_its_course() {
                 let answer = verdict(&self.run.shown.scrub(), &result, false, limit_ms);
                 return Ok(self.with_changes(answer, &result, false, Moves::Untold).0);
@@ -1972,11 +1972,11 @@ impl Driver<'_> {
         anew: bool,
         moves: Moves<'_>,
     ) -> (DeviceReport, Option<UiTree>) {
-        answer.errors = (result.errors.iter())
+        answer.errors = (result.counted().iter())
             .take(ERRORS)
-            .map(|e| match counted(e) {
-                (_, 1) => self.plain(e, ERROR_TEXT),
-                (e, times) => format!("{} ({times} times)", self.plain(e, ERROR_TEXT)),
+            .map(|e| match e.times {
+                1 => self.plain(&e.text, ERROR_TEXT),
+                times => format!("{} ({times} times)", self.plain(&e.text, ERROR_TEXT)),
             })
             .collect();
         let more = result.errors.len().saturating_sub(ERRORS);

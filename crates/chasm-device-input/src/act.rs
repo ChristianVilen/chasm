@@ -300,7 +300,7 @@ const CLEAR_PAUSES: [Duration; 3] = [
 const STILL_LIMIT: Duration = Duration::from_secs(1);
 /// How long to wait for a turn of the device to end, which takes about two
 /// seconds and longer on a busy Mac.
-const TURN_LIMIT: Duration = Duration::from_secs(5);
+pub(crate) const TURN_LIMIT: Duration = Duration::from_secs(5);
 /// How often to see whether the picture is at rest, which costs nothing.
 const PICTURE_INTERVAL: Duration = Duration::from_millis(10);
 /// How long an app may take to go on changing typed text. One that shows

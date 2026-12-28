@@ -111,7 +111,11 @@ impl Track {
         let at = node.point.unwrap_or_else(|| frame.center());
         let shown = ((at.x - frame.x - INSET) / length).clamp(0.0, 1.0);
         let is_shown = |share: f64| (shown - share).abs() <= SAME;
-        let (along, reversed) = match node.value.as_deref().and_then(percent) {
+        let (along, reversed) = match node
+            .value
+            .as_deref()
+            .and_then(chasm_device_protocol::percent)
+        {
             None => (shown, false),
             Some(told) if is_shown(told) => (shown, false),
             Some(told) if is_shown(1.0 - told) => (shown, true),
@@ -136,13 +140,6 @@ impl Track {
             self.thumb.y,
         )
     }
-}
-
-/// The share that `text` such as `40%` or `40,5 %` tells.
-fn percent(text: &str) -> Option<f64> {
-    let number = text.trim().strip_suffix('%')?.trim_end();
-    let share = number.replace(',', ".").parse::<f64>().ok()? / 100.0;
-    (0.0..=1.0).contains(&share).then_some(share)
 }
 
 /// The part of `node` that a finger reaches, or else what is over it, if

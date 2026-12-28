@@ -3,7 +3,7 @@
 
 use serde::{Deserialize, Serialize};
 
-use crate::bound::LIST_BYTES;
+use crate::bound::{LIST_BYTES, MAX_DETAIL, clip_to};
 use crate::{
     Actor, Button, Edge, ElementRef, Mods, Node, Orientation, Point, TypedText, Unseen, clip,
     is_default,
@@ -167,6 +167,13 @@ pub fn folded(text: &str) -> String {
     words.join(" ").to_lowercase()
 }
 
+/// The share, from 0 to 1, that a text such as `40%` or `40,5 %` tells.
+pub fn percent(text: &str) -> Option<f64> {
+    let number = text.trim().strip_suffix('%')?.trim_end();
+    let share = number.replace(',', ".").parse::<f64>().ok()? / 100.0;
+    (0.0..=1.0).contains(&share).then_some(share)
+}
+
 fn says(node: &Node, text: &str) -> bool {
     let text = folded(text);
     // The keys of the on-screen keyboard would match any single letter.
@@ -220,8 +227,30 @@ pub struct ActionResult {
     pub noisy: Vec<ElementRef>,
     /// Crashes and logged errors since the action began, the first of them,
     /// each once as [`count_errors`] has it.
+    /// Of one that came again the text ends with how often, as in `it broke
+    /// (3 times)`; read them with [`ActionResult::counted`].
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub errors: Vec<String>,
+    /// How many times each of them came. Empty from a build that told it in
+    /// the text alone.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub times: Vec<u32>,
+}
+
+/// An error, and how many times it came.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Counted {
+    pub text: String,
+    pub times: u32,
+}
+
+impl Counted {
+    fn suffix(&self) -> String {
+        match self.times {
+            1 => String::new(),
+            times => format!(" ({times} times)"),
+        }
+    }
 }
 
 impl ActionResult {
@@ -237,7 +266,39 @@ impl ActionResult {
             unseen: Vec::new(),
             noisy: Vec::new(),
             errors: Vec::new(),
+            times: Vec::new(),
         }
+    }
+
+    pub fn counted(&self) -> Vec<Counted> {
+        let known = self.times.len() == self.errors.len();
+        let each = self.errors.iter().enumerate().map(|(i, error)| {
+            if !known {
+                return counted(error);
+            }
+            let mut counted = Counted {
+                text: error.clone(),
+                times: self.times[i],
+            };
+            if let Some(text) = error.strip_suffix(&counted.suffix()) {
+                counted.text = text.to_owned();
+            }
+            counted
+        });
+        each.collect()
+    }
+
+    pub fn set_errors(&mut self, errors: Vec<Counted>) {
+        self.times = errors.iter().map(|e| e.times).collect();
+        let told = errors.iter().map(|e| format!("{}{}", e.text, e.suffix()));
+        self.errors = told.collect();
+    }
+
+    /// Adds those of another action.
+    pub fn add_errors(&mut self, of: &Self) {
+        let mut errors = self.counted();
+        count_errors(&mut errors, of.counted());
+        self.set_errors(errors);
     }
 
     /// Cuts the result to what a message holds.
@@ -248,32 +309,36 @@ impl ActionResult {
         Unseen::bound(&mut self.unseen);
         self.noisy.truncate(MAX_LISTED);
         self.noisy.iter_mut().for_each(ElementRef::clip);
-        self.errors.truncate(MAX_LISTED);
-        self.errors.iter_mut().for_each(clip);
+        let mut errors = self.counted();
+        errors.truncate(MAX_LISTED);
+        for error in &mut errors {
+            let max = MAX_DETAIL - error.suffix().len();
+            clip_to(&mut error.text, max);
+        }
+        self.set_errors(errors);
     }
 }
 
-/// Adds `more` to `errors`. What is there already is counted, as in
-/// `it broke (3 times)`.
-pub fn count_errors(errors: &mut Vec<String>, more: impl IntoIterator<Item = String>) {
+/// Adds `more` to `errors`. What is there already is counted.
+pub fn count_errors(errors: &mut Vec<Counted>, more: impl IntoIterator<Item = Counted>) {
     for error in more {
-        let (text, times) = counted(&error);
-        match errors.iter_mut().find(|e| counted(e).0 == text) {
-            Some(known) => {
-                let times = counted(known).1.saturating_add(times);
-                *known = format!("{text} ({times} times)");
-            }
+        match errors.iter_mut().find(|e| e.text == error.text) {
+            Some(known) => known.times = known.times.saturating_add(error.times),
             None => errors.push(error),
         }
     }
 }
 
-/// An error of [`count_errors`] and how many times it came.
-pub fn counted(error: &str) -> (&str, u32) {
+/// An error that has how many times it came only in its text, where an app
+/// may have written the same.
+fn counted(error: &str) -> Counted {
     let count = |e: &str| e.strip_suffix(" times)")?.parse().ok();
-    match error.rsplit_once(" (") {
-        Some((text, end)) => count(end).map_or((error, 1), |times| (text, times)),
-        None => (error, 1),
+    let told = error.rsplit_once(" (");
+    let told = told.and_then(|(text, end)| Some((text, count(end)?)));
+    let (text, times) = told.unwrap_or((error, 1));
+    Counted {
+        text: text.to_owned(),
+        times,
     }
 }
 
@@ -423,13 +488,58 @@ fn bound_list<T>(items: &mut Vec<T>, bytes: usize, mut cost: impl FnMut(&mut T) 
 mod tests {
     use super::*;
 
+    fn result(errors: &[&str], times: &[u32]) -> ActionResult {
+        ActionResult {
+            errors: errors.iter().map(|e| (*e).to_owned()).collect(),
+            times: times.to_vec(),
+            ..ActionResult::stopped(Stop::Settled, Delivered::All)
+        }
+    }
+
     #[test]
     fn errors_that_come_again_are_counted() {
-        let mut errors = Vec::new();
-        let more = |all: &[&str]| all.iter().map(|e| (*e).to_owned()).collect::<Vec<_>>();
-        count_errors(&mut errors, more(&["a", "b (x)", "a"]));
-        assert_eq!(errors, ["a (2 times)", "b (x)"]);
-        count_errors(&mut errors, more(&["b (x)", "a (3 times)"]));
-        assert_eq!(errors, ["a (5 times)", "b (x) (2 times)"]);
+        let mut all = result(&["a", "b (x)"], &[1, 1]);
+        all.add_errors(&result(&["a", "b (x)"], &[1, 1]));
+        // Of a build that has them in the text alone.
+        all.add_errors(&result(&["a (3 times)"], &[]));
+        assert_eq!(all.errors, ["a (5 times)", "b (x) (2 times)"]);
+        assert_eq!(all.times, [5, 2]);
+    }
+
+    #[test]
+    fn a_number_in_an_apps_own_error_is_no_count() {
+        let mut all = result(&["failed (3 times)"], &[1]);
+        all.add_errors(&result(&["failed (4 times)"], &[1]));
+        all.add_errors(&result(&["failed (4 times)"], &[1]));
+        let told = ["failed (3 times)", "failed (4 times) (2 times)"];
+        assert_eq!(
+            (all.errors.clone(), all.times.clone()),
+            (told.map(Into::into).into(), vec![1, 2])
+        );
+        all.bound();
+        assert_eq!(all.errors, told);
+    }
+
+    #[test]
+    fn an_error_that_is_cut_keeps_its_count() {
+        let long = "x".repeat(MAX_DETAIL);
+        let mut all = result(&[&long], &[1]);
+        all.add_errors(&result(&[&long], &[1]));
+        for _ in 0..2 {
+            all.bound();
+            assert!(all.errors[0].ends_with("… (2 times)"));
+            assert!(all.errors[0].len() <= MAX_DETAIL);
+            assert_eq!(all.counted()[0].times, 2);
+        }
+    }
+
+    #[test]
+    fn a_share_is_told_in_the_ways_of_all_languages() {
+        for (text, share) in [("40%", 0.4), ("40,5 %", 0.405), (" 100\u{a0}%", 1.0)] {
+            assert_eq!(percent(text), Some(share), "{text}");
+        }
+        for text in ["40", "101%", "-1%", "nan%", "%"] {
+            assert_eq!(percent(text), None, "{text}");
+        }
     }
 }

@@ -243,6 +243,7 @@ fn hide_in_result(known: &Known, result: &mut ActionResult) {
         unseen: _,
         noisy,
         errors,
+        times: _,
     } = result;
     hide_in_stop(known, stop);
     let TreeDiff {

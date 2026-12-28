@@ -201,8 +201,8 @@ pub fn run(cli: &mut Cli<'_>, verb: Verb) -> Result<ExitCode> {
 fn tell(cli: &mut Cli<'_>, at: &At, which: Which) -> Result<ExitCode> {
     let worktree = cli.worktree(at)?;
     let mut told = cli.ask(&worktree, DeviceVerb::Settings {})?;
-    if told.outcome == DeviceOutcome::Done && !at.json {
-        say(&mut told, which);
+    if told.outcome == DeviceOutcome::Done {
+        say(&mut told, which, at.json);
     }
     match at.json {
         true => println!("{}", serde_json::to_string(&told)?),
@@ -211,8 +211,9 @@ fn tell(cli: &mut Cli<'_>, at: &At, which: Which) -> Result<ExitCode> {
     Ok(report::code(told.outcome).into())
 }
 
-fn say(told: &mut DeviceReport, which: Which) {
-    let set = told.settings.take().unwrap_or_default();
+/// Says in words what is set, except with `json`, which has it in a field.
+fn say(told: &mut DeviceReport, which: Which, json: bool) {
+    let set = told.settings.clone().unwrap_or_default();
     let is = match which {
         Which::Appearance => (set.appearance).map(|a| format!("The appearance is {}", a.name())),
         Which::TextSize => set.text_size.map(|size| {
@@ -226,6 +227,8 @@ fn say(told: &mut DeviceReport, which: Which) {
     };
     if is.is_none() {
         told.outcome = DeviceOutcome::NotDone;
+    } else if json {
+        return;
     }
     let is = is.unwrap_or_else(|| "The device doesn't say now".to_owned());
     // What the user changed meanwhile is told only once.
@@ -303,7 +306,10 @@ mod tests {
             }))
             .unwrap();
             told.settings = Some(settings);
-            say(&mut told, which);
+            let mut json = told.clone();
+            say(&mut told, which, false);
+            say(&mut json, which, true);
+            assert_eq!(json.outcome, told.outcome);
             (told.outcome, told.message)
         };
         let unknown = DeviceSettings::default();

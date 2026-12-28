@@ -61,7 +61,8 @@ pub enum Command {
     Launch {
         /// The app's bundle ID, such as com.example.App
         bundle: String,
-        /// Set an environment variable for the app
+        /// Set an environment variable for the app. Kept with the arguments,
+        /// readable on this Mac, to relaunch it
         #[arg(long, value_name = "NAME=VALUE", value_parser = variable)]
         env: Vec<(String, String)>,
         /// Arguments for the app, after --

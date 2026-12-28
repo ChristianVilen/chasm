@@ -120,6 +120,7 @@ fn entries(t: &[String; 4]) -> Vec<Entry> {
             },
             noisy: vec![element.clone()],
             errors: t.to_vec(),
+            times: vec![1; t.len()],
             ..ActionResult::stopped(stop, Delivered::Partly)
         };
         Entry::ActionFinished {

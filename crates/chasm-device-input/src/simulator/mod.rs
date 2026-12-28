@@ -38,6 +38,7 @@ use hid::Hid;
 use screens::Screens;
 use touch::Fingers;
 
+use crate::act::TURN_LIMIT;
 use crate::capability::{Availability, Capabilities, Capability};
 use crate::geometry::{Rotation, Screen, Size};
 use crate::input::Orientation;
@@ -173,8 +174,9 @@ const TURN_BEGINS: Duration = Duration::from_millis(300);
 /// How long ago a turn must have been to be over if nothing has moved since:
 /// it hasn't begun to show, the app doesn't turn, or nobody looks.
 const TURN_UNSEEN: Duration = Duration::from_millis(2500);
-/// When what still moves is something else.
-const TURN_FORGOTTEN: Duration = Duration::from_secs(10);
+/// When what still moves is something else: while a touch still waits for the
+/// turn to end.
+const TURN_FORGOTTEN: Duration = Duration::from_secs(TURN_LIMIT.as_secs() - 1);
 /// How long a menu may take to fold back.
 const CLOSING: Duration = Duration::from_secs(2);
 
@@ -492,7 +494,9 @@ mod tests {
         assert!(turned(1400, Duration::MAX));
         assert!(turned(1200, ms(1100)), "what moved was from before");
         assert!(!turned(2500, Duration::MAX));
-        assert!(!turned(10_000, ms(0)));
+        assert!(turned(3500, ms(0)));
+        // Before a touch that came with it gives up.
+        assert!(!turned(4500, ms(700)));
     }
 
     #[test]
