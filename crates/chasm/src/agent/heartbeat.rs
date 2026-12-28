@@ -108,9 +108,12 @@ pub fn run(ctx: &mut Ctx<'_>, cmd: HeartbeatCmd) -> Result<()> {
                 (None, None, Some(inside), _) => HeartbeatCadence::At {
                     at_ms: now.saturating_add(i64::try_from(millis(inside)?)?),
                 },
-                (None, None, None, Some(at)) => HeartbeatCadence::At {
-                    at_ms: parse_at(&at, Local::now())?,
-                },
+                (None, None, None, Some(at)) => {
+                    let now = Local.timestamp_millis_opt(now).single();
+                    HeartbeatCadence::At {
+                        at_ms: parse_at(&at, now.unwrap_or_else(Local::now))?,
+                    }
+                }
                 (None, None, None, None) => bail!("say when: --every, --cron, --in or --at"),
             };
             let created = ctx.act(Action::AddHeartbeat {

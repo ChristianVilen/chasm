@@ -303,7 +303,7 @@ pub(crate) fn stop_task(
     task: chasm_model::TaskId,
 ) -> ActResult {
     let action = Action::StopTask { session, run, task };
-    let (result, fx) = execute(shared, ActionId(ulid::Ulid::generate()), &action);
+    let (result, fx) = execute(shared, ActionId(chasm_core::clock::ulid()), &action);
     if let Some((session, run)) = &fx.kick {
         shared.engine().control_changed(session);
         crate::live::kick(shared, &(session.clone(), run.clone()));

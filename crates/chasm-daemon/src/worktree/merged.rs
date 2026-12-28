@@ -157,7 +157,7 @@ fn try_removal(shared: &Arc<Shared>, session: SessionId, pause: Duration) {
     let shared = shared.clone();
     thread::spawn(move || {
         let (tx, rx) = mpsc::channel();
-        let action_id = ActionId(ulid::Ulid::generate());
+        let action_id = ActionId(chasm_core::clock::ulid());
         act_now(&shared, &Reply::Internal(tx), action_id, &removal, None);
         let Ok(ActResult::Rejected { reason }) = rx.recv() else {
             return;

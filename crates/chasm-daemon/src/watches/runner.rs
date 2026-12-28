@@ -44,6 +44,12 @@ pub(crate) fn watch_bin() -> Option<std::ffi::OsString> {
     honoured(cfg!(debug_assertions), std::env::var_os(WATCH_BIN_ENV))
 }
 
+/// [`crate::now_ms`] in the local time zone.
+fn local_now() -> chrono::DateTime<chrono::Local> {
+    chrono::DateTime::from_timestamp_millis(crate::now_ms())
+        .map_or_else(chrono::Local::now, |t| t.with_timezone(&chrono::Local))
+}
+
 /// `bin` if this is a debug build.
 fn honoured(debug_build: bool, bin: Option<std::ffi::OsString>) -> Option<std::ffi::OsString> {
     bin.filter(|_| debug_build)
@@ -340,9 +346,7 @@ fn scan(check: &Check, deadline: Instant, cancel: &AtomicBool) -> Result<Vec<Fou
     let message = observations::input(
         &proposal.brief,
         &proposal.matches,
-        &chrono::Local::now()
-            .format("%Y-%m-%d %H:%M %A, UTC%:z")
-            .to_string(),
+        &local_now().format("%Y-%m-%d %H:%M %A, UTC%:z").to_string(),
         &records,
         limits.input_bytes,
         limits.reply_bytes,

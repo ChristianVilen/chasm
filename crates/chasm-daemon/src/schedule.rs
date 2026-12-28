@@ -61,6 +61,19 @@ const SLEEP_SLACK_MS: i64 = 15_000;
 /// How long nothing fires after a sleep, in awake time.
 const AFTER_SLEEP: Duration = Duration::from_secs(120);
 
+/// The longest wait between two looks, and how long nothing fires after a
+/// sleep, for tests that move the clock ([`chasm_core::clock::TEST_SHIFT_ENV`]):
+/// `CHASM_TEST_SCHEDULE_MS`, honoured only in a debug build.
+fn test_wait() -> Option<Duration> {
+    let wait = crate::test_time::or_env("CHASM_TEST_SCHEDULE_MS", Duration::ZERO);
+    honoured(cfg!(debug_assertions), wait)
+}
+
+/// `wait`, if there is one and this is a debug build.
+fn honoured(debug_build: bool, wait: Duration) -> Option<Duration> {
+    (debug_build && !wait.is_zero()).then_some(wait)
+}
+
 /// The longest a prompt or name may be.
 const MAX_PROMPT: usize = 16 * 1024;
 const MAX_NAME: usize = 40;
@@ -202,6 +215,8 @@ pub struct Clock {
     wall_ms: i64,
     mono: Instant,
     quiet_until: Option<Instant>,
+    /// How long nothing fires after a sleep: [`AFTER_SLEEP`], but for tests.
+    after_sleep: Duration,
 }
 
 impl Clock {
@@ -210,13 +225,14 @@ impl Clock {
             wall_ms,
             mono,
             quiet_until: None,
+            after_sleep: AFTER_SLEEP,
         }
     }
 
     /// Notes a look at `wall_ms` and `mono`, and whether firing is held
     /// back at it: the wall clock ran more than [`SLEEP_SLACK_MS`] ahead of
     /// the monotonic one since the last look (a sleep, or a forward step of
-    /// the clock, handled alike), or it did less than [`AFTER_SLEEP`] ago.
+    /// the clock, handled alike), or it did less than `after_sleep` ago.
     pub fn look(&mut self, wall_ms: i64, mono: Instant) -> bool {
         let wall = wall_ms - self.wall_ms;
         let awake = i64::try_from(mono.saturating_duration_since(self.mono).as_millis())
@@ -224,7 +240,7 @@ impl Clock {
         self.wall_ms = wall_ms;
         self.mono = mono;
         if wall - awake > SLEEP_SLACK_MS {
-            self.quiet_until = Some(mono + AFTER_SLEEP);
+            self.quiet_until = Some(mono + self.after_sleep);
         }
         match self.quiet_until {
             Some(until) if mono < until => true,
@@ -242,10 +258,14 @@ pub(crate) fn spawn(shared: Weak<Shared>, rx: Receiver<()>) {
         .name("chasmd-schedule".into())
         .spawn(move || {
             let mut clock = Clock::new(now_ms(), Instant::now());
+            let test_wait = test_wait();
+            if let Some(wait) = test_wait {
+                clock.after_sleep = wait;
+            }
             let mut zone = Zone::default();
             let mut wait = Duration::ZERO;
             loop {
-                match rx.recv_timeout(wait) {
+                match rx.recv_timeout(test_wait.map_or(wait, |most| wait.min(most))) {
                     Ok(()) | Err(RecvTimeoutError::Timeout) => {}
                     Err(RecvTimeoutError::Disconnected) => return,
                 }
@@ -1388,6 +1408,14 @@ mod tests {
         assert!(clock.look(1_030_000 + 3_600_000 + 65_000, t0 + s(95)));
         assert!(!clock.look(1_030_000 + 3_600_000 + 125_000, t0 + s(155)));
         assert!(!clock.look(1_030_000 + 3_600_000 + 155_000, t0 + s(185)));
+    }
+
+    #[test]
+    fn a_release_build_ignores_a_tests_wait() {
+        let wait = Duration::from_millis(20);
+        assert_eq!(honoured(true, wait), Some(wait));
+        assert_eq!(honoured(true, Duration::ZERO), None);
+        assert_eq!(honoured(false, wait), None);
     }
 
     #[test]

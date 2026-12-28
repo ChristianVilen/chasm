@@ -71,6 +71,21 @@ fn new_then_send_wait_prints_the_reply_and_exits_done() {
     assert_eq!(out.status.code(), Some(0), "{}", text(&out));
 }
 
+/// Actions made under a test's clock are as new as it says: chasmd refuses
+/// one older than the results it keeps.
+#[test]
+fn a_shifted_clock_dates_actions_too() {
+    let mut chasm = Chasm::prepare("shifted", 1);
+    let shift = chasm.home.path().join("shift");
+    std::fs::write(&shift, (30 * 86_400_000_i64).to_string()).unwrap();
+    chasm
+        .vars
+        .push((chasm_core::clock::TEST_SHIFT_ENV, shift.into()));
+    chasm.up();
+    chasm.ok(&["ctl", "prune"]);
+    chasm.ok(&["agent", "new", "done first"]);
+}
+
 /// `read <agent>#<n>`, or a prompt's mention `@session:<id>#<n>`, prints
 /// turn n alone, counting from 1; a turn the agent hasn't had fails.
 #[test]

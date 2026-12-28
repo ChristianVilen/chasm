@@ -63,5 +63,5 @@ use chasm_model::ActionId;
 
 /// A fresh action ID.
 pub fn new_action_id() -> ActionId {
-    ActionId(ulid::Ulid::generate())
+    ActionId(chasm_core::clock::ulid())
 }

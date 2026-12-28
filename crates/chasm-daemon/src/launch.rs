@@ -95,6 +95,8 @@ const INHERITED: &[&str] = &[
     "NODE_EXTRA_CA_CERTS",
     "TZ",
     chasm_core::clock::ENV,
+    #[cfg(debug_assertions)]
+    chasm_core::clock::TEST_SHIFT_ENV,
 ];
 
 /// Whether a child chasmd starts takes `key` from chasmd's environment:

@@ -772,7 +772,7 @@ fn remove(shared: &Arc<Shared>, intent: &Intent, inspection: WorktreeInspection)
     let Some(token) = inspection.token else {
         return store(shared, intent.id, "ended", "it has merge conflicts", None);
     };
-    let op = ActionId(ulid::Ulid::generate());
+    let op = ActionId(chasm_core::clock::ulid());
     let since = now_ms();
     let claimed = shared.with_db(|db| {
         db.execute(

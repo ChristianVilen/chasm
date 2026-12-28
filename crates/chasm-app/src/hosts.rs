@@ -2087,7 +2087,7 @@ impl HostRegistry {
                 forwards.retry();
             }
             if let Some(record) = &mut entry.record {
-                record.last_synced_ms = Some(chrono::Utc::now().timestamp_millis());
+                record.last_synced_ms = Some(chasm_core::clock::now_ms());
                 let _ = self.persist();
             }
             cx.emit(HostChange::Reconnected {
