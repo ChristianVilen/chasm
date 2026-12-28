@@ -59,11 +59,20 @@ pub(in crate::shell::device) enum What {
         id: u128,
         actor: Actor,
         says: SharedString,
+        /// A finger went down for it.
+        touched: bool,
+        /// The user only set the device up.
+        aside: bool,
         /// `None` while it is going on.
         done: Option<Done>,
     },
     /// Input that is part of no action.
-    Input { actor: Actor, says: SharedString },
+    Input {
+        actor: Actor,
+        says: SharedString,
+        /// It is a finger's.
+        touched: bool,
+    },
     /// The interface changed.
     Screen,
     /// The first of its kind.
@@ -548,7 +557,16 @@ impl Scribe {
             Entry::SecureInput { actor, action } => {
                 if action.is_none() {
                     let says = "typed something private".into();
-                    self.add(t, seq, What::Input { actor, says });
+                    let touched = false;
+                    self.add(
+                        t,
+                        seq,
+                        What::Input {
+                            actor,
+                            says,
+                            touched,
+                        },
+                    );
                 }
             }
             Entry::Log(line) => {
@@ -721,9 +739,18 @@ impl Scribe {
     }
 
     fn input(&mut self, t: u64, seq: u64, actor: Actor, event: InputEvent, typing: Option<u64>) {
+        let touched = matches!(event, InputEvent::Touch { .. });
         let says = |scribe: &mut Self, says: SharedString| {
             let actor = actor.clone();
-            scribe.add(t, seq, What::Input { actor, says });
+            scribe.add(
+                t,
+                seq,
+                What::Input {
+                    actor,
+                    says,
+                    touched,
+                },
+            );
         };
         match event {
             InputEvent::Touch {
@@ -822,6 +849,8 @@ impl Scribe {
             id: deed.id,
             actor: deed.actor.clone(),
             says: deed.did(),
+            touched: deed.touched(),
+            aside: deed.is_aside(),
             done: over.then_some(Done {
                 says: how,
                 failed,

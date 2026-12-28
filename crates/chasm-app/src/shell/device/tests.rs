@@ -15,6 +15,7 @@ use chasm_device_protocol::{
     Screen, TouchPhase, Welcome, read_msg, write_gated,
 };
 use chasm_device_shim::fake::{Effect, Rule, Script, What, When};
+use chasm_protocol::DeviceSetting;
 use gpui::{Entity, Modifiers, MouseButton, TestAppContext, VisualTestContext, point, px, size};
 
 use super::link::Target;
@@ -900,4 +901,179 @@ fn files_are_added_only_to_a_device_that_shows_what_it_is_at(cx: &mut TestAppCon
     drops(&["/nowhere/a.png"], cx);
     assert_eq!(failed.get(), 1, "it is said, and nothing is begun");
     assert_eq!(says(cx), before);
+}
+
+/// The user has the keys elsewhere, as in the chat.
+fn look_away(cx: &mut VisualTestContext) {
+    cx.update(|window, cx| window.blur(cx));
+    cx.run_until_parked();
+}
+
+#[gpui::test]
+fn the_card_for_a_link_keeps_the_keys_from_the_device(cx: &mut TestAppContext) {
+    let shim = Shim::start();
+    let (pane, cx) = mount(&shim.paths, cx);
+    go_live(&pane, cx);
+    asks_for_link(&pane, cx);
+    // Beside the card, where a click doesn't put it away.
+    let strip = cx.debug_bounds("device-strip").unwrap();
+    cx.simulate_click(strip.center(), Modifiers::none());
+    cx.run_until_parked();
+    assert!(cx.debug_bounds("device-link").is_some());
+    cx.simulate_input("quay");
+    cx.simulate_keystrokes("backspace");
+    assert_eq!(link_text(&pane, cx), "qua");
+    cx.simulate_keystrokes("escape");
+    cx.run_until_parked();
+    assert!(cx.debug_bounds("device-link").is_none());
+    assert_eq!(shim.input(), []);
+    assert_eq!(control(&pane, cx), None);
+}
+
+#[gpui::test]
+fn whoever_takes_control_by_the_pane_has_the_keys(cx: &mut TestAppContext) {
+    let shim = Shim::start();
+    let (pane, cx) = mount(&shim.paths, cx);
+    go_live(&pane, cx);
+    let position = pane.read_with(cx, |p, _| p.placed.get().unwrap().screen.center());
+    type Takes = fn(gpui::Point<gpui::Pixels>, &mut VisualTestContext);
+    let scrolls: Takes = |position, cx| {
+        for (y, touch_phase) in [
+            (0., gpui::TouchPhase::Started),
+            (-40., gpui::TouchPhase::Moved),
+            (0., gpui::TouchPhase::Ended),
+        ] {
+            cx.simulate_event(gpui::ScrollEvent {
+                position,
+                delta: gpui::ScrollDelta::Pixels(point(px(0.), px(y))),
+                touch_phase,
+                ..Default::default()
+            });
+        }
+    };
+    let turns_a_wheel: Takes = |position, cx| {
+        cx.simulate_event(gpui::ScrollEvent {
+            position,
+            delta: gpui::ScrollDelta::Lines(point(0., -1.)),
+            ..Default::default()
+        });
+    };
+    let goes_home: Takes = |_, cx| {
+        let home = cx.debug_bounds("device-home").unwrap();
+        cx.simulate_click(home.center(), Modifiers::none());
+    };
+    let opens_a_link: Takes = |_, cx| {
+        // The button is in the card's lower right corner.
+        let card = cx.debug_bounds("device-link").unwrap();
+        let at = card.bottom_right() - point(px(30.), px(27.));
+        cx.simulate_click(at, Modifiers::none());
+    };
+    for takes in [scrolls, turns_a_wheel, goes_home] {
+        look_away(cx);
+        takes(position, cx);
+        wait("control", cx, |cx| control(&pane, cx) == Some(Actor::User));
+        cx.simulate_keystrokes("shift-escape");
+        wait("release", cx, |cx| control(&pane, cx).is_none());
+    }
+
+    // chasmd takes control for a link, by the word of the pane.
+    asks_for_link(&pane, cx);
+    cx.simulate_input("quay://boat");
+    look_away(cx);
+    opens_a_link(position, cx);
+    pane.read_with(cx, |p, _| {
+        let link = &p.by_hand.link;
+        assert!(link.opening.is_some() || link.error.is_some());
+    });
+    let focused = cx.update(|window, cx| pane.read(cx).focus.contains_focused(window, cx));
+    assert!(focused);
+}
+
+#[gpui::test]
+fn all_files_that_were_not_added_are_named_when_adding_fails(cx: &mut TestAppContext) {
+    let shim = Shim::start();
+    shim.paths.ensure_runtime_dir().unwrap();
+    let (pane, cx) = mount(&shim.paths, cx);
+    go_live(&pane, cx);
+    let photo = shim.tmp.path().join("a.png");
+    std::fs::write(&photo, "").unwrap();
+    // No chasmd answers.
+    drops(
+        &[photo.to_str().unwrap(), "/nowhere/b.png", "/nowhere/c.txt"],
+        cx,
+    );
+    let told = |cx: &mut VisualTestContext| {
+        pane.read_with(cx, |p, _| {
+            let told = p.by_hand.says().filter(|told| told.failed);
+            told.map(|told| told.says.to_string())
+        })
+    };
+    wait("what became of them", cx, |cx| told(cx).is_some());
+    let told = told(cx).unwrap();
+    assert!(told.contains("b.png") && told.contains("c.txt"), "{told}");
+    // Each file is told of once.
+    assert!(told.contains("1 photo couldn't"), "{told}");
+}
+
+/// A chasmd that makes every setting but the text size.
+fn half_a_chasmd(paths: &ChannelPaths) -> std::sync::Arc<std::sync::Mutex<Vec<DeviceSetting>>> {
+    use chasm_protocol::ctl::{Request, Response};
+    use chasm_protocol::{ClientMsg, DeviceVerb, ServerMsg, wire};
+    let asked = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+    let notes = asked.clone();
+    paths.ensure_runtime_dir().unwrap();
+    let socket = paths.socket_path(chasm_core::daemon::SOCKET).unwrap();
+    let listener = IpcListener::bind(&socket).unwrap();
+    thread::spawn(move || {
+        while let Ok((mut stream, _)) = listener.accept() {
+            let mut reader = BufReader::new(stream.try_clone().unwrap());
+            while let Ok(Some(msg)) = wire::read::<ClientMsg>(&mut reader) {
+                let ClientMsg::Ctl { req, request } = msg else {
+                    continue;
+                };
+                let Request::Device(ask) = *request else {
+                    panic!("{request:?}")
+                };
+                let DeviceVerb::Set { setting, .. } = ask.verb else {
+                    panic!("{ask:?}")
+                };
+                let done = !matches!(setting, DeviceSetting::TextSize { .. });
+                notes.lock().unwrap().push(setting);
+                let report = serde_json::from_value(serde_json::json!({
+                    "outcome": if done { "Done" } else { "Unsure" },
+                    "message": if done { "" } else { "iOS kept the old one." },
+                }));
+                let response = Box::new(Response::Device(Box::new(report.unwrap())));
+                wire::write(&mut stream, &ServerMsg::CtlResult { req, response }).unwrap();
+            }
+        }
+    });
+    asked
+}
+
+#[gpui::test]
+fn what_can_go_back_to_the_defaults_does_and_the_rest_is_named(cx: &mut TestAppContext) {
+    let shim = Shim::start();
+    let asked = half_a_chasmd(&shim.paths);
+    let (pane, cx) = mount(&shim.paths, cx);
+    go_live(&pane, cx);
+    pane.update(cx, |p, cx| {
+        p.told.settings = chasm_protocol::DeviceSettings {
+            appearance: Some(chasm_protocol::DeviceAppearance::Dark),
+            text_size: Some("extra-large".into()),
+            location: "1,2".parse().ok(),
+        };
+        p.back_to_defaults(cx);
+    });
+    let told = |cx: &mut VisualTestContext| {
+        pane.read_with(cx, |p, _| p.by_hand.says().map(|t| t.says.to_string()))
+    };
+    wait("how it went", cx, |cx| told(cx).is_some());
+    let last = asked.lock().unwrap().last().cloned();
+    assert_eq!(last, Some(DeviceSetting::Location { to: None }));
+    let told = told(cx).unwrap().to_lowercase();
+    assert!(
+        told.contains("text size") && !told.contains("location"),
+        "{told}"
+    );
 }

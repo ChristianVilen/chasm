@@ -333,7 +333,7 @@ impl Timeline {
                     None => format!("{who} {says}").into(),
                 }
             }
-            What::Input { actor, says } => format!("{} {says}", self.name(actor)).into(),
+            What::Input { actor, says, .. } => format!("{} {says}", self.name(actor)).into(),
             What::Screen => "The screen changed".into(),
             What::Error {
                 process,

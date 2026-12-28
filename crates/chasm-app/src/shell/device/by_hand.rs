@@ -34,6 +34,33 @@ const ADDS: Duration = Duration::from_secs(330);
 const GOOD: Duration = Duration::from_secs(5);
 const BAD: Duration = Duration::from_secs(10);
 
+/// What the names of folders with copies of dropped files begin with.
+const COPIES: &str = "dropped-";
+/// How old such a folder is that nothing reads anymore: chasmd may still be
+/// at the files of an app that quit.
+const OLD: Duration = Duration::from_secs(60 * 60);
+
+/// Removes the copies of dropped files that an app left as it quit before
+/// they were added.
+pub(crate) fn remove_old_copies(runtime_dir: &Path) {
+    let is_old = |entry: &std::fs::DirEntry| {
+        let changed = entry.metadata().and_then(|about| about.modified());
+        changed.is_ok_and(|at| at.elapsed().is_ok_and(|age| age > OLD))
+    };
+    let entries = std::fs::read_dir(runtime_dir)
+        .into_iter()
+        .flatten()
+        .flatten();
+    for entry in entries {
+        if entry.file_name().to_string_lossy().starts_with(COPIES)
+            && is_old(&entry)
+            && let Err(why) = std::fs::remove_dir_all(entry.path())
+        {
+            eprintln!("chasm-app: cannot remove copies of dropped files: {why}");
+        }
+    }
+}
+
 /// How something went, or that it goes on.
 #[derive(Clone, Debug, PartialEq)]
 pub(super) struct Told {
@@ -168,8 +195,14 @@ fn of_each(names: &[String], one: &str, many: &str) -> Option<String> {
 }
 
 /// What came of `dropped`, of which those named in `left` weren't added, and
-/// `why` if that is known.
-fn outcome(dropped: &Dropped, left: &[String], why: Option<SharedString>) -> Told {
+/// `why` if that is known. Those in `unread` couldn't be read, and aren't
+/// among them.
+fn outcome(
+    dropped: &Dropped,
+    left: &[String],
+    unread: &[String],
+    why: Option<SharedString>,
+) -> Told {
     let mut left_by_name = left.to_vec();
     let mut came = |files: &[PathBuf]| {
         let is_left = |file: &&PathBuf| {
@@ -181,15 +214,19 @@ fn outcome(dropped: &Dropped, left: &[String], why: Option<SharedString>) -> Tol
     let (photos, videos) = (came(&dropped.photos), came(&dropped.videos));
     let added =
         (photos + videos > 0).then(|| format!("Added {} to Photos", counted(photos, videos)));
-    let failed = added.is_none() || !left.is_empty();
+    let failed = added.is_none() || !left.is_empty() || !unread.is_empty();
     let why = why.filter(|_| added.is_none()).map(|why| why.to_string());
     let left = why.or_else(|| of_each(left, "couldn't be added", "couldn't be added"));
+    let unread = of_each(unread, "couldn't be read", "couldn't be read");
     let others = of_each(
         &dropped.others,
         "isn't a photo or a video",
         "aren't photos or videos",
     );
-    let all: Vec<_> = [added, left, others].into_iter().flatten().collect();
+    let all: Vec<_> = [added, left, unread, others]
+        .into_iter()
+        .flatten()
+        .collect();
     Told {
         says: all.join(". ").into(),
         failed,
@@ -247,53 +284,67 @@ fn link_in(text: &str) -> Option<&str> {
     is_link.then_some(text)
 }
 
-/// The settings that bring a device back to how a new one is.
-pub(super) fn to_defaults(now: &DeviceSettings) -> Vec<DeviceSetting> {
+/// The settings that bring a device back to how a new one is, each with what
+/// people call it.
+pub(super) fn to_defaults(now: &DeviceSettings) -> Vec<(&'static str, DeviceSetting)> {
     let light = DeviceAppearance::Light;
     let dark = now.appearance.is_some_and(|is| is != light);
     let sized = (now.text_size.as_ref()).is_some_and(|size| size != DEVICE_TEXT_SIZE);
     let to = DEVICE_TEXT_SIZE.to_owned();
     [
-        dark.then_some(DeviceSetting::Appearance { to: light }),
-        sized.then_some(DeviceSetting::TextSize { to }),
-        (now.location.is_some()).then_some(DeviceSetting::Location { to: None }),
+        dark.then_some(("appearance", DeviceSetting::Appearance { to: light })),
+        sized.then_some(("text size", DeviceSetting::TextSize { to })),
+        (now.location.is_some()).then_some(("location", DeviceSetting::Location { to: None })),
     ]
     .into_iter()
     .flatten()
     .collect()
 }
 
+fn to_set(setting: DeviceSetting) -> DeviceVerb {
+    DeviceVerb::Set {
+        setting,
+        expect: None,
+        limit_ms: None,
+    }
+}
+
 type Answer = Result<Box<DeviceReport>, String>;
 
 impl DevicePane {
-    /// Has chasmd do each of `verbs` as the user's own doing, and goes on
-    /// with the answer to the first that failed or the last.
-    fn do_by_hand(
+    /// Has chasmd do each of `verbs` as the user's own doing, whatever becomes
+    /// of the others, and goes on with the answers.
+    fn do_all_by_hand(
         &self,
         verbs: Vec<DeviceVerb>,
         patience: Duration,
         cx: &mut Context<Self>,
-        then: impl FnOnce(&mut Self, Answer, &mut Context<Self>) + 'static,
+        then: impl FnOnce(&mut Self, Vec<Answer>, &mut Context<Self>) + 'static,
     ) {
         let (paths, worktree) = (self.paths.clone(), self.worktree.clone());
-        let answer = cx.background_spawn(async move {
-            let mut last = Err("nothing was asked".to_owned());
-            for verb in verbs {
-                last = ask(&paths, worktree.clone(), true, verb, patience);
-                if !last
-                    .as_ref()
-                    .is_ok_and(|r| r.outcome == DeviceOutcome::Done)
-                {
-                    break;
-                }
-            }
-            last
+        let answers = cx.background_spawn(async move {
+            let ask = |verb| ask(&paths, worktree.clone(), true, verb, patience);
+            verbs.into_iter().map(ask).collect()
         });
         cx.spawn(async move |this, cx| {
-            let answer = answer.await;
-            let _ = this.update(cx, |this, cx| then(this, answer, cx));
+            let answers = answers.await;
+            let _ = this.update(cx, |this, cx| then(this, answers, cx));
         })
         .detach();
+    }
+
+    fn do_by_hand(
+        &self,
+        verb: DeviceVerb,
+        patience: Duration,
+        cx: &mut Context<Self>,
+        then: impl FnOnce(&mut Self, Answer, &mut Context<Self>) + 'static,
+    ) {
+        self.do_all_by_hand(vec![verb], patience, cx, |this, answers, cx| {
+            if let Some(answer) = answers.into_iter().next() {
+                then(this, answer, cx);
+            }
+        });
     }
 
     /// Why what was asked wasn't done, or `None` if it was. `what` says so
@@ -388,6 +439,8 @@ impl DevicePane {
             return;
         }
         self.show_live(window, cx);
+        // It takes control, which the keys hand back.
+        window.focus(&self.focus, cx);
         let id = self.begin_doing(format!("Relaunching {app}…"), cx);
         self.by_hand.relaunching = Some(id);
         let verb = DeviceVerb::Act {
@@ -395,7 +448,7 @@ impl DevicePane {
             expect: None,
             limit_ms: None,
         };
-        self.do_by_hand(vec![verb], ACTS, cx, move |this, answer, cx| {
+        self.do_by_hand(verb, ACTS, cx, move |this, answer, cx| {
             this.by_hand.relaunching = None;
             this.end_doing(id, cx);
             if let Some(why) = this.why_not(&answer, &format!("{app} couldn't be launched")) {
@@ -438,15 +491,20 @@ impl DevicePane {
         cx.notify();
     }
 
-    /// Gives the pane the keys of the link's field once that is gone.
+    /// Gives the pane the keys of the link's field once that is gone, and the
+    /// field those of the pane while it is there: typing isn't for the device
+    /// then.
     pub(super) fn keep_link_keys(&self, window: &mut Window, cx: &mut Context<Self>) {
         let link = &self.by_hand.link;
+        if link.open && self.focus.is_focused(window) {
+            window.focus(&link.editor.focus_handle(cx), cx);
+        }
         if !link.open && link.editor.focus_handle(cx).is_focused(window) {
             window.focus(&self.focus, cx);
         }
     }
 
-    pub(super) fn open_link(&mut self, cx: &mut Context<Self>) {
+    pub(super) fn open_link(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let link = &mut self.by_hand.link;
         // A copied one may be broken over lines.
         let url: String = link.editor.read(cx).text().split(['\n', '\r']).collect();
@@ -455,6 +513,9 @@ impl DevicePane {
             return;
         }
         link.error = None;
+        // It takes control, which the keys hand back. The pane has them once
+        // the field is gone.
+        window.focus(&link.editor.focus_handle(cx), cx);
         let id = self.begin_doing("Opening the link…", cx);
         self.by_hand.link.opening = Some(id);
         let verb = DeviceVerb::Act {
@@ -462,7 +523,7 @@ impl DevicePane {
             expect: None,
             limit_ms: None,
         };
-        self.do_by_hand(vec![verb], ACTS, cx, move |this, answer, cx| {
+        self.do_by_hand(verb, ACTS, cx, move |this, answer, cx| {
             this.told_link(id, url, &answer, cx)
         });
     }
@@ -490,29 +551,59 @@ impl DevicePane {
 
     /// Has chasmd read how the device is set up, which can be changed on it.
     pub(super) fn read_settings(&self, cx: &mut Context<Self>) {
-        self.do_by_hand(vec![DeviceVerb::Settings {}], SETS, cx, |_, _, _| {});
+        self.do_by_hand(DeviceVerb::Settings {}, SETS, cx, |_, _, _| {});
     }
 
-    /// Makes `settings`, or says that `what` wasn't done.
+    /// Makes `setting`, or says that `what` wasn't done.
     pub(super) fn set_by_hand(
         &mut self,
-        settings: Vec<DeviceSetting>,
+        setting: DeviceSetting,
         what: &'static str,
         cx: &mut Context<Self>,
     ) {
-        if settings.is_empty() {
-            return;
-        }
-        let set = |setting| DeviceVerb::Set {
-            setting,
-            expect: None,
-            limit_ms: None,
-        };
-        let verbs = settings.into_iter().map(set).collect();
-        self.do_by_hand(verbs, SETS, cx, move |this, answer, cx| {
+        self.do_by_hand(to_set(setting), SETS, cx, move |this, answer, cx| {
             if let Some(why) = this.why_not(&answer, what) {
                 this.say_failed(why, cx);
             }
+        });
+    }
+
+    /// Brings the device back to how a new one is, as far as that goes, and
+    /// says what isn't.
+    pub(super) fn back_to_defaults(&mut self, cx: &mut Context<Self>) {
+        let settings = to_defaults(&self.told.settings).into_iter();
+        let (names, verbs): (Vec<_>, Vec<_>) = settings
+            .map(|(name, setting)| (name, to_set(setting)))
+            .unzip();
+        self.do_all_by_hand(verbs, SETS, cx, move |this, answers, cx| {
+            let failed: Vec<_> = (names.iter().zip(&answers))
+                .filter_map(|(name, answer)| {
+                    let what = format!("The {name} couldn't be set back");
+                    let why = this.why_not(answer, &what)?;
+                    Some((name, what, why))
+                })
+                .collect();
+            let says = match &failed[..] {
+                [] => return,
+                [(_, what, why)] if why.starts_with(what) => why.to_string(),
+                [(_, what, why)] => format!("{what}: {why}"),
+                all @ [(_, _, why), ..] => {
+                    let is_same = all.iter().all(|(_, _, other)| other == why);
+                    let why = match is_same {
+                        true => format!(": {why}"),
+                        false => String::new(),
+                    };
+                    let names: Vec<_> =
+                        all.iter().map(|(name, ..)| format!("the {name}")).collect();
+                    let (last, first) = names.split_last().expect("more than one");
+                    let names = format!("{} and {last}", first.join(", "));
+                    format!(
+                        "{} couldn't be set back{why}",
+                        crate::fmt::capitalised(&names)
+                    )
+                }
+            };
+            this.say_failed(says, cx);
         });
     }
 
@@ -553,7 +644,7 @@ impl DevicePane {
         }
         let dropped = Dropped::of(files.paths());
         if dropped.is_empty() {
-            return self.say_by_hand(outcome(&dropped, &[], None), cx);
+            return self.say_by_hand(outcome(&dropped, &[], &[], None), cx);
         }
         let id = self.begin_doing(format!("Adding {} to Photos…", dropped.what()), cx);
         // Those before it, and one of an agent's, may have to end first.
@@ -563,52 +654,63 @@ impl DevicePane {
         let files = [&dropped.photos[..], &dropped.videos[..]].concat();
         let added = cx.background_spawn(async move {
             let dir = tempfile::Builder::new()
-                .prefix("dropped-")
-                .tempdir_in(&paths.runtime_dir)
-                .map_err(|e| format!("no room for the copies: {e}"))?;
-            let (files, unread) = copies(&files, dir.path());
-            if files.is_empty() {
-                return Ok((None, unread));
-            }
-            let verb = DeviceVerb::Set {
-                setting: DeviceSetting::AddPhotos { files },
-                expect: None,
-                limit_ms: None,
+                .prefix(COPIES)
+                .tempdir_in(&paths.runtime_dir);
+            let dir = match dir {
+                Ok(dir) => dir,
+                Err(e) => {
+                    return (
+                        Some(Err(format!("no room for the copies: {e}"))),
+                        Vec::new(),
+                    );
+                }
             };
-            let report = ask(&paths, worktree, true, verb, patience)?;
-            Ok((Some(report), unread))
+            let (files, unread) = copies(&files, dir.path());
+            let answer = (!files.is_empty()).then(|| {
+                let verb = to_set(DeviceSetting::AddPhotos { files });
+                ask(&paths, worktree, true, verb, patience)
+            });
+            (answer, unread)
         });
         cx.spawn(async move |this, cx| {
             let added = added.await;
             let _ = this.update(cx, |this, cx| {
                 this.by_hand.adding -= 1;
                 this.end_doing(id, cx);
-                let told = this.told_photos(&dropped, added);
+                let told = this.told_photos(dropped, added);
                 this.say_by_hand(told, cx);
             });
         })
         .detach();
     }
 
+    /// What came of `dropped`, by chasmd's answer if it was asked, and the
+    /// names of those that couldn't be read.
     fn told_photos(
         &self,
-        dropped: &Dropped,
-        added: Result<(Option<Box<DeviceReport>>, Vec<String>), String>,
+        mut dropped: Dropped,
+        (answer, unread): (Option<Answer>, Vec<String>),
     ) -> Told {
-        let what = format!("{} couldn't be added to Photos", dropped.what());
-        let (report, mut left) = match added {
-            Ok((Some(report), left)) => (Ok(report), left),
-            Ok((None, left)) => return outcome(dropped, &left, None),
-            Err(why) => (Err(why), Vec::new()),
-        };
-        let named = report.as_ref().map_or(&[][..], |r| &r.left_out);
-        match self.why_not(&report, &what) {
-            Some(says) if named.is_empty() => Told { says, failed: true },
-            why => {
-                left.extend(named.iter().cloned());
-                outcome(dropped, &left, why)
+        for unread in &unread {
+            let files = [&mut dropped.photos, &mut dropped.videos];
+            for files in files {
+                if let Some(at) = files.iter().position(|file| name(file) == *unread) {
+                    files.remove(at);
+                    break;
+                }
             }
         }
+        let what = format!("{} couldn't be added to Photos", dropped.what());
+        let why = (answer.as_ref()).and_then(|answer| self.why_not(answer, &what));
+        let mut left = match answer {
+            Some(Ok(report)) => report.left_out,
+            _ => Vec::new(),
+        };
+        if why.is_some() && left.is_empty() {
+            let files = dropped.photos.iter().chain(&dropped.videos);
+            left = files.map(|file| name(file)).collect();
+        }
+        outcome(&dropped, &left, &unread, why)
     }
 }
 
@@ -654,7 +756,7 @@ mod tests {
     fn what_did_not_come_in_is_named() {
         let told = |names: &[&str], left: &[&str]| {
             let left: Vec<_> = left.iter().map(|l| (*l).to_owned()).collect();
-            let told = outcome(&dropped(names), &left, None);
+            let told = outcome(&dropped(names), &left, &[], None);
             (told.says.to_string(), told.failed)
         };
         let added = "Added 2 photos to Photos".to_owned();
@@ -712,9 +814,28 @@ mod tests {
         assert_eq!(
             to_defaults(&now),
             [
-                DeviceSetting::Appearance { to: light },
-                DeviceSetting::Location { to: None },
+                ("appearance", DeviceSetting::Appearance { to: light }),
+                ("location", DeviceSetting::Location { to: None }),
             ]
         );
+    }
+
+    #[test]
+    fn only_old_copies_of_dropped_files_are_removed() {
+        let dir = tempfile::tempdir().unwrap();
+        let make = |name: &str, age: Duration| {
+            let at = dir.path().join(name);
+            std::fs::create_dir(&at).unwrap();
+            std::fs::write(at.join("a.png"), "").unwrap();
+            let changed = std::time::SystemTime::now() - age;
+            let folder = std::fs::File::open(&at).unwrap();
+            folder.set_modified(changed).unwrap();
+            at
+        };
+        let old = make("dropped-old", OLD * 2);
+        let new = make("dropped-new", Duration::ZERO);
+        let other = make("other", OLD * 2);
+        remove_old_copies(dir.path());
+        assert_eq!([old, new, other].map(|at| at.exists()), [false, true, true]);
     }
 }

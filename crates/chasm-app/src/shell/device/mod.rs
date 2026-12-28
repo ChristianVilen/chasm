@@ -69,6 +69,7 @@ use gpui::{
 
 pub(super) use beside::Devices;
 use by_hand::ByHand;
+pub(crate) use by_hand::remove_old_copies;
 use fitting::Fitting;
 use frames::Frames;
 use geometry::{Placed, Shape};

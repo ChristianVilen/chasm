@@ -158,6 +158,11 @@ impl Gestures {
         std::mem::take(&mut self.out)
     }
 
+    /// Whether a finger is on the device.
+    pub fn is_down(&self) -> bool {
+        self.down.iter().any(Option::is_some)
+    }
+
     pub fn pressed(&self) -> bool {
         matches!(self.gesture, Gesture::Press { .. })
     }

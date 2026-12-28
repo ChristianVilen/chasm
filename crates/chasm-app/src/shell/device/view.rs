@@ -327,7 +327,7 @@ impl DevicePane {
         self.send_gestures();
     }
 
-    fn scrolled(&mut self, event: &ScrollEvent, _: &mut Window, cx: &mut Context<Self>) {
+    fn scrolled(&mut self, event: &ScrollEvent, window: &mut Window, cx: &mut Context<Self>) {
         let phase = gesture::Phase::from(event.touch_phase);
         let usable = self.phase().is_live() && !self.by_hand.link.open;
         let placed = self.placed.get().filter(|_| usable);
@@ -348,13 +348,23 @@ impl DevicePane {
             return;
         }
         let at = placed.to_device(event.position);
+        let was_down = self.gestures.is_down();
         self.gestures
             .scroll(at, delta, phase, notched, Instant::now(), placed.shape);
+        self.take_keys(was_down, window, cx);
         self.send_gestures();
         self.drive_wheel(cx);
     }
 
-    fn pinched(&mut self, event: &PinchEvent, _: &mut Window, cx: &mut Context<Self>) {
+    /// Gives the pane the keys as a finger goes down, which takes control.
+    /// Not again while it is down: the user may have gone on elsewhere.
+    fn take_keys(&self, was_down: bool, window: &mut Window, cx: &mut Context<Self>) {
+        if !was_down && self.gestures.is_down() {
+            window.focus(&self.focus, cx);
+        }
+    }
+
+    fn pinched(&mut self, event: &PinchEvent, window: &mut Window, cx: &mut Context<Self>) {
         let phase = event.phase.into();
         let usable = self.phase().is_live() && !self.by_hand.link.open;
         let placed = self.placed.get().filter(|_| usable);
@@ -364,7 +374,9 @@ impl DevicePane {
             return;
         }
         let at = placed.to_device(event.position);
+        let was_down = self.gestures.is_down();
         self.gestures.pinch(at, event.delta, phase, placed.shape);
+        self.take_keys(was_down, window, cx);
         self.send_gestures();
     }
 
@@ -379,21 +391,18 @@ impl DevicePane {
             Pick::Relaunch => self.relaunch(window, cx),
             Pick::OpenLink => self.ask_for_link(window, cx),
             Pick::Look(to) => {
-                let set = vec![DeviceSetting::Appearance { to }];
+                let set = DeviceSetting::Appearance { to };
                 self.set_by_hand(set, "The appearance couldn't be changed", cx)
             }
             Pick::TextSize(to) => {
-                let set = vec![DeviceSetting::TextSize { to: to.to_owned() }];
+                let set = DeviceSetting::TextSize { to: to.to_owned() };
                 self.set_by_hand(set, "The text size couldn't be changed", cx)
             }
             Pick::ClearLocation => {
-                let set = vec![DeviceSetting::Location { to: None }];
+                let set = DeviceSetting::Location { to: None };
                 self.set_by_hand(set, "The location couldn't be cleared", cx)
             }
-            Pick::Defaults => {
-                let set = by_hand::to_defaults(&self.told.settings);
-                self.set_by_hand(set, "Not all is back to the defaults", cx)
-            }
+            Pick::Defaults => self.back_to_defaults(cx),
             Pick::Menu(menu) => self.menu = Some(menu),
         }
     }
@@ -1303,7 +1312,9 @@ impl DevicePane {
             .relative()
             .children(maybe_target(|| "device-link-open"))
             .when(ready, |open| {
-                open.on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.open_link(cx)))
+                open.on_click(
+                    cx.listener(|this, _: &ClickEvent, window, cx| this.open_link(window, cx)),
+                )
             });
         let card = div()
             .debug_selector(|| "device-link".into())
@@ -1813,7 +1824,7 @@ impl Render for DevicePane {
             .key_context(KEY_CONTEXT)
             .track_focus(&self.focus)
             .on_action(cx.listener(|this, _: &Leave, _, cx| this.leave(cx)))
-            .on_action(cx.listener(|this, _: &OpenLink, _, cx| this.open_link(cx)))
+            .on_action(cx.listener(|this, _: &OpenLink, window, cx| this.open_link(window, cx)))
             .on_action(cx.listener(|this, _: &CloseLink, window, cx| this.close_link(window, cx)))
             .on_drag_move(
                 cx.listener(|this, event: &DragMoveEvent<ExternalPaths>, window, cx| {

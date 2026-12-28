@@ -159,13 +159,18 @@ impl Plan {
 /// When something was done or went wrong, or a finger's mark moves, in order,
 /// and if it is `told`, when it is read how something came out.
 fn busy(story: &Story, from: u64, until: u64, told: bool) -> Vec<(u64, u64)> {
+    let touched = |m: &Moment| match m.what {
+        What::Action { touched, .. } | What::Input { touched, .. } => touched,
+        _ => false,
+    };
     let moments = (story.moments.iter())
         .take_while(|m| m.t < until)
         .filter(|m| m.until > from && m.what != What::Screen)
         // An action may only wait, for what it was to lead to.
         .flat_map(|m| {
-            let failed = told && says(m).is_some_and(|(_, how)| how.is_some());
-            let read = if failed { READ } else { 0 };
+            // What left no touch may have changed nothing that shows.
+            let is_told = told && says(m).is_some_and(|(_, how)| how.is_some() || !touched(m));
+            let read = if is_told { READ } else { 0 };
             [(m.t, m.t), (m.until, m.until + read)]
         });
     let mut busy: Vec<_> = moments.chain(story.deeds.touches(from, until)).collect();
@@ -259,7 +264,9 @@ pub(super) fn stretch_at(story: &Story, t: u64) -> (u64, u64) {
 }
 
 fn turn_at(story: &Story, t: u64) -> Option<(u64, u64)> {
-    let last = story.cause(t)?;
+    let is_aside = |m: &Moment| matches!(m.what, What::Action { aside: true, .. });
+    let upto = story.moments.partition_point(|m| m.t <= t);
+    let last = (story.moments[..upto].iter()).rfind(|m| m.actor().is_some() && !is_aside(m))?;
     let actor = last.actor()?;
     if !matches!(actor, Actor::Agent { turn: Some(_), .. }) {
         return None;
@@ -505,6 +512,52 @@ mod tests {
         let shown = shown(&plan);
         // What it did, how that came out, and the tap.
         assert!(shown.len() == 3 && shown[1] >= 1.5, "{shown:?}");
+    }
+
+    /// The user sets something, for a tenth of a second.
+    fn sets(at: f64, id: u128) -> Vec<(f64, Entry)> {
+        let doing = Doing::Location { to: None };
+        let ended = StepPart::Ended {
+            met: None,
+            not_done: None,
+            unsure: None,
+        };
+        vec![
+            (at, step(id, Actor::User, StepPart::Began { doing })),
+            (at + 0.1, step(id, Actor::User, ended)),
+        ]
+    }
+
+    #[test]
+    fn what_changes_nothing_on_the_screen_stays_to_be_read() {
+        let story = story_of(&[0.], sets(10., 1), 40.);
+        let shown_in = |story: &Story| shown(&Plan::of(story, 0, ns(40.), ALL).unwrap());
+        let shown = shown_in(&story);
+        assert!(shown.len() == 1 && shown[0] >= 1.5, "{shown:?}");
+
+        let volume = |phase| Entry::Input {
+            actor: Actor::User,
+            event: InputEvent::Button {
+                button: chasm_device_protocol::Button::VolumeUp,
+                phase,
+            },
+            action: None,
+            error: None,
+        };
+        use chasm_device_protocol::Press;
+        let pressed = vec![(10., volume(Press::Down)), (10.1, volume(Press::Up))];
+        let story = story_of(&[0.], pressed, 40.);
+        let shown = shown_in(&story);
+        assert!(shown.len() == 1 && shown[0] >= 1.5, "{shown:?}");
+    }
+
+    #[test]
+    fn a_setting_of_the_users_leaves_a_clip_the_agents_turn() {
+        let mut entries = tap(10., 1, turn("1"));
+        entries.extend(tap(20., 3, turn("1")));
+        entries.extend(sets(22., 7));
+        let story = story_of(&[0.], entries, 100.);
+        assert_eq!(stretch_at(&story, ns(23.)), (ns(9.5), ns(22.5)));
     }
 
     #[test]

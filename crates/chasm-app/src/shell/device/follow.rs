@@ -9,7 +9,7 @@ use std::sync::Arc;
 use chasm_device_protocol::journal::{ActionNote, Entry};
 use chasm_device_protocol::{
     ActionResult, Actor, Aim, Appearance, Button, Delivered, Doing, Expected, InputEvent, Outside,
-    Permission, Point, Rect, Side, Step, StepPart, Stop, Target, TouchPhase,
+    Permission, Point, Rect, Side, Step, StepPart, Stop, Target, TouchPhase, shown_link,
 };
 use gpui::SharedString;
 
@@ -51,6 +51,8 @@ pub(super) struct Deed {
     met: Option<bool>,
     /// Why it couldn't be done.
     not_done: Option<String>,
+    /// What isn't as it was to be, although it was done.
+    unsure: Option<String>,
     result: Option<ActionResult>,
     aims: Vec<(u64, Aim)>,
     traces: Vec<Trace>,
@@ -231,9 +233,14 @@ impl Deeds {
                 let deed = self.get_mut(*id)?;
                 match part {
                     StepPart::Awaits { expected } => deed.expected = Some(expected.clone()),
-                    StepPart::Ended { met, not_done, unsure: _ } => {
+                    StepPart::Ended {
+ met,
+ not_done,
+ unsure,
+ } => {
                         deed.met = *met;
                         deed.not_done.clone_from(not_done);
+                        deed.unsure.clone_from(unsure);
                         deed.ended = Some(t);
                     }
                     StepPart::Began { .. } => {}
@@ -338,7 +345,8 @@ impl Deeds {
 
     /// Ends what `actor` was at, whose end nobody told.
     fn end_of(&mut self, t: u64, actor: &Actor) {
-        for deed in self.all.iter_mut().rev().take(TOGETHER) {
+        let from = self.recent(self.all.len());
+        for deed in &mut self.all[from..] {
             if deed.ended.is_none() && deed.actor.same_holder(actor) {
                 Arc::make_mut(deed).ended = Some(t);
             }
@@ -362,10 +370,19 @@ impl Deeds {
             expected: None,
             met: None,
             not_done: None,
+            unsure: None,
             result: None,
             aims: Vec::new(),
             traces: Vec::new(),
         }));
+    }
+
+    /// Where the last [`TOGETHER`] deeds of the first `upto` begin, with what
+    /// the user set meanwhile among them.
+    fn recent(&self, upto: usize) -> usize {
+        let deeds = self.all[..upto].iter().enumerate().rev();
+        let mut counted = deeds.filter(|(_, d)| !d.is_aside());
+        counted.nth(TOGETHER - 1).map_or(0, |(n, _)| n)
     }
 
     /// The last thing that `actor` did.
@@ -391,7 +408,7 @@ impl Deeds {
         // The other finger of a pinch, which leaves no mark behind.
         let mut others = Vec::new();
         let mut fingers = Vec::new();
-        let recent = &self.all[upto.saturating_sub(TOGETHER)..upto];
+        let recent = &self.all[self.recent(upto)..upto];
         // Marks tell of one action: the next one's take the place of what is
         // left of the last one's.
         let marks = |d: &Arc<Deed>| {
@@ -506,7 +523,7 @@ impl Deeds {
         let upto = self.own.partition_point(|trace| trace.down <= t);
         let own = self.own[upto.saturating_sub(TOGETHER)..upto].iter();
         let upto = self.all.partition_point(|d| d.began <= t);
-        let theirs = (self.all[upto.saturating_sub(TOGETHER)..upto].iter())
+        let theirs = (self.all[self.recent(upto)..upto].iter())
             .filter(|d| d.actor == Actor::User)
             .flat_map(|d| d.traces.iter().map(|trace| (trace, d.ended)));
         let mut shapes = Vec::new();
@@ -642,8 +659,13 @@ impl Deed {
 
     /// Whether the user only set the device up, which leaves an agent at
     /// what it does.
-    fn is_aside(&self) -> bool {
+    pub fn is_aside(&self) -> bool {
         self.actor == Actor::User && matches!(self.act, Act::Set(..))
+    }
+
+    /// Whether a finger went down for it.
+    pub fn touched(&self) -> bool {
+        !self.traces.is_empty()
     }
 
     /// Whether it wasn't done, or didn't lead to what was expected.
@@ -656,13 +678,14 @@ impl Deed {
             );
             !r.stop.ran_its_course() && !left || r.met == Some(false)
         });
-        self.not_done.is_some() || self.met == Some(false) || missed && self.met != Some(true)
+        let told = self.not_done.is_some() || self.unsure.is_some();
+        told || self.met == Some(false) || missed && self.met != Some(true)
     }
 
     /// Whether what was expected didn't come. That counts for more than what
     /// was done, and [`Deed::how`] names it.
     pub fn unmet(&self) -> bool {
-        self.met == Some(false) && self.not_done.is_none()
+        self.met == Some(false) && self.not_done.is_none() && self.unsure.is_none()
     }
 
     /// Whether nothing of it was done.
@@ -717,6 +740,7 @@ impl Deed {
             return whole(base, name, Tone::Bad);
         }
         if let Some(Expected { text, gone }) = &self.expected
+            && self.unsure.is_none()
             && (self.ended.is_none() || self.met.is_some())
         {
             let (before, after, tone) = match (self.met, gone) {
@@ -796,7 +820,9 @@ impl Deed {
 
     /// What there is to say of how it came out, if it didn't go as asked.
     pub fn how(&self) -> Option<SharedString> {
-        if let Some(why) = &self.not_done {
+        let told = self.not_done.as_ref().or(self.unsure.as_ref());
+        // Some recordings have an empty one, where no reason was known.
+        if let Some(why) = told.filter(|why| !why.is_empty()) {
             let mut rest = why.chars();
             let first = rest.next().into_iter().flat_map(char::to_lowercase);
             return Some(first.chain(rest).collect::<String>().into());
@@ -926,7 +952,7 @@ impl Act {
             Doing::Swipe { to, on } => (Act::Swipe(Some(*to)), on.clone()),
             Doing::Back {} => (Act::Back, None),
             Doing::Rotate {} => (Act::Rotate, None),
-            Doing::OpenUrl { url } => (Act::Open(url.clone()), None),
+            Doing::OpenUrl { url } => (Act::Open(shown_link(url)), None),
             Doing::Launch { app } => (Act::Launch(app.clone()), None),
             Doing::Wait {} => (Act::Wait, None),
             Doing::Appearance { to } => {
@@ -1001,7 +1027,7 @@ impl Act {
             ActionNote::Rotate { .. } => (Act::Rotate, None),
             ActionNote::Wait { after } => match after {
                 Some(Outside::Launched { bundle }) => (Act::Launch(bundle.clone()), None),
-                Some(Outside::OpenedUrl { url }) => (Act::Open(url.clone()), None),
+                Some(Outside::OpenedUrl { url }) => (Act::Open(shown_link(url)), None),
                 None => (Act::Wait, None),
             },
         }
@@ -1479,5 +1505,97 @@ mod tests {
         let last = deeds.last_of(&agent("1")).unwrap();
         assert_eq!(last.says().whole(), "Tapping Add");
         assert!(last.ended.is_none());
+    }
+
+    #[test]
+    fn a_link_is_told_without_its_secrets() {
+        let url = || "quay://ada:pw@login/in?token=1#at".to_owned();
+        let note = ActionNote::Wait {
+            after: Some(Outside::OpenedUrl { url: url() }),
+        };
+        for entry in [
+            began(1, Doing::OpenUrl { url: url() }),
+            started(1, None, note),
+        ] {
+            let deeds = of(vec![(0, entry)]);
+            let deed = &deeds.all[0];
+            assert_eq!(deed.did(), "opened quay://login/in");
+            assert_eq!(deed.says().whole(), "Opening quay://login/in");
+        }
+    }
+
+    #[test]
+    fn what_is_unsure_is_told_after_what_was_done() {
+        let adding = Doing::AddPhotos {
+            photos: 2,
+            videos: 0,
+        };
+        let part = StepPart::Ended {
+            met: None,
+            not_done: None,
+            unsure: Some("Only 1 of 2 came into the library".into()),
+        };
+        let deeds = of(vec![(0, began(1, adding)), (9, step(1, part))]);
+        let deed = &deeds.all[0];
+        assert!(deed.failed() && !deed.unmet());
+        assert_eq!(deed.did(), "added 2 photos");
+        assert_eq!(deed.how().unwrap(), "only 1 of 2 came into the library");
+        assert_eq!(deed.says().tone, Tone::Bad);
+
+        let unknown = StepPart::Ended {
+            met: None,
+            not_done: Some(String::new()),
+            unsure: None,
+        };
+        let quit = Doing::Quit { app: "Quay".into() };
+        let deeds = of(vec![(0, began(1, quit)), (9, step(1, unknown))]);
+        assert!(deeds.all[0].failed());
+        assert_eq!(deeds.all[0].how(), None);
+    }
+
+    #[test]
+    fn settings_of_the_users_leave_an_agents_finger_where_it_is() {
+        let hold = Doing::Tap {
+            on: Some("Add".into()),
+            hold: true,
+            twice: false,
+        };
+        let note = ActionNote::Tap {
+            target: None,
+            twice: false,
+        };
+        let down = InputEvent::Touch {
+            finger: 0,
+            phase: TouchPhase::Down,
+            at: Point::new(30., 40.),
+            edge: None,
+        };
+        let mut entries = vec![
+            (0, began(1, hold)),
+            (1, started(2, Some(1), note)),
+            (2, input(2, down)),
+        ];
+        for n in 0..6 {
+            let doing = Doing::Location { to: None };
+            let part = StepPart::Began { doing };
+            let (id, actor) = (10 + u128::from(n), Actor::User);
+            entries.push((10 + n, Entry::Step(Step { id, actor, part })));
+        }
+        let control = Entry::Control {
+            from: Some(agent("1")),
+            to: Some(Actor::User),
+            cause: chasm_device_protocol::journal::ControlCause::Input,
+        };
+        let mut deeds = of(entries);
+        let look = Look {
+            t: 20 * MS,
+            goes_on: true,
+            back: false,
+            still: false,
+        };
+        let is_finger = |shape: &Shape| matches!(shape, Shape::Finger { .. });
+        assert!(deeds.shapes(look).0.iter().any(is_finger));
+        deeds.note(30 * MS, &control);
+        assert_eq!(deeds.all[0].ended, Some(30 * MS));
     }
 }

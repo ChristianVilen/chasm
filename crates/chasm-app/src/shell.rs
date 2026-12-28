@@ -52,7 +52,7 @@ pub(crate) use automation_draft::Draft as AutomationDraft;
 pub(crate) use desktop::open_url;
 pub(crate) use device::{
     DeviceMark, Kind as DeviceKind, MomentPicture, has_devices,
-    init_replace as init_replace_device, then,
+    init_replace as init_replace_device, remove_old_copies, then,
 };
 use device::{ReplaceDevice, ReplaceEvent};
 pub(crate) use relaunch::{leave_typed, typed_in};
