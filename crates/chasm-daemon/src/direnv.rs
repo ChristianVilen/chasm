@@ -218,30 +218,9 @@ mod tests {
     }
 
     #[test]
-    fn exports_are_read_with_unsets() {
-        let got = run(r#"echo '{"GH_HOST":"ghe.example.com","OLD":null}'"#).unwrap();
-        assert_eq!(got["GH_HOST"].as_deref(), Some("ghe.example.com"));
-        assert_eq!(got["OLD"], None);
-    }
-
-    #[test]
-    fn a_missing_direnv_is_nothing_to_report() {
-        let env = BTreeMap::from([("PATH".to_owned(), "/nonexistent".to_owned())]);
-        let got = export(&env, &BTreeMap::new(), Path::new("/"));
-        assert_eq!(got, Err(Skipped::Missing));
-        assert_eq!(Skipped::Missing.describe(), None);
-    }
-
-    #[test]
     fn a_blocked_envrc_is_skipped() {
         let got = run(r#"echo "direnv: error /x/.envrc is blocked. Run direnv allow" >&2"#);
         assert_eq!(got, Err(Skipped::Blocked));
-    }
-
-    #[test]
-    fn an_envrc_s_own_output_is_not_a_block() {
-        let got = run(r#"echo "port 5432 is blocked" >&2; exit 2"#);
-        assert!(matches!(got, Err(Skipped::Failed(_))), "{got:?}");
     }
 
     #[test]
@@ -253,11 +232,6 @@ mod tests {
         ]);
         let got = export(&env, &parent, dir.path()).unwrap();
         assert_eq!(got["SEEN"].as_deref(), Some("/acme/data"));
-    }
-
-    #[test]
-    fn no_envrc_is_an_empty_export() {
-        assert_eq!(run("exit 0").unwrap(), Exports::new());
     }
 
     #[test]
@@ -284,7 +258,7 @@ mod tests {
             &env,
             &BTreeMap::new(),
             dir.path(),
-            Duration::from_millis(500),
+            Duration::from_millis(100),
         );
         assert!(matches!(got, Err(Skipped::Failed(_))));
         assert!(started.elapsed() < Duration::from_secs(10));

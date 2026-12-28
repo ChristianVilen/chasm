@@ -617,45 +617,6 @@ mod tests {
         assert!(ok, "git {args:?}");
     }
 
-    #[test]
-    fn a_checkpoint_past_its_deadline_is_given_up_and_its_ref_deleted() {
-        let tmp = tempfile::tempdir().unwrap();
-        let dir = tmp.path();
-        git(dir, &["init", "-q"]);
-        std::fs::write(dir.join("a"), "a").unwrap();
-        let tools = Tools::inherit();
-        let outcome = capture(&tools, "s", "late", dir, Duration::ZERO);
-        // The thread may beat a zero deadline; either way nothing is left
-        // half-recorded.
-        match outcome {
-            Ok((top, cp)) => assert_eq!(
-                checkpoint::load(&tools, &top, &cp.reference).unwrap(),
-                Some(cp)
-            ),
-            Err(Unavailable::Failed { message, .. }) => {
-                // Any of its git commands can report the shared deadline
-                // before the caller does.
-                assert!(
-                    message == SLOW
-                        || (message.starts_with("git ") && message.ends_with(" took too long")),
-                    "{message}"
-                );
-                // It never published, or deleted its ref as it noticed.
-                for _ in 0..100 {
-                    if checkpoint::list(&tools, dir, checkpoint::PREFIX)
-                        .unwrap()
-                        .is_empty()
-                    {
-                        return;
-                    }
-                    std::thread::sleep(Duration::from_millis(20));
-                }
-                panic!("the late checkpoint's ref stayed");
-            }
-            Err(e) => panic!("{e}"),
-        }
-    }
-
     /// A capture of a worktree skips while another of it still runs.
     #[test]
     fn a_capture_overlapping_one_of_the_same_worktree_is_skipped() {

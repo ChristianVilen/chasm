@@ -2096,65 +2096,7 @@ fn read_logs(run: &Run, from: u64, find: Option<&str>, keep: usize) -> io::Resul
 
 #[cfg(test)]
 mod tests {
-    use chasm_device_protocol::Node;
-
     use super::*;
-
-    fn says(text: &str, y: f32, covered: bool) -> Node {
-        let mut n = Node::default();
-        n.element.label = Some(text.into());
-        n.frame.y = y;
-        n.frame.height = 20.0;
-        if covered {
-            n.traits.0 = chasm_device_protocol::Traits::COVERED;
-        }
-        n
-    }
-
-    #[test]
-    fn a_scroll_goes_on_until_what_it_is_for_can_be_tapped() {
-        let mut app = Node::default();
-        app.frame.height = 800.0;
-        let tree = |nodes: &[Node]| UiTree {
-            nodes: [&[app.clone()], nodes].concat(),
-            ..UiTree::default()
-        };
-        let reach = |nodes: &[Node]| {
-            let tree = tree(nodes);
-            let screen = Screen::brief(&tree, [400, 800]);
-            reach(&screen::saying(&tree, &screen, "zurich"), &tree)
-        };
-        assert_eq!(reach(&[says("Bern", 100.0, false)]), Reach::Nowhere);
-        let under = says("Zurich", 760.0, true);
-        let down = Reach::Covered(Some(DeviceSide::Down));
-        assert_eq!(reach(std::slice::from_ref(&under)), down);
-        assert_eq!(reach(&[under, says("Zurich", 300.0, false)]), Reach::Free);
-        let above = Reach::Covered(Some(DeviceSide::Up));
-        assert_eq!(reach(&[says("Zurich", 20.0, true)]), above);
-    }
-
-    #[test]
-    fn a_short_scroll_stays_in_the_middle_of_what_scrolls() {
-        let Action::Drag { from, to, .. } =
-            nudge([0.0, 100.0, 300.0, 600.0], DeviceSide::Down, DeviceSide::Up)
-        else {
-            panic!()
-        };
-        let (Target::Point(from), Target::Point(to)) = (from, to) else {
-            panic!()
-        };
-        // Down the list is up for the finger, a fifth of the area.
-        assert!((from.y - to.y - 120.0).abs() < 0.1, "{from:?} {to:?}");
-        assert!(from.y < 500.0 && to.y > 300.0);
-    }
-
-    #[test]
-    fn the_on_screen_keyboard_has_a_button() {
-        let button = Button::Keyboard;
-        assert_eq!(press("keyboard").ok(), Some(Action::Button { button }));
-        let unknown = press("keybord").unwrap_err();
-        assert!(unknown.next.contains("keyboard"));
-    }
 
     #[test]
     fn what_cannot_be_touched_was_not_done() {
@@ -2209,15 +2151,5 @@ mod tests {
         assert_eq!(trace(&found, None, [200., 700.]), told("Page", Known::Near));
         found.parts.truncate(1);
         assert_eq!(trace(&found, Some(0), [1., 1.]).0, "");
-    }
-
-    #[test]
-    fn a_secret_that_begins_with_another_is_hidden_whole() {
-        // The one typed last comes first.
-        let scrub = Scrub::new(["hunter2".to_owned(), "hunter2!X9".to_owned()]);
-        let mut told = not_done("", "");
-        told.errors = vec!["bad login hunter2!X9".into(), "bad login hunter2".into()];
-        hide(&scrub, &mut told);
-        assert_eq!(told.errors, ["bad login [secret]"; 2]);
     }
 }

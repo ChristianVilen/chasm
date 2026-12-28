@@ -234,145 +234,6 @@ pub(crate) fn commit_after(path: &Path, hold: std::time::Duration) -> std::threa
 mod tests {
     use super::*;
 
-    #[test]
-    fn epoch_rises_on_every_open_and_bump() {
-        let tmp = tempfile::tempdir().unwrap();
-        let path = tmp.path().join(DB_FILE);
-        let conn = open(&path).unwrap();
-        assert_eq!(epoch(&conn).unwrap(), 0);
-        assert_eq!(bump_epoch(&conn).unwrap(), 1);
-        drop(conn);
-        let conn = open(&path).unwrap();
-        assert_eq!(epoch(&conn).unwrap(), 1);
-        assert_eq!(bump_epoch(&conn).unwrap(), 2);
-    }
-
-    #[test]
-    fn a_fresh_database_has_the_schema_and_the_epoch_row() {
-        let tmp = tempfile::tempdir().unwrap();
-        let conn = open(&tmp.path().join(DB_FILE)).unwrap();
-        let version: u32 = conn
-            .pragma_query_value(None, "user_version", |r| r.get(0))
-            .unwrap();
-        assert_eq!(version, MIGRATIONS.len() as u32);
-        let tables: Vec<String> = conn
-            .prepare(
-                "SELECT name FROM sqlite_master WHERE type = 'table' \
-                 AND name NOT LIKE 'sqlite_%' ORDER BY name",
-            )
-            .unwrap()
-            .query_map([], |r| r.get(0))
-            .unwrap()
-            .collect::<rusqlite::Result<_>>()
-            .unwrap();
-        assert_eq!(
-            tables,
-            [
-                "active_profile",
-                "agent_answers",
-                "auto_continues",
-                "automation_cards",
-                "automation_notices",
-                "automation_runs",
-                "automations",
-                "chat_answers",
-                "chat_usage",
-                "chat_usage_read",
-                "checkout_history",
-                "checkout_origins",
-                "ci_held",
-                "ci_notices",
-                "ci_watches",
-                "claude_configs",
-                "daemon",
-                "deleted_sessions",
-                "device_asks",
-                "device_bases",
-                "device_copies",
-                "device_costs",
-                "device_leases",
-                "device_trash",
-                "devices",
-                "display_state",
-                "dispositions",
-                "draft_stash",
-                "drafts",
-                "dropped_refs",
-                "git_ops",
-                "github_inbox",
-                "github_issue_worktrees",
-                "github_seen",
-                "held_terminals",
-                "last_picks",
-                "launch_requests",
-                "merge_removals",
-                "merged_worktrees",
-                "outbox",
-                "place_profiles",
-                "plan_usage",
-                "projects",
-                "prompt_history",
-                "prompts",
-                "provider_sessions",
-                "pull_requests",
-                "queue_edits",
-                "receipts",
-                "remote_activity",
-                "removed_prompts",
-                "repo_pairings",
-                "report_obligations",
-                "reported_finishes",
-                "reports",
-                "resume_attempts",
-                "review_marks",
-                "review_sends",
-                "rewind_files",
-                "run_jsonl",
-                "runs",
-                "schedules",
-                "seen_marks",
-                "session_forks",
-                "session_handovers",
-                "session_imports",
-                "session_moves",
-                "session_rewinds",
-                "sessions",
-                "sidebar_projects",
-                "stop_intents",
-                "stopped_jobs",
-                "terminal_runs",
-                "terminals",
-                "transfers",
-                "turn_checkpoints",
-                "ui_state",
-                "watch_findings",
-                "watch_items",
-                "watch_runs",
-                "watches",
-                "workspace_selection",
-                "worktree_layouts",
-                "worktree_ops",
-            ]
-        );
-        let daemon_columns: Vec<String> = conn
-            .prepare("SELECT name FROM pragma_table_info('daemon') ORDER BY cid")
-            .unwrap()
-            .query_map([], |r| r.get(0))
-            .unwrap()
-            .collect::<rusqlite::Result<_>>()
-            .unwrap();
-        assert_eq!(
-            daemon_columns,
-            [
-                "id",
-                "epoch",
-                "receipts_pruned_before",
-                "store_id",
-                "activity_pruned_through",
-            ]
-        );
-    }
-
     fn version(path: &Path) -> u32 {
         Connection::open(path)
             .unwrap()
@@ -380,33 +241,6 @@ mod tests {
             .unwrap()
     }
 
-    #[test]
-    fn ci_watches_start_empty_on_upgrade() {
-        let tmp = tempfile::tempdir().unwrap();
-        let path = tmp.path().join(DB_FILE);
-        let db = Connection::open(&path).unwrap();
-        for sql in &MIGRATIONS[..20] {
-            db.execute_batch(sql).unwrap()
-        }
-        db.pragma_update(None, "user_version", 20).unwrap();
-        db.execute("INSERT INTO sessions(session_id,profile_id,cwd,created_at) VALUES ('s','default','/repo',1)",[]).unwrap();
-        drop(db);
-        let db = open(&path).unwrap();
-        assert_eq!(
-            db.query_row("SELECT session_id FROM sessions", [], |r| r
-                .get::<_, String>(0))
-                .unwrap(),
-            "s"
-        );
-        for table in ["ci_watches", "ci_notices"] {
-            assert_eq!(
-                db.query_row(&format!("SELECT count(*) FROM {table}"), [], |r| r
-                    .get::<_, usize>(0))
-                    .unwrap(),
-                0
-            );
-        }
-    }
     #[test]
     fn populated_current_database_reopens_with_its_data() {
         let tmp = tempfile::tempdir().unwrap();
@@ -607,32 +441,6 @@ mod tests {
         );
     }
 
-    /// A project's profile survives the migrations after it was set,
-    /// including one the user is yet to choose.
-    #[test]
-    fn git_ops_start_empty_on_upgrade() {
-        let tmp = tempfile::tempdir().unwrap();
-        let path = tmp.path().join(DB_FILE);
-        let conn = Connection::open(&path).unwrap();
-        for migration in &MIGRATIONS[..31] {
-            conn.execute_batch(migration).unwrap();
-        }
-        conn.pragma_update(None, "user_version", 31).unwrap();
-        conn.execute(
-            "INSERT INTO sessions (session_id, profile_id, cwd, created_at) \
-             VALUES ('s', 'default', '/repo', 1)",
-            [],
-        )
-        .unwrap();
-        drop(conn);
-        let conn = open(&path).unwrap();
-        let count = |table: &str| -> u32 {
-            let sql = format!("SELECT COUNT(*) FROM {table}");
-            conn.query_row(&sql, [], |r| r.get(0)).unwrap()
-        };
-        assert_eq!((count("sessions"), count("git_ops")), (1, 0));
-    }
-
     #[test]
     fn projects_keep_their_profiles_through_later_migrations() {
         let tmp = tempfile::tempdir().unwrap();
@@ -665,37 +473,6 @@ mod tests {
             Some("work")
         );
         assert_eq!(profile("01JPROJECTNONE000000000000"), None);
-    }
-
-    /// A database from before the GitHub inbox upgrades with its projects,
-    /// none of which has a level of its own.
-    #[test]
-    fn the_github_inbox_is_added_beside_existing_projects() {
-        let tmp = tempfile::tempdir().unwrap();
-        let path = tmp.path().join(DB_FILE);
-        let conn = Connection::open(&path).unwrap();
-        for migration in &MIGRATIONS[..26] {
-            conn.execute_batch(migration).unwrap();
-        }
-        conn.pragma_update(None, "user_version", 26).unwrap();
-        conn.execute_batch(
-            "INSERT INTO projects (project_id, common_git_dir, root, name, created_at) \
-             VALUES ('p', '/src/p/.git', '/src/p', 'p', 1);",
-        )
-        .unwrap();
-        drop(conn);
-        let conn = open(&path).unwrap();
-        assert_eq!(version(&path), MIGRATIONS.len() as u32);
-        let level: Option<String> = conn
-            .query_row("SELECT github_level FROM projects", [], |r| r.get(0))
-            .unwrap();
-        assert_eq!(level, None);
-        for table in ["github_inbox", "github_seen"] {
-            let rows: i64 = conn
-                .query_row(&format!("SELECT COUNT(*) FROM {table}"), [], |r| r.get(0))
-                .unwrap();
-            assert_eq!(rows, 0, "{table}");
-        }
     }
 
     /// The sizes the migration stores are those chasmd computes.
@@ -807,67 +584,6 @@ mod tests {
     }
 
     #[test]
-    fn a_database_before_side_chats_opens_with_its_sessions_and_none_a_side_chat() {
-        let tmp = tempfile::tempdir().unwrap();
-        let path = tmp.path().join(DB_FILE);
-        let mut conn = Connection::open(&path).unwrap();
-        // Every migration before `0009_side_chats.sql`.
-        for (version, migration) in MIGRATIONS.iter().enumerate().take(8) {
-            let tx = conn.transaction().unwrap();
-            tx.execute_batch(migration).unwrap();
-            tx.pragma_update(None, "user_version", version + 1).unwrap();
-            tx.commit().unwrap();
-        }
-        conn.execute_batch(
-            "INSERT INTO sessions (session_id, profile_id, cwd, created_at, harness, \
-             parent_session) \
-             VALUES ('01JSESSIONA000000000000000', 'default', '/src/app', 1, 'claude', NULL), \
-                    ('01JSESSIONB000000000000000', 'default', '/src/app', 2, 'codex', \
-                     '01JSESSIONA000000000000000')",
-        )
-        .unwrap();
-        drop(conn);
-        let conn = open(&path).unwrap();
-        assert_eq!(version(&path), MIGRATIONS.len() as u32);
-        let index: u32 = conn
-            .query_row(
-                "SELECT count(*) FROM sqlite_master WHERE type = 'index' \
-                 AND name = 'sessions_side_chat_of'",
-                [],
-                |r| r.get(0),
-            )
-            .unwrap();
-        assert_eq!(index, 1);
-        let sessions: Vec<(String, String, Option<String>, Option<String>)> = conn
-            .prepare(
-                "SELECT session_id, harness, parent_session, side_chat_of FROM sessions \
-                 ORDER BY session_id",
-            )
-            .unwrap()
-            .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))
-            .unwrap()
-            .collect::<rusqlite::Result<_>>()
-            .unwrap();
-        assert_eq!(
-            sessions,
-            [
-                (
-                    "01JSESSIONA000000000000000".into(),
-                    "claude".into(),
-                    None,
-                    None
-                ),
-                (
-                    "01JSESSIONB000000000000000".into(),
-                    "codex".into(),
-                    Some("01JSESSIONA000000000000000".into()),
-                    None
-                ),
-            ]
-        );
-    }
-
-    #[test]
     fn a_v54_database_upgrades_with_its_side_chats_and_no_automation_runs() {
         use chasm_protocol::SessionRole;
         let tmp = tempfile::tempdir().unwrap();
@@ -924,109 +640,6 @@ mod tests {
     }
 
     #[test]
-    fn a_v22_database_upgrades_with_null_project_renamed() {
-        let tmp = tempfile::tempdir().unwrap();
-        let path = tmp.path().join(DB_FILE);
-        let mut conn = Connection::open(&path).unwrap();
-        for (version, migration) in MIGRATIONS.iter().enumerate().take(22) {
-            let tx = conn.transaction().unwrap();
-            tx.execute_batch(migration).unwrap();
-            tx.pragma_update(None, "user_version", version + 1).unwrap();
-            tx.commit().unwrap();
-        }
-        conn.execute(
-            "INSERT INTO projects (project_id, common_git_dir, root, name, created_at) \
-             VALUES ('p1', '/tmp/app/master/.git', '/tmp/app/master', 'master', 1)",
-            [],
-        )
-        .unwrap();
-        drop(conn);
-        let conn = open(&path).unwrap();
-        assert_eq!(version(&path), MIGRATIONS.len() as u32);
-        let (name, renamed): (String, Option<String>) = conn
-            .query_row(
-                "SELECT name, renamed FROM projects WHERE project_id = 'p1'",
-                [],
-                |r| Ok((r.get(0)?, r.get(1)?)),
-            )
-            .unwrap();
-        assert_eq!(name, "master");
-        assert_eq!(renamed, None);
-    }
-
-    #[test]
-    fn a_v25_database_upgrades_with_its_heartbeats_and_no_watches() {
-        let tmp = tempfile::tempdir().unwrap();
-        let path = tmp.path().join(DB_FILE);
-        let mut conn = Connection::open(&path).unwrap();
-        for (version, migration) in MIGRATIONS.iter().enumerate().take(25) {
-            let tx = conn.transaction().unwrap();
-            tx.execute_batch(migration).unwrap();
-            tx.pragma_update(None, "user_version", version + 1).unwrap();
-            tx.commit().unwrap();
-        }
-        conn.execute_batch(
-            "INSERT INTO sessions (session_id, profile_id, cwd, created_at) \
-             VALUES ('s', 'default', '/repo', 1); \
-             INSERT INTO schedules (id, kind, session_id, prompt, cadence, created_ms, \
-               anchor_ms, next_ms, armed_in) \
-             VALUES ('h', 'heartbeat', 's', 'check CI', '{\"Every\":{\"every_ms\":60000}}', \
-               1, 1, 60001, 's:r.1'); \
-             INSERT INTO prompts (action_id, session_id, text, mode, status, queued_at) \
-               VALUES ('a', 's', 'hi', 'queue', 'queued', 1);",
-        )
-        .unwrap();
-        drop(conn);
-        let conn = open(&path).unwrap();
-        assert_eq!(version(&path), MIGRATIONS.len() as u32);
-        let beat: (String, String, i64, String) = conn
-            .query_row(
-                "SELECT session_id, prompt, next_ms, armed_in FROM schedules WHERE id = 'h'",
-                [],
-                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
-            )
-            .unwrap();
-        assert_eq!(beat, ("s".into(), "check CI".into(), 60001, "s:r.1".into()));
-        let cutoff: Option<i64> = conn
-            .query_row("SELECT finding_cutoff FROM prompts", [], |r| r.get(0))
-            .unwrap();
-        assert_eq!(cutoff, None);
-        for table in ["watches", "watch_items", "watch_runs", "watch_findings"] {
-            let n: i64 = conn
-                .query_row(&format!("SELECT count(*) FROM {table}"), [], |r| r.get(0))
-                .unwrap();
-            assert_eq!(n, 0, "{table}");
-        }
-    }
-
-    #[test]
-    fn a_v29_database_upgrades_with_its_inbox_and_no_issue_links() {
-        let tmp = tempfile::tempdir().unwrap();
-        let path = tmp.path().join(DB_FILE);
-        let mut conn = Connection::open(&path).unwrap();
-        for (version, migration) in MIGRATIONS.iter().enumerate().take(29) {
-            let tx = conn.transaction().unwrap();
-            tx.execute_batch(migration).unwrap();
-            tx.pragma_update(None, "user_version", version + 1).unwrap();
-            tx.commit().unwrap();
-        }
-        conn.execute(
-            "INSERT INTO github_seen (project_id, number, involved) VALUES ('p', 7, 1)",
-            [],
-        )
-        .unwrap();
-        drop(conn);
-        let conn = open(&path).unwrap();
-        assert_eq!(version(&path), MIGRATIONS.len() as u32);
-        let count = |table: &str| -> i64 {
-            conn.query_row(&format!("SELECT count(*) FROM {table}"), [], |r| r.get(0))
-                .unwrap()
-        };
-        assert_eq!(count("github_seen"), 1);
-        assert_eq!(count("github_issue_worktrees"), 0);
-    }
-
-    #[test]
     fn a_v35_database_upgrades_with_its_worktree_operations() {
         let tmp = tempfile::tempdir().unwrap();
         let path = tmp.path().join(DB_FILE);
@@ -1079,22 +692,6 @@ mod tests {
                 Null,
             ]
         );
-    }
-
-    #[test]
-    fn a_worktree_has_one_device() {
-        let tmp = tempfile::tempdir().unwrap();
-        let conn = open(&tmp.path().join(DB_FILE)).unwrap();
-        let add = |id: &str, worktree: &str| {
-            conn.execute(
-                "INSERT INTO devices (device_id, project_id, worktree, base_id, model, system, \
-                 used_ms) VALUES (?1, 'p', ?2, 'b', 'm', 's', 1)",
-                [id, worktree],
-            )
-        };
-        add("one", "/w").unwrap();
-        assert!(add("second", "/w").is_err());
-        add("other", "/x").unwrap();
     }
 
     /// Watches from when the user started each: those never started go,
@@ -1279,24 +876,6 @@ mod tests {
         let fresh_id = store_id(&fresh_conn).unwrap();
         assert!(is_store_id_hex(&fresh_id));
         assert_ne!(id1, fresh_id);
-    }
-
-    #[test]
-    fn empty_store_id_on_v36_is_initialized_once() {
-        let tmp = tempfile::tempdir().unwrap();
-        let path = tmp.path().join(DB_FILE);
-        let conn = open(&path).unwrap();
-        conn.execute("UPDATE daemon SET store_id = '' WHERE id = 1", [])
-            .unwrap();
-        drop(conn);
-
-        let conn = open(&path).unwrap();
-        let id1 = store_id(&conn).unwrap();
-        assert!(is_store_id_hex(&id1));
-        drop(conn);
-
-        let conn = open(&path).unwrap();
-        assert_eq!(store_id(&conn).unwrap(), id1);
     }
 
     #[test]

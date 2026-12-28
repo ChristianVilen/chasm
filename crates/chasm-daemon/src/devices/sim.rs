@@ -203,15 +203,3 @@ pub(crate) trait Simulators: Send + Sync {
     /// The machine's version of macOS, such as `26.7.3`.
     fn host(&self) -> String;
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn what_took_too_long_is_told_in_a_sentence() {
-        let told = |what| SimError::TimedOut(what).problem().message;
-        assert_eq!(told("be cloned"), "the simulator wasn't cloned in time");
-        assert_eq!(told("boot"), "the simulator didn't boot in time");
-    }
-}

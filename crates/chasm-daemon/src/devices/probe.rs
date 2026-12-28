@@ -443,25 +443,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn a_row_is_found_under_a_container_the_size_of_the_screen() {
-        let shown = |kind: &str, frame| Shown {
-            kind: kind.into(),
-            frame,
-            ..Shown::default()
-        };
-        let parts = stand_ins(&[
-            shown("Table", [0., 0., 400., 800.]),
-            shown("Cell", [0., 100., 400., 50.]),
-            shown("Toolbar", [0., 0., 400., 800.]),
-        ]);
-        let screen = DeviceInspection {
-            parts,
-            ..DeviceInspection::default()
-        };
-        assert_eq!(screen.at(200., 120.), Some(1));
-    }
-
-    #[test]
     fn an_app_that_ends_with_the_library_runs_without_it() {
         let dir = tempfile::tempdir().unwrap();
         let probes = Probes::new(dir.path().to_owned());

@@ -635,17 +635,6 @@ mod tests {
         assert_eq!(latest(&db, "S", "other").unwrap(), None);
     }
 
-    #[test]
-    fn config_dir_prefers_claude_config_dir() {
-        let (c, h) = ("/c".to_owned(), "/h".to_owned());
-        assert_eq!(config_dir(Some(&c), Some(&h)), Some(PathBuf::from("/c")));
-        assert_eq!(
-            config_dir(Some(&String::new()), Some(&h)),
-            Some(PathBuf::from("/h/.claude"))
-        );
-        assert_eq!(config_dir(None, None), None);
-    }
-
     const SID: &str = "0b9c1d7e-1111-4222-8333-444455556666";
 
     /// A channel whose session `S` has runs, under `home`.
@@ -861,24 +850,6 @@ mod tests {
         assert_eq!(locate(&source, Some("S"), SID, &own).unwrap(), Some(path));
     }
 
-    /// What one source read of a run isn't what another reads of it.
-    #[test]
-    fn what_a_run_reported_is_kept_by_the_source_that_read_it() {
-        let tmp = tempfile::tempdir().unwrap();
-        let (first, second) = (source(tmp.path()), source(tmp.path()));
-        let env = json!({"HOME": tmp.path().join("home")});
-        let (one, two) = (tmp.path().join("one"), tmp.path().join("two"));
-        run(&first, 1, env.clone(), &initialized(&one));
-        assert_eq!(run_config(&first, "S", RunSeq(1)).unwrap(), Some(one));
-        // The run's output changes under both: only the first remembers.
-        run(&first, 1, env, &initialized(&two));
-        assert_eq!(
-            run_config(&first, "S", RunSeq(1)).unwrap(),
-            Some(tmp.path().join("one"))
-        );
-        assert_eq!(run_config(&second, "S", RunSeq(1)).unwrap(), Some(two));
-    }
-
     #[test]
     fn found_by_name_copied_and_digested() {
         let tmp = tempfile::tempdir().unwrap();
@@ -962,8 +933,9 @@ mod tests {
     /// so one put back must count as modified now, or the next Claude to
     /// start deletes it again.
     #[test]
-    fn a_restored_transcript_is_not_old_enough_for_claudes_cleanup() {
+    fn a_restore_puts_back_only_what_its_run_recorded_and_never_over_a_file() {
         use std::time::{Duration, SystemTime};
+        // Beside the test program, where a modification time can be set.
         let exe = std::env::current_exe().unwrap();
         let tmp = tempfile::tempdir_in(exe.parent().unwrap()).unwrap();
         let kept = tmp.path().join("run/claude/sid.jsonl");
@@ -977,29 +949,6 @@ mod tests {
             run: "1".into(),
             provider_session: "sid".into(),
             source_path: tmp.path().join("projects/p/sid.jsonl"),
-            copy_path: kept,
-            len,
-            sha256,
-        };
-        assert_eq!(restore(&copy).unwrap(), Restore::Restored);
-        let modified = copy.source_path.metadata().unwrap().modified().unwrap();
-        let age = SystemTime::now()
-            .duration_since(modified)
-            .unwrap_or_default();
-        assert!(age < Duration::from_secs(60 * 60), "restored {age:?} old");
-    }
-
-    #[test]
-    fn a_restore_puts_back_only_what_its_run_recorded_and_never_over_a_file() {
-        let tmp = tempfile::tempdir().unwrap();
-        let kept = tmp.path().join("run/claude/sid.jsonl");
-        fs::create_dir_all(kept.parent().unwrap()).unwrap();
-        fs::write(&kept, b"{\"a\":1}\n").unwrap();
-        let (len, sha256) = digest(&kept).unwrap().unwrap();
-        let copy = Recorded {
-            run: "1".into(),
-            provider_session: "sid".into(),
-            source_path: tmp.path().join("projects/p/sid.jsonl"),
             copy_path: kept.clone(),
             len,
             sha256,
@@ -1008,6 +957,12 @@ mod tests {
 
         assert_eq!(restore(&copy).unwrap(), Restore::Restored);
         assert_eq!(fs::read(live).unwrap(), b"{\"a\":1}\n");
+        // Not old enough for Claude's cleanup.
+        let modified = live.metadata().unwrap().modified().unwrap();
+        let age = SystemTime::now()
+            .duration_since(modified)
+            .unwrap_or_default();
+        assert!(age < Duration::from_secs(60 * 60), "restored {age:?} old");
         #[cfg(unix)]
         assert_eq!(mode(live), 0o600);
 

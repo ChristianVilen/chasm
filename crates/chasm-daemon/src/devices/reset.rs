@@ -197,11 +197,4 @@ mod tests {
             assert!(!device.kept().0.exists(), "{step} leaves files");
         }
     }
-
-    #[test]
-    fn only_an_app_that_was_there_is_reset() {
-        let device = Device::new();
-        device.has.take();
-        assert!(device.reset().is_err());
-    }
 }

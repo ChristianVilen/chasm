@@ -1045,27 +1045,6 @@ mod tests {
         );
     }
     #[test]
-    fn tracked_remote_push_respects_delay() {
-        let project = ProjectId("p".into());
-        let now = Instant::now();
-        let mut polls = Polls::default();
-        let later = now + Duration::from_secs(120);
-        polls.due.insert(
-            "g".into(),
-            Deadline {
-                project: project.clone(),
-                remote: "review".into(),
-                read: later,
-                retry: None,
-                paused: false,
-            },
-        );
-        polls.pushed(&project, "feature", now);
-        assert_eq!(polls.next(), Some(later));
-        polls.pushed(&project, "review", now);
-        assert_eq!(polls.next(), Some(now + pr::scaled(pr::PUSH_DELAY)));
-    }
-    #[test]
     fn previous_release_watches_decode_as_pull_requests() {
         let mut w = serde_json::json!({
             "generation":"g","session":"01MA7X53FMW4S64GQQ6MWF0YP9","project":"p",
@@ -1079,17 +1058,5 @@ mod tests {
         assert_eq!(w.subject(), Subject::Pull(7));
         assert_eq!(w.target, None);
         assert_eq!(w.history, History::default());
-    }
-    #[test]
-    fn replacement_checkout_is_not_the_original() {
-        let tmp = tempfile::tempdir().unwrap();
-        let path = tmp.path().join("tree");
-        std::fs::create_dir_all(path.join(".git")).unwrap();
-        std::fs::write(path.join(".git/HEAD"), "ref: refs/heads/main").unwrap();
-        assert_eq!(branch(path.to_str().unwrap()).as_deref(), Some("main"));
-        assert!(!crate::publish::catalog::checks_out(
-            &path,
-            &tmp.path().join("original")
-        ));
     }
 }

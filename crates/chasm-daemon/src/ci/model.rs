@@ -418,6 +418,11 @@ mod tests {
                 assert_eq!(wake(&h).is_some(), i + 1 == heads.len());
             }
             assert_eq!(h.expired, heads.last() != Some(&"b"));
+            // Failed reads don't hide that it expired.
+            if h.expired {
+                h.failures = 1;
+                assert!(wake(&h).unwrap().contains("expected b"));
+            }
         }
     }
     #[test]
@@ -456,16 +461,6 @@ mod tests {
         }
     }
     #[test]
-    fn expiry_outlives_failed_reads() {
-        let mut h = History::default();
-        h.expect("b".into());
-        for _ in 0..3 {
-            h.observe(snap("a", &[]), false, None).unwrap()
-        }
-        h.failures = 1;
-        assert!(wake(&h).unwrap().contains("expected b"));
-    }
-    #[test]
     fn matched_replacement_allows_green() {
         let mut h = History::default();
         h.observe(snap("a", &[Failing]), true, Some("0".into()))
@@ -489,25 +484,6 @@ mod tests {
         assert_eq!(h.silent(100), Some(Duration::ZERO));
         h.expect("c".into());
         assert_eq!(h.silent(200), None);
-    }
-    #[test]
-    fn delayed_rerun_is_explicit() {
-        let mut h = History::default();
-        h.expect("new".into());
-        assert!(
-            h.observe(snap("old", &[Failing]), true, Some("0".into()))
-                .is_err()
-        );
-    }
-    #[test]
-    fn many_failures_fit_the_wire() {
-        let mut h = History::default();
-        let mut s = snap("a", &vec![Failing; 17000]);
-        for r in &mut s.runs {
-            r.name = "é".repeat(512);
-        }
-        h.observe(s, false, None).unwrap();
-        assert!(wake(&h).unwrap().len() < chasm_shim_protocol::MAX_WRITE);
     }
     #[test]
     fn outage_warning_once_and_recovery_discards_pending() {

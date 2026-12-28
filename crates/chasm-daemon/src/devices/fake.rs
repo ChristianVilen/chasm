@@ -31,8 +31,6 @@ pub(crate) struct FakeSim {
     /// The profile it boots with.
     #[serde(default)]
     pub services: String,
-    /// What its apps wrote on its disk.
-    pub written: Vec<String>,
     /// The one it is a copy of, until all of it is copied.
     #[serde(default)]
     pub copied_from: Option<String>,
@@ -298,12 +296,6 @@ impl Fake {
     pub fn set_leaky(&self) {
         self.world().leaky = true;
     }
-
-    /// The app writes to where the system says its data is.
-    pub fn app_writes(&self, udid: &str, bundle: &str, what: &str) {
-        let home = self.with(udid, |s| s.apps[bundle].clone()).unwrap();
-        self.with(&home, |s| s.written.push(what.into())).unwrap();
-    }
 }
 
 impl Simulators for Fake {
@@ -537,10 +529,7 @@ impl Simulators for Fake {
 
     fn reset_app(&self, udid: &str, bundle: &str) -> Result<(), SimError> {
         let then = self.call("reset", udid)?;
-        let had = self.with(udid, |s| {
-            s.written.clear();
-            s.apps.contains_key(bundle)
-        })?;
+        let had = self.with(udid, |s| s.apps.contains_key(bundle))?;
         if !had {
             return Err(SimError::Failed(format!("no app {bundle} is installed")));
         }

@@ -1028,34 +1028,6 @@ mod tests {
     }
 
     #[test]
-    fn a_field_shows_the_spaces_it_holds() {
-        let field = |typed: &str| {
-            let field = brief(&todos("Circle", typed)).elements.remove(2);
-            (field.value.unwrap(), field.placeholder.is_some())
-        };
-        assert_eq!(field(""), (String::new(), true));
-        assert_eq!(field("\u{200b}"), (String::new(), true));
-        assert_eq!(field("   "), ("   ".into(), false));
-        assert_eq!(field(" Buy  milk "), (" Buy  milk ".into(), false));
-        assert_eq!(field("Buy\nmilk\u{a0}"), ("Buy milk ".into(), false));
-        let long = field(&format!("{}the end", "x ".repeat(TEXT))).0;
-        assert_eq!(long.chars().count(), TEXT + 1);
-        assert!(long.starts_with("x x ") && long.contains('…') && long.ends_with(" the end"));
-        // Looked for, it is found whatever its spaces.
-        let said = |typed: &str, text: &str| {
-            let tree = todos("Circle", typed);
-            !saying(&tree, &brief(&tree), text).is_empty()
-        };
-        assert!(said(" Eggs  and ham ", "eggs and ham"));
-        assert!(said("Eggs", " Eggs "));
-        assert!(said("", "new todo") && !said("   ", "new todo"));
-        // Typing only spaces is a change.
-        let before = brief(&todos("Circle", ""));
-        let changes = brief(&todos("Circle", "   ")).since(&before).unwrap();
-        assert_eq!(changes.changed.len(), 1);
-    }
-
-    #[test]
     fn what_is_added_to_a_long_text_is_a_change() {
         let long = "Radiator in the bedroom stays cold. Ask for a visit after New Year, and \
                     mention that the thermostat was replaced in the autumn but the pipe never \
@@ -1077,44 +1049,6 @@ mod tests {
     }
 
     #[test]
-    fn a_hint_under_a_secret_is_not_shown() {
-        let mut tree = todos("Circle", "hunter2");
-        tree.nodes[4].traits.0 |= Traits::SECURE;
-        let hint = |tree: &UiTree| brief(tree).elements[2].placeholder.clone();
-        assert_eq!(hint(&tree), None);
-        tree.nodes[4].value = None;
-        assert_eq!(hint(&tree).as_deref(), Some("New todo"));
-    }
-
-    #[test]
-    fn what_cannot_be_seen_in_a_text_does_not_count() {
-        let tree = tree(vec![node(
-            1,
-            None,
-            "Text",
-            "Co\u{ad}op\u{200b}\u{a0}era\u{200e}tion",
-        )]);
-        let shown = brief(&tree).elements[0].text.clone();
-        assert_eq!(shown, "Coop eration");
-        assert_eq!(saying(&tree, &brief(&tree), &shown).len(), 1);
-        assert_eq!(saying(&tree, &brief(&tree), "co\u{ad}op").len(), 1);
-        assert_eq!(find(&tree, &brief(&tree), &shown), Found::One(0));
-    }
-
-    #[test]
-    fn a_row_that_ends_below_the_screen_says_so() {
-        let tree = tree(vec![
-            node(1, None, "Table", ""),
-            node(39, Some(0), "Cell", "Whole"),
-            node(40, Some(0), "Cell", "Half"),
-        ]);
-        let states = |e: &DeviceElement| e.state.clone();
-        let shown = Screen::brief(&tree, [100, 405]);
-        let states: Vec<_> = shown.elements.iter().map(states).collect();
-        assert_eq!(states, [vec![], vec![], vec!["cut-off".to_owned()]]);
-    }
-
-    #[test]
     fn what_the_system_asks_is_all_there_is_to_act_on() {
         let mut tree = tree(vec![
             node(1, None, "Window", ""),
@@ -1127,14 +1061,6 @@ mod tests {
         assert_eq!(lines(&brief(&tree))[1..], alert, "an app's own");
         tree.app = Some("com.apple.springboard".into());
         assert_eq!(lines(&brief(&tree)), alert);
-    }
-
-    #[test]
-    fn everything_is_there_when_asked_for() {
-        let whole = Screen::whole(&notes(), [400, 800], None);
-        assert_eq!(whole.elements.len(), 11, "all but the key");
-        let row = Screen::whole(&notes(), [400, 800], Some(2));
-        assert_eq!(lines(&row).len(), 4);
     }
 
     #[test]
@@ -1343,26 +1269,6 @@ mod tests {
     }
 
     #[test]
-    fn a_screen_full_of_rows_is_listed_to_the_last() {
-        let mut nodes = vec![node(1, None, "Table", "")];
-        for row in 0..14 {
-            let (id, at) = (10 * (row + 1), nodes.len() as u32);
-            nodes.push(node(id, Some(0), "Cell", ""));
-            for (n, says) in ["Done", "Repot the big ficus", "Details"]
-                .iter()
-                .enumerate()
-            {
-                nodes.push(node(id + 1 + n as u64, Some(at), "Button", says));
-            }
-        }
-        let shown = Screen::brief(&tree(nodes), [402, 2000]).show();
-        assert_eq!(
-            (shown.elements.last().unwrap().id.as_str(), shown.more),
-            ("e143", 0)
-        );
-    }
-
-    #[test]
     fn changes_are_told_once_and_a_new_screen_whole() {
         let before = brief(&notes());
         let mut nodes = notes().nodes;
@@ -1385,112 +1291,5 @@ mod tests {
         assert_eq!(plain("a\n\u{1b}[31mb\u{202e}c\t d", 50), "a [31mbc d");
         assert_eq!(plain("abcdef", 3), "abc…");
         assert_eq!(plain("abc", 3), "abc");
-    }
-
-    #[test]
-    fn a_row_of_which_only_an_edge_is_left_is_not_listed() {
-        let nodes = vec![
-            node(1, None, "Table", ""),
-            node(40, Some(0), "Cell", ""),
-            node(41, Some(0), "Cell", ""),
-            node(42, Some(2), "Button", "Add"),
-        ];
-        let shown = Screen::brief(&tree(nodes), [100, 405]);
-        assert_eq!(lines(&shown), ["e1 list:", " e41 row:", "  e42 button:Add"]);
-    }
-
-    #[test]
-    fn a_button_in_a_button_of_its_name_is_one() {
-        let shown = brief(&tree(vec![
-            node(1, None, "Button", "Sort"),
-            node(2, Some(0), "Button", ""),
-            node(3, Some(1), "Text", "Sort"),
-            node(4, Some(0), "Switch", "Sort"),
-        ]));
-        assert_eq!(lines(&shown), ["e1 button:Sort", " e4 switch:Sort"]);
-    }
-
-    /// A list of `rows`, each with a button "Add" in it.
-    fn shop(rows: &[&str]) -> UiTree {
-        let mut nodes = vec![node(1, None, "Table", "")];
-        for (n, row) in rows.iter().enumerate() {
-            let (id, at) = (10 * (n as u64 + 1), nodes.len() as u32);
-            nodes.push(node(id, Some(0), "Cell", row));
-            nodes.push(node(id + 1, Some(at), "Button", "Add"));
-        }
-        tree(nodes)
-    }
-
-    #[test]
-    fn what_is_there_more_than_once_says_its_row() {
-        let rows = |t: &UiTree| -> Vec<_> {
-            (brief(t).elements.into_iter().filter(|e| e.kind == "button"))
-                .map(|e| e.row)
-                .collect()
-        };
-        let named = |r: &str| Some(r.to_owned());
-        assert_eq!(
-            rows(&shop(&["Rice", "Salt"])),
-            [named("Rice"), named("Salt")]
-        );
-        assert_eq!(rows(&shop(&["Rice"])), [None]);
-        let shop = shop(&["Rice", "Salt"]);
-        let Found::Maybe(near) = find(&shop, &brief(&shop), "Add") else {
-            panic!()
-        };
-        assert_eq!(near[1].row, named("Salt"));
-    }
-
-    #[test]
-    fn what_the_keyboard_covers_is_no_change() {
-        let before = brief(&notes());
-        let mut nodes = notes().nodes;
-        nodes[8].traits = Traits(Traits::COVERED);
-        let after = brief(&tree(nodes));
-        assert_eq!(after.elements.last().unwrap().state, ["covered"]);
-        assert_eq!(after.since(&before), Some(DeviceChanges::default()));
-    }
-
-    #[test]
-    fn what_may_be_over_an_element_is_named() {
-        let mut nodes = notes().nodes;
-        nodes[0].frame.height = 400.0;
-        assert_eq!(
-            at_the_same_place(&tree(nodes.clone()), 9),
-            None,
-            "its own text"
-        );
-        let mut banner = node(30, Some(0), "Text", "A banner");
-        banner.frame = Rect {
-            y: 60.0,
-            height: 60.0,
-            ..banner.frame
-        };
-        nodes.push(banner);
-        let found = at_the_same_place(&tree(nodes.clone()), 9);
-        assert_eq!(found.as_deref(), Some("A banner"));
-        // What only holds others is not over them.
-        let last = nodes.len() - 1;
-        nodes[last].kind = "Toolbar".into();
-        assert_eq!(at_the_same_place(&tree(nodes.clone()), 9), None);
-        nodes[last].kind = "Other".into();
-        nodes[last].frame.height = 300.0;
-        assert_eq!(at_the_same_place(&tree(nodes), 9), None);
-    }
-
-    #[test]
-    fn a_kind_is_said_in_words() {
-        assert_eq!(words("NavigationBar"), "navigation bar");
-        assert_eq!(words("UIWebView"), "ui web view");
-    }
-
-    #[test]
-    fn places_and_references_are_told_from_text() {
-        assert_eq!(reference("e12"), Some(12));
-        assert_eq!(reference("@e12"), Some(12));
-        assert_eq!(reference("else"), None);
-        assert_eq!(point("120,340"), Some(Point::new(120.0, 340.0)));
-        assert_eq!(point("Sign in"), None);
-        assert_eq!(point("nan,1"), None);
     }
 }

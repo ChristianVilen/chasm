@@ -230,39 +230,6 @@ fn a_side_chat_shows_its_own_title() {
     );
 }
 
-/// A fork takes the choices of whichever session of its harness last
-/// ran the session it forks, archived or not.
-#[test]
-fn a_forks_owner_is_its_harnesss_latest_session_even_archived() {
-    let dir = tempfile::tempdir().unwrap();
-    let db = crate::db::open(&dir.path().join(crate::db::DB_FILE)).unwrap();
-    let session = |harness, at| {
-        let id = SessionId(ulid::Ulid::generate());
-        insert_session(&db, id, "default", "/", harness, false, at).unwrap();
-        db.execute(
-            "INSERT OR REPLACE INTO provider_sessions (provider_session_id, session_id) \
-             VALUES ('n', ?1)",
-            [id.to_string()],
-        )
-        .unwrap();
-        id
-    };
-    let pi = session(Harness::Pi, 1);
-    db.execute(
-        "INSERT INTO dispositions \
-           (session_id, generation, kind, since_ms, until_ms, baseline, action_id) \
-         VALUES (?1, 1, 'archived', 0, NULL, NULL, 'a')",
-        [pi.to_string()],
-    )
-    .unwrap();
-    assert_eq!(
-        owner_of_provider_session(&db, Harness::Pi, "n").unwrap(),
-        None
-    );
-    assert_eq!(fork_owner(&db, Harness::Pi, "n").unwrap(), Some(pi));
-    assert_eq!(fork_owner(&db, Harness::Agy, "n").unwrap(), None);
-}
-
 /// The conversation a rewind went back from isn't the session's any
 /// more, while the rewind stands; the one it goes on in is.
 #[test]

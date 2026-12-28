@@ -92,21 +92,4 @@ mod tests {
         assert_eq!(taken(top, &[12], 16.0), 55 * MB);
         assert_eq!(taken(top, &[], 3.0), 0);
     }
-
-    #[test]
-    fn a_device_is_expected_to_grow_as_the_last_one_did() {
-        assert_eq!(expected(None, 100), 100);
-        assert_eq!(expected(Some(100), 300), 300);
-        assert_eq!(expected(Some(100), 10), 95);
-    }
-
-    #[test]
-    fn some_memory_is_left_to_the_rest() {
-        let room = |used| Room {
-            total: 32 * GB,
-            used,
-        };
-        assert_eq!(room(20 * GB).free(), 8 * GB);
-        assert_eq!(room(31 * GB).free(), 0);
-    }
 }

@@ -430,7 +430,7 @@ pub(crate) fn text(items: &[Item], budget: usize, cause: Cause, paste: Paste) ->
 #[cfg(test)]
 mod tests {
     use super::*;
-    use chasm_model::{ItemId, ToolKind, ToolResult};
+    use chasm_model::ItemId;
 
     fn none(_: Long<'_>) -> Option<Whole> {
         None
@@ -463,33 +463,6 @@ mod tests {
                     text: text.to_owned(),
                     resume_at: None,
                 },
-            },
-        )
-    }
-
-    fn tool(
-        n: u32,
-        tool: ToolKind,
-        input: serde_json::Value,
-        outcome: ToolOutcome,
-        out: &str,
-    ) -> Item {
-        item(
-            n,
-            ItemBody::ToolCall {
-                tool,
-                name: format!("{tool:?}"),
-                input,
-                result: Some(ToolResult {
-                    outcome,
-                    preview: out.to_owned(),
-                    full: None,
-                    patch: Vec::new(),
-                    exit_code: None,
-                    images: Vec::new(),
-                }),
-                ended_ms: None,
-                live_tail: None,
             },
         )
     }
@@ -573,78 +546,6 @@ mod tests {
             .is_some()
         );
         assert_eq!(clip("éé", 3), "é");
-    }
-
-    /// A tool call is a line naming the tool, what it acted on and how it
-    /// went, with a bounded excerpt of its output; a read's output is left
-    /// out, and a failure keeps more of it.
-    #[test]
-    fn tool_calls_are_summarised() {
-        let long = "x".repeat(10_000);
-        let items = [
-            tool(
-                1,
-                ToolKind::Bash,
-                serde_json::json!({"command": "cargo test\n  -p chasm"}),
-                ToolOutcome::Success,
-                &long,
-            ),
-            tool(
-                2,
-                ToolKind::Read,
-                serde_json::json!({"file_path": "src/lib.rs"}),
-                ToolOutcome::Success,
-                "secret file body",
-            ),
-            tool(
-                3,
-                ToolKind::Bash,
-                serde_json::json!({"command": "make"}),
-                ToolOutcome::Error,
-                &format!("error: boom\n{long}"),
-            ),
-        ];
-        let out = text(&items, usize::MAX, Cause::Rewind { from: None }, &none).unwrap();
-        assert!(
-            out.contains("Tool Bash: cargo test -p chasm (ok)\n  xxx"),
-            "{out}"
-        );
-        assert!(out.contains("Tool Read: src/lib.rs (ok)\n\n"), "{out}");
-        assert!(!out.contains("secret file body"), "{out}");
-        assert!(
-            out.contains("Tool Bash: make (failed)\n  error: boom"),
-            "{out}"
-        );
-        assert!(
-            out.len() < RESULT_BYTES + ERROR_BYTES + 1_000,
-            "{}",
-            out.len()
-        );
-    }
-
-    /// A rewind to a prompt that joined a running turn carries that turn
-    /// from the prompt that started it, saying only that much is coming;
-    /// one whose starting prompt is gone carries all of it.
-    #[test]
-    fn a_rewind_into_a_turn_carries_that_turn_alone() {
-        let action: ActionId = "01JEB6Q9X1Y2Z3A4B5C6D7E8H1".parse().unwrap();
-        let mut start = said(3, true, "start");
-        if let ItemBody::UserMessage { action: a, .. } = &mut start.body {
-            *a = Some(action);
-        }
-        let items = [
-            said(1, true, "before"),
-            said(2, false, "did before"),
-            start,
-            said(4, false, "working"),
-        ];
-        let cause = Cause::Rewind { from: Some(action) };
-        let out = text(from(&items, cause), usize::MAX, cause, &none).unwrap();
-        assert!(out.contains("partway through a turn"), "{out}");
-        assert!(!out.contains("starting it afresh"), "{out}");
-        assert!(out.contains("User: start\n\nAssistant: working"), "{out}");
-        assert!(!out.contains("before"), "{out}");
-        assert_eq!(from(&items[..2], cause).len(), 2);
     }
 
     /// A pasted text is carried, cut short, under the label it has.

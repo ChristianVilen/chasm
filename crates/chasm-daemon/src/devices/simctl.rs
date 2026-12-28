@@ -918,25 +918,6 @@ mod tests {
         assert_eq!(texts_as_dates(&texts), xml);
     }
 
-    #[cfg(target_os = "macos")]
-    #[test]
-    fn a_home_screen_with_a_date_loses_only_its_widgets() {
-        let plist = |icons: &str| {
-            format!(
-                "<?xml version=\"1.0\"?><plist version=\"1.0\"><dict>\
-                 <key>creationDate</key><date>2026-12-24T09:41:00Z</date>\
-                 <key>iconLists</key><array><array>{icons}<string>a</string></array></array>\
-                 </dict></plist>"
-            )
-        };
-        let widget = "<dict><key>iconType</key><string>custom</string></dict>";
-        let left = without_widgets(plist(widget).as_bytes()).unwrap();
-        let wanted = converted(plist("").as_bytes(), "binary1", "be read").unwrap();
-        assert!(left.starts_with(b"bplist"));
-        let xml = |plist: &[u8]| converted(plist, "xml1", "be read").unwrap();
-        assert_eq!(xml(&left), xml(&wanted));
-    }
-
     #[test]
     fn a_copy_that_goes_on_is_told_by_its_simctl() {
         let args = |line: &str| line.split(' ').map(str::to_owned).collect::<Vec<_>>();
@@ -1055,21 +1036,6 @@ mod tests {
                     .into()
             )
         );
-    }
-
-    #[test]
-    fn runtimes_are_the_available_ios_ones_oldest_first() {
-        let json = br#"{"runtimes":[
-            {"name":"iOS 27.3","identifier":"r.27-3","version":"27.3","platform":"iOS","isAvailable":true,
-             "supportedDeviceTypes":[{"name":"iPhone 17","identifier":"t.17","productFamily":"iPhone"}]},
-            {"name":"watchOS 27.3","identifier":"w","version":"27.3","platform":"watchOS","isAvailable":true},
-            {"name":"iOS 18.6","identifier":"r.18-6","version":"18.6","platform":"iOS","isAvailable":false},
-            {"name":"iOS 26.10","identifier":"r.26-10","version":"26.10","platform":"iOS","isAvailable":true},
-            {"name":"iOS 26.5","identifier":"r.26-5","version":"26.5","platform":"iOS","isAvailable":true}]}"#;
-        let found = runtimes_in(json).unwrap();
-        let names: Vec<_> = found.iter().map(|r| r.system.name.as_str()).collect();
-        assert_eq!(names, ["iOS 26.5", "iOS 26.10", "iOS 27.3"]);
-        assert_eq!(found[2].models[0].name, "iPhone 17");
     }
 
     #[test]

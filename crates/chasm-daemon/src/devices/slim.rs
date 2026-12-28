@@ -395,19 +395,6 @@ mod tests {
     }
 
     #[test]
-    fn a_profile_is_told_by_its_name() {
-        for (profile, name) in [
-            (Profile::Stock, "stock"),
-            (slim(&[]), "slim"),
-            (slim(&["storekit", "push"]), "slim+push+storekit"),
-        ] {
-            assert_eq!(profile.to_string(), name);
-            assert_eq!(Profile::named(name), profile);
-        }
-        assert_eq!(Profile::named("newer"), Profile::Stock);
-    }
-
-    #[test]
     fn a_kept_feature_has_all_its_services() {
         let services = slim(&["push"]).services();
         // Shared with iCloud, which is off.

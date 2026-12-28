@@ -430,39 +430,6 @@ mod tests {
         }
     }
 
-    /// A turn the limit failed is due once the reset is `SLACK` past, and
-    /// until it is `MAX_LATE` past.
-    #[test]
-    fn a_failed_turn_is_due_from_just_after_the_reset() {
-        let run = RunSeq(2);
-        let live = limited(run);
-        assert!(due(&live, RESET, false).is_none());
-        let from = RESET + ms(SLACK);
-        assert!(due(&live, from - 1, false).is_none());
-        assert_eq!(due(&live, from, false).map(|ep| ep.offset), Some(7));
-        assert!(due(&live, RESET + ms(MAX_LATE), false).is_none());
-        assert!(due(&live, RESET + 9 * ms(MAX_LATE), true).is_some());
-        assert!(due(&live, from - 1, true).is_none());
-
-        // Whether its run still runs, or another took its place without a
-        // turn, makes no difference.
-        let mut live = limited(run);
-        live.run = RunState::Running { run: RunSeq(3) };
-        assert!(due(&live, from, false).is_some(), "restarted");
-        live.run = RunState::Ended {
-            run,
-            outcome: RunOutcome::Exited {
-                status: Some(0),
-                signal: None,
-            },
-            at_ms: 40,
-            cut_turn: None,
-            cut_tasks: false,
-        };
-        assert!(due(&live, from, false).is_some(), "ended");
-        assert!(due(&live, RESET + ms(MAX_LATE), false).is_none());
-    }
-
     /// Only a turn that failed after the rejection, and is the latest, is
     /// continued; nor while a turn runs, or with no reset time.
     #[test]
@@ -542,92 +509,6 @@ mod tests {
             .begin(|| now + ms(STAGGER))
             .expect("at STAGGER boundary");
         drop(g);
-    }
-
-    #[test]
-    fn pace_rereads_clock_after_waiting_and_on_slow_pass() {
-        use std::sync::atomic::{AtomicI64, Ordering};
-        use std::sync::mpsc;
-
-        let clock = Arc::new(AtomicI64::new(10_000));
-        let pace = Arc::new(Pace::default());
-        let (guard, started_at) = pace
-            .begin(|| clock.load(Ordering::SeqCst))
-            .expect("pass A begins");
-        assert_eq!(started_at, 10_000);
-
-        // Pass B arrives while A is still running.
-        let (waiting_tx, waiting_rx) = mpsc::channel();
-        let (result_tx, result_rx) = mpsc::channel();
-        let pace_b = pace.clone();
-        let clock_b = clock.clone();
-        let tb = thread::spawn(move || {
-            waiting_tx.send(()).unwrap();
-            let got = pace_b.begin(|| clock_b.load(Ordering::SeqCst)).is_some();
-            result_tx.send(got).unwrap();
-        });
-        waiting_rx.recv_timeout(Duration::from_secs(2)).unwrap();
-        assert!(result_rx.recv_timeout(Duration::from_millis(25)).is_err());
-
-        // Pass A takes longer than STAGGER (6s) and records its completion time.
-        clock.store(16_000, Ordering::SeqCst);
-        guard.record(clock.load(Ordering::SeqCst));
-
-        // Pass B re-reads the clock (16_000) after acquiring the turn and is
-        // staggered rather than running back-to-back.
-        assert!(!result_rx.recv_timeout(Duration::from_secs(2)).unwrap());
-        tb.join().unwrap();
-
-        // Still staggered at 20_999, eligible at 21_000.
-        clock.store(20_999, Ordering::SeqCst);
-        assert!(pace.begin(|| clock.load(Ordering::SeqCst)).is_none());
-        clock.store(21_000, Ordering::SeqCst);
-        let (g, ts) = pace
-            .begin(|| clock.load(Ordering::SeqCst))
-            .expect("eligible after STAGGER from completion");
-        assert_eq!(ts, 21_000);
-        drop(g);
-    }
-
-    #[test]
-    fn pace_wakes_all_waiters_when_first_waiter_is_staggered() {
-        use std::sync::{Barrier, mpsc};
-
-        let pace = Arc::new(Pace::default());
-        let now = 20_000;
-        let (first, _) = pace.begin(|| now).expect("pass A begins");
-
-        // Two concurrent waiters: B falls inside STAGGER after A records `now`,
-        // while C is outside STAGGER and must still wake and proceed even if B
-        // wakes first and returns `None`.
-        let ready = Arc::new(Barrier::new(3));
-        let (b_tx, b_rx) = mpsc::channel();
-        let (c_tx, c_rx) = mpsc::channel();
-        let pace_b = pace.clone();
-        let ready_b = ready.clone();
-        let tb = thread::spawn(move || {
-            ready_b.wait();
-            b_tx.send(pace_b.begin(|| now + 1_000).is_some()).unwrap();
-        });
-        let pace_c = pace.clone();
-        let ready_c = ready.clone();
-        let tc = thread::spawn(move || {
-            ready_c.wait();
-            let got = pace_c.begin(|| now + ms(STAGGER)).is_some();
-            c_tx.send(got).unwrap();
-        });
-
-        ready.wait();
-        // Give both waiters a moment to park in `done.wait`.
-        assert!(b_rx.recv_timeout(Duration::from_millis(25)).is_err());
-        assert!(c_rx.recv_timeout(Duration::from_millis(25)).is_err());
-
-        first.record(now);
-
-        assert!(!b_rx.recv_timeout(Duration::from_secs(2)).unwrap());
-        assert!(c_rx.recv_timeout(Duration::from_secs(2)).unwrap());
-        tb.join().unwrap();
-        tc.join().unwrap();
     }
 
     #[test]

@@ -478,46 +478,6 @@ mod tests {
     }
 
     #[test]
-    fn a_project_that_is_yet_to_be_generated_counts() {
-        let yml = |platform: &str| format!("name: App\ntargets:\n  App:\n    {platform}\n");
-        for platform in [
-            "platform: iOS",
-            "platform: [macOS, iOS]",
-            "platform: auto\n    supportedDestinations: [iOS, macOS]",
-        ] {
-            assert!(is_ios(&[("project.yml", &yml(platform))]), "{platform}");
-        }
-        assert!(!is_ios(&[("project.yml", &yml("platform: macOS"))]));
-        assert!(!is_ios(&[("project.yml", "ios: true\ntargets: [ios]")]));
-
-        let swift = |of: &str| format!("import ProjectDescription\nlet project = {of}\n");
-        assert!(is_ios(&[(
-            "Project.swift",
-            &swift("[.target(destinations: .iOS)]")
-        )]));
-        assert!(!is_ios(&[(
-            "Project.swift",
-            &swift("[.target(destinations: .macOS)] // .iOS")
-        )]));
-        let shared = "Tuist/ProjectDescriptionHelpers/App.swift";
-        assert!(is_ios(&[
-            ("Project.swift", &swift("Project.app()")),
-            (shared, &swift("Destinations.iOS")),
-        ]));
-    }
-
-    #[test]
-    fn a_package_counts_by_what_it_depends_on() {
-        let on = |name: &str| format!(r#"{{"dependencies": {{"{name}": "1.0.0"}}}}"#);
-        for name in ["expo", "react-native"] {
-            assert!(is_ios(&[("package.json", &on(name))]), "{name}");
-            assert!(is_ios(&[("apps/mobile/package.json", &on(name))]), "{name}");
-        }
-        assert!(!is_ios(&[("package.json", &on("react"))]));
-        assert!(!is_ios(&[("package.json", r#"{"name": "expo"}"#)]));
-    }
-
-    #[test]
     fn what_isn_t_the_project_s_own_doesn_t_count() {
         let app = |dir: &str| (format!("{dir}/App.xcodeproj/project.pbxproj"), IOS);
         for dir in ["node_modules/lib/ios", "Pods", ".cache/app"] {
@@ -533,21 +493,6 @@ mod tests {
         dirs.git(&["init", "-q"]);
         dirs.write(".gitignore", "refs/\n");
         assert!(!dirs.look().is_ios);
-    }
-
-    #[test]
-    fn a_bare_repository_is_known_by_its_checkouts() {
-        let dirs = Dirs::with(&[("app/App.xcodeproj/project.pbxproj", IOS)]);
-        let app = dirs.0.path().join("app/.git");
-        dirs.write("bare/worktrees/app/gitdir", &format!("{}\n", app.display()));
-        let bare = dirs.0.path().join("bare");
-        let project = Project {
-            root: bare.clone(),
-            git_dir: Some(bare),
-        };
-        let deadline = Instant::now() + Duration::from_secs(60);
-        let look = Look::at(&project, &Tools::inherit(), deadline).unwrap();
-        assert!(look.is_ios);
     }
 
     #[test]

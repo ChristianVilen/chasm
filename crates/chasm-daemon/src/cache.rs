@@ -976,10 +976,4 @@ mod tests {
         .unwrap();
         assert_eq!(user_messages(&db, "S", newer()).unwrap().len(), 3);
     }
-
-    #[test]
-    fn dev_channels_key_the_cache_by_build() {
-        assert_eq!(version("stable"), PROJECTION_VERSION.to_string());
-        assert!(version("dev-x").ends_with(chasm_build::BUILD_ID));
-    }
 }

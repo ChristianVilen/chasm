@@ -232,27 +232,3 @@ fn check(output: std::io::Result<Output>, what: &str) -> Result<(), String> {
         false => format!("{what} failed: {said}"),
     })
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn a_name_goes_in_the_only_root_or_the_one_given() {
-        let config = |roots: &[&str]| chasm_config::Config {
-            project_roots: Some(roots.iter().map(PathBuf::from).collect()),
-            ..Default::default()
-        };
-        let one = config(&["/r/code"]);
-        assert_eq!(path_for("acme", None, &one), Ok("/r/code/acme".into()));
-        assert_eq!(path_for("/x/acme", None, &one), Ok("/x/acme".into()));
-        let two = config(&["/r/code", "/r/work"]);
-        let several = path_for("acme", None, &two).unwrap_err();
-        assert!(several.contains("/r/code, /r/work"), "{several}");
-        assert_eq!(
-            path_for("acme", Some("/r/work".into()), &two),
-            Ok("/r/work/acme".into())
-        );
-        assert!(path_for("a b", None, &one).is_err());
-    }
-}

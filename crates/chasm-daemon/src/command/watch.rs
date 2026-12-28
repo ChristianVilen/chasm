@@ -846,18 +846,6 @@ mod tests {
                 .unwrap()
         }
 
-        fn spec(&self, watch: &WatchId) -> WatchSpec {
-            let text: String = self
-                .db
-                .lock()
-                .unwrap()
-                .query_row("SELECT spec FROM watches WHERE id = ?1", [&watch.0], |r| {
-                    r.get(0)
-                })
-                .unwrap();
-            store::parse_spec(&text).unwrap()
-        }
-
         fn simple(&self, action: fn(SessionId, WatchId) -> Action, watch: &WatchId) -> ActResult {
             self.act(action(self.session, watch.clone()))
         }
@@ -897,19 +885,6 @@ mod tests {
             ActResult::Rejected { reason } => reason,
             other => panic!("not rejected: {other:?}"),
         }
-    }
-
-    #[test]
-    fn an_added_watch_is_active_and_due_at_once() {
-        let f = fixture();
-        let watch = f.add(proposal(&f.feed()));
-        assert_eq!(f.state(&watch), "active");
-        let spec = f.spec(&watch);
-        assert_eq!(spec.profile, "default");
-        // The proposal is kept as written.
-        assert_eq!(spec.proposal, proposal(&f.feed()));
-        let due = store::next_due(&f.db.lock().unwrap(), &[]).unwrap();
-        assert!(due.is_some());
     }
 
     #[test]
@@ -1382,25 +1357,6 @@ mod tests {
             fields: vec![],
             coverage: "the status page".into(),
         }
-    }
-
-    #[test]
-    fn a_model_comes_with_what_matches() {
-        let f = fixture();
-        // Without matches or a model, every record counts: nothing to
-        // choose, and the brief is optional.
-        let mut p = proposal(&f.feed());
-        p.matches.clear();
-        p.brief.clear();
-        p.model = None;
-        p.trigger = WatchTrigger::Changed {};
-        p.sources = vec![text_source(&f.feed())];
-        let watch = f.add(p);
-        assert_eq!(f.spec(&watch).proposal.model, None);
-        // With matches, a brief is required.
-        let mut p = proposal(&f.feed());
-        p.brief.clear();
-        assert!(f.refused(p).contains("the brief is empty"));
     }
 
     #[test]

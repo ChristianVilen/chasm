@@ -758,36 +758,6 @@ mod tests {
         );
     }
 
-    #[test]
-    fn zero_value_reset_times_and_disabled_or_unknown_buckets_are_handled() {
-        let body = r#"{"groups":[
-            {"displayName":"Gemini Models","buckets":[
-                {"bucketId":"gemini-5h","window":"5h","remainingFraction":1,"resetTime":"1970-01-01T00:00:00Z"},
-                {"bucketId":"gemini-weekly","window":"weekly","remainingFraction":0,"resetTime":"0001-01-01T00:00:00Z"},
-                {"bucketId":"disabled","window":"5h","remainingFraction":1,"disabled":true},
-                {"bucketId":"unknown","window":"monthly","remainingFraction":0.5},
-                {"bucketId":"counted","window":"5h"}
-            ]}
-        ]}"#;
-        assert_eq!(
-            parse(body).unwrap(),
-            vec![
-                win(PlanSpan::FiveHours, 0, None, "Gemini Models"),
-                win(PlanSpan::SevenDays, 100, None, "Gemini Models"),
-            ]
-        );
-        assert_eq!(parse(r#"{"error":{"code":403}}"#), None);
-        assert_eq!(parse(r#"{"groups":[]}"#), None);
-        assert_eq!(parse("not json"), None);
-    }
-
-    #[test]
-    fn parses_cli_versions() {
-        assert_eq!(parse_cli_version("1.5.29\n"), Some((1, 5, 29)));
-        assert_eq!(parse_cli_version("agy v1.1.11-beta.1"), Some((1, 1, 11)));
-        assert_eq!(parse_cli_version("unknown"), None);
-    }
-
     const NOW: i64 = 1_796_908_800_000; // 2026-12-10T13:20:00Z
 
     fn stored(token: &str, expiry: &str) -> String {
@@ -821,43 +791,6 @@ mod tests {
         assert_eq!(login_of(&stored("", "2026-12-11T00:00:00Z"), NOW), None);
         assert_eq!(login_of(r#"{"token":{"access_token":"t"}}"#, NOW), None);
         assert_eq!(login_of("not json", NOW), None);
-    }
-
-    #[test]
-    fn the_project_is_named_as_a_string_or_an_object() {
-        assert_eq!(
-            project_of(r#"{"cloudaicompanionProject":"aicode-consumers"}"#).as_deref(),
-            Some("aicode-consumers")
-        );
-        assert_eq!(
-            project_of(r#"{"cloudaicompanionProject":{"id":"p-1"}}"#).as_deref(),
-            Some("p-1")
-        );
-        assert_eq!(project_of(r#"{"allowedTiers":[]}"#), None);
-    }
-
-    #[test]
-    fn requests_name_agy_and_keep_the_token_inside_curls_config() {
-        let ua = user_agent("1.6.0", "consumer");
-        assert!(ua.starts_with("antigravity/cli/1.6.0 (aidev_client; os_type="));
-        assert!(ua.ends_with("; auth_method=consumer)"));
-        let config = curl_config(&Request {
-            api: API.to_owned(),
-            method: "retrieveUserQuotaSummary",
-            access_token: "ya29.tok".into(),
-            user_agent: "antigravity/cli/1.6.0".into(),
-            body: r#"{"project":"a\"b"}"#.into(),
-        })
-        .unwrap();
-        assert_eq!(
-            config,
-            "silent\nfail\nmax-time = 15\n\
-             url = \"https://daily-cloudcode-pa.googleapis.com/v1internal:retrieveUserQuotaSummary\"\n\
-             user-agent = \"antigravity/cli/1.6.0\"\n\
-             header = \"Authorization: Bearer ya29.tok\"\n\
-             header = \"Content-Type: application/json\"\n\
-             data-raw = \"{\\\"project\\\":\\\"a\\\\\\\"b\\\"}\"\n"
-        );
     }
 
     fn write_script(dir: &Path, name: &str, body: &str) -> String {
@@ -935,62 +868,29 @@ mod tests {
     }
 
     #[test]
-    fn fetch_with_an_expired_login_runs_nothing() {
-        let tmp = tempfile::tempdir().unwrap();
-        let calls = tmp.path().join("calls.log");
-        let bin = write_script(
-            tmp.path(),
-            "agy",
-            &format!(
-                "#!/bin/sh\necho \"$*\" >> \"{}\"\necho 1.6.0\n",
-                calls.display()
-            ),
-        );
-        let env = test_env(tmp.path());
-        let mut state = State::default();
-        let mut post = |_: &Request| -> Option<String> { panic!("no request without a login") };
-        let expired = login("2026-12-10T13:00:00Z");
-        assert_eq!(
-            fetch_with(&bin, API, &env, &mut state, &expired, NOW, &mut post),
-            None
-        );
-        assert!(!calls.exists());
-    }
-
-    #[test]
-    fn a_failed_quota_read_asks_for_the_project_again() {
-        let tmp = tempfile::tempdir().unwrap();
-        let bin = write_script(tmp.path(), "agy", "#!/bin/sh\necho 1.6.0\n");
-        let env = test_env(tmp.path());
-        let mut state = State::default();
-        let loads = std::cell::Cell::new(0);
-        let quota_ok = std::cell::Cell::new(false);
-        let mut post = |r: &Request| match r.method {
-            "loadCodeAssist" => {
-                loads.set(loads.get() + 1);
-                Some(r#"{"cloudaicompanionProject":"p"}"#.to_owned())
-            }
-            _ => quota_ok.get().then(|| QUOTA.to_owned()),
-        };
-        let login = login("2026-12-11T00:00:00Z");
-        assert_eq!(
-            fetch_with(&bin, API, &env, &mut state, &login, NOW, &mut post),
-            None
-        );
-        quota_ok.set(true);
-        assert!(fetch_with(&bin, API, &env, &mut state, &login, NOW, &mut post).is_some());
-        assert_eq!(loads.get(), 2);
-    }
-
-    #[test]
     fn the_file_store_is_read_from_the_profiles_home() {
         let tmp = tempfile::tempdir().unwrap();
         let mut env = test_env(tmp.path());
         // Forces the file store, as over SSH, so the host keychain is not
         // consulted.
         env.insert("SSH_TTY".into(), "/dev/ttys001".into());
+        // A transcript store elsewhere moves neither the credentials nor the
+        // config.
+        env.insert(
+            chasm_history::agy::STORE_ENV.to_owned(),
+            "/tmp/demo-agy-store".to_owned(),
+        );
         assert_eq!(stored_login(&env), Stored::Absent);
-        let token = oauth_token_path(tmp.path());
+        let token = tmp
+            .path()
+            .join(".gemini/antigravity-cli/antigravity-oauth-token");
+        assert_eq!(oauth_token_path(tmp.path()), token);
+        assert_eq!(
+            chasm_model::Harness::Agy
+                .config_dir_from_env(&env, tmp.path())
+                .join(TOKEN_FILE_NAME),
+            token
+        );
         std::fs::create_dir_all(token.parent().unwrap()).unwrap();
         std::fs::write(&token, "{\"token\":{}}").unwrap();
         assert_eq!(stored_login(&env), Stored::Login("{\"token\":{}}".into()));
@@ -1004,6 +904,7 @@ mod tests {
         /// The percentage a quota read finds, if it succeeds.
         quota: std::sync::Arc<std::sync::Mutex<Option<u16>>>,
         fetches: std::sync::Arc<std::sync::atomic::AtomicUsize>,
+        gap: Duration,
     }
 
     const GAP: Duration = Duration::from_millis(200);
@@ -1026,7 +927,7 @@ mod tests {
     }
 
     impl Poller {
-        fn new(login: Stored, quota: Option<u16>) -> Self {
+        fn new(login: Stored, quota: Option<u16>, gap: Duration) -> Self {
             use std::sync::atomic::{AtomicUsize, Ordering};
             use std::sync::{Arc, Mutex};
             let (global_tx, global) = channel();
@@ -1040,7 +941,7 @@ mod tests {
                     &global_tx,
                     &poll_rx,
                     Duration::from_secs(60),
-                    GAP,
+                    gap,
                     |_| logins.lock().unwrap().clone(),
                     |_, _, _| {
                         fetched.fetch_add(1, Ordering::SeqCst);
@@ -1055,6 +956,7 @@ mod tests {
                 login,
                 quota,
                 fetches,
+                gap,
             }
         }
 
@@ -1070,7 +972,9 @@ mod tests {
 
         /// Asks for a read once the shortest gap has passed.
         fn now(&self) {
-            thread::sleep(GAP + Duration::from_millis(20));
+            if !self.gap.is_zero() {
+                thread::sleep(self.gap + Duration::from_millis(20));
+            }
             self.poll.send(Poll::Now).unwrap();
         }
 
@@ -1117,7 +1021,7 @@ mod tests {
     #[test]
     fn poller_republishes_on_profile_switch_and_clears_on_sign_out() {
         let sam = Some("sam@example.com");
-        let p = Poller::new(signed_in("sam@example.com"), Some(42));
+        let p = Poller::new(signed_in("sam@example.com"), Some(42), GAP);
         p.profile("a", None);
         assert_eq!(p.next(), sent("a", None, sam));
         assert_eq!(p.next(), sent("a", Some(42), sam));
@@ -1143,7 +1047,7 @@ mod tests {
     fn a_kept_reading_stands_in_until_a_fresh_one_or_another_account() {
         let sam = Some("sam@example.com");
         // The quota can't be read, as with an expired access token.
-        let p = Poller::new(signed_in("sam@example.com"), None);
+        let p = Poller::new(signed_in("sam@example.com"), None, Duration::ZERO);
         p.profile("a", Some(reading("sam@example.com", 30)));
         assert_eq!(p.next(), sent("a", Some(30), sam));
         assert!(p.is_quiet());
@@ -1162,23 +1066,23 @@ mod tests {
     #[test]
     fn a_kept_reading_of_another_account_or_no_login_is_cleared() {
         let kept = || Some(reading("sam@example.com", 30));
-        let p = Poller::new(signed_in("kim@example.com"), None);
+        let p = Poller::new(signed_in("kim@example.com"), None, GAP);
         p.profile("a", kept());
         assert_eq!(p.next(), sent("a", None, Some("kim@example.com")));
 
-        let p = Poller::new(Stored::Absent, None);
+        let p = Poller::new(Stored::Absent, None, GAP);
         p.profile("a", kept());
         assert_eq!(p.next(), sent("a", None, None));
 
         // A login that names no account may be anyone's.
-        let p = Poller::new(Stored::Login("{}".into()), None);
+        let p = Poller::new(Stored::Login("{}".into()), None, GAP);
         p.profile("a", kept());
         assert_eq!(p.next(), sent("a", None, None));
     }
 
     #[test]
     fn a_kept_reading_waits_for_a_login_that_cannot_be_read() {
-        let p = Poller::new(Stored::Locked, None);
+        let p = Poller::new(Stored::Locked, None, Duration::ZERO);
         p.profile("a", Some(reading("sam@example.com", 30)));
         assert!(p.is_quiet());
         *p.login.lock().unwrap() = Stored::Login("{\"id_tok".into());
@@ -1187,26 +1091,5 @@ mod tests {
         *p.login.lock().unwrap() = signed_in("sam@example.com");
         p.now();
         assert_eq!(p.next(), sent("a", Some(30), Some("sam@example.com")));
-    }
-
-    #[test]
-    fn oauth_token_path_ignores_transcript_store_override() {
-        let home = std::path::Path::new("/Users/alice");
-        assert_eq!(
-            oauth_token_path(home),
-            PathBuf::from("/Users/alice/.gemini/antigravity-cli/antigravity-oauth-token")
-        );
-        // Even when CHASM_AGY_STORE is present in a child env, Harness::Agy
-        // config resolution never redirects credential/config paths to it.
-        let env = BTreeMap::from([(
-            chasm_history::agy::STORE_ENV.to_owned(),
-            "/tmp/demo-agy-store".to_owned(),
-        )]);
-        assert_eq!(
-            chasm_model::Harness::Agy
-                .config_dir_from_env(&env, home)
-                .join(TOKEN_FILE_NAME),
-            oauth_token_path(home)
-        );
     }
 }

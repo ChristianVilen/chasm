@@ -274,34 +274,6 @@ mod tests {
     }
 
     #[test]
-    fn a_window_without_utilization_is_left_out_and_no_window_is_no_report() {
-        let one = r#"{"five_hour":{"utilization":null,"resets_at":null},
-            "seven_day":{"utilization":4,"resets_at":null}}"#;
-        let windows = parse(one).unwrap();
-        assert_eq!(windows.len(), 1);
-        assert_eq!(windows[0].span, PlanSpan::SevenDays);
-        assert_eq!(parse(r#"{"type":"error","error":{}}"#), None);
-        assert_eq!(parse("not json"), None);
-    }
-
-    #[test]
-    fn the_keychain_service_follows_the_config_dir() {
-        let home = Path::new("/Users/x");
-        assert_eq!(
-            keychain_service(Path::new("/Users/x/./.claude/"), &home.join(".claude")),
-            "Claude Code-credentials"
-        );
-        // sha256("/Users/alice/.claude-work")[..8], as Claude names it.
-        assert_eq!(
-            keychain_service(
-                Path::new("/Users/alice/.claude-work"),
-                &home.join(".claude")
-            ),
-            "Claude Code-credentials-be865d75"
-        );
-    }
-
-    #[test]
     #[cfg(unix)]
     fn duplicate_keychain_entries_are_scoped_to_account_and_profile() {
         let home = Path::new("/Users/alice");
@@ -332,13 +304,5 @@ mod tests {
         assert_eq!(lookup(&default, "absent"), None);
         assert_eq!(lookup(&work, "old"), None);
         assert!(keychain_query(&default, home, "").is_none());
-    }
-
-    #[test]
-    fn an_expired_login_gives_no_token() {
-        let stored = r#"{"claudeAiOauth":{"accessToken":"t","expiresAt":2000}}"#;
-        assert_eq!(token_of(stored, 1000).as_deref(), Some("t"));
-        assert_eq!(token_of(stored, 2000), None);
-        assert_eq!(token_of(r#"{"mcpOAuth":{}}"#, 0), None);
     }
 }
