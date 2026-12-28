@@ -66,7 +66,9 @@ impl ChangesView {
                 .child("Since departure")
                 .on_click(cx.listener(move |this, _, _, cx| this.set_since_departure(!active, cx)))
         });
-        let bring_back = (changes && !self.hub.read(cx).host().is_local())
+        // The worktree's menu in the sidebar has it too.
+        let brings = changes && !(self.has_pr() && self.tight());
+        let bring_back = (brings && !self.hub.read(cx).host().is_local())
             .then(|| self.worktree.clone())
             .flatten()
             .map(|wt| {
@@ -142,6 +144,7 @@ impl ChangesView {
     fn branch_label(&self, cx: &App) -> gpui::Div {
         let label = div()
             .min_w_0()
+            .overflow_hidden()
             .flex()
             .items_center()
             .gap(style::space::S8)
