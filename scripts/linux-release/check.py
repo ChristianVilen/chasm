@@ -146,7 +146,9 @@ def browse():
     from the build tree, then check a moved app runs only its sibling."""
     built = subprocess.run([app / "chasm-app", "--print-webkit-helper"], text=True,
                            capture_output=True, timeout=30)
-    assert built.returncode != 0 and not Path("/target").exists(), built
+    # Releases up to v0.1.12 print where it was built, here or not.
+    assert built.returncode != 0 or not Path(built.stdout.strip()).exists(), built
+    assert not Path("/target").exists()
     check(app)
     moved = home / "moved"
     decoy = home / "decoy"
