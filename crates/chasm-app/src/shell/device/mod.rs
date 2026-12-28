@@ -623,6 +623,7 @@ impl DevicePane {
         self.shown = shown;
         self.frames.set_visible(shown, cx);
         if shown {
+            self.gestures.leave_momentum(Instant::now());
             self.await_picture(cx);
         }
         self.show_timeline(shown, cx);

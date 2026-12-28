@@ -948,6 +948,27 @@ fn the_card_for_a_link_keeps_the_keys_from_the_device(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn a_press_that_closes_a_menu_is_not_one_on_the_device(cx: &mut TestAppContext) {
+    let shim = Shim::start();
+    let (pane, cx) = mount(&shim.paths, cx);
+    go_live(&pane, cx);
+    let more = cx.debug_bounds("device-more").unwrap();
+    cx.simulate_click(more.center(), Modifiers::none());
+    cx.run_until_parked();
+    let menu = cx.debug_bounds("menu-panel").unwrap();
+    let screen = pane.read_with(cx, |p, _| p.placed.get().unwrap().screen);
+    let beside = screen.bottom_left() + point(px(40.), px(-40.));
+    assert!(!menu.contains(&beside));
+    cx.simulate_click(beside, Modifiers::none());
+    cx.run_until_parked();
+    assert!(cx.debug_bounds("menu-panel").is_none());
+    assert_eq!(shim.input(), []);
+    assert_eq!(control(&pane, cx), None);
+    cx.simulate_click(beside, Modifiers::none());
+    wait("control", cx, |cx| control(&pane, cx) == Some(Actor::User));
+}
+
+#[gpui::test]
 fn whoever_takes_control_by_the_pane_has_the_keys(cx: &mut TestAppContext) {
     let shim = Shim::start();
     let (pane, cx) = mount(&shim.paths, cx);

@@ -287,6 +287,10 @@ impl DevicePane {
 
     fn mouse_down(&mut self, event: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         cx.stop_propagation();
+        // What is beside a menu only puts it away.
+        if chasm_ui::menu::press_closed_menu(cx) {
+            return;
+        }
         if self.inspecting() {
             // The click that brings the window forward chooses nothing.
             if !event.first_mouse {
@@ -1632,7 +1636,8 @@ impl DevicePane {
 }
 
 /// Moves and the release of a press on the device go to it wherever the
-/// pointer goes, as a swipe off its screen needs.
+/// pointer goes, as a swipe off its screen needs. Scrolls are told of
+/// wherever they are, as one that began elsewhere isn't the device's.
 fn follow_press(pane: &gpui::WeakEntity<DevicePane>, window: &mut Window) {
     let moved = pane.clone();
     window.on_mouse_event(move |event: &MouseMoveEvent, phase, _, cx| {
@@ -1641,6 +1646,16 @@ fn follow_press(pane: &gpui::WeakEntity<DevicePane>, window: &mut Window) {
                 if this.gestures.pressed() {
                     this.mouse_moved(event.position)
                 }
+            });
+        }
+    });
+    let scrolled = pane.clone();
+    window.on_mouse_event(move |event: &ScrollEvent, phase, _, cx| {
+        if phase == gpui::DispatchPhase::Capture {
+            let _ = scrolled.update(cx, |this, _| {
+                let still = event.delta.pixel_delta(px(1.)) == gpui::Point::default();
+                let phase = event.touch_phase.into();
+                this.gestures.scroll_anywhere(phase, still, Instant::now())
             });
         }
     });

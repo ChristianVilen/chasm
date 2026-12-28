@@ -622,6 +622,18 @@ fn take_closed(owner: u64, at: Point<Pixels>, cx: &mut App) -> bool {
     hit
 }
 
+/// Set while the press that closed a menu is dispatched.
+#[derive(Default)]
+struct Closing(bool);
+
+impl gpui::Global for Closing {}
+
+/// Whether the press being handled closed a menu, for what takes such a
+/// press as nothing more than that.
+pub fn press_closed_menu(cx: &App) -> bool {
+    cx.try_global::<Closing>().is_some_and(|closing| closing.0)
+}
+
 /// Notes that `press`, outside a menu that is not a [`MenuPanel`] but is
 /// opened from controls using [`MenuTrigger::on_menu_click`] with `owner`,
 /// closed it.
@@ -1113,6 +1125,8 @@ impl<A: Clone + 'static> RenderOnce for MenuPanel<A> {
                     if let Some(owner) = owner {
                         note_closed(owner, press, cx);
                     }
+                    cx.set_global(Closing(true));
+                    cx.defer(|cx| cx.set_global(Closing(false)));
                     dismiss(window, cx)
                 }
             })
