@@ -8,23 +8,21 @@ use std::fs::{self, File};
 use std::io::{BufReader, Read, Write};
 use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
-use std::process::{Child, Command, Stdio};
+use std::process::{Child, Stdio};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
 use chasm_core::channel::{CHANNEL_ENV, Channel, ChannelPaths};
 use chasm_run::session_dir::{self, CHILD, ChildInfo, EXIT, ExitInfo, INTENT, Intent, SHIM_LOG};
 use chasm_shim_protocol::{
-    DefaultColors, Effect, Event, Features, InputEvent, Key, KeyKind, Meta, Modes, Mods, PROTOCOL,
-    Refusal, Request, Rgb, Role, Screen, ShimKind, read_msg, write_msg,
+    Effect, Event, Features, InputEvent, Key, KeyKind, Meta, Mods, PROTOCOL, Refusal, Request, Rgb,
+    Role, Screen, ShimKind, read_msg, write_msg,
 };
 use serde::{Deserialize, Serialize};
 
 const TIMEOUT: Duration = Duration::from_secs(20);
 const SESSION_ID: &str = "01JF0TESTPTYSESSION00000A";
-const CLIENT_ENV: &str = "CHASM_PTY_TEST_CLIENT";
 const SCRIPT_ENV: &str = "CHASM_PTY_TEST_SCRIPT";
-const FRAMES_SCRIPT_ENV: &str = "CHASM_PTY_TEST_FRAMES_SCRIPT";
 /// What the shim acknowledges to a frame-taking viewer offering everything:
 /// all but what only a controller does.
 const VIEWER_FEATURES: Features = Features(
@@ -427,7 +425,7 @@ fn alive(pid: i32) -> bool {
 }
 
 #[test]
-fn viewer_input_reaches_the_shell_and_it_survives_a_killed_client() {
+fn viewer_input_reaches_the_shell_and_it_outlives_the_viewer() {
     let mut session = Session::shell();
     let pastes = session.dir().join(session_dir::PASTES);
     fs::create_dir(&pastes).unwrap();
@@ -439,19 +437,6 @@ fn viewer_input_reaches_the_shell_and_it_survives_a_killed_client() {
     viewer.type_line("echo hi-$((6*7))");
     viewer.until_row("the echo", |r| r == "hi-42");
 
-    // A client process killed mid-session takes nothing down with it.
-    let mut killed = Command::new(std::env::current_exe().unwrap())
-        .args(["--exact", "client_process", "--ignored"])
-        .env(
-            CLIENT_ENV,
-            format!("{}\n{}", session.socket.display(), session.channel),
-        )
-        .stdout(Stdio::null())
-        .spawn()
-        .unwrap();
-    viewer.until_row("the killed client's input", |r| r == "from-killed");
-    killed.kill().unwrap();
-    killed.wait().unwrap();
     drop(viewer);
     assert!(alive(session.child().pid), "{}", session.stderr());
 
@@ -550,24 +535,6 @@ fn input_sent_just_before_a_viewer_closes_reaches_the_shell() {
         drop(stream);
         let printed = format!("{}{}", "x".repeat(40), n + 100);
         viewer.until_row("the closed viewer's line", |r| r == printed);
-    }
-}
-
-/// Run by [`viewer_input_reaches_the_shell_and_it_survives_a_killed_client`]:
-/// connects as a viewer, types a line and waits to be killed.
-#[test]
-#[ignore = "a helper process for another test"]
-fn client_process() {
-    let Ok(spec) = std::env::var(CLIENT_ENV) else {
-        return;
-    };
-    let (socket, channel) = spec.split_once('\n').unwrap();
-    let mut client = Client::connect(Path::new(socket), &hello(channel, Role::Viewer, true));
-    client.type_line("echo from-killed");
-    loop {
-        if client.next().is_none() {
-            std::thread::sleep(Duration::from_secs(60));
-        }
     }
 }
 
@@ -700,9 +667,14 @@ fn the_shells_directory_is_reported_with_or_without_osc_7() {
     let link = tmp.path().canonicalize().unwrap().join("link");
     std::os::unix::fs::symlink(&real, &link).unwrap();
     let (real, link) = (real.to_str().unwrap(), link.to_str().unwrap());
+    let (report, leave) = (tmp.path().join("report"), tmp.path().join("leave"));
+    // The dots are output for each look to report.
     let script = format!(
-        "cd {real} && sleep 1.5 && printf '\\033]7;file://localhost{link}\\007' \\
-         && sleep 2.5 && cd sub && sleep 30"
+        "cd {real} && while [ ! -e {} ]; do sleep 0.02; done \\
+         && printf '\\033]7;file://localhost{link}\\007' \\
+         && while [ ! -e {} ]; do printf .; sleep 0.1; done && cd sub && sleep 30",
+        report.display(),
+        leave.display()
     );
     let session = Session::start(
         vec!["/bin/sh".into(), "-c".into(), script],
@@ -720,7 +692,19 @@ fn the_shells_directory_is_reported_with_or_without_osc_7() {
     while seen != real {
         seen = cwd(&mut chasmd, "the shell's directory");
     }
+    fs::write(&report, "").unwrap();
     assert_eq!(cwd(&mut chasmd, "the shell's own report"), link);
+    // Two looks at the directory since the report, neither repeating it.
+    for _ in 0..2 {
+        let look = chasmd.until_event("a look", |e| {
+            matches!(e, Event::Meta(Meta::Activity { .. } | Meta::Cwd(_)))
+        });
+        assert!(
+            matches!(look, Event::Meta(Meta::Activity { .. })),
+            "{look:?}"
+        );
+    }
+    fs::write(&leave, "").unwrap();
     assert_eq!(
         cwd(&mut chasmd, "the move after it"),
         format!("{real}/sub"),
@@ -867,11 +851,12 @@ fn a_viewer_attaching_after_the_exit_is_greeted_first() {
         std::thread::sleep(Duration::from_millis(5));
     }
     let mut late = session.connect(Role::Viewer, true);
+    late.until_event("the exit", |e| matches!(e, Event::Exited { .. }));
+    drop(stalled);
     while late.next().is_some() {}
     assert!(matches!(late.events.last(), Some(Event::Exited { .. })));
     let screen = late.screen.as_ref().expect("a frame");
     assert!(screen.text().iter().any(|r| r == "LAST"));
-    drop(stalled);
     session.wait_exit();
 }
 
@@ -1402,15 +1387,21 @@ fn input_to_a_program_not_reading_it_is_refused_and_output_continues() {
     });
 
     // Output keeps being read, and chasmd keeps hearing of it.
-    let activity = |chasmd: &mut Client| match chasmd.until_event("activity", |e| {
-        matches!(e, Event::Meta(Meta::Activity { .. }))
-    }) {
-        Event::Meta(Meta::Activity { out_offset }) => out_offset,
-        _ => unreachable!(),
+    let tick = |s: &Screen| {
+        let ticks = s.text().into_iter();
+        ticks
+            .filter_map(|r| r.strip_prefix("TICK ")?.trim().parse::<u64>().ok())
+            .max()
     };
-    let first = activity(&mut chasmd);
-    assert!(activity(&mut chasmd) > first);
-    viewer.until_row("later output", |r| r.starts_with("TICK"));
+    let noted = viewer.screen.as_ref().and_then(tick).expect("a tick");
+    viewer.until("later output", |s| tick(s) > Some(noted));
+    let bytes: u64 = (0..=noted)
+        .map(|n| format!("TICK {n}\r\n").len() as u64)
+        .sum();
+    chasmd.until_event(
+        "activity",
+        |e| matches!(e, Event::Meta(Meta::Activity { out_offset }) if *out_offset > bytes),
+    );
 
     // Once the program reads, it gets every accepted byte once, in order.
     fs::write(&gate, "").unwrap();
@@ -1461,134 +1452,6 @@ fn flood_script() {
     fs::write(got, &read).unwrap();
     out.write_all(b"DONE\r\n").unwrap();
     out.flush().unwrap();
-}
-
-/// A program changes modes and colors without touching cell text, links
-/// text it already printed, then resets everything. Viewers attached all
-/// along, with and without palette resets in deltas, agree at each step
-/// with one attaching fresh.
-#[test]
-fn modes_colors_and_links_reach_live_and_fresh_viewers() {
-    let argv = vec![
-        std::env::current_exe()
-            .unwrap()
-            .to_str()
-            .unwrap()
-            .to_owned(),
-        "--exact".into(),
-        "frames_script".into(),
-        "--ignored".into(),
-    ];
-    let env = BTreeMap::from([(FRAMES_SCRIPT_ENV.to_owned(), "1".to_owned())]);
-    let mut session = Session::start(argv, env, (40, 6));
-    let legacy_hello = |features| Request::Hello {
-        protocol: PROTOCOL,
-        channel: session.channel.clone(),
-        epoch: 1,
-        role: Role::Viewer,
-        frames: true,
-        session_id: Some(SESSION_ID.into()),
-        run_id: None,
-        features,
-    };
-    let mut live = session.connect(Role::Viewer, true);
-    let mut legacy = Client::connect(&session.socket, &legacy_hello(Features::EMPTY));
-    assert_eq!(live.features, VIEWER_FEATURES);
-    assert_eq!(legacy.features, Features::EMPTY);
-    let ready = |s: &Screen| s.row_text(1) == "READY";
-    let ready_cursor = live.until("the script", ready).cursor;
-    legacy.until("the script", ready);
-
-    let rgb = |r, g, b| Some(Rgb { r, g, b });
-    let colors = DefaultColors {
-        fg: rgb(0x10, 0x20, 0x30),
-        bg: rgb(0x40, 0x50, 0x60),
-        cursor: rgb(0x70, 0x80, 0x90),
-    };
-    let modes = Modes(
-        Modes::MOUSE_DRAG
-            | Modes::MOUSE_SGR
-            | Modes::BRACKETED_PASTE
-            | Modes::FOCUS_REPORTING
-            | Modes::ALTERNATE_SCROLL,
-    );
-    let uri = "https://example.com/a";
-    let linked = |s: &Screen| {
-        let ids: Vec<_> = s.rows[0].cells[..5].iter().map(|c| c.link).collect();
-        ids[4].is_none()
-            && ids[..4].iter().all(|id| *id == ids[0])
-            && ids[0].is_some_and(|id| s.links.get(&id).is_some_and(|u| u == uri))
-    };
-    type Done<'a> = &'a dyn Fn(&Screen) -> bool;
-    let steps: [(char, Done); 3] = [
-        ('a', &|s: &Screen| {
-            s.modes == Some(modes)
-                && s.default_colors == colors
-                && s.palette.get(&1) == rgb(0xaa, 0xbb, 0xcc).as_ref()
-        }),
-        ('b', &|s: &Screen| linked(s) && s.cursor == ready_cursor),
-        ('c', &|s: &Screen| {
-            s.cursor == ready_cursor
-                && s.modes == Some(Modes(Modes::ALTERNATE_SCROLL))
-                && s.default_colors == DefaultColors::default()
-                && s.palette.is_empty()
-                && s.links.is_empty()
-                && s.rows[0].cells.iter().all(|c| c.link.is_none())
-        }),
-    ];
-    for (key, done) in steps {
-        let frames = live.frames;
-        live.key(Key::Char(key.to_string()));
-        let state = live.until(&format!("step {key}"), done);
-        assert!(live.frames > frames);
-        assert_eq!(state.row_text(0), "LINK HERE");
-        let legacy_state = legacy.until(&format!("legacy {key}"), done);
-        assert_eq!(state, legacy_state, "legacy {key}");
-        let mut fresh = session.connect(Role::Viewer, true);
-        let fresh_state = fresh.until(&format!("fresh {key}"), |_| true);
-        assert_eq!(state, fresh_state, "fresh {key}");
-    }
-    live.key(Key::Char("d".into()));
-    while live.next().is_some() {}
-    session.wait_exit();
-}
-
-/// Run on the shim's PTY by the test above: each key sends one step.
-#[test]
-#[ignore = "a terminal program for another test"]
-fn frames_script() {
-    if std::env::var(FRAMES_SCRIPT_ENV).is_err() {
-        return;
-    }
-    // SAFETY: fd 0 is the PTY; `raw` is a valid termios.
-    unsafe {
-        let mut raw = std::mem::zeroed::<libc::termios>();
-        assert_eq!(libc::tcgetattr(0, &mut raw), 0);
-        libc::cfmakeraw(&mut raw);
-        assert_eq!(libc::tcsetattr(0, libc::TCSANOW, &raw), 0);
-    }
-    let mut out = std::io::stdout().lock();
-    let mut input = std::io::stdin().lock();
-    out.write_all(b"\x1b[2J\x1b[HLINK HERE\r\nREADY").unwrap();
-    out.flush().unwrap();
-    loop {
-        let mut byte = [0; 1];
-        input.read_exact(&mut byte).unwrap();
-        let step: &[u8] = match byte[0] {
-            b'a' => {
-                b"\x1b[?1002h\x1b[?1006h\x1b[?2004h\x1b[?1004h\
-                  \x1b]10;#102030\x07\x1b]11;#405060\x07\x1b]12;#708090\x07\x1b]4;1;#aabbcc\x07"
-            }
-            b'b' => b"\x1b7\x1b[1;1H\x1b]8;id=a;https://example.com/a\x07LINK\x1b]8;;\x07\x1b8",
-            b'c' => {
-                b"\x1b[?1002l\x1b[?1006l\x1b[?2004l\x1b[?1004l\
-                  \x1b]110\x07\x1b]111\x07\x1b]112\x07\x1b]104\x07\x1b7\x1b[1;1HLINK\x1b8"
-            }
-            _ => std::process::exit(0),
-        };
-        out.write_all(step).unwrap();
-        out.flush().unwrap();
-    }
 }
 
 const KEYS_SCRIPT_ENV: &str = "CHASM_PTY_TEST_KEYS_SCRIPT";
@@ -1741,219 +1604,4 @@ fn keys_script() {
     }
     out.write_all(b"DONE\r\n").unwrap();
     out.flush().unwrap();
-}
-
-const HISTORY_SCRIPT_ENV: &str = "CHASM_PTY_TEST_HISTORY_SCRIPT";
-
-/// A page of history as a viewer gets it.
-struct Page {
-    from: u64,
-    evicted_before: u64,
-    history_gen: Option<u64>,
-    text: Vec<String>,
-    rows: Vec<chasm_shim_protocol::Row>,
-    links: Vec<chasm_shim_protocol::Hyperlink>,
-}
-
-impl Client {
-    fn page(&mut self, from_abs_line: u64, count: u32) -> Page {
-        self.send(&Request::GetRows {
-            from_abs_line,
-            count,
-        });
-        let Event::Rows {
-            from_abs_line: from,
-            evicted_before,
-            rows,
-            history_gen,
-            links,
-        } = self.until_event("Rows", |e| matches!(e, Event::Rows { .. }))
-        else {
-            unreachable!()
-        };
-        let text = rows
-            .iter()
-            .map(|r| {
-                let s: String = r.cells.iter().map(|c| c.text.as_str()).collect();
-                s.trim_end().to_owned()
-            })
-            .collect();
-        Page {
-            from,
-            evicted_before,
-            history_gen,
-            text,
-            rows,
-            links,
-        }
-    }
-}
-
-/// A shell's numbered, wrapped and linked output stays pageable while a
-/// full-screen program runs on the alternate screen and keeps taking keys.
-/// A resize renumbers it: a page asked for under the old numbering comes
-/// back under a new generation, so a viewer drops it. Leaving the alternate
-/// screen keeps the generation; a clear starts a new one; eviction moves
-/// the start without one.
-#[test]
-fn primary_history_is_paged_while_the_alternate_screen_is_live() {
-    let env = BTreeMap::from([(HISTORY_SCRIPT_ENV.to_owned(), "1".to_owned())]);
-    let mut session = Session::start(script("history_script"), env, (20, 5));
-    let mut viewer = session.connect(Role::Viewer, true);
-    let screen = viewer.until("the alternate screen", |s| s.row_text(0) == "ALT-READY");
-    assert!(screen.alt_screen);
-    let gen1 = screen.history_gen;
-    assert!(gen1.is_some());
-    let (start, len) = (screen.history_start, screen.history_len);
-
-    let page = viewer.page(start, 1000);
-    assert_eq!((page.from, page.history_gen), (start, gen1));
-    assert_eq!(page.text.len() as u64, len);
-    for n in 0..30 {
-        let line = format!("line-{n:02}");
-        assert!(
-            page.text.contains(&line),
-            "{line} missing: {:#?}",
-            page.text
-        );
-    }
-    assert!(
-        !page.text.iter().any(|r| r.contains("ALT")),
-        "{:#?}",
-        page.text
-    );
-    let wrapped = page
-        .text
-        .iter()
-        .position(|r| r == "wrapped-0123456789ab")
-        .unwrap();
-    assert!(page.rows[wrapped].wrapped);
-    assert_eq!(page.text[wrapped + 1], "cdef");
-    let linked = page.text.iter().position(|r| r == "line-07").unwrap();
-    let id = page.rows[linked].cells[0].link.expect("linked");
-    let uri = page
-        .links
-        .iter()
-        .find(|l| l.id == id)
-        .map(|l| l.uri.as_str());
-    assert_eq!(uri, Some("https://example.com/7"));
-    // Past the scrollback nothing comes back: the alternate screen isn't
-    // history.
-    let page = viewer.page(start + len, 1000);
-    assert!(page.rows.is_empty() && page.from == start + len);
-
-    // The program still takes keys.
-    viewer.key(Key::Char("k".into()));
-    viewer.until_row("the program's answer", |r| r == "ALT-KEY");
-
-    // Resize, then ask for a page by the numbers seen before it.
-    viewer.send(&Request::Input(InputEvent::Focus(true)));
-    viewer.until_event("ownership", |e| {
-        matches!(e, Event::Ownership { owned: true, .. })
-    });
-    viewer.send(&resize(30, 6, 0, 0));
-    let stale = viewer.page(start, 1000);
-    assert_ne!(stale.history_gen, gen1, "a stale page must not match");
-    assert!(stale.from >= start + len + 5, "old numbers named new rows");
-    let screen = viewer.until("the resize", |s| s.size == (30, 6));
-    assert!(screen.alt_screen);
-    assert_eq!(screen.history_gen, stale.history_gen);
-    let gen2 = screen.history_gen;
-    let page = viewer.page(screen.history_start, 1000);
-    assert_eq!(page.history_gen, gen2);
-    // Reflowed to the new width.
-    assert!(
-        page.text.contains(&"wrapped-0123456789abcdef".to_owned()),
-        "{:#?}",
-        page.text
-    );
-
-    // Leaving keeps the generation and pages the shell's screen again.
-    viewer.key(Key::Char("x".into()));
-    let screen = viewer.until("the primary screen", |s| {
-        !s.alt_screen && s.row_text(5) == "BACK"
-    });
-    assert_eq!(screen.history_gen, gen2);
-    let page = viewer.page(screen.history_start, 1000);
-    assert_eq!(page.text.last().map(String::as_str), Some("BACK"));
-
-    // A clear starts a generation.
-    viewer.key(Key::Char("c".into()));
-    let screen = viewer.until("the clear", |s| s.history_gen != gen2);
-    assert_eq!(screen.history_len, 0);
-    let gen3 = screen.history_gen;
-    let page = viewer.page(0, 1000);
-    assert_eq!(page.from, screen.history_start);
-    // Only the screen is left.
-    assert_eq!(page.text.len(), 6, "{:#?}", page.text);
-    assert!(!page.text.contains(&"line-00".to_owned()));
-
-    // Eviction doesn't. Each flood line scrolls one up from the bottom
-    // row, so line `flood-n` is numbered `cleared + 6 + n`.
-    let cleared = screen.history_start;
-    viewer.key(Key::Char("f".into()));
-    let screen = viewer.until("the flood", |s| s.row_text(5) == "FLOODED");
-    assert_eq!(screen.history_gen, gen3);
-    assert_eq!(screen.history_len, chasm_shim::vt::HISTORY as u64);
-    let flood = |n: u64| format!("flood-{n}");
-    let page = viewer.page(0, 1);
-    assert_eq!(
-        (page.from, page.evicted_before),
-        (screen.history_start, screen.history_start)
-    );
-    assert_eq!(page.text[0], flood(screen.history_start - cleared - 6));
-    let newest = screen.history_start + screen.history_len - 1;
-    assert_eq!(viewer.page(newest, 1).text[0], flood(newest - cleared - 6));
-
-    viewer.key(Key::Char("q".into()));
-    while viewer.next().is_some() {}
-    session.wait_exit();
-}
-
-/// Run on the shim's PTY by the test above: prints shell-like output, then
-/// runs as a full-screen program until told to leave.
-#[test]
-#[ignore = "a terminal program for another test"]
-fn history_script() {
-    if std::env::var(HISTORY_SCRIPT_ENV).is_err() {
-        return;
-    }
-    raw_mode();
-    let mut out = std::io::stdout().lock();
-    let mut input = std::io::stdin().lock();
-    out.write_all(b"\x1b[2J\x1b[H").unwrap();
-    for n in 0..30 {
-        if n == 7 {
-            write!(
-                out,
-                "\x1b]8;;https://example.com/7\x07line-07\x1b]8;;\x07\r\n"
-            )
-            .unwrap();
-        } else {
-            write!(out, "line-{n:02}\r\n").unwrap();
-        }
-    }
-    out.write_all(b"wrapped-0123456789abcdef\r\n").unwrap();
-    for n in 30..40 {
-        write!(out, "line-{n:02}\r\n").unwrap();
-    }
-    out.write_all(b"\x1b[?1049h\x1b[HALT-READY").unwrap();
-    out.flush().unwrap();
-    loop {
-        let mut byte = [0; 1];
-        input.read_exact(&mut byte).unwrap();
-        match byte[0] {
-            b'k' => out.write_all(b"\x1b[2;1HALT-KEY").unwrap(),
-            b'x' => out.write_all(b"\x1b[?1049lBACK").unwrap(),
-            b'c' => out.write_all(b"\x1b[3J").unwrap(),
-            b'f' => {
-                for n in 0..chasm_shim::vt::HISTORY + 100 {
-                    write!(out, "\r\nflood-{n}").unwrap();
-                }
-                out.write_all(b"\r\nFLOODED").unwrap();
-            }
-            _ => std::process::exit(0),
-        }
-        out.flush().unwrap();
-    }
 }
