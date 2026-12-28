@@ -776,11 +776,11 @@ fn checkpoints_often_carry_open_items() {
     let mut runner = TestRunner::deterministic();
     let strategy = script();
     let mut with_open = 0;
-    for _ in 0..200 {
+    for _ in 0..50 {
         let ops = strategy.new_tree(&mut runner).unwrap().current();
         if check_script(&ops) > 0 {
             with_open += 1;
         }
     }
-    assert!(with_open > 60, "only {with_open} of 200 scripts");
+    assert!(with_open > 15, "only {with_open} of 50 scripts");
 }

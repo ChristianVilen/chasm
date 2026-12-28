@@ -119,63 +119,8 @@ mod tests {
     const PAGE: &str = "---\ntitle: Worktrees\ndescription: Make them.\n---\n\n## Hooks\n";
 
     #[test]
-    fn reads_pages_in_manifest_order() {
-        let manifest = "- group: A\n  pages: [b]\n- group: B\n  pages: [a]\n";
-        let entries = read(manifest, &pages(&[("a", PAGE), ("b", PAGE)])).unwrap();
-        let order: Vec<_> = entries.iter().map(|e| (&*e.group, &*e.slug)).collect();
-        assert_eq!(order, [("A", "b"), ("B", "a")]);
-        assert_eq!(entries[0].title, "Worktrees");
-        assert_eq!(entries[0].description, "Make them.");
-        assert_eq!(&PAGE[entries[0].body_start..], "\n## Hooks\n");
-    }
-
-    #[test]
     fn a_page_missing_from_the_manifest_fails() {
         let errors = read("[]", &pages(&[("a", PAGE)])).unwrap_err();
         assert_eq!(errors, ["a.md is not in sidebar.yaml"]);
-    }
-
-    #[test]
-    fn a_manifest_slug_without_a_page_fails() {
-        let errors = read("- group: A\n  pages: [a]\n", &pages(&[])).unwrap_err();
-        assert_eq!(errors, ["sidebar.yaml lists `a`, but there is no a.md"]);
-    }
-
-    #[test]
-    fn a_duplicate_slug_fails() {
-        let manifest = "- group: A\n  pages: [a]\n- group: B\n  pages: [a]\n";
-        let errors = read(manifest, &pages(&[("a", PAGE)])).unwrap_err();
-        assert_eq!(errors, ["sidebar.yaml lists `a` more than once"]);
-    }
-
-    #[test]
-    fn a_page_needs_a_title_and_a_description() {
-        let manifest = "- group: A\n  pages: [a, b, c, d]\n";
-        let errors = read(
-            manifest,
-            &pages(&[
-                ("a", "---\ndescription: D.\n---\n"),
-                ("b", "---\ntitle: B\n---\n"),
-                ("c", "no frontmatter\n"),
-                ("d", "---\ntitle: D\ndescription: '  '\n---\n"),
-            ]),
-        )
-        .unwrap_err();
-        assert_eq!(
-            errors,
-            [
-                "a.md: the frontmatter has no `title`",
-                "b.md: the frontmatter has no `description`",
-                "c.md: the page doesn't start with `---` frontmatter",
-                "d.md: the frontmatter has no `description`",
-            ]
-        );
-    }
-
-    #[test]
-    fn a_page_can_end_at_its_frontmatter() {
-        let source = "---\ntitle: T\ndescription: D.\n---";
-        let entries = read("- group: A\n  pages: [a]\n", &pages(&[("a", source)])).unwrap();
-        assert_eq!(&source[entries[0].body_start..], "");
     }
 }

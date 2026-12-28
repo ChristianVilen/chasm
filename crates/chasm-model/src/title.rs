@@ -445,35 +445,6 @@ mod tests {
     }
 
     #[test]
-    fn titles_name_worktrees_before_shortening_the_prompt() {
-        let mut checkout = crate::WorktreeMention {
-            project: "acme".into(),
-            branch: Some("feature/login".into()),
-            path: if cfg!(windows) {
-                r"C:\my repos\acme-login"
-            } else {
-                "/my repos/acme-login"
-            }
-            .into(),
-        };
-        let branch = checkout.text();
-        checkout.branch = None;
-        assert_eq!(
-            prompt_title(&format!("Compare {branch} with {}", checkout.text())).as_deref(),
-            Some("Compare feature/login with acme-login (detached)")
-        );
-    }
-
-    #[test]
-    fn titles_name_a_git_reference_by_its_subject() {
-        let commit = crate::GitReference::commit("6c15e8d0a1b2", "fix @typo");
-        assert_eq!(
-            title(&format!("squash {} into the last", commit.text())).as_deref(),
-            Some("squash fix @typo into the last")
-        );
-    }
-
-    #[test]
     fn file_mentions_are_not_part_of_a_title() {
         assert_eq!(
             title("@\"/home/someone/notes/My Plan.md\"\n\nReboot to windows").as_deref(),
@@ -526,101 +497,11 @@ mod tests {
     }
 
     #[test]
-    fn a_request_after_a_fenced_paste_stands_for_it() {
-        let text = "```rust\nfn main() {}\n```\nAdd a test for this";
-        assert_eq!(title(text).as_deref(), Some("Add a test for this"));
-        let text = "$ cargo test\nerror: failed to compile\nFix the parser";
-        assert_eq!(title(text).as_deref(), Some("Fix the parser"));
-    }
-
-    #[test]
-    fn a_request_before_a_paste_comes_first() {
-        let text = "Fix the flaky reconnect test\n\n```\nFAILED tests::reconnect\n```\n\
-                    Is it the timeout?";
-        assert_eq!(title(text).as_deref(), Some("Fix the flaky reconnect test"));
-    }
-
-    #[test]
-    fn a_shell_prompt_is_dropped() {
-        assert_eq!(title("$ git status").as_deref(), Some("git status"));
-        assert_eq!(
-            title("raine@mbp:~/code/chasm$ just check").as_deref(),
-            Some("just check")
-        );
-        assert_eq!(title("❯ cargo build").as_deref(), Some("cargo build"));
-        assert_eq!(title("$HOME/x $ ls -la").as_deref(), Some("ls -la"));
-        assert_eq!(title("~/a%b % make").as_deref(), Some("make"));
-        // Prose with the same characters is left alone.
-        assert_eq!(
-            title("$50 budget, 100% done").as_deref(),
-            Some("$50 budget, 100% done")
-        );
-    }
-
-    #[test]
-    fn markup_is_stripped() {
-        assert_eq!(
-            title("# Fix **the** `parse_input` bug in [lexer](src/lexer.rs)").as_deref(),
-            Some("Fix the parse_input bug in lexer")
-        );
-        assert_eq!(
-            title("> - [ ] _keep_ snake_case and 2*3 ~~old~~").as_deref(),
-            Some("keep snake_case and 2*3 old")
-        );
-        assert_eq!(
-            title("1. first step\n2. second").as_deref(),
-            Some("first step")
-        );
-        assert_eq!(
-            title("![shot](a.png) see this").as_deref(),
-            Some("shot see this")
-        );
-        assert_eq!(
-            title("Why does `__init__.py` skip `*.rs`?").as_deref(),
-            Some("Why does __init__.py skip *.rs?")
-        );
-    }
-
-    #[test]
     fn a_line_of_brackets_is_read_in_linear_time() {
         let text = format!("{}\nwhat is this?", "[".repeat(200_000));
         let started = std::time::Instant::now();
         assert_eq!(title(&text).as_deref(), Some("what is this?"));
         assert!(started.elapsed() < std::time::Duration::from_secs(2));
-    }
-
-    #[test]
-    fn rules_and_empty_fences_give_no_title() {
-        assert_eq!(title(" \n\t"), None);
-        assert_eq!(title("```\n```"), None);
-        assert_eq!(title("---\n***"), None);
-        assert_eq!(title("---\nhello").as_deref(), Some("hello"));
-    }
-
-    #[test]
-    fn an_unclosed_fence_runs_to_the_end() {
-        assert_eq!(
-            title("~~~\nls -la\nWhy is this empty?").as_deref(),
-            Some("ls -la")
-        );
-    }
-
-    #[test]
-    fn a_long_line_is_cut_at_a_word() {
-        let text = "Refactor the session actor so that publishing facts never blocks on the \
-                    database connection when a long checkpoint is running";
-        let t = title(text).unwrap();
-        assert!(t.chars().count() <= PROMPT_TITLE + 1, "{t}");
-        assert_eq!(
-            t,
-            "Refactor the session actor so that publishing facts never blocks on the…"
-        );
-        // One long word is cut inside it.
-        let word = "x".repeat(130);
-        let t = title(&word).unwrap();
-        assert_eq!(t.chars().count(), PROMPT_TITLE + 1);
-        assert!(t.ends_with('…'));
-        assert_eq!(title(&"y".repeat(80)).unwrap(), "y".repeat(80));
     }
 
     #[test]

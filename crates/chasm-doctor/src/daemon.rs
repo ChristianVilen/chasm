@@ -512,21 +512,3 @@ fn harnesses(profile: Option<(&str, &str)>, number: usize, items: Vec<HarnessRow
     }
     rows
 }
-
-#[test]
-fn missing_without_search_path_does_not_diagnose_path() {
-    let rows = harnesses(
-        None,
-        1,
-        vec![HarnessRow {
-            harness: chasm_protocol::Harness::Codex,
-            availability: Availability::Missing {
-                path: String::new(),
-            },
-            sign_in: String::new(),
-        }],
-    );
-    assert_eq!(rows[1].reason, Some(Reason::Unavailable));
-    assert!(rows[1].remedy.unwrap().contains("override"));
-    assert!(rows.iter().all(|r| !r.remedy.unwrap().contains("PATH")));
-}

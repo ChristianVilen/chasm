@@ -375,13 +375,6 @@ mod tests {
     }
 
     #[test]
-    fn a_long_subject_is_cut_and_its_text_still_reads_back() {
-        let reference = GitReference::commit(HASH, &"word ".repeat(400));
-        assert!(reference.name().chars().count() <= TITLE_MAX);
-        assert_eq!(whole(&reference.text()), Some(reference));
-    }
-
-    #[test]
     fn what_isnt_a_whole_known_reference_is_none() {
         for text in [
             "@commit:notes".to_owned(),

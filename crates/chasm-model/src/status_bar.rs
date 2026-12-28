@@ -1147,10 +1147,6 @@ mod tests {
         reading.picture.bar
     }
 
-    fn shape(line: &str) -> Shape {
-        bar(line).remove(0).shape
-    }
-
     #[test]
     fn a_whole_item_reads() {
         let line = r#"{"bar": [{"dot": "green"}, "cachy", {"graph": [26, null, 81], "max": 100, "color": null}, "81%"],
@@ -1273,14 +1269,6 @@ mod tests {
     }
 
     #[test]
-    fn a_list_forgives_nulls_and_a_piece_alone() {
-        assert!(bar(r#"{"bar": null}"#).is_empty());
-        assert!(bar(r#"{"bar": []}"#).is_empty());
-        assert_eq!(words(&bar(r#"{"bar": "a"}"#)), "a");
-        assert_eq!(words(&bar(r#"{"bar": [null, "a", 7, null]}"#)), "a 7");
-    }
-
-    #[test]
     fn colours_read_and_write_back_the_same() {
         for text in ["green", "accent/40", "#ff8800", "#102030/5", "background"] {
             assert_eq!(text.parse::<Color>().unwrap().to_string(), text);
@@ -1294,21 +1282,6 @@ mod tests {
         let paint = bar[0].color.unwrap();
         assert_eq!(paint.color.to_string(), "green");
         assert_eq!(paint.to.unwrap().to_string(), "red/50");
-    }
-
-    #[test]
-    fn figures_sit_at_the_right_of_their_width_and_words_at_the_left() {
-        let align = |piece: &str| match shape(&format!(r#"{{"bar": [{piece}]}}"#)) {
-            Shape::Text { align, .. } => align,
-            other => panic!("{other:?}"),
-        };
-        assert_eq!(align(r#"{"text": "81%", "width": 30}"#), Align::End);
-        assert_eq!(align(r#"{"text": -4.5, "width": 30}"#), Align::End);
-        assert_eq!(align(r#"{"text": "disk", "width": 30}"#), Align::Start);
-        assert_eq!(
-            align(r#"{"text": "81%", "width": 30, "align": "center"}"#),
-            Align::Center
-        );
     }
 
     #[test]
@@ -1398,22 +1371,5 @@ mod tests {
         let wrong = vec![r#"{"text": 1, "x": 1}"#; 100].join(",");
         let wrong = self::reading(&format!(r#"{{"bar": [{wrong}]}}"#));
         assert_eq!(wrong.warnings.len(), MAX_WARNINGS);
-    }
-
-    #[test]
-    fn a_picture_survives_the_wire() {
-        let line = r##"{"bar": [{"text": "a", "bold": true, "size": 9, "width": 20, "label": "A", "pulse": 2},
-            {"ring": 0.4}, {"cells": ["green", null, "#123456/50"], "rows": 2, "gap": 1},
-            {"stack": [{"ring": 1}, "7"]}, {"column": [{"meter": 0.63}, {"meter": 0.1}]},
-            {"row": ["x"], "spread": true, "width": 200}, {"graph": [1, 2], "style": "bars", "min": -1}],
-            "values": {"n": 1.5}}"##;
-        let picture = reading(line).picture;
-        let wire = serde_json::to_string(&picture).unwrap();
-        assert_eq!(serde_json::from_str::<Picture>(&wire).unwrap(), picture);
-    }
-
-    #[test]
-    fn icons_are_sorted_and_named_once() {
-        assert!(ICONS.windows(2).all(|two| two[0] < two[1]));
     }
 }

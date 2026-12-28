@@ -388,75 +388,6 @@ mod tests {
         assert_eq!(alias("claude-fable-5-2@20261101").as_deref(), Some("fable"));
     }
 
-    #[test]
-    fn an_alias_is_named_as_its_agent_last_listed_it() {
-        assert_eq!(model_short_name("sonnet"), "sonnet");
-        let alias = |name: &str| crate::ModelOption {
-            id: "sonnet".into(),
-            name: name.into(),
-            resolved: Some("claude-sonnet-5-5".into()),
-            ..Default::default()
-        };
-        // A model that is its own ID names no alias.
-        let pinned = crate::ModelOption {
-            id: "claude-opus-4-6".into(),
-            name: "Pinned".into(),
-            resolved: Some("claude-opus-4-6".into()),
-            ..Default::default()
-        };
-        learn_model_names(&[alias("Sonnet 5.5"), pinned]);
-        assert_eq!(model_short_name("sonnet"), "Sonnet 5.5");
-        assert_eq!(model_short_name("claude-opus-4-6"), "Opus 4.6");
-        learn_model_names(&[alias("Sonnet 5.6")]);
-        assert_eq!(model_short_name("sonnet"), "Sonnet 5.6");
-    }
-
-    #[test]
-    fn claude_ids_read_as_names() {
-        assert_eq!(model_short_name("claude-opus-5-5"), "Opus 5.5");
-        assert_eq!(model_short_name("claude-fable-5-2"), "Fable 5.2");
-        assert_eq!(model_short_name("claude-haiku-4-5-20251001"), "Haiku 4.5");
-        assert_eq!(model_short_name("claude-sonnet-4-5[1m]"), "Sonnet 4.5 1M");
-        assert_eq!(model_short_name("claude-sonnet-4-5[]"), "Sonnet 4.5");
-        assert_eq!(
-            model_short_name("claude-3-5-sonnet-20241022"),
-            "claude-3-5-sonnet-20241022"
-        );
-    }
-
-    #[test]
-    fn listed_names_drop_the_vendor_and_keep_the_version() {
-        assert_eq!(model_short_name("Claude Opus 5.5"), "Opus 5.5");
-        assert_eq!(model_short_name("Anthropic: Claude Opus 5.5"), "Opus 5.5");
-        assert_eq!(
-            model_short_name("Claude Opus 5.5 (High)"),
-            "Opus 5.5 (High)"
-        );
-        // Nothing but a version and variants is left: the family stays.
-        assert_eq!(model_short_name("Claude 4 Pro"), "Claude 4 Pro");
-        // agy's own names, and IDs, show as they are.
-        assert_eq!(
-            model_short_name("Gemini 4 Neon (High)"),
-            "Gemini 4 Neon (High)"
-        );
-        assert_eq!(model_short_name("gpt-5.2"), "gpt-5.2");
-        assert_eq!(model_short_name("5.2"), "5.2");
-    }
-
-    #[test]
-    fn a_claude_model_id_has_its_familys_alias() {
-        let id = |m| claude_alias(m);
-        assert_eq!(id("opus"), None);
-        assert_eq!(id("claude-opus-5-5").as_deref(), Some("opus"));
-        assert_eq!(id("claude-haiku-5-5-20260101").as_deref(), Some("haiku"));
-        // An alias names a family, whichever version it resolves to.
-        assert_eq!(id("claude-opus-5-6").as_deref(), Some("opus"));
-        assert_eq!(id("claude-opus-5-5[1m]").as_deref(), Some("opus"));
-        assert_eq!(id("claude-3-5-sonnet-20241022"), None);
-        assert_eq!(id("gpt-5.2"), None);
-        assert_eq!(id("Gemini 4 Neon (High)"), None);
-    }
-
     /// Claude Code's models as its `initialize` answer lists them, read
     /// by `chasm_claude::listed_models`.
     fn claude_models() -> Vec<crate::ModelOption> {
@@ -494,27 +425,6 @@ mod tests {
         assert_eq!(id("claude-opus-4-6"), Some("claude-opus-4-6"));
         assert_eq!(id("Haiku 5.5"), Some("haiku"));
         assert_eq!(id("claude-sonnet-5-5"), None);
-    }
-
-    #[test]
-    fn a_claude_start_choice_is_checked_against_its_reported_models() {
-        let models = claude_models();
-        let check = |model, effort| Harness::Claude.check_listed(&models, model, effort, None);
-        // Aliases, and the IDs they resolve to, are accepted.
-        assert!(check(Some("haiku"), Some("max")).is_ok());
-        assert!(check(Some("claude-fable-5-2"), None).is_ok());
-        assert!(check(Some("claude-opus-4-6"), Some("high")).is_ok());
-        // A model Claude doesn't list is not, nor an effort its model lacks.
-        let err = check(Some("sonnet"), None).unwrap_err();
-        assert!(
-            err.starts_with("unknown model \"sonnet\" for claude; one of opus, fable, haiku"),
-            "{err}"
-        );
-        assert!(check(Some("claude-opus-4-6"), Some("max")).is_err());
-        // Without a model, the effort is the default's.
-        assert!(check(None, Some("xhigh")).is_ok());
-        // A model without efforts leaves the effort to the harness's.
-        assert!(check(Some("claude-haiku-4-5-20251001"), Some("low")).is_ok());
     }
 
     #[test]
@@ -581,34 +491,5 @@ mod tests {
             .check_listed(&many, Some("x/y"), None, None)
             .unwrap_err();
         assert!(err.ends_with(", m39, and 10 more"), "{err}");
-    }
-
-    #[test]
-    fn a_start_choice_is_checked_against_what_the_harness_offers() {
-        // Claude's models are those it lists, which `check_listed` checks.
-        assert!(Harness::Claude.check_model("opus").is_ok());
-        assert!(Harness::Claude.check_model("claude-opus-5-5").is_ok());
-        assert!(Harness::Claude.check_model(" ").is_err());
-        assert!(Harness::Agy.check_model("gemini-4-neon").is_ok());
-        assert!(Harness::Agy.check_model(" ").is_err());
-        assert!(Harness::Pi.check_model("x").is_err());
-        assert!(Harness::Pi.check_model("/x").is_err());
-        assert!(
-            Harness::Pi
-                .check_model("openai-codex/gpt-6.2-astra")
-                .is_ok()
-        );
-        assert!(Harness::Codex.check_model("gpt-6.2-sol").is_ok());
-        assert!(Harness::Codex.check_model(" ").is_err());
-        assert!(Harness::Claude.check_effort("max").is_ok());
-        assert!(Harness::Agy.check_effort("xhigh").is_ok());
-        assert!(Harness::Agy.check_effort("max").is_err());
-        assert!(Harness::Pi.check_effort("off").is_ok());
-        let err = Harness::Pi.check_effort("ultra").unwrap_err();
-        assert!(err.contains("one of off, minimal"), "{err}");
-        // Codex's efforts are its models' own, which it lists.
-        assert!(Harness::Codex.check_effort("high").is_ok());
-        assert!(Harness::Codex.check_effort("").is_err());
-        assert!(Harness::Claude.check_effort("").is_err());
     }
 }

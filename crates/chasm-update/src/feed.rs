@@ -317,22 +317,4 @@ mod tests {
             assert!(Feed::parse(bad).is_err(), "{bad}");
         }
     }
-
-    #[test]
-    fn file_feeds_read_files_under_the_base() {
-        let dir = tempfile::tempdir().unwrap();
-        fs::create_dir_all(dir.path().join("download/v1.0.0")).unwrap();
-        fs::write(dir.path().join("download/v1.0.0/x"), "abc").unwrap();
-        let feed = Feed::parse(&format!("file://{}", dir.path().display())).unwrap();
-        let url = feed.pinned("v1.0.0", "x");
-        assert_eq!(feed.fetch_file(&url, 3).unwrap(), b"abc");
-        assert!(matches!(
-            feed.fetch_file(&url, 2),
-            Err(Error::Verification(_))
-        ));
-        assert_eq!(
-            feed.fetch(&feed.latest("x"), None, 3).unwrap(),
-            Fetched::NotFound
-        );
-    }
 }

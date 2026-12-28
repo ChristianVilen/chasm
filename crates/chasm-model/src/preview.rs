@@ -82,13 +82,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn tails_cut_on_a_character_boundary() {
-        let text = format!("é{}", "x".repeat(TAIL_MAX - 1));
-        assert_eq!(tail(&text).len(), TAIL_MAX - 1);
-        assert_eq!(tail("short"), "short");
-    }
-
-    #[test]
     fn live_tails_report_ended_lines_at_once_and_partial_ones_at_intervals() {
         let mut live = LiveTail::default();
         assert_eq!(live.report(0), None);

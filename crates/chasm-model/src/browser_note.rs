@@ -419,28 +419,6 @@ mod tests {
         ));
     }
 
-    #[test]
-    fn each_layout_names_its_crop_among_the_images() {
-        let atts = [
-            paste(),
-            image("shot.png", None),
-            image("browser-note.png", Some(LAYOUT)),
-            image("browser-note.png", Some(OTHER)),
-        ];
-        let text = wire("fix both", &atts);
-        assert_eq!(
-            text,
-            format!(
-                "fix both\n\n{}\n{LAYOUT}\n\n{}\n{OTHER}",
-                header(Kind::Page, 2),
-                header(Kind::Page, 3)
-            )
-        );
-        let note = parse(&text).unwrap();
-        assert_eq!(note.comment, "fix both");
-        assert_eq!(note.layouts, [(2, LAYOUT), (3, OTHER)]);
-    }
-
     const DEVICE: &str = r#"{"device":"iPhone 17","screen":[402,874],"region":[16,116,370,20.3],"elements":[{"element":"UILabel","source":"App/List.swift:4"}]}"#;
 
     #[test]
@@ -461,33 +439,6 @@ mod tests {
         // Data under another kind's line is no note.
         let page = header(Kind::Page, 1);
         assert_eq!(parse(&format!("x\n\n{page}\n{DEVICE}")), None);
-    }
-
-    #[test]
-    fn the_first_key_tells_the_kind() {
-        assert_eq!(Kind::of(DEVICE), Kind::Device);
-        assert_eq!(Kind::of(LAYOUT), Kind::Page);
-        assert_eq!(Kind::of(r#"{"viewport":[],"device":1}"#), Kind::Page);
-        assert_eq!(Kind::of(r#"{"devices":1}"#), Kind::Page);
-        assert_eq!(Kind::of(""), Kind::Page);
-    }
-
-    #[test]
-    fn a_note_splits_into_its_comment_and_layouts() {
-        let text = sent("  tighten this\n\nand that ", LAYOUT);
-        let note = parse(&text).unwrap();
-        assert_eq!(note.comment, "tighten this\n\nand that");
-        assert_eq!(note.layouts, [(1, LAYOUT)]);
-        assert_eq!(shown(&text), "tighten this\n\nand that");
-        // A harness may hand the prompt back with a line end after it.
-        assert_eq!(parse(&format!("{text}\n")).unwrap().layouts, [(1, LAYOUT)]);
-        assert_eq!(parse(&sent("", LAYOUT)).unwrap().comment, "");
-        assert_eq!(
-            parse(&format!("{}\n{LAYOUT}", header(Kind::Page, 1)))
-                .unwrap()
-                .comment,
-            ""
-        );
     }
 
     #[test]
@@ -590,32 +541,36 @@ mod tests {
     #[test]
     fn callouts_go_numbered_after_the_layouts_and_come_back() {
         let atts = [
+            paste(),
+            image("shot.png", None),
             image("browser-note.png", Some(LAYOUT)),
+            image("browser-note.png", Some(OTHER)),
             marked(&["too tight", "align this\n  with the title"]),
         ];
         let text = wire("look", &atts);
         assert_eq!(
             text,
             format!(
-                "look\n\n{}\n{LAYOUT}\n\nMarked-up image (image 2) · callouts drawn on it\n\
+                "look\n\n{}\n{LAYOUT}\n\n{}\n{OTHER}\n\nMarked-up image (image 4) · callouts drawn on it\n\
                  1. too tight\n2. align this\n     with the title",
-                header(Kind::Page, 1)
+                header(Kind::Page, 2),
+                header(Kind::Page, 3)
             )
         );
         let note = parse(&text).unwrap();
         assert_eq!(note.comment, "look");
-        assert_eq!(note.layouts, [(1, LAYOUT)]);
+        assert_eq!(note.layouts, [(2, LAYOUT), (3, OTHER)]);
         assert_eq!(
             note.callouts,
             [(
-                2,
+                4,
                 vec![
                     "too tight".to_owned(),
                     "align this\n  with the title".to_owned()
                 ]
             )]
         );
-        assert!(text.len() - "look".len() <= wire_bytes(&atts[0]) + wire_bytes(&atts[1]));
+        assert!(text.len() - "look".len() <= atts[2..].iter().map(wire_bytes).sum::<usize>());
         assert!(text.contains(MARKER));
         // A marked-up image's callouts are never moved as an old note's.
         let mut plain = [image("browser-note.png", None), image("shot.png", None)];

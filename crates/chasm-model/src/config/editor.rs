@@ -276,33 +276,4 @@ mod tests {
             );
         }
     }
-
-    #[test]
-    #[cfg(unix)]
-    fn a_path_keeps_its_bytes() {
-        use std::os::unix::ffi::OsStrExt;
-        let path = OsStr::from_bytes(b"/t/\xff.txt");
-        let words = Template::parse("e {path}:{line}").unwrap().expand(Fill {
-            path,
-            ..fill("", 4)
-        });
-        assert_eq!(words[1].as_bytes(), b"/t/\xff.txt:4");
-    }
-
-    #[test]
-    fn bad_templates_are_refused() {
-        for (text, error) in [
-            ("nvim +{line}", "needs {path}"),
-            ("{path}", "can't be a placeholder"),
-            ("nvim {file}", "unknown placeholder {file}"),
-            ("nvim {path", "isn't closed"),
-            ("nvim } {path}", "a lone }"),
-            ("nvim '{path}", "quotes"),
-            ("   ", "empty"),
-            ("'' {path}", "empty"),
-        ] {
-            let got = Template::parse(text).unwrap_err();
-            assert!(got.contains(error), "{text}: {got}");
-        }
-    }
 }

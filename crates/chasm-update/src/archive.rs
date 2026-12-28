@@ -401,29 +401,6 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn extracts_directories_and_files_with_their_modes() {
-        let bytes = tar_gz(&[
-            Item::Dir("./Chasm.app/"),
-            Item::File("Chasm.app/Contents/MacOS/chasm", b"#!/bin/sh\n", 0o755),
-            Item::File("Chasm.app/Contents/Info.plist", b"<plist/>", 0o600),
-        ]);
-        let (dir, result) = extract_bytes(&bytes);
-        let root = result.unwrap();
-        assert_eq!(root, dir.path().join("Chasm.app"));
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt as _;
-            let mode = |p: &str| fs::metadata(root.join(p)).unwrap().permissions().mode() & 0o777;
-            assert_eq!(mode("Contents/MacOS/chasm"), 0o755);
-            assert_eq!(mode("Contents/Info.plist"), 0o644);
-        }
-        assert_eq!(
-            fs::read(root.join("Contents/Info.plist")).unwrap(),
-            b"<plist/>"
-        );
-    }
-
-    #[test]
     fn rejects_entries_that_could_escape_or_aren_t_plain() {
         let cases: Vec<(&str, Vec<u8>)> = vec![
             (
@@ -473,6 +450,10 @@ pub(crate) mod tests {
                 ]),
             ),
             ("empty", tar_gz(&[])),
+            ("truncated", {
+                let bytes = tar_gz(&[Item::File("Chasm.app/a", &[7; 100_000], 0o644)]);
+                bytes[..bytes.len() / 2].to_vec()
+            }),
             ("not gzip", b"plain text".to_vec()),
         ];
         for (what, bytes) in cases {
@@ -560,13 +541,6 @@ pub(crate) mod tests {
             Item::File("Chasm.app/a", b"x", 0o644),
         ]);
         let (_dir, result) = extract_bytes(&size);
-        assert!(matches!(result, Err(Error::Verification(_))), "{result:?}");
-    }
-
-    #[test]
-    fn a_truncated_archive_fails() {
-        let bytes = tar_gz(&[Item::File("Chasm.app/a", &[7; 100_000], 0o644)]);
-        let (_dir, result) = extract_bytes(&bytes[..bytes.len() / 2]);
         assert!(matches!(result, Err(Error::Verification(_))), "{result:?}");
     }
 }

@@ -486,14 +486,9 @@ mod tests {
         assert_eq!(decoded[0].layout(), None);
         // Without a layout, it encodes as it did.
         assert_eq!(serde_json::to_string(&decoded).unwrap(), old);
-    }
 
-    #[test]
-    fn a_text_stored_before_terminals_were_named_decodes_as_a_paste() {
-        let old = format!(
-            r#"[{{"Text":{{"blob":"{}","bytes":3,"lines":1}}}}]"#,
-            "a".repeat(64)
-        );
+        // Nor does a text stored before terminals were named.
+        let old = format!(r#"[{{"Text":{{"blob":"{blob}","bytes":3,"lines":1}}}}]"#);
         let decoded: Vec<Attachment> = serde_json::from_str(&old).unwrap();
         assert_eq!(decoded[0].terminal(), None);
         assert_eq!(decoded[0].label(), "Pasted text · 1 line");

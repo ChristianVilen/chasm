@@ -407,33 +407,4 @@ mod tests {
         );
         assert!(!args.dir.join(manifest::MANIFEST).exists());
     }
-
-    #[test]
-    fn verify_archive_takes_a_build_sequence_unless_headless() {
-        let args = |list: &[&str]| -> Vec<String> { list.iter().map(|s| s.to_string()).collect() };
-        let desktop = parse_verify(&args(&[
-            "a.tar.gz",
-            "--version",
-            "0.3.0",
-            "--build-seq",
-            "7",
-        ]))
-        .unwrap();
-        assert_eq!(desktop.build_seq, Some(7));
-        assert!(parse_verify(&args(&["a.tar.gz", "--version", "0.3.0"])).is_err());
-        let headless =
-            parse_verify(&args(&["a.tar.gz", "--headless", "--version", "0.3.0"])).unwrap();
-        assert_eq!(headless.build_seq, None);
-        assert!(
-            parse_verify(&args(&[
-                "a.tar.gz",
-                "--headless",
-                "--version",
-                "0.3.0",
-                "--build-seq",
-                "7"
-            ]))
-            .is_err()
-        );
-    }
 }

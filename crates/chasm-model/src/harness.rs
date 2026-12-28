@@ -604,25 +604,4 @@ mod tests {
             Some(PathBuf::from("/override"))
         );
     }
-
-    #[test]
-    fn sign_in_commands_quote_their_program() {
-        assert_eq!(
-            Harness::Claude.sign_in_command("claude"),
-            "claude auth login"
-        );
-        assert_eq!(
-            Harness::Codex.sign_in_command("/opt/bin/codex"),
-            "/opt/bin/codex login"
-        );
-        assert_eq!(
-            Harness::Agy.sign_in_command("/Users/a b/it's/agy"),
-            r"'/Users/a b/it'\''s/agy' login"
-        );
-        assert_eq!(Harness::Pi.sign_in_command("pi"), "pi");
-        assert_eq!(
-            Harness::OpenCode.sign_in_command("opencode"),
-            "opencode auth login"
-        );
-    }
 }

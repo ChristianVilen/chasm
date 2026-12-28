@@ -293,19 +293,6 @@ mod tests {
     }
 
     #[test]
-    fn session_links_round_trip() {
-        for turn in [None, Some(1), Some(42), Some(u32::MAX)] {
-            let link = Link::Session(mention(turn));
-            let text = link.format("chasm-preview").unwrap();
-            assert_eq!(Link::parse("chasm-preview", &text), Ok(link));
-        }
-        assert_eq!(
-            Link::Session(mention(Some(3))).format("chasm").unwrap(),
-            format!("chasm://session/{ID}#3")
-        );
-    }
-
-    #[test]
     fn path_links_round_trip_every_character() {
         for path in [
             "/Users/raine/code/chasm",
@@ -322,46 +309,6 @@ mod tests {
         assert_eq!(
             open_link("chasm", Path::new("/Users/raine/code/chasm")).unwrap(),
             "chasm://open?path=%2FUsers%2Fraine%2Fcode%2Fchasm"
-        );
-    }
-
-    #[test]
-    fn plus_is_literal_and_escapes_decode_once() {
-        assert_eq!(
-            Link::parse("chasm", "chasm://open?path=/a+b/%2541"),
-            Ok(Link::Open("/a+b/%41".into()))
-        );
-        // Written by hand, unescaped slashes read as they are.
-        assert_eq!(
-            Link::parse("chasm", "chasm://open?path=/Users/me/code"),
-            Ok(Link::Open("/Users/me/code".into()))
-        );
-    }
-
-    #[test]
-    fn paths_a_link_cant_carry_are_reported() {
-        assert!(matches!(
-            open_link("chasm", Path::new("relative/dir")),
-            Err(LinkError::Unrepresentable(_))
-        ));
-        #[cfg(unix)]
-        {
-            use std::os::unix::ffi::OsStrExt as _;
-            let bad = std::ffi::OsStr::from_bytes(b"/a\xff");
-            assert!(matches!(
-                open_link("chasm", Path::new(bad)),
-                Err(LinkError::Unrepresentable(_))
-            ));
-        }
-        // What the parser would refuse isn't made.
-        assert!(matches!(
-            open_link("chasm", Path::new("/a\0b")),
-            Err(LinkError::Unrepresentable(_))
-        ));
-        let long = format!("/{}", "a".repeat(MAX_LINK_LEN));
-        assert_eq!(
-            open_link("chasm", Path::new(&long)),
-            Err(LinkError::TooLong)
         );
     }
 

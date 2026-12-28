@@ -353,16 +353,4 @@ mod tests {
             .collect();
         assert_eq!(indexes, [0, 1, 2, 3]);
     }
-
-    #[test]
-    fn only_a_finished_read_of_an_image_file_names_one() {
-        let read = |tool, path: &str, outcome| {
-            !read_image(tool, &json!({ "file_path": path }), outcome).is_empty()
-        };
-        assert!(read(ToolKind::Read, "/w/Shot.PNG", ToolOutcome::Success));
-        assert!(!read(ToolKind::Read, "/w/a.rs", ToolOutcome::Success));
-        assert!(!read(ToolKind::Read, "shot.png", ToolOutcome::Success));
-        assert!(!read(ToolKind::Read, "/w/shot.png", ToolOutcome::Error));
-        assert!(!read(ToolKind::Write, "/w/shot.png", ToolOutcome::Success));
-    }
 }

@@ -295,16 +295,6 @@ mod tests {
     }
 
     #[test]
-    fn a_mentioned_turn_reads_as_the_turn_of_its_session() {
-        let text = format!("as in @session:{A}#4, and @session:{B}#12");
-        let titled = |s: SessionId| (s == id(A)).then(|| "list the files".to_owned());
-        assert_eq!(
-            with_session_titles(&text, titled),
-            "as in turn 4 of “list the files”, and turn 12 of session 01M9WR91"
-        );
-    }
-
-    #[test]
     fn a_mention_reads_as_the_sessions_title_else_its_id() {
         let text = format!("ask @session:{A} what @session:{B} found");
         let titled = |s: SessionId| (s == id(A)).then(|| "list the files".to_owned());

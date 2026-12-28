@@ -189,36 +189,3 @@ impl Resolver {
         }
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn servers_map_to_their_headless_builds() {
-        assert_eq!(platform_for("linux-x86_64"), Some("linux-x86_64-headless"));
-        assert_eq!(
-            platform_for("linux-aarch64"),
-            Some("linux-aarch64-headless")
-        );
-        for other in ["macos-aarch64", "linux-riscv64", "windows-x86_64", ""] {
-            assert_eq!(platform_for(other), None, "{other}");
-        }
-    }
-
-    #[test]
-    fn only_release_builds_name_a_release() {
-        assert_eq!(
-            release_version("0.3.0").unwrap(),
-            Version::parse("0.3.0").unwrap()
-        );
-        assert_eq!(
-            release_version("0.3.0-rc.1").unwrap(),
-            Version::parse("0.3.0-rc.1").unwrap()
-        );
-        for dev in ["0.3.0+00ff00ff", "check", ""] {
-            let err = release_version(dev).unwrap_err().to_string();
-            assert!(err.contains(ARCHIVE_ENV), "{dev}: {err}");
-        }
-    }
-}

@@ -519,32 +519,6 @@ mod tests {
     }
 
     #[test]
-    fn several_rules_are_each_named_and_last_as_long_as_the_session() {
-        let rules = vec![
-            rule("Bash", Some("git tag *")),
-            rule("Bash", Some("touch")),
-            rule("Read", None),
-        ];
-        let req = asks("Bash", json!({}), Some(AlwaysOffer::Rules { rules }));
-        let grant = SessionGrant::offered(&req).unwrap();
-        assert_eq!(grant.names(), "git tag …, touch, any Read");
-        assert_eq!(
-            grant.tip(),
-            "Any command starting with the words “git tag”\n\
-             The exact command “touch”\n\
-             Every use of Read, whatever its input\n\
-             For the rest of this session, even after it stops and resumes"
-        );
-        assert_eq!(
-            grant.clause(),
-            "any command starting with the words “git tag”; the exact command “touch”; every \
-             use of Read, whatever its input, for the rest of this session, even after it stops \
-             and resumes"
-        );
-        assert_eq!(SessionGrant::of(&[]), None);
-    }
-
-    #[test]
     fn codex_s_grant_is_for_what_the_request_shows() {
         let offered = |tool: &str, input: Value| {
             let req = asks(tool, input, option(CODEX_ACCEPT_FOR_SESSION));

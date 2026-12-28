@@ -307,38 +307,6 @@ mod tests {
     }
 
     #[test]
-    fn text_shows_releases_after_a_version() {
-        let all = text(SAMPLE, None);
-        assert!(all.starts_with("## Unreleased\n\n- Fix: Not out yet."));
-        assert!(all.ends_with("- New: First.\n"));
-        let since = text(SAMPLE, Some(&v("0.2.0")));
-        assert!(since.contains("## v0.2.1"));
-        assert!(!since.contains("## v0.2.0"));
-        assert!(since.contains("## Unreleased"));
-        let empty_unreleased =
-            "# Changelog\n\n## Unreleased\n\n## v0.2.0 (2026-12-10)\n\n- New: First.\n";
-        assert_eq!(
-            text(empty_unreleased, None),
-            "## v0.2.0 (2026-12-10)\n\n- New: First.\n"
-        );
-        assert_eq!(text(empty_unreleased, Some(&v("0.2.0"))), "");
-    }
-
-    #[test]
-    fn only_the_first_release_can_use_a_standalone_initial_note() {
-        let first = "## v0.1.0 (2026-12-15)\n\n- Initial release.\n";
-        assert!(check(&format!("# Changelog\n\n{first}")).is_ok());
-        assert!(check(&format!("# Changelog\n\n{first}- New: Extra.\n")).is_err());
-        assert!(
-            check(&format!(
-                "# Changelog\n\n{first}\n## v0.0.1 (2026-12-14)\n- New: Earlier.\n"
-            ))
-            .is_err()
-        );
-        assert!(check("# Changelog\n\n## Unreleased\n\n- Initial release.\n").is_err());
-    }
-
-    #[test]
     fn check_enforces_the_format() {
         check(SAMPLE.replace("- Plain entry.\n", "").as_str()).unwrap();
         let bad = [

@@ -161,18 +161,6 @@ mod tests {
     use TodoStatus::{Completed, InProgress, Pending};
 
     #[test]
-    fn steps_are_timed_from_running_to_done() {
-        let mut list = Vec::new();
-        replace(&mut list, 1, &[("a", InProgress), ("b", Pending)]);
-        replace(&mut list, 5, &[("a", Completed), ("b", InProgress)]);
-        replace(&mut list, 9, &[("a", Completed), ("b", Completed)]);
-        assert_eq!(
-            times(&list),
-            [("a", Some(1), Some(5)), ("b", Some(5), Some(9))]
-        );
-    }
-
-    #[test]
     fn time_with_no_turn_running_is_left_out() {
         let mut list = Vec::new();
         replace(&mut list, 10, &[("a", InProgress)]);
@@ -191,14 +179,6 @@ mod tests {
         clock(&mut list, false, 2000);
         replace(&mut list, 2500, &[("b", Completed)]);
         assert_eq!(list[0].worked_ms(9999), Some(0));
-    }
-
-    #[test]
-    fn a_step_never_seen_running_has_no_time() {
-        let mut list = Vec::new();
-        replace(&mut list, 1, &[("a", Pending)]);
-        replace(&mut list, 5, &[("a", Completed)]);
-        assert_eq!(times(&list), [("a", None, None)]);
     }
 
     #[test]

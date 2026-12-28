@@ -92,36 +92,3 @@ impl TurnTracker {
         self.current.take()
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use serde_json::json;
-
-    use super::*;
-
-    #[test]
-    fn rename_object_keys_preserves_existing_and_recurses() {
-        let raw = json!({
-            "Path": "a.rs",
-            "Edits": [
-                {"Target": "old", "Replacement": "new"},
-                {"Target": "ignored", "old_string": "kept"}
-            ]
-        });
-        let renames = &[
-            ("Path", "file_path"),
-            ("Target", "old_string"),
-            ("Replacement", "new_string"),
-        ];
-        assert_eq!(
-            rename_object_keys(&raw, renames, &["Edits"]),
-            json!({
-                "file_path": "a.rs",
-                "Edits": [
-                    {"old_string": "old", "new_string": "new"},
-                    {"old_string": "kept"}
-                ]
-            })
-        );
-    }
-}

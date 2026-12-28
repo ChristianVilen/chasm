@@ -303,6 +303,7 @@ fn deltas_stream_then_the_completed_item_replaces_them() {
     f.ev(turn_started(1, 1, prompt()));
     let msg = ItemId::message_block(RunSeq(1), "m1", 0);
     f.ev(started(&msg, ItemKind::AssistantText {}, main(), None));
+    let started_ms = f.view.get(&msg).at_ms;
     f.ev(text_delta(&msg, "hé"));
     let changes = f.ev(text_delta(&msg, "llo"));
     assert_eq!(
@@ -320,6 +321,7 @@ fn deltas_stream_then_the_completed_item_replaces_them() {
     f.ev(completed(&msg, main(), None, text("hello, world")));
     let item = f.view.get(&msg);
     assert_eq!(item.body, text("hello, world"));
+    assert_eq!(item.at_ms, started_ms);
     assert_eq!(item.status, ItemStatus::Complete);
     assert_eq!(item.turn, Some(turn(1, 1)));
     assert!(f.state.at_watermark());
@@ -377,28 +379,6 @@ fn interrupt_ends_streaming_items_and_leaves_a_notice() {
     // The session goes on with a new turn.
     f.ev(turn_started(1, 2, prompt()));
     assert!(matches!(f.live().turn, TurnState::Running { turn: t, .. } if t == turn(1, 2)));
-}
-
-#[test]
-fn a_turn_error_stays_with_the_live_state_until_the_next_turn() {
-    let mut f = Fold::new();
-    f.ev(run_started(1));
-    f.ev(turn_started(1, 1, prompt()));
-    let message = "overloaded".to_owned();
-    f.ev(turn_ended(
-        1,
-        1,
-        TurnOutcome::Error {
-            message: message.clone(),
-        },
-    ));
-    assert_eq!(f.live().turn, TurnState::Idle {});
-    assert_eq!(f.live().last_turn_error, Some(message));
-
-    f.ev(turn_started(1, 2, prompt()));
-    assert_eq!(f.live().last_turn_error, None);
-    f.ev(turn_ended(1, 2, TurnOutcome::Completed {}));
-    assert_eq!(f.live().last_turn_error, None);
 }
 
 #[test]
@@ -571,94 +551,6 @@ fn a_refused_steer_ends_alone_and_the_superseded_turn_runs_on() {
 }
 
 #[test]
-fn compaction_adds_a_notice_and_keeps_earlier_items() {
-    let mut f = Fold::new();
-    f.ev(run_started(1));
-    f.ev(turn_started(1, 1, prompt()));
-    let msg = ItemId::message_block(RunSeq(1), "m1", 0);
-    f.ev(completed(&msg, main(), None, text("before")));
-    let changes = f.ev(CanonicalEvent::Compacted {
-        pre_tokens: Some(150_000),
-        post_tokens: Some(12_000),
-    });
-    let [ItemChange::Upsert { item, .. }] = changes.as_slice() else {
-        panic!("expected one notice: {changes:?}");
-    };
-    assert_eq!(item.id.as_str(), "notice:1:out:300");
-    assert_eq!(
-        notices(&f.view),
-        [Notice::Compacted {
-            pre_tokens: Some(150_000),
-            post_tokens: Some(12_000),
-        }]
-    );
-    assert_eq!(f.view.get(&msg).body, text("before"));
-    assert_eq!(f.view.in_order().len(), 2);
-}
-
-#[test]
-fn retry_survives_a_refused_steer() {
-    let mut f = Fold::new();
-    f.ev(run_started(1));
-    f.ev(turn_started(1, 1, prompt()));
-    f.ev(retry(Some(1)));
-    f.ev(turn_started(1, 2, TurnCause::Steer { action: None }));
-    f.ev(turn_ended(
-        1,
-        2,
-        TurnOutcome::Error {
-            message: "refused".into(),
-        },
-    ));
-    assert!(f.live().provider_retry.is_some());
-    f.ev(retry(Some(2)));
-    f.ev(turn_ended(1, 1, TurnOutcome::Completed {}));
-    assert!(matches!(
-        notices(&f.view).as_slice(),
-        [Notice::Error { .. }, Notice::ProviderRetry { .. }]
-    ));
-}
-
-#[test]
-fn retry_survives_late_card_updates_and_duplicate_messages() {
-    let mut f = Fold::new();
-    f.ev(run_started(1));
-    f.ev(turn_started(1, 1, prompt()));
-    let card = ItemId::tool(RunSeq(1), "agent");
-    let named = |name: &str| {
-        completed(
-            &card,
-            main(),
-            None,
-            ItemBody::Subagent {
-                task: None,
-                description: name.into(),
-                prompt: "p".into(),
-                result: None,
-                ended_ms: None,
-                agent: Default::default(),
-            },
-        )
-    };
-    f.ev(named("agent"));
-    let id = ItemId::message_block(RunSeq(1), "done", 0);
-    f.ev(completed(&id, main(), None, text("done")));
-    let mut cleared = Vec::new();
-    for event in [
-        named("nickname"),
-        started(&id, ItemKind::AssistantText {}, main(), None),
-        completed(&id, main(), None, text("done")),
-    ] {
-        f.ev(retry(Some(1)));
-        f.ev(event.clone());
-        if f.live().provider_retry.is_none() {
-            cleared.push(event);
-        }
-    }
-    assert!(cleared.is_empty(), "{cleared:?}");
-}
-
-#[test]
 fn retry_runs_survive_checkpoints_and_settle_once_on_resumed_output() {
     let msg = ItemId::message_block(RunSeq(1), "reply", 0);
     let mut f = Fold::new();
@@ -791,56 +683,6 @@ fn a_compaction_is_one_notice_from_its_start_to_its_end() {
 }
 
 #[test]
-fn a_compaction_its_turn_cuts_short_is_interrupted() {
-    let mut f = Fold::new();
-    f.ev(run_started(1));
-    f.ev(turn_started(1, 1, prompt()));
-    f.ev(CanonicalEvent::Compacting {});
-    f.ev(turn_ended(1, 1, TurnOutcome::Interrupted {}));
-    let compaction = f.view.in_order().into_iter().find(|i| {
-        matches!(
-            i.body,
-            ItemBody::Notice {
-                notice: Notice::Compacting {}
-            }
-        )
-    });
-    assert_eq!(compaction.unwrap().status, ItemStatus::Interrupted);
-}
-
-#[test]
-fn a_context_reset_is_a_notice_and_forgets_the_contexts_size() {
-    let mut f = Fold::new();
-    f.ev(run_started(1));
-    f.ev(CanonicalEvent::Context {
-        model: Some("opus".into()),
-        tokens: Some(120_000),
-        window: Some(200_000),
-    });
-    f.ev(CanonicalEvent::ContextSplit {
-        tokens: 120_000,
-        system: 12_000,
-        window: None,
-        compacts_at: Some(167_000),
-    });
-    f.ev(turn_started(1, 1, prompt()));
-    f.ev(CanonicalEvent::ContextReset {
-        cause: crate::ResetCause::Clear,
-    });
-    assert_eq!(
-        notices(&f.view),
-        [Notice::ContextReset {
-            cause: crate::ResetCause::Clear
-        }]
-    );
-    let c = f.live().context.clone().unwrap();
-    assert_eq!(
-        (c.tokens, c.system, c.window, c.compacts_at),
-        (None, None, Some(200_000), Some(167_000))
-    );
-}
-
-#[test]
 fn context_follows_calls_compactions_and_the_model() {
     let mut f = Fold::new();
     f.ev(run_started(1));
@@ -878,44 +720,6 @@ fn context_follows_calls_compactions_and_the_model() {
     f.ev_in(2, run_started(2));
     f.ev_in(2, context(Some("sonnet"), None, None));
     assert_eq!(seen(&f), (Some("sonnet".into()), Some(5_000), None));
-}
-
-#[test]
-fn a_context_split_stands_until_another_model() {
-    let mut f = Fold::new();
-    f.ev(run_started(1));
-    f.ev(CanonicalEvent::Context {
-        model: Some("opus".into()),
-        tokens: Some(30_000),
-        window: Some(200_000),
-    });
-    f.ev(CanonicalEvent::ContextSplit {
-        tokens: 31_000,
-        system: 12_000,
-        window: None,
-        compacts_at: Some(167_000),
-    });
-    let seen = |f: &Fold| {
-        let c = f.live().context.clone().unwrap_or_default();
-        (c.tokens, c.window, c.system, c.compacts_at)
-    };
-    assert_eq!(
-        seen(&f),
-        (Some(31_000), Some(200_000), Some(12_000), Some(167_000))
-    );
-    // A later call moves the size; the split's system part still holds.
-    f.ev(CanonicalEvent::Context {
-        model: Some("opus".into()),
-        tokens: Some(40_000),
-        window: None,
-    });
-    assert_eq!(seen(&f).2, Some(12_000));
-    f.ev(CanonicalEvent::Context {
-        model: Some("sonnet".into()),
-        tokens: None,
-        window: None,
-    });
-    assert_eq!(seen(&f), (Some(40_000), None, None, None));
 }
 
 #[test]
@@ -1010,58 +814,6 @@ fn streaming_tool_call_has_its_name_and_input_so_far() {
     assert_eq!(item.body, bash("ls"));
 }
 
-#[test]
-fn tool_call_is_upserted_by_its_result() {
-    let mut f = Fold::new();
-    f.ev(run_started(1));
-    f.ev(turn_started(1, 1, prompt()));
-    let tool = ItemId::tool(RunSeq(1), "toolu_1");
-    f.ev(started(
-        &tool,
-        ItemKind::ToolCall {
-            tool: ToolKind::Bash,
-            name: "Bash".to_owned(),
-        },
-        main(),
-        None,
-    ));
-    f.ev(CanonicalEvent::ItemDelta {
-        id: tool.clone(),
-        delta: Delta::ToolInput {
-            partial_json: r#"{"comm"#.into(),
-        },
-    });
-    let first = f.ev(completed(&tool, main(), None, bash("ls")));
-    let [ItemChange::Upsert { seq, item }] = first.as_slice() else {
-        panic!("{first:?}");
-    };
-    assert_eq!(item.status, ItemStatus::Complete);
-    assert_eq!(result_of(item), None);
-    // The completed call is committable and awaits its result across the
-    // watermark.
-    assert!(f.state.at_watermark());
-
-    let second = f.ev(CanonicalEvent::ItemResult {
-        id: tool.clone(),
-        result: ok("a.txt"),
-    });
-    let [ItemChange::Upsert { seq: seq2, item }] = second.as_slice() else {
-        panic!("{second:?}");
-    };
-    assert_eq!(seq, seq2);
-    assert_eq!(result_of(item), Some(&ok("a.txt")));
-    assert_eq!(f.view.in_order().len(), 1);
-
-    // A repeated result changes nothing.
-    assert!(
-        f.ev(CanonicalEvent::ItemResult {
-            id: tool,
-            result: ok("b.txt"),
-        })
-        .is_empty()
-    );
-}
-
 fn progress(id: &ItemId, tail: &str) -> CanonicalEvent {
     CanonicalEvent::ToolProgress {
         id: id.clone(),
@@ -1089,7 +841,15 @@ fn a_running_call_shows_its_output_until_its_result_replaces_it() {
     f.ev(run_started(1));
     f.ev(turn_started(1, 1, prompt()));
     let tool = ItemId::tool(RunSeq(1), "call_1");
-    f.ev(completed(&tool, main(), None, bash("cargo build")));
+    let launched = f.ev(completed(&tool, main(), None, bash("cargo build")));
+    let [ItemChange::Upsert { seq, .. }] = launched.as_slice() else {
+        panic!("{launched:?}");
+    };
+    // The same input again changes nothing.
+    assert!(
+        f.ev(completed(&tool, main(), None, bash("cargo build")))
+            .is_empty()
+    );
     let first = f.ev(progress(&tool, "Compiling a\n"));
     let [ItemChange::Upsert { item, .. }] = first.as_slice() else {
         panic!("{first:?}");
@@ -1104,7 +864,16 @@ fn a_running_call_shows_its_output_until_its_result_replaces_it() {
     assert!(f.ev(progress(&tool, "Compiling a\n")).is_empty());
     f.ev(progress(&tool, "Compiling a\nCompiling b\n"));
     // A provider's revised input keeps the output.
-    f.ev(completed(&tool, main(), None, bash("cargo build -q")));
+    let revised = f.ev(completed(&tool, main(), None, bash("cargo build -q")));
+    let [ItemChange::Upsert { seq: seq2, item }] = revised.as_slice() else {
+        panic!("{revised:?}");
+    };
+    assert_eq!(seq, seq2);
+    assert_eq!(result_of(item), None);
+    assert!(matches!(
+        &item.body,
+        ItemBody::ToolCall { input, .. } if *input == json!({"command": "cargo build -q"})
+    ));
     assert_eq!(
         live_tail_of(f.view.get(&tool)),
         Some("Compiling a\nCompiling b\n")
@@ -1121,6 +890,37 @@ fn a_running_call_shows_its_output_until_its_result_replaces_it() {
     assert_eq!(f.state.open_items().count(), 0);
     // Output after the result is too late.
     assert!(f.ev(progress(&tool, "late\n")).is_empty());
+    // Once it has its result, the call is closed.
+    assert!(f.ev(completed(&tool, main(), None, bash("pwd"))).is_empty());
+
+    // So is a revised kind.
+    let edited = ItemId::tool(RunSeq(1), "call_2");
+    f.ev(completed(&edited, main(), None, bash("ls -la")));
+    let other = ItemBody::ToolCall {
+        tool: ToolKind::Other,
+        name: "Bash".into(),
+        input: json!({"command": "ls -la"}),
+        result: None,
+        ended_ms: None,
+        live_tail: None,
+    };
+    let revised = f.ev(completed(&edited, main(), None, other.clone()));
+    assert!(matches!(&revised[..], [ItemChange::Upsert { item, .. }] if item.body == other));
+
+    let sub = ItemId::tool(RunSeq(1), "call_3");
+    let subagent = |prompt: &str| ItemBody::Subagent {
+        task: None,
+        description: "explore".into(),
+        prompt: prompt.into(),
+        result: None,
+        ended_ms: None,
+        agent: Default::default(),
+    };
+    f.ev(completed(&sub, main(), None, subagent("")));
+    let revised = f.ev(completed(&sub, main(), None, subagent("look around")));
+    assert!(
+        matches!(&revised[..], [ItemChange::Upsert { item, .. }] if item.body == subagent("look around"))
+    );
 }
 
 #[test]
@@ -1247,132 +1047,6 @@ fn late_completions_preserve_interrupted_rows_after_a_checkpoint() {
 }
 
 #[test]
-fn a_tool_call_awaiting_its_result_takes_a_revised_input() {
-    let mut f = Fold::new();
-    f.ev(run_started(1));
-    f.ev(turn_started(1, 1, prompt()));
-    let tool = ItemId::tool(RunSeq(1), "call_1");
-    let first = f.ev(completed(&tool, main(), None, bash("ls")));
-    let [ItemChange::Upsert { seq, .. }] = first.as_slice() else {
-        panic!("{first:?}");
-    };
-    // The same input again changes nothing.
-    assert!(f.ev(completed(&tool, main(), None, bash("ls"))).is_empty());
-    let revised = f.ev(completed(&tool, main(), None, bash("ls -la")));
-    let [ItemChange::Upsert { seq: seq2, item }] = revised.as_slice() else {
-        panic!("{revised:?}");
-    };
-    assert_eq!(seq, seq2);
-    assert_eq!(item.body, bash("ls -la"));
-    // So is a revised kind.
-    let other = ItemBody::ToolCall {
-        tool: ToolKind::Other,
-        name: "Bash".into(),
-        input: json!({"command": "ls -la"}),
-        result: None,
-        ended_ms: None,
-        live_tail: None,
-    };
-    let revised = f.ev(completed(&tool, main(), None, other.clone()));
-    assert!(matches!(&revised[..], [ItemChange::Upsert { item, .. }] if item.body == other));
-    f.ev(CanonicalEvent::ItemResult {
-        id: tool.clone(),
-        result: ok("a.txt"),
-    });
-    // Once it has its result, the call is closed.
-    assert!(f.ev(completed(&tool, main(), None, bash("pwd"))).is_empty());
-
-    let sub = ItemId::tool(RunSeq(1), "call_2");
-    let subagent = |prompt: &str| ItemBody::Subagent {
-        task: None,
-        description: "explore".into(),
-        prompt: prompt.into(),
-        result: None,
-        ended_ms: None,
-        agent: Default::default(),
-    };
-    f.ev(completed(&sub, main(), None, subagent("")));
-    let revised = f.ev(completed(&sub, main(), None, subagent("look around")));
-    assert!(
-        matches!(&revised[..], [ItemChange::Upsert { item, .. }] if item.body == subagent("look around"))
-    );
-}
-
-#[test]
-fn subagent_items_are_scoped_under_it() {
-    let mut f = Fold::new();
-    f.ev(run_started(1));
-    f.ev(turn_started(1, 1, prompt()));
-    let sub = ItemId::tool(RunSeq(1), "toolu_task");
-    let task = TaskId("a1".into());
-    let agent = ScopeId::Agent { task: task.clone() };
-    f.ev(completed(
-        &sub,
-        main(),
-        None,
-        ItemBody::Subagent {
-            task: None,
-            description: "explore".into(),
-            prompt: "look around".into(),
-            result: None,
-            ended_ms: None,
-            agent: Default::default(),
-        },
-    ));
-    f.ev(CanonicalEvent::TaskUpdated {
-        task: TaskState {
-            item: Some(sub.clone()),
-            ..TaskState::started(task.clone(), TaskKind::Subagent, "explore")
-        },
-    });
-    assert!(matches!(
-        &f.view.get(&sub).body,
-        ItemBody::Subagent { task: Some(t), .. } if *t == task
-    ));
-
-    let child_tool = ItemId::tool(RunSeq(1), "toolu_child");
-    f.ev(completed(
-        &child_tool,
-        agent.clone(),
-        Some(sub.clone()),
-        bash("ls"),
-    ));
-    f.ev(CanonicalEvent::ItemResult {
-        id: child_tool.clone(),
-        result: ok("x"),
-    });
-    let child_text = ItemId::message_block(RunSeq(1), "m_child", 0);
-    f.ev(started(
-        &child_text,
-        ItemKind::AssistantText {},
-        agent.clone(),
-        Some(sub.clone()),
-    ));
-    f.ev(text_delta(&child_text, "half"));
-
-    let child = f.view.get(&child_tool);
-    assert_eq!(child.scope, agent);
-    assert_eq!(child.parent.as_ref(), Some(&sub));
-
-    // The task ends; its unfinished stream is closed.
-    f.ev(CanonicalEvent::TaskUpdated {
-        task: TaskState {
-            status: TaskStatus::Completed,
-            item: Some(sub.clone()),
-            ..TaskState::started(task.clone(), TaskKind::Subagent, "explore")
-        },
-    });
-    assert_eq!(f.view.get(&child_text).status, ItemStatus::Interrupted);
-    f.ev(CanonicalEvent::ItemResult {
-        id: sub.clone(),
-        result: ok("found it"),
-    });
-    assert_eq!(result_of(f.view.get(&sub)), Some(&ok("found it")));
-    assert_eq!(f.live().tasks.len(), 1);
-    assert_eq!(f.live().tasks[0].status, TaskStatus::Completed);
-}
-
-#[test]
 fn background_task_outlives_its_turn() {
     let mut f = Fold::new();
     f.ev(run_started(1));
@@ -1404,6 +1078,20 @@ fn background_task_outlives_its_turn() {
         Some(sub.clone()),
     ));
     f.ev(text_delta(&child, "still "));
+    let child_tool = ItemId::tool(RunSeq(1), "toolu_child");
+    f.ev(completed(
+        &child_tool,
+        agent.clone(),
+        Some(sub.clone()),
+        bash("ls"),
+    ));
+    f.ev(CanonicalEvent::ItemResult {
+        id: child_tool.clone(),
+        result: ok("x"),
+    });
+    let tool_item = f.view.get(&child_tool);
+    assert_eq!(tool_item.scope, agent);
+    assert_eq!(tool_item.parent.as_ref(), Some(&sub));
     f.ev(turn_ended(1, 1, TurnOutcome::Completed {}));
 
     // The turn is over, but the task, its stream and its result are not.
@@ -1415,7 +1103,7 @@ fn background_task_outlives_its_turn() {
     f.ev(text_delta(&child, "going"));
     f.ev(completed(
         &child,
-        agent,
+        agent.clone(),
         Some(sub.clone()),
         text("still going"),
     ));
@@ -1424,6 +1112,14 @@ fn background_task_outlives_its_turn() {
     let restored = f.view.restored(&f.state);
     assert_eq!(restored, f.state);
     f.state = restored;
+    let child_text = ItemId::message_block(RunSeq(1), "m_child", 0);
+    f.ev(started(
+        &child_text,
+        ItemKind::AssistantText {},
+        agent.clone(),
+        Some(sub.clone()),
+    ));
+    f.ev(text_delta(&child_text, "half"));
 
     f.ev(CanonicalEvent::TaskUpdated {
         task: TaskState {
@@ -1433,6 +1129,8 @@ fn background_task_outlives_its_turn() {
             ..running
         },
     });
+    // The task's end closes the stream it left unfinished.
+    assert_eq!(f.view.get(&child_text).status, ItemStatus::Interrupted);
     f.ev(turn_started(1, 2, TurnCause::Task { task }));
     f.ev(CanonicalEvent::ItemResult {
         id: sub.clone(),
@@ -1678,178 +1376,6 @@ fn events_outside_a_run_are_ignored_except_late_raw() {
     assert_eq!(item.parent, Some(sub));
 }
 
-#[test]
-fn completion_keeps_what_the_reducer_already_knows() {
-    let mut f = Fold::new();
-    f.ev(run_started(1));
-    f.ev(turn_started(1, 1, prompt()));
-    let sub = ItemId::tool(RunSeq(1), "toolu_task");
-    let task = TaskId("a1".into());
-    f.ev(started(&sub, ItemKind::Subagent {}, main(), None));
-    let started_ms = f.view.get(&sub).at_ms;
-    // The task and the result arrive before the call's final frame.
-    f.ev(CanonicalEvent::TaskUpdated {
-        task: TaskState {
-            item: Some(sub.clone()),
-            ..TaskState::started(task.clone(), TaskKind::Subagent, "explore")
-        },
-    });
-    f.ev(CanonicalEvent::ItemResult {
-        id: sub.clone(),
-        result: ok("early"),
-    });
-    f.ev(completed(
-        &sub,
-        main(),
-        None,
-        ItemBody::Subagent {
-            task: None,
-            description: "explore".into(),
-            prompt: "look".into(),
-            result: None,
-            ended_ms: None,
-            agent: Default::default(),
-        },
-    ));
-    let item = f.view.get(&sub);
-    assert_eq!(item.at_ms, started_ms);
-    assert_eq!(item.status, ItemStatus::Complete);
-    assert!(matches!(
-        &item.body,
-        ItemBody::Subagent { task: Some(t), result: Some(r), prompt, .. }
-            if *t == task && *r == ok("early") && prompt == "look"
-    ));
-    // Its task runs on past the result, as a background subagent's does,
-    // so it waits for the task's end.
-    assert_eq!(f.state.open.len(), 1);
-    assert!(matches!(
-        f.view.get(&sub).body,
-        ItemBody::Subagent { ended_ms: None, .. }
-    ));
-
-    // A later update without the item keeps the task's link, and ends the
-    // subagent then.
-    f.ev(CanonicalEvent::TaskUpdated {
-        task: TaskState {
-            status: TaskStatus::Completed,
-            ..TaskState::started(task, TaskKind::Subagent, "explore")
-        },
-    });
-    assert_eq!(f.live().tasks[0].item, Some(sub.clone()));
-    assert!(f.state.open.is_empty());
-    let ended = f.view.get(&sub);
-    assert!(matches!(
-        ended.body,
-        ItemBody::Subagent { ended_ms: Some(end), result: Some(ref r), .. }
-            if end > ended.at_ms && *r == ok("early")
-    ));
-
-    // A completion can't stand in for a request.
-    let req = request(1, "p");
-    f.ev(completed(
-        &ItemId::request(&req),
-        main(),
-        None,
-        ItemBody::Request {
-            id: req,
-            req: approval(),
-            resolution: None,
-        },
-    ));
-    assert!(f.state.open.is_empty());
-    assert_eq!(f.view.in_order().len(), 1);
-}
-
-/// A subagent's end time is its result's evidence time, or its task's end
-/// when the task outlives the result, or its run's end when that comes
-/// first; it stays unset while the subagent runs.
-#[test]
-fn a_subagent_ends_when_its_work_does() {
-    fn subagent(f: &mut Fold, id: &ItemId, task: Option<&TaskId>) {
-        f.ev(started(id, ItemKind::Subagent {}, main(), None));
-        f.ev(completed(
-            id,
-            main(),
-            None,
-            ItemBody::Subagent {
-                task: None,
-                description: "look".into(),
-                prompt: "p".into(),
-                result: None,
-                ended_ms: None,
-                agent: Default::default(),
-            },
-        ));
-        if let Some(task) = task {
-            f.ev(task_update(task, id, TaskStatus::Running));
-        }
-    }
-    fn task_update(task: &TaskId, item: &ItemId, status: TaskStatus) -> CanonicalEvent {
-        CanonicalEvent::TaskUpdated {
-            task: TaskState {
-                status,
-                item: Some(item.clone()),
-                ..TaskState::started(task.clone(), TaskKind::Subagent, "look")
-            },
-        }
-    }
-    fn ended(f: &Fold, id: &ItemId) -> Option<i64> {
-        match f.view.get(id).body {
-            ItemBody::Subagent { ended_ms, .. } => ended_ms,
-            _ => unreachable!(),
-        }
-    }
-    let mut f = Fold::new();
-    f.ev(run_started(1));
-    f.ev(turn_started(1, 1, prompt()));
-
-    // In the foreground: its task ends with it, just before its result.
-    let fore = ItemId::tool(RunSeq(1), "toolu_fore");
-    let fore_task = TaskId("t1".into());
-    subagent(&mut f, &fore, Some(&fore_task));
-    assert_eq!(ended(&f, &fore), None);
-    f.ev(task_update(&fore_task, &fore, TaskStatus::Completed));
-    assert_eq!(ended(&f, &fore), None, "its result is still to come");
-    let at = f.offset;
-    f.ev(CanonicalEvent::ItemResult {
-        id: fore.clone(),
-        result: ok("found it"),
-    });
-    assert_eq!(ended(&f, &fore), Some(1_000 + at as i64));
-
-    // With no task, its result ends it.
-    let plain = ItemId::tool(RunSeq(1), "toolu_plain");
-    subagent(&mut f, &plain, None);
-    let at = f.offset;
-    f.ev(CanonicalEvent::ItemResult {
-        id: plain.clone(),
-        result: ok("done"),
-    });
-    assert_eq!(ended(&f, &plain), Some(1_000 + at as i64));
-
-    // In the background: its result says it started; the run ends first.
-    let back = ItemId::tool(RunSeq(1), "toolu_back");
-    subagent(&mut f, &back, Some(&TaskId("t2".into())));
-    f.ev(CanonicalEvent::ItemResult {
-        id: back.clone(),
-        result: ok("started in the background"),
-    });
-    assert_eq!(ended(&f, &back), None);
-    // One still waiting for its result is cut short too.
-    let cut = ItemId::tool(RunSeq(1), "toolu_cut");
-    subagent(&mut f, &cut, None);
-    let at = f.offset;
-    f.ev(run_ended());
-    for id in [&back, &cut] {
-        assert_eq!(ended(&f, id), Some(1_000 + at as i64));
-        assert!(matches!(
-            &f.view.get(id).body,
-            ItemBody::Subagent { result: Some(r), .. } if r.outcome == ToolOutcome::Interrupted
-        ));
-    }
-    assert!(f.state.open.is_empty());
-}
-
 /// A background subagent ends as its task did, and a turn ending while a
 /// subagent of it still waits for its result, with no task running, cuts
 /// it short then. Neither still runs.
@@ -2025,6 +1551,12 @@ fn each_turn_outcome_is_kept_until_the_next_turn_starts() {
             at_ms: f.at_ms_of_last(),
         };
         assert_eq!(f.live().last_turn_end.as_ref(), Some(&end));
+        let error = match &outcome {
+            TurnOutcome::Error { message } => Some(message.clone()),
+            _ => None,
+        };
+        assert_eq!(f.live().turn, TurnState::Idle {});
+        assert_eq!(f.live().last_turn_error, error);
 
         // A quiet exit keeps it; a newer turn of a later run clears it.
         f.ev(run_ended());
@@ -2037,6 +1569,9 @@ fn each_turn_outcome_is_kept_until_the_next_turn_starts() {
         assert_eq!(f.live().last_turn_end.as_ref(), Some(&end));
         f.ev(turn_started(2, 1, prompt()));
         assert_eq!(f.live().last_turn_end, None);
+        assert_eq!(f.live().last_turn_error, None);
+        f.ev(turn_ended(2, 1, TurnOutcome::Completed {}));
+        assert_eq!(f.live().last_turn_error, None);
     }
 }
 
@@ -2193,76 +1728,6 @@ fn plan_usage_is_the_latest_report_that_gave_it() {
     let usage = f.live().plan_usage.clone().unwrap();
     assert_eq!(usage.at_ms, f.at_ms_of_last());
     assert_eq!(usage.windows, [window(PlanSpan::FiveHours, 12)]);
-}
-
-#[test]
-fn a_switch_notes_the_model_once_the_session_has_had_a_turn() {
-    let mut f = Fold::new();
-    let switched = |m: &str| CanonicalEvent::ModelSwitched {
-        model: m.to_owned(),
-    };
-    let model = |m: &str| CanonicalEvent::Context {
-        model: Some(m.to_owned()),
-        tokens: None,
-        window: None,
-    };
-    f.ev(run_started(1));
-    // Before the first turn: nothing to note.
-    f.ev(switched("claude-haiku-5-5"));
-    assert_eq!(f.live().model.as_deref(), Some("claude-haiku-5-5"));
-    f.ev(turn_started(1, 1, prompt()));
-    f.ev(turn_ended(1, 1, TurnOutcome::Completed {}));
-    // The model it has already, and a model a call reports, aren't switches.
-    f.ev(switched("claude-haiku-5-5"));
-    f.ev(model("claude-opus-5-5"));
-    f.ev(model("claude-haiku-5-5"));
-    assert!(notices(&f.view).is_empty());
-    f.ev(switched("claude-sonnet-5-5"));
-    assert_eq!(
-        notices(&f.view),
-        [Notice::ModelChanged {
-            model: "claude-sonnet-5-5".into()
-        }]
-    );
-    assert_eq!(f.live().model.as_deref(), Some("claude-sonnet-5-5"));
-}
-
-#[test]
-fn a_goal_is_kept_and_each_change_of_it_noted() {
-    use crate::live::{Goal, GoalStatus};
-    let mut f = Fold::new();
-    let goal = |objective: &str, status, tokens_used| CanonicalEvent::Goal {
-        goal: Some(Goal {
-            objective: objective.into(),
-            status,
-            tokens_used,
-            token_budget: None,
-            time_used_secs: 0,
-        }),
-    };
-    let noted = |objective: &str, status| Notice::Goal {
-        objective: objective.into(),
-        status,
-    };
-    f.ev(run_started(1));
-    // No goal to clear: nothing changed.
-    f.ev(CanonicalEvent::Goal { goal: None });
-    assert!(notices(&f.view).is_empty());
-    f.ev(goal("ship it", GoalStatus::Active, 0));
-    // Its usage alone, as a turn reports it, isn't a change.
-    f.ev(goal("ship it", GoalStatus::Active, 500));
-    assert_eq!(f.live().goal.as_ref().map(|g| g.tokens_used), Some(500));
-    f.ev(goal("ship it", GoalStatus::Complete, 900));
-    f.ev(CanonicalEvent::Goal { goal: None });
-    assert_eq!(f.live().goal, None);
-    assert_eq!(
-        notices(&f.view),
-        [
-            noted("ship it", Some(GoalStatus::Active)),
-            noted("ship it", Some(GoalStatus::Complete)),
-            noted("ship it", None),
-        ]
-    );
 }
 
 fn user(text: &str) -> ItemBody {
@@ -2446,54 +1911,6 @@ fn a_turn_clock_pauses_while_a_request_waits_on_the_user() {
     // A new turn clears it until it ends in turn.
     f.ev(turn_started(1, 2, prompt()));
     assert_eq!(f.live().last_worked_ms, None);
-}
-
-/// A command the harness answered itself made no model call: its turn
-/// has no work time to show. The next turn's is kept again.
-#[test]
-fn a_turn_answered_locally_has_no_work_time() {
-    let mut f = Fold::new();
-    f.ev(run_started(1));
-    f.ev(turn_started(1, 1, prompt()));
-    // Another turn's answer changes nothing.
-    f.ev(CanonicalEvent::AnsweredLocally { turn: turn(1, 2) });
-    f.ev(CanonicalEvent::AnsweredLocally { turn: turn(1, 1) });
-    f.ev(turn_ended(1, 1, TurnOutcome::Completed {}));
-    assert_eq!(f.live().last_worked_ms, None);
-    assert!(f.live().last_turn_end.is_some());
-
-    f.ev(turn_started(1, 2, prompt()));
-    let start = f.at_ms_of_last();
-    f.ev(turn_ended(1, 2, TurnOutcome::Completed {}));
-    assert_eq!(f.live().last_worked_ms, Some(f.at_ms_of_last() - start));
-}
-
-#[test]
-fn a_turn_cut_while_it_waits_keeps_the_work_before_the_wait() {
-    let mut f = Fold::new();
-    f.ev(run_started(1));
-    f.ev(turn_started(1, 1, prompt()));
-    let start = f.at_ms_of_last();
-    f.ev(CanonicalEvent::RequestOpened {
-        id: request(1, "perm-a"),
-        req: approval(),
-    });
-    let worked = f.at_ms_of_last() - start;
-    f.ev(turn_ended(1, 1, TurnOutcome::Interrupted {}));
-    assert_eq!(f.live().last_worked_ms, Some(worked));
-
-    // A run's end cuts a turn short and keeps its work too.
-    let mut f = Fold::new();
-    f.ev(run_started(1));
-    f.ev(turn_started(1, 1, prompt()));
-    let start = f.at_ms_of_last();
-    f.ev(CanonicalEvent::RequestOpened {
-        id: request(1, "perm-b"),
-        req: approval(),
-    });
-    let worked = f.at_ms_of_last() - start;
-    f.ev(run_ended());
-    assert_eq!(f.live().last_worked_ms, Some(worked));
 }
 
 fn flagged_by(agent: Option<&str>) -> Request {

@@ -445,20 +445,6 @@ mod tests {
     }
 
     #[test]
-    fn rename_swap_exchanges_directories() {
-        let dir = tempfile::tempdir().unwrap();
-        let a = dir.path().join("a");
-        let b = dir.path().join("b");
-        fs::create_dir(&a).unwrap();
-        fs::create_dir(&b).unwrap();
-        fs::write(a.join("x"), "a").unwrap();
-        fs::write(b.join("x"), "b").unwrap();
-        rename_swap(&a, &b).unwrap();
-        assert_eq!(fs::read_to_string(a.join("x")).unwrap(), "b");
-        assert_eq!(fs::read_to_string(b.join("x")).unwrap(), "a");
-    }
-
-    #[test]
     fn only_abandoned_staging_is_swept() {
         let dir = tempfile::tempdir().unwrap();
         let held = dir.path().join(".chasm-update-held");

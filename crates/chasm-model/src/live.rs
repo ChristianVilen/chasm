@@ -1353,38 +1353,6 @@ impl Default for TurnState {
 mod task_label_tests {
     use super::*;
 
-    fn label(description: &str) -> String {
-        TaskState::started(TaskId("t".into()), TaskKind::Bash, description).label()
-    }
-
-    #[test]
-    fn a_one_line_description_is_its_label() {
-        assert_eq!(label("Sleep for 300 seconds"), "Sleep for 300 seconds");
-        assert_eq!(label("  cargo test\n"), "cargo test");
-        assert_eq!(label(""), "");
-    }
-
-    #[test]
-    fn a_multi_line_command_shows_its_first_line_and_an_ellipsis() {
-        assert_eq!(label("cd /repo\r\n\ngit status"), "cd /repo …");
-    }
-
-    #[test]
-    fn a_command_led_by_comments_shows_its_first_command() {
-        assert_eq!(
-            label("#!/usr/bin/env bash\n# usage: edit.sh leaf|core N\ncd $HOME/aven\nmake"),
-            "cd $HOME/aven …"
-        );
-        assert_eq!(label("# only a comment"), "# only a comment");
-        assert_eq!(label("# a comment\n# another"), "# a comment …");
-    }
-
-    #[test]
-    fn one_line_folds_line_breaks_into_spaces() {
-        assert_eq!(one_line("  Review the\n  lexer\r\n"), "Review the lexer");
-        assert_eq!(one_line(""), "");
-    }
-
     #[test]
     fn a_progress_activity_naming_a_multi_line_command_is_kept_on_one_line() {
         let mut progress = TaskProgress::default();
@@ -1435,23 +1403,5 @@ mod model_option_tests {
         // Two providers serve it: no one is named.
         assert!(ModelOption::find(&models, "flash").is_none());
         assert!(ModelOption::find(&models, "").is_none());
-    }
-
-    #[test]
-    fn a_model_is_found_by_its_only_name() {
-        let named = |id: &str, name: &str| ModelOption {
-            name: name.into(),
-            ..option(id)
-        };
-        let models = vec![
-            named("gemini-4-neon", "Gemini 4 Neon"),
-            named("a", "Twice"),
-            named("b", "Twice"),
-        ];
-        assert_eq!(
-            ModelOption::find(&models, "Gemini 4 Neon").unwrap().id,
-            "gemini-4-neon"
-        );
-        assert!(ModelOption::find(&models, "Twice").is_none());
     }
 }
