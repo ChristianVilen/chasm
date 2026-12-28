@@ -69,6 +69,7 @@ pub enum Verb {
     /// Add photos and videos to the device's library
     #[command(display_order = 2)]
     AddPhotos {
+        /// Photos and videos on this machine, such as ~/Desktop/cat.jpg
         #[arg(required = true)]
         files: Vec<PathBuf>,
         #[command(flatten)]

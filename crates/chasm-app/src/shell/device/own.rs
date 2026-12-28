@@ -13,8 +13,8 @@ use std::time::Duration;
 use chasm_client::View;
 use chasm_model::SessionId;
 use chasm_protocol::{
-    ActResult, Action, Created, DeviceBaseState, DeviceCall, DeviceCommand, DeviceControl,
-    DeviceProblem, DevicesSnapshot, Rejection, SessionStatus, WorktreeRef,
+    ActResult, Action, Created, DeviceAppearance, DeviceBaseState, DeviceCall, DeviceCommand,
+    DeviceControl, DeviceProblem, DevicesSnapshot, Rejection, SessionStatus, WorktreeRef,
 };
 use gpui::{App, ClickEvent, Context, Div, SharedString, Stateful, Window, div, prelude::*};
 
@@ -183,6 +183,31 @@ impl Shell {
         }
         if let Some(pane) = self.shown_device_pane(cx).cloned() {
             pane.update(cx, |pane, cx| pane.ask_for_link(window, cx));
+        }
+    }
+
+    /// Why the device can't be set up.
+    pub(in crate::shell) fn device_set_blocked(&self, cx: &App) -> Option<&'static str> {
+        self.device_blocked(cx)
+            .or_else(|| match self.shown_device_pane(cx) {
+                Some(pane) => pane.read(cx).set_blocked(),
+                None => Some("Show the device to set it up."),
+            })
+    }
+
+    /// Sets how the device beside the chat looks, or with none asks with
+    /// all there is to choose from.
+    pub(in crate::shell) fn set_device_appearance(
+        &mut self,
+        to: Option<DeviceAppearance>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(why) = self.device_set_blocked(cx) {
+            return self.hint(why, cx);
+        }
+        if let Some(pane) = self.shown_device_pane(cx).cloned() {
+            pane.update(cx, |pane, cx| pane.set_appearance(to, window, cx));
         }
     }
 

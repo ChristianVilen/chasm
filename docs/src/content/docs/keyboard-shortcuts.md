@@ -103,6 +103,10 @@ The first 9 visible rows in the sidebar display a small `1`–`9` badge so you c
 | Relaunch app on device | *(bind `relaunch-device-app` in config)* | - | - |
 | Open link on device… | *(bind `open-device-link` in config)* | - | - |
 | Look back on device | *(bind `look-back-device` in config)* | - | - |
+| Clip device recording… | *(bind `clip-device` in config)* | - | - |
+| Light appearance on device | *(bind `light-device` in config)* | - | - |
+| Dark appearance on device | *(bind `dark-device` in config)* | - | - |
+| Text size on device… | *(bind `device-text-size` in config)* | - | - |
 | Close device | *(bind `close-device` in config)* | - | - |
 | Open project | - | `⌘O` | `Ctrl+Shift+O` |
 | [Open a file by name](#opening-a-file-by-name) | `f` | `⌘E` | `Ctrl+Alt+E` (Linux), `Ctrl+Shift+U` (Windows) |

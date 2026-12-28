@@ -158,6 +158,10 @@ impl Shell {
             Cmd::InspectDevice => return self.device_inspect_blocked(cx).and_then(why),
             Cmd::RelaunchDeviceApp => return self.device_relaunch_blocked(cx).and_then(why),
             Cmd::OpenDeviceLink => return self.device_link_blocked(cx).and_then(why),
+            Cmd::ClipDevice => return self.device_past_blocked(cx).and_then(why),
+            Cmd::LightDevice | Cmd::DarkDevice | Cmd::DeviceTextSize => {
+                return self.device_set_blocked(cx).and_then(why);
+            }
             Cmd::CloseDevice => return self.device_close_blocked(cx).and_then(why),
             Cmd::ToggleFocus => return self.focus_blocked(cx).and_then(why),
             Cmd::StepProject { .. } => {
@@ -654,6 +658,10 @@ impl Shell {
                         | Cmd::InspectDevice
                         | Cmd::RelaunchDeviceApp
                         | Cmd::OpenDeviceLink
+                        | Cmd::ClipDevice
+                        | Cmd::LightDevice
+                        | Cmd::DarkDevice
+                        | Cmd::DeviceTextSize
                         | Cmd::ChooseDevice
                 )
             };

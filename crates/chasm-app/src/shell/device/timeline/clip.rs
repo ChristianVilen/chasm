@@ -205,7 +205,7 @@ impl Timeline {
 
 impl DevicePane {
     /// Marks a stretch to begin with: the agent's turn, or some seconds.
-    fn begin_clip(&mut self, cx: &mut Context<Self>) {
+    pub(super) fn begin_clip(&mut self, cx: &mut Context<Self>) {
         let timeline = &mut self.timeline;
         let Some(at) = timeline.at.filter(|_| !timeline.story.is_empty()) else {
             return;
@@ -331,7 +331,7 @@ impl DevicePane {
         ] {
             what += if is_on { says } else { "" };
         }
-        self.save_video(Some(plan), name, what.into(), cx);
+        self.save_video(Some(plan), name, what.into(), "clip", cx);
         // It is on its way, whatever is marked or looked at from here on.
         let marked = self.timeline.leave_clip();
         if let Some(saving) = &mut self.timeline.saving {

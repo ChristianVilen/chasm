@@ -907,21 +907,17 @@ fn files_are_added_only_to_a_device_that_shows_what_it_is_at(cx: &mut TestAppCon
     let told = |cx: &mut VisualTestContext| says(cx).is_some_and(|s| s.contains("couldn't be"));
     wait("what became of it", cx, told);
 
-    let failed = std::rc::Rc::new(std::cell::Cell::new(0));
-    let counts = failed.clone();
     cx.update(|window, cx| {
-        cx.subscribe(&pane, move |_, event: &DeviceEvent, _| {
-            if matches!(event, DeviceEvent::Failed(_)) {
-                counts.set(counts.get() + 1);
-            }
-        })
-        .detach();
         pane.update(cx, |p, cx| p.toggle_inspecting(window, cx));
     });
     let before = says(cx);
     drops(&["/nowhere/a.png"], cx);
-    assert_eq!(failed.get(), 1, "it is said, and nothing is begun");
-    assert_eq!(says(cx), before);
+    let refused = pane.read_with(cx, |p, _| p.by_hand.refused.told.clone());
+    assert!(
+        refused.is_some_and(|told| told.failed),
+        "it is said in the pane"
+    );
+    assert_eq!(says(cx), before, "and nothing is begun");
 }
 
 /// The user has the keys elsewhere, as in the chat.

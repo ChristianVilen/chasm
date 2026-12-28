@@ -10,6 +10,7 @@ use chasm_ui::menu::{Leads, MenuItem, MenuTrigger as _, anchored_menu};
 use chasm_ui::tip::Beside as _;
 use gpui::{Anchor, ClickEvent, Context, Div, SharedString, Window, div, prelude::*};
 
+use super::super::by_hand::Told;
 use super::super::{DeviceEvent, DevicePane};
 use super::clip::Clip;
 use super::pane::{Watched, local};
@@ -195,7 +196,11 @@ impl DevicePane {
         const OWNER: &str = "device-runs";
         let menu = self.timeline.menu.map(|menu| {
             let items = self.runs_items(menu);
-            let pick = |p: &mut Self, choice, _: &mut Window, cx: &mut Context<Self>| {
+            let pick = |p: &mut Self, choice, window: &mut Window, cx: &mut Context<Self>| {
+                // Looking back is by the pane's keys.
+                if !matches!(choice, Pick::Menu(_)) {
+                    window.focus(&p.focus, cx);
+                }
                 p.pick_run(choice, cx)
             };
             anchored_menu(Self::menu(
@@ -272,7 +277,7 @@ impl DevicePane {
         let plan = Plan::of(story, story.start, story.end, Wishes::default());
         let began = local(story.wall_ms(story.start)).format("%Y-%m-%d %H.%M");
         let name = format!("{} {began}", self.recorded_model());
-        self.save_video(plan, name, "Saving the recording".into(), cx);
+        self.save_video(plan, name, "Saving the recording".into(), "video", cx);
     }
 
     /// The model that the run on show is of.
@@ -300,11 +305,14 @@ impl DevicePane {
         plan: Option<Plan>,
         name: String,
         what: SharedString,
+        of: &'static str,
         cx: &mut Context<Self>,
     ) {
         let Some(plan) = plan else {
             return self.fail("There is no video of it.", cx);
         };
+        // What came of the one before is past.
+        self.by_hand.saved = Default::default();
         let story = self.timeline.story.clone();
         // Of this thread only.
         let theme = style::current().id;
@@ -345,13 +353,33 @@ impl DevicePane {
                     this.mark_again(saving);
                 }
                 match done {
-                    Ok(Some(name)) => cx.emit(DeviceEvent::Done(
-                        format!("Saved {name} in Downloads").into(),
-                    )),
+                    Ok(Some(name)) => {
+                        let says = format!("Saved {name} in Downloads").into();
+                        let failed = false;
+                        let shorter = Vec::new();
+                        this.tell_saved(
+                            Told {
+                                says,
+                                shorter,
+                                failed,
+                            },
+                            cx,
+                        );
+                    }
                     Ok(None) => {}
-                    Err(why) => cx.emit(DeviceEvent::GaveUp(
-                        format!("Couldn't save the clip: {why}").into(),
-                    )),
+                    Err(why) => {
+                        let says = format!("Couldn't save the {of} to Downloads: {why}").into();
+                        let failed = true;
+                        let shorter = Vec::new();
+                        this.tell_saved(
+                            Told {
+                                says,
+                                shorter,
+                                failed,
+                            },
+                            cx,
+                        );
+                    }
                 }
                 cx.notify();
             });

@@ -11,8 +11,8 @@ use chasm_protocol::layout::{
     Binding, Direction, LayoutAction, Node, PlaceResource, Placement, Ratio, Side,
 };
 use chasm_protocol::{
-    ActResult, Action, AttentionRank, Created, FetchBody, FetchReq, HistoryHit, Interaction,
-    SessionStatus, WorktreeRef,
+    ActResult, Action, AttentionRank, Created, DeviceAppearance, FetchBody, FetchReq, HistoryHit,
+    Interaction, SessionStatus, WorktreeRef,
 };
 use gpui::{
     AnyView, App, AppContext, Context, FocusHandle, Focusable, Modifiers, SharedString,
@@ -226,6 +226,10 @@ fn needs_panes(cmd: Cmd) -> bool {
                 | Cmd::InspectDevice
                 | Cmd::RelaunchDeviceApp
                 | Cmd::OpenDeviceLink
+                | Cmd::ClipDevice
+                | Cmd::LightDevice
+                | Cmd::DarkDevice
+                | Cmd::DeviceTextSize
                 | Cmd::ChooseDevice
         )
 }
@@ -428,6 +432,14 @@ impl Shell {
             Cmd::InspectDevice => return self.inspect_device(window, cx),
             Cmd::RelaunchDeviceApp => return self.relaunch_on_device(window, cx),
             Cmd::OpenDeviceLink => return self.open_link_on_device(window, cx),
+            Cmd::ClipDevice => return self.clip_on_device(window, cx),
+            Cmd::LightDevice => {
+                return self.set_device_appearance(Some(DeviceAppearance::Light), window, cx);
+            }
+            Cmd::DarkDevice => {
+                return self.set_device_appearance(Some(DeviceAppearance::Dark), window, cx);
+            }
+            Cmd::DeviceTextSize => return self.set_device_appearance(None, window, cx),
             Cmd::ChooseDevice => return self.open_palette(Some(List::Devices), window, cx),
             Cmd::ShowProcesses => return self.toggle_all_processes(window, cx),
             Cmd::MaximiseChanges => return self.maximise_changes(None, window, cx),

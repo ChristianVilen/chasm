@@ -443,6 +443,30 @@ const SPECS: &[Spec] = &[
         "ios simulator iphone ipad url deep universal scheme browser",
     ),
     spec(
+        "clip-device",
+        "Clip device recording…",
+        Group::Panes,
+        "ios simulator iphone ipad video save cut mp4 film movie downloads",
+    ),
+    spec(
+        "light-device",
+        "Light appearance on device",
+        Group::Panes,
+        "ios simulator iphone ipad mode theme",
+    ),
+    spec(
+        "dark-device",
+        "Dark appearance on device",
+        Group::Panes,
+        "ios simulator iphone ipad mode theme night",
+    ),
+    spec(
+        "device-text-size",
+        "Text size on device…",
+        Group::Panes,
+        "ios simulator iphone ipad appearance dynamic type font larger smaller accessibility",
+    ),
+    spec(
         "close-device",
         "Close device",
         Group::Panes,

@@ -15,7 +15,8 @@ use chasm_protocol::{
     DeviceReport, DeviceSetting, DeviceSettings, DeviceVerb,
 };
 use gpui::{
-    AppContext as _, Context, Entity, ExternalPaths, Focusable as _, SharedString, Task, Window,
+    AppContext as _, Context, Entity, ExternalPaths, FocusHandle, Focusable as _, SharedString,
+    Task, Window,
 };
 
 use super::inspect::ask;
@@ -70,6 +71,22 @@ pub(super) struct Told {
     pub failed: bool,
 }
 
+/// A row of the pane that says how something went, where the line under the
+/// device can't or would cover nothing better.
+#[derive(Default)]
+pub(super) struct Notice {
+    pub told: Option<Told>,
+    _clears: Option<Task<()>>,
+}
+
+#[derive(Clone, Copy)]
+pub(super) enum Row {
+    /// What came of saving a video.
+    Saved,
+    /// Why dropped files weren't taken.
+    Refused,
+}
+
 /// The card that a link is opened from.
 pub(super) struct Link {
     pub editor: Entity<Editor>,
@@ -80,6 +97,8 @@ pub(super) struct Link {
     pub opening: Option<u64>,
     /// The last one that was opened.
     last: Option<String>,
+    /// Where the keys were as the card was asked for.
+    from: Option<FocusHandle>,
 }
 
 pub(super) struct ByHand {
@@ -94,6 +113,8 @@ pub(super) struct ByHand {
     next: u64,
     /// The files that are held over the pane, by what they are.
     pub over: Option<Dropped>,
+    pub saved: Notice,
+    pub refused: Notice,
 }
 
 impl ByHand {
@@ -105,6 +126,9 @@ impl ByHand {
             ..chasm_ui::theme::Palette::current().inline_editor_style(style::ty::LABEL)
         };
         let editor = cx.new(|cx| chasm_ui::theme::editor("", looks, cx));
+        editor.update(cx, |editor, cx| {
+            editor.set_placeholder("https://example.com or myapp://page", cx)
+        });
         Self {
             link: Link {
                 editor,
@@ -112,6 +136,7 @@ impl ByHand {
                 error: None,
                 opening: None,
                 last: None,
+                from: None,
             },
             doing: Vec::new(),
             relaunching: None,
@@ -120,6 +145,15 @@ impl ByHand {
             clears: None,
             next: 1,
             over: None,
+            saved: Notice::default(),
+            refused: Notice::default(),
+        }
+    }
+
+    pub fn notice(&mut self, row: Row) -> &mut Notice {
+        match row {
+            Row::Saved => &mut self.saved,
+            Row::Refused => &mut self.refused,
         }
     }
 
@@ -323,12 +357,12 @@ fn copies(files: &[PathBuf], dir: &Path) -> (Vec<String>, Vec<String>) {
     (copied, left)
 }
 
-/// `text` if it is a link and nothing else: one with a scheme that an app may
-/// open. What only looks like one, as `localhost:3000`, isn't.
+/// `text` if it is a link and nothing else, of whatever length: one with a
+/// scheme that an app may open. What only looks like one, as
+/// `localhost:3000`, isn't.
 fn link_in(text: &str) -> Option<&str> {
     let text = text.trim();
-    if text.len() > DEVICE_LINK_MAX || text.contains(|c: char| c.is_whitespace() || c.is_control())
-    {
+    if text.contains(|c: char| c.is_whitespace() || c.is_control()) {
         return None;
     }
     let (scheme, rest) = text.split_once(':')?;
@@ -477,8 +511,43 @@ impl DevicePane {
         );
     }
 
+    /// Says `told` in a row of the pane, until it is closed or for `lasts`.
+    fn post(&mut self, row: Row, told: Told, lasts: Option<Duration>, cx: &mut Context<Self>) {
+        let clears = lasts.map(|lasts| {
+            cx.spawn(async move |this, cx| {
+                cx.background_executor().timer(lasts).await;
+                let _ = this.update(cx, |this, cx| {
+                    this.by_hand.notice(row).told = None;
+                    cx.notify();
+                });
+            })
+        });
+        let told = Some(told);
+        *self.by_hand.notice(row) = Notice {
+            told,
+            _clears: clears,
+        };
+        cx.notify();
+    }
+
+    /// Says what came of saving a video where its progress stood. A failure
+    /// stays until it is closed or another is saved.
+    pub(super) fn tell_saved(&mut self, told: Told, cx: &mut Context<Self>) {
+        if !self.shown {
+            cx.emit(match told.failed {
+                true => DeviceEvent::GaveUp(told.says.clone()),
+                false => DeviceEvent::Done(told.says.clone()),
+            });
+            if !told.failed {
+                return;
+            }
+        }
+        let lasts = (!told.failed).then_some(GOOD);
+        self.post(Row::Saved, told, lasts, cx);
+    }
+
     /// Goes back to the device as it is now, for what is done to be seen.
-    fn show_live(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn show_live(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.looking_back() {
             self.go_live(cx);
         }
@@ -537,6 +606,11 @@ impl DevicePane {
         if self.link_blocked().is_some() {
             return;
         }
+        let field = self.by_hand.link.editor.focus_handle(cx);
+        let focused = window.focused(cx);
+        if focused.as_ref() != Some(&field) {
+            self.by_hand.link.from = focused;
+        }
         self.show_live(window, cx);
         self.leave_live(cx);
         let copied = chasm_editor::take_clipboard(cx).and_then(|item| item.text());
@@ -545,7 +619,20 @@ impl DevicePane {
         link.open = true;
         link.error = None;
         link.opening = None;
-        let text = copied.or_else(|| link.last.clone()).unwrap_or_default();
+        // One that is too long is never stood in for by another.
+        let too_long = copied.as_ref().map(String::len);
+        let too_long = too_long.filter(|len| *len > DEVICE_LINK_MAX);
+        let text = match too_long {
+            Some(len) => {
+                let says = format!(
+                    "The link in the clipboard is too long: it has {len} bytes, and a \
+                     device takes at most {DEVICE_LINK_MAX}"
+                );
+                link.error = Some(says.into());
+                String::new()
+            }
+            None => copied.or_else(|| link.last.clone()).unwrap_or_default(),
+        };
         link.editor.update(cx, |editor, cx| {
             editor.set_text(&text, cx);
             editor.focus_and_select_all(window, cx);
@@ -557,6 +644,18 @@ impl DevicePane {
         self.by_hand.link.open = false;
         self.keep_link_keys(window, cx);
         cx.notify();
+    }
+
+    /// Puts the card away, with the keys back where they were as it was asked
+    /// for.
+    pub(super) fn cancel_link(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let from = self.by_hand.link.from.take();
+        self.close_link(window, cx);
+        if let Some(from) = from
+            && self.focus.is_focused(window)
+        {
+            window.focus(&from, cx);
+        }
     }
 
     /// Gives the pane the keys of the link's field once that is gone, and the
@@ -708,8 +807,14 @@ impl DevicePane {
             return;
         }
         if let Some(why) = self.photos_blocked() {
-            return self.fail(why, cx);
+            let told = Told {
+                says: why.into(),
+                shorter: Vec::new(),
+                failed: true,
+            };
+            return self.post(Row::Refused, told, Some(BAD), cx);
         }
+        self.by_hand.refused = Notice::default();
         let dropped = Dropped::of(files.paths());
         if dropped.is_empty() {
             return self.say_by_hand(outcome(&dropped, &[], &[], None), cx);
@@ -798,7 +903,6 @@ mod tests {
         ] {
             assert_eq!(link_in(link), Some(link.trim()));
         }
-        let long = format!("app://{}", "x".repeat(DEVICE_LINK_MAX));
         for text in [
             "",
             "localhost:3000",
@@ -809,7 +913,6 @@ mod tests {
             "note: call",
             "//example.com",
             "app://",
-            &long,
         ] {
             assert_eq!(link_in(text), None, "{text}");
         }

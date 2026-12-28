@@ -95,6 +95,8 @@ pub(in crate::shell::device) struct Timeline {
     pub(super) open: bool,
     /// The user asked to look back before it was known what on.
     wanted: bool,
+    /// And to mark a clip there.
+    clip_wanted: bool,
     /// How much room the last frame had across.
     pub(in crate::shell::device) room: Rc<Cell<Room>>,
     /// What the track shows, kept while it is the same.
@@ -182,6 +184,7 @@ impl Timeline {
             track: Rc::default(),
             open: false,
             wanted: false,
+            clip_wanted: false,
             room: Rc::default(),
             columns: Rc::default(),
             hover: None,
@@ -582,7 +585,8 @@ impl DevicePane {
                     return;
                 }
                 if !self.timeline.story.is_empty() && std::mem::take(&mut self.timeline.wanted) {
-                    return self.look_back_once_known(cx);
+                    self.look_back_once_known(cx);
+                    return self.clip_if_wanted(cx);
                 }
                 let timeline = &mut self.timeline;
                 if first && past && timeline.at.is_none() {
@@ -592,7 +596,7 @@ impl DevicePane {
                     self.look_at(start, cx);
                     // Until the run is read as far as that.
                     self.timeline.sought = sought;
-                    return;
+                    return self.clip_if_wanted(cx);
                 }
                 // What it was may be known only now.
                 self.find_picture();
@@ -698,6 +702,7 @@ impl DevicePane {
         let shown = self.looking_back().then(|| self.keep_past());
         let timeline = &mut self.timeline;
         (timeline.open, timeline.wanted) = (false, false);
+        timeline.clip_wanted = false;
         timeline.menu = None;
         timeline.leave_clip();
         timeline.at = None;
@@ -748,6 +753,24 @@ impl DevicePane {
             return self.look_for_runs(cx);
         }
         self.toggle_looking_back(cx);
+    }
+
+    /// Looks back and marks a clip, as soon as there is something to mark.
+    pub(in crate::shell::device) fn clip_once_known(&mut self, cx: &mut Context<Self>) {
+        self.timeline.clip_wanted = true;
+        self.look_back_once_known(cx);
+        self.clip_if_wanted(cx);
+    }
+
+    fn clip_if_wanted(&mut self, cx: &mut Context<Self>) {
+        if self.timeline.at.is_some()
+            && !self.timeline.story.is_empty()
+            && std::mem::take(&mut self.timeline.clip_wanted)
+            && self.timeline.clip.is_none()
+        {
+            self.stop_playing();
+            self.begin_clip(cx);
+        }
     }
 
     /// Looks at the time of day `wall_ms`, once the run it was in is found
@@ -818,7 +841,10 @@ impl DevicePane {
             let ours = (self.timeline.kept.iter()).filter(|kept| self.timeline.is_ours(kept));
             match ours.max_by_key(|kept| kept.about.since_ms).cloned() {
                 Some(last) => self.open_kept(&last, cx),
-                None => self.fail("Nothing is recorded of a device here yet.", cx),
+                None => {
+                    self.timeline.clip_wanted = false;
+                    self.fail("Nothing is recorded of a device here yet.", cx)
+                }
             }
         }
         if self.timeline.sought.is_some() && !self.open_sought(cx) {

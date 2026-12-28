@@ -68,6 +68,8 @@ enum Act {
     Rotate,
     Open(String),
     Launch(String),
+    /// The user's launch of what was launched before, as the pane's is.
+    Relaunch(String),
     Wait,
     DoubleTap,
     /// To something with a name, or not.
@@ -382,6 +384,14 @@ impl Deeds {
 
     fn begin(&mut self, t: u64, id: u128, actor: &Actor, act: Act, name: Option<String>) {
         self.end_of(t, actor);
+        let again = |app: &str| {
+            (self.all.iter())
+                .any(|d| matches!(&d.act, Act::Launch(a) | Act::Relaunch(a) if a == app))
+        };
+        let act = match act {
+            Act::Launch(app) if *actor == Actor::User && again(&app) => Act::Relaunch(app),
+            act => act,
+        };
         if self.all.len() >= MAX_DEEDS {
             self.all.drain(..MAX_DEEDS / 4);
         }
@@ -1121,6 +1131,10 @@ impl Act {
             Act::Open(url) => (of("Opening", "opened", "open"), format!(" {}", short(url))),
             Act::Launch(app) => (
                 of("Launching", "launched", "launch"),
+                format!(" {}", short(app)),
+            ),
+            Act::Relaunch(app) => (
+                of("Relaunching", "relaunched", "relaunch"),
                 format!(" {}", short(app)),
             ),
             Act::Wait => (of("Waiting", "waited", "wait"), String::new()),

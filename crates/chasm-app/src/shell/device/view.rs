@@ -31,7 +31,7 @@ use super::timeline::Room;
 use super::way::Says;
 use super::{
     CloseLink, DeviceEvent, DevicePane, KEY_CONTEXT, LINK_CONTEXT, Leave, Menu, OpenLink, Shot,
-    by_hand,
+    by_hand::{self, Row},
 };
 use crate::chat::ui;
 use crate::dev_control::maybe_target;
@@ -382,6 +382,11 @@ impl DevicePane {
     }
 
     fn pick(&mut self, pick: Pick, window: &mut Window, cx: &mut Context<Self>) {
+        // What is done on the device, or with the pane's keys, has them. The
+        // rest leaves them where the user had them.
+        if matches!(pick, Pick::Press(_) | Pick::Turn(_) | Pick::LookBack) {
+            window.focus(&self.focus, cx);
+        }
         match pick {
             Pick::Press(button) => self.press_button(button, cx),
             Pick::Turn(to) => self.rotate(to, cx),
@@ -391,10 +396,7 @@ impl DevicePane {
             Pick::CopyScreenshot => self.screenshot(Shot::Copy, cx),
             Pick::Relaunch => self.relaunch(window, cx),
             Pick::OpenLink => self.ask_for_link(window, cx),
-            Pick::Look(to) => {
-                let set = DeviceSetting::Appearance { to };
-                self.set_by_hand(set, "The appearance couldn't be changed", cx)
-            }
+            Pick::Look(to) => self.set_appearance(Some(to), window, cx),
             Pick::TextSize(to) => {
                 let set = DeviceSetting::TextSize { to: to.to_owned() };
                 self.set_by_hand(set, "The text size couldn't be changed", cx)
@@ -406,6 +408,29 @@ impl DevicePane {
             Pick::Defaults => self.back_to_defaults(cx),
             Pick::Menu(menu) => self.menu = Some(menu),
         }
+    }
+
+    /// Why nothing of the device can be set.
+    pub(super) fn set_blocked(&self) -> Option<&'static str> {
+        (!self.phase().is_live()).then_some("There is no running device here to set up.")
+    }
+
+    /// Sets how the device looks, or with none opens the menu of that.
+    pub(super) fn set_appearance(
+        &mut self,
+        to: Option<DeviceAppearance>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(to) = to else {
+            // The menu is over the live device.
+            self.show_live(window, cx);
+            self.read_settings(cx);
+            self.menu = Some(Menu::Appearance);
+            return cx.notify();
+        };
+        let set = DeviceSetting::Appearance { to };
+        self.set_by_hand(set, "The appearance couldn't be changed", cx)
     }
 
     fn toolbar(&self, live: bool, cx: &Context<Self>) -> Div {
@@ -550,8 +575,9 @@ impl DevicePane {
             )
     }
 
-    /// The menu of the button `owner`. It is closed, and the pane has the
-    /// keys again, by the time a choice is picked, which can open another.
+    /// The menu of the button `owner`. It is closed, and the keys are back
+    /// where they were, by the time a choice is picked, which can open
+    /// another.
     pub(super) fn menu<A: Clone + 'static>(
         owner: &'static str,
         items: &[MenuItem<A>],
@@ -565,7 +591,6 @@ impl DevicePane {
             move |choice, window, cx| {
                 let _ = picks.update(cx, |this, cx| {
                     close(this);
-                    window.focus(&this.focus, cx);
                     pick(this, choice, window, cx);
                     cx.notify();
                 });
@@ -604,6 +629,8 @@ impl DevicePane {
             .flex_none()
             .child(
                 ui::icon_button(OWNER, Icon::More, live)
+                    // The keys stay where they are, for the menu to give back.
+                    .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
                     .tooltip_beside(|_, cx| crate::tooltip::text("More", cx))
                     .when(live, |b| {
                         b.on_menu_click(
@@ -622,6 +649,49 @@ impl DevicePane {
                     }),
             )
             .children(menu.map(|menu| div().absolute().bottom_0().right_0().child(menu)))
+    }
+
+    /// What came of something that the line under the device has no room to
+    /// tell, or isn't there to.
+    fn notice_row(&self, row: Row, cx: &Context<Self>) -> Option<Div> {
+        let (id, close, told) = match row {
+            Row::Saved => (
+                "device-saved",
+                "device-saved-close",
+                &self.by_hand.saved.told,
+            ),
+            Row::Refused => (
+                "device-refused",
+                "device-refused-close",
+                &self.by_hand.refused.told,
+            ),
+        };
+        let told = told.clone()?;
+        let color = match told.failed {
+            true => style::fail(),
+            false => style::text2(),
+        };
+        let full = told.says.clone();
+        Some(
+            strip_row()
+                .debug_selector(move || id.into())
+                .child(
+                    div()
+                        .id(id)
+                        .flex_1()
+                        .min_w_0()
+                        .tooltip_beside(move |_, cx| crate::tooltip::text(full.clone(), cx))
+                        .child(on_two_lines(told, color)),
+                )
+                .child(
+                    ui::icon_button(close, Icon::X, true)
+                        .tooltip_beside(|_, cx| crate::tooltip::text("Close", cx))
+                        .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                            *this.by_hand.notice(row) = Default::default();
+                            cx.notify();
+                        })),
+                ),
+        )
     }
 
     /// Who has control, what that means for the other, and how to give it
@@ -1313,7 +1383,7 @@ impl DevicePane {
         let cancel = ui::button("device-link-cancel", "Cancel", ui::Tone::Secondary, true)
             .relative()
             .children(maybe_target(|| "device-link-cancel"))
-            .on_click(cx.listener(|this, _: &ClickEvent, window, cx| this.close_link(window, cx)));
+            .on_click(cx.listener(|this, _: &ClickEvent, window, cx| this.cancel_link(window, cx)));
         let label = if opening { "Opening…" } else { "Open" };
         let open = ui::button("device-link-open", label, ui::Tone::Primary, ready)
             .relative()
@@ -1946,7 +2016,7 @@ impl Render for DevicePane {
             .track_focus(&self.focus)
             .on_action(cx.listener(|this, _: &Leave, _, cx| this.leave(cx)))
             .on_action(cx.listener(|this, _: &OpenLink, window, cx| this.open_link(window, cx)))
-            .on_action(cx.listener(|this, _: &CloseLink, window, cx| this.close_link(window, cx)))
+            .on_action(cx.listener(|this, _: &CloseLink, window, cx| this.cancel_link(window, cx)))
             .on_drag_move(
                 cx.listener(|this, event: &DragMoveEvent<ExternalPaths>, window, cx| {
                     let over = event.bounds.contains(&event.event.position);
@@ -1980,6 +2050,8 @@ impl Render for DevicePane {
             .children(self.log_panel(cx))
             .children(self.band(cx))
             .children(self.saving_row(cx))
+            .children(self.notice_row(Row::Saved, cx))
+            .children(self.notice_row(Row::Refused, cx))
             .children(news)
             .child(match back {
                 true => self.past_strip(cx),

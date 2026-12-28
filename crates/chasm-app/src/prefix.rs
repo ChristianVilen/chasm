@@ -355,6 +355,13 @@ pub enum Cmd {
     RelaunchDeviceApp,
     /// Asks for a link to open on the device beside the chat.
     OpenDeviceLink,
+    /// Marks a part of what happened on the device to save as a video.
+    ClipDevice,
+    /// Sets the device beside the chat to light or dark.
+    LightDevice,
+    DarkDevice,
+    /// Asks how large the device's text is to be.
+    DeviceTextSize,
     /// Lists the kinds of devices to open one.
     ChooseDevice,
     /// Runs a configured popup: the call `n` of the keymap.

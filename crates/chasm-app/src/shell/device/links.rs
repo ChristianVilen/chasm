@@ -131,6 +131,24 @@ impl Shell {
         })
     }
 
+    /// Marks a clip of the device beside the chat, whose pane is shown for it.
+    pub(in crate::shell) fn clip_on_device(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(why) = self.device_past_blocked(cx) {
+            return self.hint(why, cx);
+        }
+        let Some(worktree) = self.selected_worktree() else {
+            return;
+        };
+        if self.shown_device_pane(cx).is_none() {
+            self.show_device(&worktree, cx);
+        }
+        let pane = self.device_pane(worktree, window, cx);
+        pane.update(cx, |pane, cx| pane.clip_once_known(cx));
+        cx.defer_in(window, |this, window, cx| {
+            this.focus_device(window, cx);
+        });
+    }
+
     /// Looks back on the device beside the chat, whose pane is shown for it,
     /// or goes back to live.
     pub(in crate::shell) fn look_back_on_device(

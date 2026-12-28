@@ -203,6 +203,7 @@ pub enum Verb {
     /// Open a URL, such as one of the app's own scheme
     #[command(display_order = 1)]
     OpenUrl {
+        /// The link, such as https://example.com or myapp://page
         url: String,
         #[command(flatten)]
         until: Until,

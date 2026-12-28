@@ -30,6 +30,7 @@ pub(super) fn save(
     progress: &dyn Fn(f32) -> bool,
 ) -> Result<Option<SharedString>, String> {
     use chasm_device_capture::{Drawn, ExportError, Part, export};
+    use std::io::ErrorKind;
 
     let home = crate::paths::home_dir().ok_or("there is no home directory")?;
     let dir = home.join("Downloads");
@@ -77,6 +78,14 @@ pub(super) fn save(
     match export(&dir.join(&file), whole, &parts, drawn, progress) {
         Ok(()) => Ok(Some(file.into())),
         Err(ExportError::CalledOff) => Ok(None),
+        Err(ExportError::Io(why)) => Err(match why.kind() {
+            ErrorKind::PermissionDenied => "no permission".to_owned(),
+            ErrorKind::StorageFull => "the disk is full".to_owned(),
+            ErrorKind::ReadOnlyFilesystem => "the disk is read-only".to_owned(),
+            // Of the folder, or of the recording that is read.
+            ErrorKind::NotFound => "a file or folder is missing".to_owned(),
+            kind => kind.to_string(),
+        }),
         Err(why) => Err(why.to_string()),
     }
 }
