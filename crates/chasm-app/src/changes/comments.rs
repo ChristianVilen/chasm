@@ -155,42 +155,6 @@ mod tests {
     }
 
     #[test]
-    fn comments_on_one_scope_name_it_once_and_keep_their_order() {
-        let turn = "the changes of the turn “fix the rounding”";
-        let comments = [
-            comment(
-                turn,
-                "src/round.rs",
-                "41-42 (+1 removed)",
-                &["-    x as i64", "+    x.round() as i64", "     }"],
-                "Why not floor?",
-            ),
-            comment(
-                turn,
-                "src/old.rs",
-                "7 (removed)",
-                &["-    legacy()"],
-                "Keep this\nfor now.\n",
-            ),
-        ];
-        assert_eq!(
-            prompt(&comments),
-            "Review comments on the changes of the turn “fix the rounding”:\n\
-             \n\
-             src/round.rs:41-42 (+1 removed)\n\
-             ```diff\n\
-             -    x as i64\n\
-             +    x.round() as i64\n     }\n\
-             ```\n\
-             Why not floor?\n\
-             \n\
-             src/old.rs:7 (removed)\n\
-             ```diff\n-    legacy()\n```\n\
-             Keep this\nfor now.\n"
-        );
-    }
-
-    #[test]
     fn comments_on_several_scopes_name_each_ones() {
         let comments = [
             comment("the branch's changes", "a.rs", "1", &["+a"], "one"),

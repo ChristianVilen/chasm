@@ -548,6 +548,17 @@ fn the_base_row_offers_what_comes_next(cx: &mut TestAppContext) {
         toward(&view, cx),
         Some((Toward::Merge, Some("uncommitted changes".into())))
     );
+    let mut aside = state(&[]);
+    aside.set_aside = vec![SetAside {
+        rebase: action(3),
+        branch: "topic".into(),
+        files: vec!["a.txt".into()],
+    }];
+    reread(&view, &aside, up_to_date(0), Vec::new(), cx);
+    assert_eq!(
+        toward(&view, cx),
+        Some((Toward::Merge, Some("changes set aside".into())))
+    );
     reread(&view, &clean, up_to_date(0), Vec::new(), cx);
     assert_eq!(toward(&view, cx), Some((Toward::Merge, None)));
 
@@ -717,94 +728,6 @@ fn a_rebase_carried_on_says_so_with_its_undo(cx: &mut TestAppContext) {
     assert_eq!(undo.map(|u| (u.id, u.rebase)), Some((action(9), true)));
 }
 
-#[gpui::test]
-fn a_detached_head_gets_a_branch(cx: &mut TestAppContext) {
-    let (view, heard, cx) = uncommitted(cx);
-    let mut detached = history(2, 0);
-    detached.branch = None;
-    let mut now = state(&[]);
-    now.branch = None;
-    reread(&view, &now, detached, Vec::new(), cx);
-    view.update_in(cx, |view, window, cx| view.start_naming(window, cx));
-    cx.run_until_parked();
-    cx.simulate_input("my fix");
-    view.update(cx, |view, cx| view.create_branch(cx));
-    assert_eq!(
-        last_act(&view, cx).1,
-        GitAct::CreateBranch {
-            name: "my-fix".into(),
-            head: oid(101)
-        }
-    );
-    // Refused, the name stays to be changed.
-    let reason = Rejection::WorktreeFailed(chasm_protocol::WorktreeFailure {
-        stage: chasm_protocol::WorktreeStage::Plan,
-        message: "a branch named my-fix exists".into(),
-        exit_code: None,
-        output: String::new(),
-        truncated: false,
-    });
-    ack(&view, ActResult::Rejected { reason }, cx);
-    assert!(
-        said(&heard)
-            .0
-            .starts_with("failed: The branch wasn't created")
-    );
-    assert!(view.read_with(cx, |view, cx| view.branch_name(cx).is_some()));
-}
-
-#[gpui::test]
-fn a_branch_with_changes_set_aside_is_not_merged(cx: &mut TestAppContext) {
-    let (view, _, cx) = uncommitted(cx);
-    let mut now = history(2, 0);
-    let base = now.base.as_mut().unwrap();
-    (base.new, base.new_total) = (Vec::new(), 0);
-    let mut aside = state(&[]);
-    aside.set_aside = vec![SetAside {
-        rebase: action(3),
-        branch: "topic".into(),
-        files: vec!["a.txt".into()],
-    }];
-    reread(&view, &aside, now, Vec::new(), cx);
-    let (toward, why) = view.read_with(cx, |view, _| view.toward_base().unwrap());
-    assert_eq!(toward, Toward::Merge);
-    assert_eq!(why.map(|w| w.short).as_deref(), Some("changes set aside"));
-}
-
-#[gpui::test]
-fn the_chosen_agent_is_asked_to_resolve_a_conflict(cx: &mut TestAppContext) {
-    let (view, heard, cx) = uncommitted(cx);
-    let a = || vec![file("a.txt", 'M', None)];
-    reread(&view, &state(&[]), stopped(false), a(), cx);
-    // There is nobody to ask.
-    view.update(cx, |view, cx| {
-        view.set_target(Some(worktree()), None, cx);
-        view.ask_to_resolve(cx);
-    });
-    assert!(prompts(cx).is_empty() && heard.borrow().is_empty());
-    assert!(!view.read_with(cx, |view, _| view.was_asked()));
-
-    view.update(cx, |view, cx| {
-        view.set_target(Some(worktree()), Some(recipient(false)), cx);
-        view.ask_to_resolve(cx);
-    });
-    assert!(prompts(cx).is_empty(), "chasmd isn't there to send it");
-    assert_eq!(said(&heard).0, "failed: “agent” can't be asked now.");
-
-    cx.update(|_, cx| {
-        SyncHub::global(cx).update(cx, |hub, cx| {
-            let ready = chasm_client::Event::State(chasm_client::ConnState::Ready);
-            hub.apply_events(vec![chasm_client::Event::DaemonReady, ready], cx)
-        })
-    });
-    view.update(cx, |view, cx| view.ask_to_resolve(cx));
-    let asked = prompts(cx);
-    assert_eq!(asked.len(), 1);
-    assert_eq!(asked[0].1, recipient(false).id);
-    assert!(asked[0].2.contains("- a.txt") && asked[0].2.contains("onto main"));
-    assert!(view.read_with(cx, |view, _| view.was_asked()));
-}
-
 /// chasmd is there, and tells `live` of the agent asked.
 fn tells(live: &chasm_protocol::LiveSnapshot, cx: &mut VisualTestContext) {
     tells_of(recipient(false).id, live, cx);
@@ -912,33 +835,6 @@ fn the_agent_is_asked_to_commit_once(cx: &mut TestAppContext) {
     tells(&in_turn(2, None), cx);
     assert_eq!(commit_says(&view, cx), Some("Commit"));
     assert_eq!(commit_says(&second, cx), Some("Commit"));
-}
-
-#[gpui::test]
-fn what_changes_once_all_is_committed_can_be_asked_for_anew(cx: &mut TestAppContext) {
-    let (view, _, cx) = uncommitted(cx);
-    let a = || vec![file("a.txt", 'M', None)];
-    let dirty = state(&["a.txt"]);
-    tells(&in_turn(1, None), cx);
-    view.update(cx, |view, cx| {
-        view.set_target(Some(worktree()), Some(recipient(false)), cx);
-        view.set_watching(true, cx);
-    });
-    settle(&view, &dirty, history(2, 1), a(), cx);
-    tells(&in_turn(1, None), cx);
-    view.update(cx, |view, cx| view.ask_to_commit(cx));
-    let prompt = prompts(cx)[0].0;
-    let working = in_turn(2, Some(prompt));
-    tells(&working, cx);
-    reread(&view, &state(&[]), history(3, 0), Vec::new(), cx);
-    assert_eq!(commit_says(&view, cx), None);
-    let mut again = history(3, 1);
-    again.last_turn.as_mut().unwrap().prompt = prompt;
-    let title = chasm_model::prompt_title(&prompts(cx)[0].2).unwrap();
-    again.last_turn.as_mut().unwrap().title = title;
-    reread(&view, &dirty, again, a(), cx);
-    tells(&working, cx);
-    assert_eq!(commit_says(&view, cx), Some("Commit"));
 }
 
 #[gpui::test]

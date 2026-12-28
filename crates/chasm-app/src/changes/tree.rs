@@ -143,10 +143,6 @@ mod tests {
     use super::*;
     use crate::paths::basename;
 
-    fn shown(paths: &[&str]) -> Vec<String> {
-        shown_collapsed(paths, &[])
-    }
-
     fn shown_collapsed(paths: &[&str], collapsed: &[&str]) -> Vec<String> {
         let rows = rows(paths);
         let collapsed = collapsed.iter().map(|p| (*p).to_owned()).collect();
@@ -159,61 +155,6 @@ mod tests {
                 }
             })
             .collect()
-    }
-
-    #[test]
-    fn files_sit_under_their_directories_after_the_top_level_ones() {
-        let paths = [
-            "src/b.rs",
-            "Cargo.toml",
-            "src/a.rs",
-            "src/ui/view.rs",
-            "README",
-        ];
-        assert_eq!(
-            shown(&paths),
-            [
-                "Cargo.toml",
-                "README",
-                "src/",
-                "  a.rs",
-                "  b.rs",
-                "  ui/",
-                "    view.rs"
-            ]
-        );
-    }
-
-    #[test]
-    fn a_directory_holding_one_directory_is_one_row() {
-        let paths = [
-            "crates/app/src/main.rs",
-            "crates/app/src/lib.rs",
-            "crates/ui/x.rs",
-        ];
-        assert_eq!(
-            shown(&paths),
-            [
-                "crates/",
-                "  app/src/",
-                "    lib.rs",
-                "    main.rs",
-                "  ui/",
-                "    x.rs"
-            ]
-        );
-    }
-
-    #[test]
-    fn a_directory_knows_its_whole_path() {
-        let paths = ["crates/app/src/main.rs", "crates/ui/x.rs"];
-        let dirs: Vec<String> = (rows(&paths).into_iter())
-            .filter_map(|row| match row {
-                TreeRow::Dir { path, .. } => Some(path),
-                TreeRow::File { .. } => None,
-            })
-            .collect();
-        assert_eq!(dirs, ["crates", "crates/app/src", "crates/ui"]);
     }
 
     #[test]

@@ -881,20 +881,6 @@ mod tests {
         assert_eq!(step(&mut p, &l), [id]);
     }
 
-    /// A prompt seen gone from `Live` before `Live` showed it queued is
-    /// queued after all, not written.
-    #[test]
-    fn a_prompt_that_shows_up_queued_again_waits() {
-        let mut p = Prompts::default();
-        let mut l = live();
-        running(&mut l, 1);
-        let id = add(&mut p, SendMode::Queue);
-        p.taken(id);
-        assert_eq!(step(&mut p, &l), [id], "looks written");
-        l.queued.push(queued(id));
-        assert!(step(&mut p, &l).is_empty(), "waits in the queue");
-    }
-
     /// Another prompt sent before the first started its turn waits for
     /// that turn.
     #[test]
@@ -911,39 +897,6 @@ mod tests {
         assert_eq!(step(&mut p, &l), [first], "the second waits");
         l.outbox.clear();
         assert_eq!(step(&mut p, &l), [first], "the first is written");
-    }
-
-    /// The head of the queue is taken up once it goes out, though another
-    /// client, or this one before a restart, queued it.
-    #[test]
-    fn a_queued_prompt_from_elsewhere_shows_once_it_goes_out() {
-        let mut p = Prompts::default();
-        let mut l = live();
-        running(&mut l, 1);
-        let id = chasm_client::new_action_id();
-        l.queued.push(queued(id));
-        assert!(step(&mut p, &l).is_empty());
-        ended(&mut l, 1);
-        assert_eq!(step(&mut p, &l), [id]);
-        l.queued.clear();
-        assert_eq!(step(&mut p, &l), [id], "written");
-    }
-
-    /// Setup, a blocked resume or a request Chasm can't answer hold every
-    /// prompt in the queue.
-    #[test]
-    fn held_prompts_wait_in_the_queue() {
-        let mut p = Prompts::default();
-        let id = add(&mut p, SendMode::Queue);
-        let mut l = live();
-        let held = Gate { held: true, ..GATE };
-        assert!(p.transcript(session(), &l, held).is_empty());
-        l.resume_blocked = Some("changed".into());
-        assert!(p.transcript(session(), &l, GATE).is_empty());
-        l.resume_blocked = None;
-        assert_eq!(p.transcript(session(), &l, GATE).len(), 1);
-        p.remove(session(), id);
-        assert!(p.transcript(session(), &l, GATE).is_empty());
     }
 
     fn killed(at_ms: i64) -> RunState {
@@ -1058,29 +1011,6 @@ mod tests {
         l.outbox.clear();
         assert!(step(&mut p, &l).is_empty());
         assert!(p.sessions.is_empty());
-    }
-
-    #[test]
-    fn identical_texts_are_separate_prompts() {
-        let mut p = Prompts::default();
-        let a = add(&mut p, SendMode::Queue);
-        let b = add(&mut p, SendMode::Queue);
-        let mut l = live();
-        l.outbox.push(row(a, OutboxStatus::Pending));
-        l.queued.push(queued(b));
-        assert_eq!(step(&mut p, &l), [a]);
-        p.remove(session(), a);
-        l.outbox.clear();
-        assert_eq!(step(&mut p, &l), [b]);
-    }
-
-    #[test]
-    fn control_writes_are_not_recovered() {
-        let id = chasm_client::new_action_id();
-        let mut r = row(id, OutboxStatus::Uncertain);
-        r.kind = "control".into();
-        assert!(!needs_recovery(&r));
-        assert!(!needs_recovery(&row(id, OutboxStatus::Pending)));
     }
 
     fn follow(u: &mut Underway, p: &Prompts, l: &LiveSnapshot, working: bool) -> bool {

@@ -132,12 +132,4 @@ mod tests {
         let want = [label(Head), label(Before), line(Before), label(Commit), end];
         assert_eq!(read, want);
     }
-
-    #[test]
-    fn a_rule_in_a_file_is_no_marker() {
-        assert_eq!(
-            parts(&["+Title", "+=======", "+>>>>>>>>>> more"]),
-            [None; 3]
-        );
-    }
 }

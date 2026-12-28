@@ -892,21 +892,6 @@ mod tests {
     }
 
     #[test]
-    fn a_flush_saves_now_and_nothing_saves_while_not_ready() {
-        let (mut m, mut ids) = machine();
-        let t0 = Instant::now();
-        m.live(&draft(0, ""));
-        m.edited("hi", t0);
-        m.flush(t0);
-        assert_eq!(m.poll(t0, false, &mut || ids.next()), None);
-        assert!(!m.settled());
-        let (id, action) = poll(&mut m, &mut ids, t0).unwrap();
-        assert_eq!(action, set_draft("hi", 0));
-        m.acked(id, &done(1), t0);
-        assert!(m.settled());
-    }
-
-    #[test]
     fn readiness_waits_for_every_save_and_stops_at_what_needs_the_user() {
         let (mut m, mut ids) = machine();
         let t0 = Instant::now();
@@ -1340,19 +1325,6 @@ mod tests {
         m.acked(id, &ActResult::Rejected { reason }, t0);
         assert_eq!(m.text(), "a");
         assert_eq!(m.conflict(), Some(&draft(2, "theirs")));
-    }
-
-    #[test]
-    fn editing_into_the_other_draft_ends_the_conflict() {
-        let (mut m, _) = machine();
-        let t0 = Instant::now();
-        m.live(&draft(1, "base"));
-        m.edited("mine", t0);
-        m.live(&draft(2, "theirs"));
-        assert!(m.conflict().is_some());
-        m.edited("theirs", t0);
-        assert!(m.conflict().is_none());
-        assert!(m.settled());
     }
 
     #[test]

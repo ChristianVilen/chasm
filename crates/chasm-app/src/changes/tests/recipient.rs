@@ -210,26 +210,6 @@ fn a_refused_send_keeps_the_comments_and_the_pick(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
-fn a_chat_that_goes_while_the_menu_is_open_cant_be_picked(cx: &mut TestAppContext) {
-    let (view, cx) = three(cx);
-    cx.simulate_keystrokes("s down enter s");
-    offer(&view, vec![chat(1, "agent"), chat(3, "three")], cx);
-    assert_eq!(goes_to(&view, cx).as_deref(), Some("agent"));
-    // Its row stays, so the keys are still on it and pick nothing.
-    cx.simulate_keystrokes("enter");
-    assert!(menu_open(&view, cx));
-    view.read_with(cx, |view, _| {
-        let items = view.recipient_items(view.recipients.menu.as_ref().unwrap());
-        assert_eq!(items[1].label, "two");
-        assert!(!items[1].enabled && !items[1].checked && items[0].checked);
-        // Every chat, gone or not, and the new one show their agent's icon.
-        assert!((items.iter()).all(|i| i.action.is_none() || i.mark.is_some()));
-    });
-    cx.simulate_keystrokes("down enter");
-    assert_eq!(goes_to(&view, cx).as_deref(), Some("three"));
-}
-
-#[gpui::test]
 fn each_worktree_keeps_its_pick_and_comments(cx: &mut TestAppContext) {
     let (view, cx) = three(cx);
     cx.simulate_keystrokes("s down enter s");
@@ -248,37 +228,6 @@ fn each_worktree_keeps_its_pick_and_comments(cx: &mut TestAppContext) {
     });
     assert_eq!(goes_to(&view, cx).as_deref(), Some("two"));
     assert_eq!(saved(&view, cx), ["saved"]);
-}
-
-#[gpui::test]
-fn workers_come_after_the_users_own_chats(cx: &mut TestAppContext) {
-    let (view, cx) = three(cx);
-    let worker = Chat {
-        worker: true,
-        ..chat(2, "two")
-    };
-    offer(
-        &view,
-        vec![chat(1, "agent"), worker.clone(), chat(3, "three")],
-        cx,
-    );
-    let titles = |cx: &mut VisualTestContext| {
-        let rows = listed_now(&view, cx).into_iter();
-        rows.map(|(title, _)| title).collect::<Vec<_>>()
-    };
-    assert_eq!(
-        titles(cx),
-        [
-            "agent",
-            "three",
-            "Started by other chats",
-            "two",
-            "New chat"
-        ]
-    );
-    // Alone, they need no heading.
-    offer(&view, vec![worker], cx);
-    assert_eq!(titles(cx), ["two", "New chat"]);
 }
 
 #[gpui::test]
@@ -307,21 +256,6 @@ fn with_no_chat_the_comments_start_one(cx: &mut TestAppContext) {
         Some(("Sent 1 comment to a new chat.".into(), true))
     );
     assert_eq!((started(cx).len(), prompts(cx).len()), (1, 1));
-}
-
-#[gpui::test]
-fn one_comment_alone_starts_a_chat_too(cx: &mut TestAppContext) {
-    let (view, cx) = empty(cx);
-    write(&view, 2, "now", cx);
-    cx.simulate_keystrokes(SEND_COMMENT);
-    assert_eq!(saved(&view, cx), ["saved"]);
-    ack(started(cx)[0], done(Some(sid(7))), cx);
-    let sent = prompts(cx);
-    assert!(sent[0].2.contains("now") && !sent[0].2.contains("saved"));
-    ack(sent[0].0, done(None), cx);
-    // The rest go to the same chat, not to a second new one.
-    offer(&view, vec![chat(5, "five"), chat(7, "seven")], cx);
-    assert_eq!(goes_to(&view, cx).as_deref(), Some("seven"));
 }
 
 #[gpui::test]

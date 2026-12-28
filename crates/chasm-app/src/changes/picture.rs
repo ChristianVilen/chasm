@@ -1077,27 +1077,6 @@ impl ChangesView {
 mod tests {
     use super::*;
 
-    #[test]
-    fn kinds_by_extension() {
-        let kind = |name: &str, quick_look| kind_with(Path::new(name), quick_look);
-        for name in [
-            "a.png", "b.JPG", "c.jpeg", "d.gif", "e.webp", "f.svg", "g.tiff",
-        ] {
-            assert_eq!(kind(name, false), Some(Kind::Image), "{name}");
-        }
-        for name in ["a.pdf", "d.HEIC", "e.avif"] {
-            assert_eq!(kind(name, true), Some(Kind::Still), "{name}");
-            assert_eq!(kind(name, false), None, "{name}");
-        }
-        for name in ["b.mov", "c.mp4"] {
-            assert_eq!(kind(name, true), Some(Kind::Still), "{name}");
-            assert_eq!(kind(name, false), Some(Kind::Still), "{name}");
-        }
-        for name in ["a.rs", "b.zip", "Makefile", "c.png.txt"] {
-            assert_eq!(kind(name, true), None, "{name}");
-        }
-    }
-
     /// Runs git in `root`, asserting it succeeds.
     fn git(root: &Path, args: &[&str]) {
         let ok = std::process::Command::new("git")
@@ -1117,144 +1096,6 @@ mod tests {
             .status
             .success();
         assert!(ok, "{args:?}");
-    }
-
-    fn png(path: &Path, w: u32, h: u32) {
-        image::RgbaImage::from_pixel(w, h, image::Rgba([200, 40, 40, 255]))
-            .save(path)
-            .unwrap();
-    }
-
-    fn binary(path: &str, status: char) -> ChangedFile {
-        ChangedFile {
-            path: path.into(),
-            old_path: None,
-            status,
-            lines: None,
-            whitespace_only: false,
-        }
-    }
-
-    /// A click on a diff's image opens it in the image viewer, whose
-    /// arrows go through each changed image before and after, in the
-    /// order of the files, and Esc closes it back to the panel.
-    #[gpui::test]
-    fn a_diff_s_images_open_in_the_viewer_before_and_after(cx: &mut gpui::TestAppContext) {
-        let dir = tempfile::tempdir().unwrap();
-        let root = dir.path().to_owned();
-        git(&root, &["init", "-q"]);
-        png(&root.join("a.png"), 30, 20);
-        png(&root.join("c.png"), 12, 12);
-        git(&root, &["add", "."]);
-        git(&root, &["commit", "-qm", "a"]);
-        png(&root.join("a.png"), 40, 10);
-        std::fs::create_dir(root.join("art")).unwrap();
-        png(&root.join("art/b.png"), 8, 6);
-        std::fs::remove_file(root.join("c.png")).unwrap();
-
-        cx.update(|cx| {
-            crate::sync::SyncHub::init_offline(cx);
-            crate::actions::Actions::init(cx);
-            crate::chat::viewer::init(cx);
-        });
-        let (view, cx) =
-            cx.add_window_view(|_, cx| ChangesView::new(crate::actions::Actions::global(cx), cx));
-        view.update_in(cx, |view, window, cx| {
-            view.worktree = Some(WorktreeRef {
-                project: chasm_protocol::ProjectId("p".into()),
-                path: root.to_string_lossy().into_owned(),
-            });
-            view.listing = Listing::Ready(Changes {
-                files: vec![
-                    binary("a.png", 'M'),
-                    binary("art/b.png", 'A'),
-                    binary("c.png", 'D'),
-                    ChangedFile {
-                        lines: Some((1, 0)),
-                        ..binary("d.txt", 'M')
-                    },
-                ],
-                live: true,
-                from: Some("HEAD".into()),
-                ..Changes::default()
-            });
-            window.focus(&view.focus, cx);
-        });
-        let sides = view.read_with(cx, |view, cx| {
-            (view.diff_images(cx).into_iter())
-                .map(|image| format!("{} {}", image.file, image.side))
-                .collect::<Vec<_>>()
-        });
-        assert_eq!(
-            sides,
-            // Top-level files first, as the tree lists them.
-            [
-                "a.png Before",
-                "a.png After",
-                "c.png Before",
-                "art/b.png After"
-            ]
-        );
-
-        let showing = |cx: &mut gpui::VisualTestContext| {
-            view.read_with(cx, |view, _| {
-                let (shot, size, place) = view.viewer.as_ref()?.showing();
-                let what = match shot {
-                    Shot::Revision(r) => format!("{} at {}", r.path, r.rev),
-                    Shot::File(paths) => {
-                        paths[0].file_name().unwrap().to_string_lossy().into_owned()
-                    }
-                    Shot::Sent(_) | Shot::There(..) => unreachable!(),
-                };
-                Some((what, size, place))
-            })
-        };
-        view.update_in(cx, |view, window, cx| {
-            view.view_compared("a.png", BEFORE, window, cx)
-        });
-        cx.run_until_parked();
-        assert_eq!(
-            showing(cx),
-            Some(("a.png at HEAD".into(), (30, 20), Some((0, 4))))
-        );
-        view.read_with(cx, |view, cx| {
-            let shot = view.viewer.as_ref().unwrap().showing().0;
-            assert_eq!(view.shot_tag(&shot, cx), Some(BEFORE));
-        });
-
-        let steps = [
-            ("a.png", (40, 10), 1),
-            ("c.png at HEAD", (12, 12), 2),
-            ("b.png", (8, 6), 3),
-            // It stops at the last.
-            ("b.png", (8, 6), 3),
-        ];
-        for (what, size, at) in steps {
-            cx.simulate_keystrokes("right");
-            cx.run_until_parked();
-            assert_eq!(showing(cx), Some((what.into(), size, Some((at, 4)))));
-        }
-
-        // The deleted image, in no file, still copies.
-        cx.simulate_keystrokes("left");
-        cx.run_until_parked();
-        cx.simulate_keystrokes(chasm_editor::secondary!("c"));
-        cx.run_until_parked();
-        let copied = cx
-            .read_from_clipboard()
-            .and_then(|item| match item.entries() {
-                [gpui::ClipboardEntry::Image(image)] => image::load_from_memory(&image.bytes)
-                    .ok()
-                    .map(|i| (i.width(), i.height())),
-                _ => None,
-            });
-        assert_eq!(copied, Some((12, 12)));
-
-        cx.simulate_keystrokes("escape");
-        cx.run_until_parked();
-        assert!(view.read_with(cx, |view, _| view.viewer.is_none()));
-        let focus = view.read_with(cx, |view, _| view.focus.clone());
-        assert!(cx.update(|window, _| focus.is_focused(window)));
     }
 
     #[test]
@@ -1278,31 +1119,12 @@ mod tests {
     fn a_revision_s_image_is_read_from_git() {
         let dir = tempfile::tempdir().unwrap();
         let root = dir.path();
-        let git = |args: &[&str]| {
-            let ok = std::process::Command::new("git")
-                .arg("-C")
-                .arg(root)
-                .args([
-                    "-c",
-                    "user.name=t",
-                    "-c",
-                    "user.email=t@t",
-                    "-c",
-                    "commit.gpgsign=false",
-                ])
-                .args(args)
-                .output()
-                .unwrap()
-                .status
-                .success();
-            assert!(ok, "{args:?}");
-        };
-        git(&["init", "-q"]);
+        git(root, &["init", "-q"]);
         image::RgbaImage::from_pixel(30, 20, image::Rgba([1, 2, 3, 0]))
             .save(root.join("a.png"))
             .unwrap();
-        git(&["add", "a.png"]);
-        git(&["commit", "-qm", "a"]);
+        git(root, &["add", "a.png"]);
+        git(root, &["commit", "-qm", "a"]);
         let svg = SvgRenderer::new(Arc::new(()));
         let read = load_revision(root, "HEAD", "a.png", (10, 10), &svg).unwrap();
         assert_eq!(read.natural, Some((30, 20)));

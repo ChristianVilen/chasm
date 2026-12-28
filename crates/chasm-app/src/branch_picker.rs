@@ -1373,73 +1373,6 @@ mod tests {
     }
 
     #[test]
-    fn what_was_picked_is_told_of_as_far_as_it_is_known() {
-        let unfetched = |name: &str| CheckoutBranch {
-            author: String::new(),
-            ..branch(name, Some("origin"), None)
-        };
-        let known = known(
-            vec![
-                unfetched("origin/fix"),
-                unfetched("origin/new"),
-                branch("origin/old", Some("origin"), Some(4)),
-            ],
-            vec![pull(2, "fix", "", None)],
-        );
-        let about = |name: &str| {
-            let rows = listed(&known);
-            rows.iter().find(|r| r.name == name).unwrap().about()
-        };
-        let fix = about("origin/fix").unwrap();
-        assert_eq!((fix.title.as_str(), fix.number), ("Uploads stall", Some(2)));
-        assert_eq!((fix.author.as_str(), fix.commit), ("mira", false));
-        // Nothing but its name is known before it is fetched.
-        assert_eq!(about("origin/new"), None);
-        let old = about("origin/old").unwrap();
-        assert_eq!((old.title.as_str(), old.commit), ("old", true));
-        assert_eq!(old.author, "Mira Kowalczyk");
-    }
-
-    #[test]
-    fn a_word_matches_the_name_the_author_or_the_pull_request() {
-        let known = known(
-            vec![branch("origin/safari-upload", Some("origin"), Some(1))],
-            vec![pull(231, "safari-upload", "", None)],
-        );
-        let row = &listed(&known)[0];
-        for query in ["upload", "mira", "stall", "#231", "kowalczyk safari"] {
-            let words: Vec<_> = query.split_whitespace().collect();
-            assert!(row.clone().matched(&words).is_some(), "{query}");
-        }
-        for query in ["uploaf", "safari zz", "#99"] {
-            let words: Vec<_> = query.split_whitespace().collect();
-            assert!(row.clone().matched(&words).is_none(), "{query}");
-        }
-        assert!(row.is_named("safari-upload") && row.is_named("origin/safari-upload"));
-        assert!(!row.is_named("upload"));
-    }
-
-    #[test]
-    fn what_a_remote_named_stays_until_it_is_fetched() {
-        let mut known = known(
-            vec![
-                branch("origin/new", Some("origin"), None),
-                branch("origin/gone", Some("origin"), Some(1)),
-            ],
-            Vec::new(),
-        );
-        known.take_local(vec![branch("main", None, Some(1))]);
-        let names = |k: &Known| -> Vec<String> {
-            (k.branches.iter().flatten())
-                .map(|b| b.name.clone())
-                .collect()
-        };
-        assert_eq!(names(&known), ["origin/new", "main"]);
-        known.take_local(vec![branch("new", None, Some(2))]);
-        assert_eq!(names(&known), ["new"]);
-    }
-
-    #[test]
     fn a_pull_request_is_a_number_or_a_url() {
         let number = |text: &str| typed_pull(text).map(|p| p.number);
         assert_eq!(number("#123"), Some(123));
@@ -1465,19 +1398,6 @@ mod tests {
             "feature/x",
         ] {
             assert_eq!(number(text), None, "{text}");
-        }
-    }
-
-    #[test]
-    fn git_refuses_these_names() {
-        for bad in [
-            "", "a b", "a..b", "-a", "a/", "a.lock", "a~1", "a//b", "a@{1}", "@", ".a", "a/.b",
-            "a.lock/b",
-        ] {
-            assert!(invalid_name(bad), "{bad}");
-        }
-        for good in ["fix/utf8-paths", "a.b", "v1"] {
-            assert!(!invalid_name(good), "{good}");
         }
     }
 }

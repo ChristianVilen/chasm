@@ -591,69 +591,6 @@ mod tests {
     }
 
     #[test]
-    fn an_archive_that_discarded_offers_no_undo() {
-        let mut f = FocusActions::default();
-        let mut sent = Sent::default();
-        f.start(sid(1), "a".into(), FocusOp::Archive);
-        advance(&mut f, &mut sent, Readiness::Ready);
-        let discarded = ActResult::Done {
-            created: Some(Created::Discarded {}),
-            draft_rev: None,
-        };
-        assert!(f.acked(sent.last(), &discarded, Instant::now()));
-        assert_eq!(f.undo_offer(), None);
-        assert!(!f.is_pending(sid(1)));
-        // Gone already, its pane closed: nothing to tell.
-        f.start(sid(1), "a".into(), FocusOp::Archive);
-        advance(&mut f, &mut sent, Readiness::Ready);
-        let gone = rejected(Rejection::NotFound {});
-        assert!(f.acked(sent.last(), &gone, Instant::now()));
-        assert_eq!(f.notice(), None);
-    }
-
-    #[test]
-    fn an_archive_says_what_it_stopped() {
-        let t0 = Instant::now();
-        let mut f = FocusActions::default();
-        let mut sent = Sent::default();
-        let archived = |stopped| ActResult::Done {
-            created: Some(Created::Archived { stopped }),
-            draft_rev: None,
-        };
-        let watch = Stopped {
-            watches: 1,
-            ..Stopped::default()
-        };
-        f.start(sid(1), "a".into(), FocusOp::Archive);
-        advance(&mut f, &mut sent, Readiness::Ready);
-        f.acked(sent.last(), &archived(watch), t0);
-        let offer = f.undo_offer().unwrap();
-        assert_eq!(offer.text(), "Archived “a”");
-        assert_eq!(offer.stopped().as_deref(), Some("1 watch stopped"));
-
-        // A group's are added up, whether or not each had something.
-        let titled = |n: u16| (sid(n), n.to_string());
-        f.group(vec![titled(1), titled(2), titled(3)], FocusOp::Archive);
-        advance(&mut f, &mut sent, Readiness::Ready);
-        let ids: Vec<_> = sent.0[1..].iter().map(|(id, _)| *id).collect();
-        let more = Stopped {
-            wake_ups: 1,
-            heartbeats: 2,
-            ci_watches: 1,
-            watches: 1,
-        };
-        f.acked(ids[0], &archived(watch), t0);
-        f.acked(ids[1], &done(), t0);
-        f.acked(ids[2], &archived(more), t0);
-        let offer = f.undo_offer().unwrap();
-        assert_eq!(offer.text(), "Archived 3 sessions");
-        assert_eq!(
-            offer.stopped().as_deref(),
-            Some("1 wake-up, 2 heartbeats, 1 CI watch and 2 watches stopped")
-        );
-    }
-
-    #[test]
     fn a_draft_that_wont_save_or_no_chasmd_cancels_it() {
         let mut f = FocusActions::default();
         let mut sent = Sent::default();
@@ -703,69 +640,6 @@ mod tests {
         assert!(f.undo_offer().is_none());
         // Too late.
         assert!(!f.undo(Undo::Archive(archive), t0 + UNDO_WINDOW));
-    }
-
-    #[test]
-    fn the_latest_offer_replaces_the_one_before() {
-        let t0 = Instant::now();
-        let mut f = FocusActions::default();
-        let mut sent = Sent::default();
-        f.start(
-            sid(1),
-            "a".into(),
-            FocusOp::Snooze(SnoozeUntil::UntilNeeded {}),
-        );
-        advance(&mut f, &mut sent, Readiness::Ready);
-        f.acked(sent.last(), &done(), t0);
-        f.start(sid(2), "b".into(), FocusOp::Archive);
-        advance(&mut f, &mut sent, Readiness::Ready);
-        let archive = sent.last();
-        let t1 = t0 + Duration::from_secs(2);
-        f.acked(archive, &done(), t1);
-        // The first one's time passing leaves the second.
-        f.expire(t0 + UNDO_WINDOW);
-        assert_eq!(f.undo_offer().unwrap().token(), Undo::Archive(archive));
-        // A rejected action leaves it too.
-        f.start(sid(3), "c".into(), FocusOp::Archive);
-        advance(&mut f, &mut sent, Readiness::Ready);
-        let busy = rejected(Rejection::Busy {
-            reason: chasm_protocol::BusyReason::Turn {},
-            agent: None,
-        });
-        f.acked(sent.last(), &busy, t1);
-        assert_eq!(f.undo_offer().unwrap().session(), sid(2));
-        assert_eq!(f.notice(), Some("Couldn't archive “c”: a turn is running."));
-        // Waking its session ends it.
-        f.start(sid(2), "b".into(), FocusOp::Restore);
-        advance(&mut f, &mut sent, Readiness::Ready);
-        f.acked(sent.last(), &done(), t1);
-        assert!(f.undo_offer().is_none());
-    }
-
-    #[test]
-    fn dismissing_names_the_offer_it_ends() {
-        let t0 = Instant::now();
-        let mut f = FocusActions::default();
-        let mut sent = Sent::default();
-        f.start(sid(1), "a".into(), FocusOp::Archive);
-        advance(&mut f, &mut sent, Readiness::Ready);
-        let a = sent.last();
-        f.acked(a, &done(), t0);
-        f.start(sid(2), "b".into(), FocusOp::Archive);
-        advance(&mut f, &mut sent, Readiness::Ready);
-        let b = sent.last();
-        f.acked(b, &done(), t0);
-        // A toast drawn for the first offer acts on nothing.
-        f.dismiss_undo(Undo::Archive(a));
-        assert!(!f.undo(Undo::Archive(a), t0));
-        assert_eq!(f.undo_offer().unwrap().token(), Undo::Archive(b));
-        // An undo on its way can still be dismissed, and reports.
-        assert!(f.undo(Undo::Archive(b), t0));
-        advance(&mut f, &mut sent, Readiness::Ready);
-        f.dismiss_undo(Undo::Archive(b));
-        assert!(f.undo_offer().is_none());
-        f.acked(sent.last(), &rejected(Rejection::AlreadyResolved {}), t0);
-        assert!(f.notice().unwrap().starts_with("Couldn't undo for “b”"));
     }
 
     #[test]

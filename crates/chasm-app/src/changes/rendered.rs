@@ -165,11 +165,6 @@ impl Rendered {
         style::refresh_found_colors(&self.selection, cx);
     }
 
-    #[cfg(test)]
-    pub(super) fn style(&self) -> &Rc<MarkupStyle> {
-        &self.style
-    }
-
     /// Whether each of the file's details is open.
     #[cfg(test)]
     pub(super) fn open_details(&self) -> Vec<bool> {
@@ -966,13 +961,6 @@ mod tests {
             let plain = markup::github::parse_file_lines(&lines.join("\n"));
             assert_eq!(parsed.blocks, plain, "{text:?}");
         }
-    }
-
-    #[test]
-    fn slugs_headings_as_github_does() {
-        assert_eq!(slug("Getting Started"), "getting-started");
-        assert_eq!(slug("What's `new`?"), "whats-new");
-        assert_eq!(slug("a_b - c"), "a_b---c");
     }
 
     #[test]

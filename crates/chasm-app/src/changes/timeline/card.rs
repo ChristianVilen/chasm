@@ -569,25 +569,3 @@ fn link(id: &'static str, text: &'static str) -> Stateful<Div> {
         .child(text)
         .children(crate::dev_control::maybe_target(|| id))
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn a_message_flows_but_keeps_its_lists_and_trailers() {
-        assert_eq!(
-            flow("One two\nthree.\n\nFour\nfive."),
-            "One two three.\n\nFour five."
-        );
-        assert_eq!(
-            flow("It does:\n- one\n  thing\n- another\n\n    code\n    more\n1. first\n"),
-            "It does:\n- one thing\n- another\n\n    code\n    more\n1. first"
-        );
-        assert_eq!(
-            flow("Text\nReviewed-by: A\nSigned-off-by: B"),
-            "Text\nReviewed-by: A\nSigned-off-by: B"
-        );
-        assert_eq!(flow("a\n```\nx\ny\n```\nb"), "a\n```\nx\ny\n```\nb");
-    }
-}

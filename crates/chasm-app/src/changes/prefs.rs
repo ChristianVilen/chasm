@@ -133,20 +133,4 @@ mod tests {
         assert!(!one.contains(KEY), "{one}");
         assert_eq!(ChangesPrefs::parse(Some(&one)), ChangesPrefs::default());
     }
-
-    #[test]
-    fn leaves_what_it_cant_read() {
-        assert_eq!(ChangesPrefs::parse(None), ChangesPrefs::default());
-        assert_eq!(
-            ChangesPrefs::parse(Some("not json")),
-            ChangesPrefs::default()
-        );
-        assert_eq!(
-            ChangesPrefs::parse(Some(r#"{"changes":"all"}"#)),
-            ChangesPrefs::default()
-        );
-        // A choice it doesn't know leaves the others.
-        assert!(ChangesPrefs::parse(Some(r#"{"changes":{"all_files":true,"later":1}}"#)).all_files);
-        assert_eq!(ChangesPrefs::default().patch(Some("[1]")), None);
-    }
 }

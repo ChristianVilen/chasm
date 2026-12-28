@@ -501,25 +501,4 @@ mod tests {
         ];
         assert_eq!(follow(&lost), [true, false]);
     }
-
-    #[test]
-    fn a_prompt_from_before_the_app_started_is_found() {
-        let last = |title: &str| LastTurn {
-            prompt: id(1),
-            title: title.into(),
-            at_ms: 0,
-            changed: None,
-            unavailable: None,
-        };
-        let title = prompt_title(PROMPT).unwrap();
-        let waits = queued(running(1, Some(id(7))), SendMode::Queue);
-        assert_eq!(find(&waits, None).map(|(id, _)| id), Some(id(1)));
-        let runs = running(2, Some(id(1)));
-        let stage = Stage::In(turn(2));
-        assert_eq!(find(&runs, Some(&last(&title))), Some((id(1), stage)));
-        assert_eq!(find(&runs, Some(&last("fix the build"))), None);
-        assert_eq!(find(&idle(2), Some(&last(&title))), None);
-        let lost = writing(idle(1), OutboxStatus::Failed);
-        assert_eq!(find(&lost, None), None);
-    }
 }

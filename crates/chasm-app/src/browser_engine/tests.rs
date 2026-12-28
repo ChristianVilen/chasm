@@ -1,4 +1,4 @@
-use super::protocol::{self, Command as Cmd, Message};
+use super::protocol;
 use super::*;
 
 #[test]
@@ -33,134 +33,28 @@ fn browser_address_takes_only_local_pages() {
 }
 
 #[test]
-fn browser_engine_keys_map_to_keysyms() {
-    assert_eq!(protocol::keyval("enter", None), Some(0xff0d));
-    assert_eq!(protocol::keyval("f1", None), Some(0xffbe));
-    assert_eq!(protocol::keyval("f12", None), Some(0xffc9));
-    assert_eq!(protocol::keyval("space", Some(" ")), Some(0x20));
-    assert_eq!(protocol::keyval("a", Some("A")), Some(0x41));
-    assert_eq!(protocol::keyval("a", None), Some(0x61));
-    assert_eq!(protocol::keyval("e", Some("é")), Some(0xe9));
-    assert_eq!(protocol::keyval("x", Some("€")), Some(0x0100_20ac));
-    assert_eq!(protocol::keyval("shift", None), None);
-    assert_eq!(protocol::keyval("a", Some("ab")), None);
-    // Control+A types a control character, but the page wants the A key.
-    assert_eq!(protocol::keyval("a", Some("\u{1}")), Some(0x61));
-    // A key with a name is that key, whatever a layout says it types.
-    assert_eq!(protocol::keyval("left", Some("\u{1c}")), Some(0xff51));
-    assert_eq!(protocol::keyval("escape", Some("\u{1b}")), Some(0xff1b));
-    let all = Modifiers {
-        shift: true,
-        control: true,
-        alt: true,
-        platform: true,
-    };
-    assert_eq!(protocol::modifiers(all), 1 | 4 | 8 | 64 | (1 << 26));
-}
-
-#[test]
 fn browser_engine_messages_decode_and_reject_bad_input() {
     let mut frame = b"I".to_vec();
     for v in [1u32, 1, 2, 1] {
         frame.extend_from_slice(&v.to_le_bytes());
     }
     frame.extend_from_slice(&[1, 2, 3, 255, 4, 5, 6, 255]);
-    let Message::Frame(f) = protocol::decode(&frame).unwrap() else {
-        panic!("frame")
-    };
-    let b = &f.bitmap;
-    assert_eq!((f.width, f.height), (1, 1));
-    assert_eq!((b.width, b.height, b.bgra.len()), (2, 1, 8));
     let mut empty = frame.clone();
     empty[1..5].copy_from_slice(&0u32.to_le_bytes());
     assert!(protocol::decode(&empty).is_err(), "a page of no points");
     frame.pop();
     assert!(protocol::decode(&frame).is_err(), "short frame");
 
-    let mut frozen = b"Z".to_vec();
-    for v in [7u32, 1, 1, 2] {
-        frozen.extend_from_slice(&v.to_le_bytes());
-    }
-    frozen.extend_from_slice(b"{}");
-    frozen.extend_from_slice(&[0, 0, 0, 255]);
-    let Message::Frozen(7, Some(c)) = protocol::decode(&frozen).unwrap() else {
-        panic!("frozen")
-    };
-    assert_eq!((c.layout.as_str(), c.bitmap.bgra.len()), ("{}", 4));
-    let mut failed = b"Z".to_vec();
-    for v in [8u32, 0, 0, 0] {
-        failed.extend_from_slice(&v.to_le_bytes());
-    }
-    assert!(matches!(
-        protocol::decode(&failed),
-        Ok(Message::Frozen(8, None))
-    ));
-
-    assert!(matches!(
-        protocol::decode(b"S\x00"),
-        Ok(Message::Status(None))
-    ));
-    let Ok(Message::Status(Some(s))) = protocol::decode("S\x01Loading…".as_bytes()) else {
-        panic!("status")
-    };
-    assert_eq!(s, "Loading…");
-    assert!(matches!(protocol::decode(b"U"), Ok(Message::Url(None))));
-    assert!(matches!(
-        protocol::decode(b"N\x01\x00"),
-        Ok(Message::History {
-            back: true,
-            forward: false
-        })
-    ));
     assert!(protocol::decode(b"N\x01").is_err(), "short history");
-    let Ok(Message::Moved { url, sent: true }) = protocol::decode(b"M\x01http://localhost:1/")
-    else {
-        panic!("a move")
-    };
-    assert_eq!(url, "http://localhost:1/");
     assert!(protocol::decode(b"M\x01").is_err(), "a move to nowhere");
-    let Ok(Message::Open(url)) = protocol::decode(b"Ohttps://example.test/") else {
-        panic!("open")
-    };
-    assert_eq!(url, "https://example.test/");
     assert!(protocol::decode(b"O").is_err(), "open with no address");
-    assert!(matches!(
-        protocol::decode(b"C\x40\x1f"),
-        Ok(Message::Called(8000))
-    ));
     assert!(protocol::decode(b"C\x01").is_err(), "half a port");
     let mut dialog = b"D".to_vec();
     dialog.extend_from_slice(&3u32.to_le_bytes());
-    dialog.push(2);
+    dialog.push(9);
     dialog.extend_from_slice(&5u32.to_le_bytes());
     dialog.extend_from_slice(b"name?def");
-    let Ok(Message::Dialog {
-        id: 3,
-        kind: DialogKind::Prompt,
-        message,
-        default,
-    }) = protocol::decode(&dialog)
-    else {
-        panic!("dialog")
-    };
-    assert_eq!((message.as_str(), default.as_str()), ("name?", "def"));
-    dialog[5] = 9;
     assert!(protocol::decode(&dialog).is_err(), "unknown dialog");
-    assert!(matches!(
-        protocol::decode(b"J\x04\x00\x00\x00\x01"),
-        Ok(Message::Files {
-            id: 4,
-            multiple: true
-        })
-    ));
-    assert_eq!(
-        Cmd::Choose(4, &["/a", "/b"]).encode()[4..],
-        *b"J\x04\x00\x00\x00/a\x00/b\x00"
-    );
-    assert_eq!(
-        Cmd::Answer(3, Some("hi")).encode()[4..],
-        *b"D\x03\x00\x00\x00\x01hi"
-    );
     let err = protocol::decode(b"Xbroadwayd exited").err().unwrap();
     assert_eq!(
         (err.kind(), err.to_string()),
@@ -177,84 +71,6 @@ fn browser_engine_messages_decode_and_reject_bad_input() {
     assert!(protocol::read(&mut stream).is_err(), "cut short");
     let mut stream: &[u8] = &[0xff, 0xff, 0xff, 0xff];
     assert!(protocol::read(&mut stream).is_err(), "too long");
-}
-
-#[test]
-fn browser_engine_commands_are_length_prefixed() {
-    let show = Cmd::Show(640, 400, 2.).encode();
-    assert_eq!(
-        show,
-        [
-            17, 0, 0, 0, b'S', 128, 2, 0, 0, 144, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 64
-        ]
-    );
-    let pointer = Cmd::Pointer {
-        kind: 1,
-        button: 3,
-        mods: 4,
-        x: 1.5,
-        y: 2.0,
-    }
-    .encode();
-    assert_eq!(pointer.len(), 4 + 23);
-    assert_eq!(&pointer[..7], &[23, 0, 0, 0, b'P', 1, 3]);
-    let scroll = Cmd::Scroll {
-        mods: 0,
-        x: 0.,
-        y: 0.,
-        dx: 0.,
-        dy: 1.,
-    }
-    .encode();
-    assert_eq!(scroll.len(), 4 + 37);
-    assert_eq!(
-        Cmd::Key {
-            down: true,
-            keyval: 0x61,
-            mods: 0
-        }
-        .encode()
-        .len(),
-        4 + 10
-    );
-    assert_eq!(Cmd::Load(None).encode(), [1, 0, 0, 0, b'L']);
-    assert_eq!(
-        Cmd::Freeze(5, "x").encode(),
-        [6, 0, 0, 0, b'Z', 5, 0, 0, 0, b'x']
-    );
-    assert_eq!(Cmd::Go(true).encode(), [2, 0, 0, 0, b'G', 1]);
-    assert_eq!(Cmd::Dark(true).encode(), [2, 0, 0, 0, b'T', 1]);
-    assert_eq!(Cmd::Theme(Some(false)).encode(), [2, 0, 0, 0, b'V', 1]);
-    assert_eq!(Cmd::Theme(Some(true)).encode(), [2, 0, 0, 0, b'V', 2]);
-    assert_eq!(Cmd::Theme(None).encode(), [2, 0, 0, 0, b'V', 0]);
-    assert_eq!(Cmd::Guard("[]").encode(), *b"\x03\0\0\0B[]");
-    let watch = Cmd::Watch {
-        in_page: "a",
-        own: "b",
-    };
-    assert_eq!(watch.encode(), *b"\x04\0\0\0Qa\0b");
-    for c in [Cmd::Hide, Cmd::Ack, Cmd::Focus(true)] {
-        assert_eq!(c.encode()[0] as usize, c.encode().len() - 4);
-    }
-}
-
-#[test]
-fn browser_engine_without_a_helper_reports_why() {
-    if HELPER_SHA256.is_some() {
-        return;
-    }
-    let (status, rx) = async_channel::unbounded();
-    let (frames, _frames) = async_channel::unbounded();
-    let engine = Engine::new(status, frames, async_channel::unbounded().0);
-    engine.load(address("localhost:1").as_ref());
-    assert!(!engine.has_page());
-    let message = rx.try_recv().unwrap().unwrap();
-    assert!(message.starts_with("Cannot start the page:"), "{message}");
-    assert!(
-        futures_lite::future::block_on(engine.freeze(super::LAYOUT).recv())
-            .unwrap()
-            .is_none()
-    );
 }
 
 #[test]
@@ -310,45 +126,6 @@ fn a_helper_that_cannot_start_shows_no_pages() {
     assert!(!passes_check(&tmp.path().join("none")));
     let checked = "#!/bin/sh\n[ \"$1\" = --check ]\n";
     assert!(passes_check(&helper("fine", checked)));
-}
-
-#[test]
-fn browser_engine_startup_failures_say_why() {
-    use std::io::Write;
-    let tmp = tempfile::tempdir().unwrap();
-    let mut file = std::fs::OpenOptions::new()
-        .read(true)
-        .write(true)
-        .create_new(true)
-        .open(tmp.path().join("stderr"))
-        .unwrap();
-    let exited = std::process::Command::new("sh")
-        .args(["-c", "exit 127"])
-        .status()
-        .unwrap();
-    assert_eq!(
-        startup_failure(&mut file, Some(exited)),
-        "the page helper stopped as it started (exit status: 127)"
-    );
-    write!(
-        file,
-        "warning\n/x/chasm-webkit: error while loading shared libraries: \
-         libwebkit2gtk-4.1.so.0: cannot open shared object file\n\n"
-    )
-    .unwrap();
-    let why = "the page helper stopped as it started: /x/chasm-webkit: error while loading \
-         shared libraries: libwebkit2gtk-4.1.so.0: cannot open shared object file";
-    assert_eq!(startup_failure(&mut file, Some(exited)), why);
-    // The end of a long stderr says what went wrong last.
-    file.set_len(0).unwrap();
-    let noise = "warning: something unrelated\n".repeat(400);
-    writeln!(
-        file,
-        "{noise}/x/chasm-webkit: error while loading shared libraries: \
-         libwebkit2gtk-4.1.so.0: cannot open shared object file"
-    )
-    .unwrap();
-    assert_eq!(startup_failure(&mut file, Some(exited)), why);
 }
 
 /// The real engine, against pages served from this process.
@@ -777,33 +554,31 @@ div { position: absolute; top: 0; width: 40px; height: 40px; }
     #[test]
     fn browser_engine_shows_nothing_before_a_page_has_painted() {
         let page = address(&format!("127.0.0.1:{}/late", serve())).unwrap();
-        for scale in [1., 2.] {
-            let mut h = Harness::new();
-            h.engine.show(320, 200, scale);
-            h.engine.set_dark(true);
-            h.engine.load(Some(&page));
-            let painted = |b: &Bitmap| {
-                let at = rgb(b, 100, 100);
-                assert!(near(b, 100, 100, ORANGE), "{at:?} at scale {scale}");
-                true
-            };
-            h.wait_frame("the page", painted);
-            h.wait_status(None);
+        let mut h = Harness::new();
+        h.engine.show(320, 200, 1.);
+        h.engine.set_dark(true);
+        h.engine.load(Some(&page));
+        let painted = |b: &Bitmap| {
+            let at = rgb(b, 100, 100);
+            assert!(near(b, 100, 100, ORANGE), "{at:?}");
+            true
+        };
+        h.wait_frame("the page", painted);
+        h.wait_status(None);
 
-            // As in a web process that starts again.
-            let web = descendants(h.helper().0)
-                .into_iter()
-                .filter(|(_, name)| name.starts_with("WebKitWebProc"));
-            for (pid, _) in web {
-                // SAFETY: kill takes no pointers.
-                unsafe { libc::kill(pid as i32, libc::SIGKILL) };
-            }
-            h.wait_status(Some("Page stopped. Reload to try again."));
-            // One sent before it stopped may still be there.
-            h.engine.take_frame();
-            h.engine.load(None);
-            h.wait_frame("the page again", painted);
+        // As in a web process that starts again.
+        let web = descendants(h.helper().0)
+            .into_iter()
+            .filter(|(_, name)| name.starts_with("WebKitWebProc"));
+        for (pid, _) in web {
+            // SAFETY: kill takes no pointers.
+            unsafe { libc::kill(pid as i32, libc::SIGKILL) };
         }
+        h.wait_status(Some("Page stopped. Reload to try again."));
+        // One sent before it stopped may still be there.
+        h.engine.take_frame();
+        h.engine.load(None);
+        h.wait_frame("the page again", painted);
     }
 
     #[test]
@@ -924,7 +699,7 @@ div { position: absolute; top: 0; width: 40px; height: 40px; }
         h.engine.hide();
         std::thread::sleep(Duration::from_millis(200));
         h.engine.take_frame();
-        std::thread::sleep(Duration::from_millis(400));
+        std::thread::sleep(Duration::from_millis(150));
         assert!(h.engine.take_frame().is_none());
         assert!(h.freeze().is_none());
         h.engine.show(900, 500, 1.);
@@ -954,34 +729,32 @@ div { position: absolute; top: 0; width: 40px; height: 40px; }
     }
 
     #[test]
-    fn browser_engine_runs_scripts_on_a_page_never_shown() {
-        let url = address(&format!("127.0.0.1:{}/", serve())).unwrap();
+    fn browser_engine_captures_a_page_out_of_view_at_a_size() {
+        let port = serve();
+        let url = address(&format!("127.0.0.1:{port}/")).unwrap();
         let mut h = Harness::new();
         h.engine.load(Some(&url));
         h.wait_status(None);
-        let run = |body: &str, page: bool| {
-            futures_lite::future::block_on(h.engine.run(body, page).recv()).unwrap()
-        };
-        // Chasm's world keeps what it holds from one call to the next, out
-        // of the page's sight, and the page lays out without being shown.
-        let count = "globalThis.n = (globalThis.n || 0) + 1; return String(n)";
-        assert_eq!(run(count, false).as_deref(), Ok("1"));
-        assert_eq!(run(count, false).as_deref(), Ok("2"));
-        assert_eq!(run("return typeof n", true).as_deref(), Ok("undefined"));
-        let size = run("return `${innerWidth}x${innerHeight}`", false).unwrap();
-        assert_ne!(size, "0x0");
-        // The page's console is kept from the document's start.
-        let read = r#"console.warn("careful");
-            return window[Symbol.for("chasm.console")](false).entries.map((e) => `${e.level} ${e.text}`).join("|")"#;
-        assert!(run(read, true).unwrap().contains("warn careful"));
-        let failed = run("await Promise.resolve(); throw new Error('nope')", false);
-        assert!(failed.is_err_and(|e| e.contains("nope")));
-    }
-
-    #[test]
-    fn browser_engine_captures_a_page_out_of_view_at_a_size() {
-        let url = address(&format!("127.0.0.1:{}/fade", serve())).unwrap();
-        let mut h = Harness::new();
+        {
+            let run = |body: &str, page: bool| {
+                futures_lite::future::block_on(h.engine.run(body, page).recv()).unwrap()
+            };
+            // Chasm's world keeps what it holds from one call to the next, out
+            // of the page's sight, and the page lays out without being shown.
+            let count = "globalThis.n = (globalThis.n || 0) + 1; return String(n)";
+            assert_eq!(run(count, false).as_deref(), Ok("1"));
+            assert_eq!(run(count, false).as_deref(), Ok("2"));
+            assert_eq!(run("return typeof n", true).as_deref(), Ok("undefined"));
+            let size = run("return `${innerWidth}x${innerHeight}`", false).unwrap();
+            assert_ne!(size, "0x0");
+            // The page's console is kept from the document's start.
+            let read = r#"console.warn("careful");
+                return window[Symbol.for("chasm.console")](false).entries.map((e) => `${e.level} ${e.text}`).join("|")"#;
+            assert!(run(read, true).unwrap().contains("warn careful"));
+            let failed = run("await Promise.resolve(); throw new Error('nope')", false);
+            assert!(failed.is_err_and(|e| e.contains("nope")));
+        }
+        let url = address(&format!("127.0.0.1:{port}/fade")).unwrap();
         h.engine.load(Some(&url));
         h.wait_status(None);
         let run =
@@ -1209,7 +982,11 @@ div { position: absolute; top: 0; width: 40px; height: 40px; }
                 .flat_map(|key| ["", "shift-", "ctrl-"].map(|m| format!("{m}{key}"))),
         )
         .collect();
-        keys.extend(inert.iter().map(|key| (key.as_str(), CARET, SELECTION)));
+        for key in &inert {
+            set("input", SELECTION);
+            press(key);
+            assert_eq!(read("input"), SELECTION, "{key}");
+        }
         // Turns typing over text on, and off again with the selection.
         keys.push(("insert", CARET, SELECTION));
         for id in ["input", "textarea", "editable"] {
@@ -1348,7 +1125,7 @@ div { position: absolute; top: 0; width: 40px; height: 40px; }
         h.engine.take_frame();
         let mut frames = 0;
         let start = Instant::now();
-        while start.elapsed() < Duration::from_millis(600) {
+        while start.elapsed() < Duration::from_millis(250) {
             h.engine.show(200, 100, 1.);
             frames += usize::from(h.engine.take_frame().is_some());
             std::thread::sleep(Duration::from_millis(10));

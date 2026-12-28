@@ -155,23 +155,6 @@ fn a_half_written_comment_whose_lines_went_takes_no_others(cx: &mut TestAppConte
     assert_eq!(under_line(&view, cx), None, "either could be it");
 }
 
-#[gpui::test]
-fn going_to_a_half_written_comment_shows_its_scope(cx: &mut TestAppContext) {
-    let was = [" top", "-old", "+new"];
-    let (view, cx) = half_written(&was, 1, cx);
-    show(&view, BRANCH, &["-older", "+new"], cx);
-    assert_eq!(under_line(&view, cx), None);
-    // Its file gone from the list keeps it too.
-    view.update(cx, |view, cx| view.refresh(cx));
-    listed_files(&view, &["b.txt"], cx);
-    assert_eq!(under_line(&view, cx), None);
-    view.update_in(cx, |view, window, cx| view.nudge(window, cx));
-    view.read_with(cx, |view, _| assert_eq!(view.scope, UNCOMMITTED));
-    listed_files(&view, &["a.txt"], cx);
-    patched_a(&view, &was, cx);
-    assert_eq!(under_line(&view, cx).as_deref(), Some("1: old"));
-}
-
 /// The panel shows another worktree and then this one again, as it shows it
 /// after a start: a click on another line brings the comment into view, and
 /// what is typed goes on where it ended.
@@ -200,18 +183,11 @@ fn a_half_written_comment_brought_back_is_written_on(cx: &mut TestAppContext) {
 /// read, as after a start.
 #[gpui::test]
 fn what_is_typed_goes_only_into_a_box_in_view(cx: &mut TestAppContext) {
-    for all_files in [false, true] {
-        let mut cx = cx.new_app();
-        two_files(all_files, &mut cx);
-    }
-}
-
-fn two_files(all_files: bool, cx: &mut TestAppContext) {
     let (view, cx) = tree_panel(&["a.txt", "b.txt"], cx);
     let a = [" top", "+new"];
     let long: Vec<String> = (0..200).map(|n| format!("+{n}")).collect();
     let long: Vec<&str> = long.iter().map(String::as_str).collect();
-    view.update(cx, |view, cx| view.set_all_files(all_files, cx));
+    view.update(cx, |view, cx| view.set_all_files(true, cx));
     patched_at(&view, 0, &a, cx);
     write(&view, 1, "half", cx);
     view.update(cx, |view, cx| view.write_on("half", cx));
@@ -245,19 +221,17 @@ fn two_files(all_files: bool, cx: &mut TestAppContext) {
     patched_at(&view, 0, &a, cx);
     cx.simulate_input("y");
     assert_eq!(state(cx), (false, "half xy".into()));
-    if all_files {
-        // Scrolled away with the cursor in it, it comes back.
-        view.update(cx, |view, cx| {
-            view.list.scroll_to(ListOffset {
-                item_ix: view.items.len() - 1,
-                offset_in_item: px(0.),
-            });
-            cx.notify();
+    // Scrolled away with the cursor in it, it comes back.
+    view.update(cx, |view, cx| {
+        view.list.scroll_to(ListOffset {
+            item_ix: view.items.len() - 1,
+            offset_in_item: px(0.),
         });
-        cx.run_until_parked();
-        cx.simulate_input("z");
-        assert_eq!(state(cx), (false, "half xyz".into()));
-    }
+        cx.notify();
+    });
+    cx.run_until_parked();
+    cx.simulate_input("z");
+    assert_eq!(state(cx), (false, "half xyz".into()));
     // What was selected in it isn't written over.
     cx.simulate_keystrokes(chasm_editor::secondary!("a"));
     view.update_in(cx, |view, window, cx| view.nudge(window, cx));

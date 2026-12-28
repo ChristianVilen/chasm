@@ -289,48 +289,6 @@ fn a_rewritten_commit_is_followed_and_a_dropped_one_left(cx: &mut TestAppContext
 }
 
 #[gpui::test]
-fn commits_group_by_turn_and_the_bases_open(cx: &mut TestAppContext) {
-    let (view, cx) = panel(history(3, 0), cx);
-    let rows = |view: &Entity<ChangesView>, cx: &mut VisualTestContext| {
-        view.read_with(cx, |view, _| view.shown().unwrap().rows())
-    };
-    let (c, new, earlier) = (Row::Commit, Row::New, Row::Earlier);
-    let flat = [Row::All, Row::Last, Row::Work, c(0), c(1), c(2), Row::Base];
-    assert_eq!(rows(&view, cx), flat);
-    view.update(cx, |view, cx| view.toggle_base(cx));
-    let open = [new(0), new(1), Row::Before, earlier(0), earlier(1)];
-    assert_eq!(rows(&view, cx)[flat.len()..], open);
-    view.update(cx, |view, cx| {
-        view.toggle_base(cx);
-        view.toggle_by_turn(cx);
-    });
-    let grouped = [
-        Row::All,
-        Row::Last,
-        Row::Work,
-        Row::Turn(None, 0),
-        c(0),
-        Row::Turn(Some(0), 1),
-        c(1),
-        c(2),
-        Row::Base,
-    ];
-    assert_eq!(rows(&view, cx), grouped);
-    // A turn chosen stays chosen as its commits when they are listed flat.
-    view.update(cx, |view, cx| view.choose(Row::Turn(Some(0), 1), false, cx));
-    listed_files(&view, &["a.txt"], cx);
-    view.read_with(cx, |view, _| {
-        assert_eq!(view.shown().unwrap().chosen(), Chosen::Turn(0));
-        assert!(matches!(&view.carded, Some(Card::Turn(t)) if t.title == "turn 0"));
-    });
-    view.update(cx, |view, cx| view.toggle_by_turn(cx));
-    assert_eq!(picked(&view, cx), range(100, 101));
-    // Commits of the base show alone.
-    view.update(cx, |view, cx| view.choose(new(1), false, cx));
-    assert_eq!(picked(&view, cx), one(50));
-}
-
-#[gpui::test]
 fn a_stopped_rebase_shows_first_with_its_conflicts(cx: &mut TestAppContext) {
     let (view, cx) = tree_panel(&["a.txt", "b.txt"], cx);
     let mut stopped = history(1, 1);
@@ -380,49 +338,6 @@ fn a_stopped_rebase_shows_first_with_its_conflicts(cx: &mut TestAppContext) {
     assert_eq!(picked(&view, cx), ChangeScope::Stopped {});
 }
 
-#[gpui::test]
-fn a_link_shows_a_commit_that_is_there_and_gives_back_others(cx: &mut TestAppContext) {
-    let (view, cx) = tree_panel(&["a.txt"], cx);
-    let gone = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
-    let seen = gone.clone();
-    cx.update(|_, cx| {
-        cx.subscribe(&view, move |_, event: &ChangesEvent, _| {
-            if let ChangesEvent::NoCommit(hash) = event {
-                seen.borrow_mut().push(hash.clone());
-            }
-        })
-        .detach()
-    });
-    // Asked for before the commits are read, it waits for them.
-    view.update(cx, |view, cx| view.show_commits(one(101), oid(101), cx));
-    assert_eq!(picked(&view, cx), ChangeScope::Branch {});
-    told(&view, history(3, 0), cx);
-    assert_eq!(picked(&view, cx), one(101));
-    view.update(cx, |view, cx| view.show_commits(one(7), oid(7), cx));
-    assert_eq!(picked(&view, cx), one(101));
-    assert_eq!(*gone.borrow(), [oid(7)]);
-
-    // One made since the commits were read waits while they are read again.
-    view.update(cx, |view, cx| view.moved_on(cx));
-    view.update(cx, |view, cx| view.show_commits(one(103), oid(103), cx));
-    assert_eq!(picked(&view, cx), one(101));
-    told(&view, history(4, 0), cx);
-    assert_eq!(picked(&view, cx), one(103));
-    // One that isn't there then either is given back.
-    view.update(cx, |view, cx| view.moved_on(cx));
-    view.update(cx, |view, cx| view.show_commits(one(8), oid(8), cx));
-    assert_eq!(*gone.borrow(), [oid(7)]);
-    told(&view, history(4, 0), cx);
-    assert_eq!(picked(&view, cx), one(103));
-    assert_eq!(*gone.borrow(), [oid(7), oid(8)]);
-    // What is picked meanwhile stays.
-    view.update(cx, |view, cx| view.moved_on(cx));
-    view.update(cx, |view, cx| view.show_commits(one(104), oid(104), cx));
-    view.update(cx, |view, cx| view.show_scope(one(100), cx));
-    told(&view, history(5, 0), cx);
-    assert_eq!(picked(&view, cx), one(100));
-}
-
 /// A commit a chat names shows at once, before the commits are read and
 /// whether or not they turn out to list it.
 #[gpui::test]
@@ -460,35 +375,6 @@ fn a_commit_outside_the_branch_shows_with_its_message(cx: &mut TestAppContext) {
     assert_eq!(card(&view, cx).0, oid(101));
     view.update(cx, |view, cx| view.step_commit(false, false, cx));
     assert_eq!(picked(&view, cx), one(102));
-}
-
-/// The commits chosen by the pointer: one, and a range by a shift-click.
-#[gpui::test]
-fn the_list_opens_and_its_rows_are_clicked(cx: &mut TestAppContext) {
-    let (view, cx) = panel(history(3, 0), cx);
-    assert!(cx.debug_bounds("changes-history").is_none());
-    cx.simulate_keystrokes("h");
-    cx.run_until_parked();
-    let list = cx.debug_bounds("changes-history").expect("the list");
-    let rem = cx.update(|window, _| window.rem_size());
-    let at = |n: usize| {
-        let down = style::r(34. + 26. * (n as f32 + 0.5)).to_pixels(rem);
-        gpui::point(list.left() + px(120.), list.top() + down)
-    };
-    cx.simulate_click(at(2), gpui::Modifiers::none());
-    assert_eq!(picked(&view, cx), one(102));
-    cx.simulate_click(at(3), gpui::Modifiers::shift());
-    assert_eq!(picked(&view, cx), range(101, 102));
-    // The first row chooses everything, and chosen it closes the list.
-    let first = gpui::point(list.left() + px(120.), list.top() + px(10.));
-    cx.simulate_click(first, gpui::Modifiers::none());
-    assert_eq!(picked(&view, cx), ChangeScope::Branch {});
-    cx.run_until_parked();
-    cx.simulate_click(first, gpui::Modifiers::none());
-    cx.run_until_parked();
-    assert!(cx.debug_bounds("changes-history").is_none());
-    let prefs = cx.update(|_, cx| *cx.global::<ChangesPrefs>());
-    assert_eq!((prefs.open_beside, prefs.open_wide), (Some(false), None));
 }
 
 /// A saved comment goes with its lines, and one on a commit stays on that

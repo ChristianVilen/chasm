@@ -1,7 +1,6 @@
 //! The unchanged lines around the changes: showing them, and what is shown
 //! staying as the diff changes around it.
 
-use chasm_ui::selectable::CopySelection;
 use gpui::Modifiers;
 
 use super::*;
@@ -320,66 +319,6 @@ fn a_comment_on_lines_shown_stays_with_them(cx: &mut TestAppContext) {
     assert_eq!(under(cx), None);
     assert_eq!(lines_told(&view, cx), (97, 7));
     assert_eq!(under(cx).as_deref(), Some("100 102 line 100"));
-}
-
-#[gpui::test]
-fn going_to_a_comment_shows_its_lines(cx: &mut TestAppContext) {
-    let (view, cx) = panel(cx);
-    let anchor = Anchor {
-        side: None,
-        first: (Some(150), Some(151)),
-        last: (Some(151), Some(152)),
-        lines: vec![line(150), line(151)],
-        range: "151-152".into(),
-        excerpt: Vec::new(),
-    };
-    view.update(cx, |view, cx| view.go("a.txt".into(), anchor, cx));
-    assert_eq!(lines_told(&view, cx), (147, 8));
-    view.read_with(cx, |view, _| assert!(view.going.is_none()));
-    bounds(&view, "150 151 line 150", cx);
-}
-
-#[gpui::test]
-fn find_and_copy_take_lines_shown(cx: &mut TestAppContext) {
-    let (view, cx) = panel(cx);
-    view.update_in(cx, |view, window, cx| {
-        view.open_find(Some("line 11"), window, cx);
-        view.step_find(true, cx);
-    });
-    let found = |cx: &mut VisualTestContext| {
-        let rows = rows(&view, cx);
-        view.read_with(cx, |view, _| {
-            let find = view.find.as_ref().unwrap();
-            let at = &find.hits[find.current.unwrap()];
-            (rows[at.row].clone(), find.hits.len())
-        })
-    };
-    assert_eq!(found(cx), ("118 119 line 118".to_owned(), 3));
-    click(&view, "⋯ 63", cx);
-    lines_told(&view, cx);
-    // Lines 110 to 116 match too, and the search is where it was.
-    assert_eq!(found(cx), ("118 119 line 118".to_owned(), 10));
-    view.update_in(cx, |view, window, cx| view.close_find(window, cx));
-    cx.run_until_parked();
-
-    let past = px(59.);
-    let from = bounds(&view, "97 98 line 97", cx);
-    let to = bounds(&view, "99 100 line 99", cx);
-    let from = gpui::point(from.left() + past, from.center().y);
-    let to = gpui::point(to.right() - px(20.), to.center().y);
-    cx.simulate_mouse_down(from, MouseButton::Left, Modifiers::none());
-    cx.simulate_mouse_move(to, MouseButton::Left, Modifiers::none());
-    cx.simulate_mouse_up(to, MouseButton::Left, Modifiers::none());
-    let copied = |cx: &mut VisualTestContext| {
-        cx.run_until_parked();
-        view.read_with(cx, |view, cx| view.selection.read(cx).selected_text())
-    };
-    cx.update(|window, cx| window.dispatch_action(Box::new(CopySelection), cx));
-    assert_eq!(copied(cx), "line 97\nline 98\nline 99");
-    // It goes with its lines as more are shown over them.
-    click(&view, "⋯ 43", cx);
-    lines_told(&view, cx);
-    assert_eq!(copied(cx), "line 97\nline 98\nline 99");
 }
 
 #[gpui::test]

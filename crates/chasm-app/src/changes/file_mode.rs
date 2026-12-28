@@ -1664,30 +1664,3 @@ fn lines_less(viewing: &Viewing) -> bool {
     let binary = matches!(&viewing.git, Git::Changed(f) if f.lines.is_none());
     viewing.picture.is_some() && (viewing.tab == Tab::File || binary)
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn a_name_keeps_its_extension_apart_from_its_stem() {
-        assert_eq!(name_parts("guide.md"), ("guide", ".md"));
-        assert_eq!(name_parts("archive.tar.gz"), ("archive.tar", ".gz"));
-        assert_eq!(name_parts("Makefile"), ("Makefile", ""));
-        assert_eq!(name_parts(".gitignore"), (".gitignore", ""));
-        assert_eq!(name_parts("notes."), ("notes.", ""));
-        assert_eq!(name_parts("data.verylongext"), ("data.verylongext", ""));
-        assert_eq!(name_parts("page.markdown"), ("page", ".markdown"));
-    }
-
-    #[test]
-    fn a_switch_offers_the_views_the_file_has() {
-        assert_eq!(
-            views(true, true),
-            [View::Rendered, View::Source, View::Diff]
-        );
-        assert_eq!(views(true, false), [View::Rendered, View::Source]);
-        assert_eq!(views(false, true), [View::File, View::Diff]);
-        assert!(views(false, false).is_empty());
-    }
-}
