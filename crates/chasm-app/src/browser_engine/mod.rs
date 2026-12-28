@@ -210,6 +210,9 @@ pub(crate) enum Nav {
     /// A page with rules called this port of its server's, or for 0, it is
     /// a new document.
     Called(u16),
+    /// Where the user selected text on the page, as `selection.js` says
+    /// it, or nowhere if empty.
+    Selected(String),
     /// The page called alert, confirm or prompt, and its script waits
     /// until [`Engine::answer`] answers `id`.
     Dialog {
@@ -349,7 +352,10 @@ impl Engine {
         if let Some(dark) = self.theme.get() {
             process.send(Cmd::Theme(Some(dark)));
         }
-        process.send(Cmd::Console(include_str!("../shell/browser/console.js")));
+        process.send(Cmd::Scripts {
+            in_page: include_str!("../shell/browser/console.js"),
+            own: include_str!("../shell/browser/selection.js"),
+        });
         if let Some(rules) = &*self.rules.borrow() {
             process.send(Cmd::Watch {
                 in_page: include_str!("../shell/browser/calls_page.js"),
@@ -852,6 +858,9 @@ impl Reader {
             }
             Message::Called(port) => {
                 let _ = self.nav.force_send(Nav::Called(port));
+            }
+            Message::Selected(place) => {
+                let _ = self.nav.force_send(Nav::Selected(place));
             }
             Message::Dialog {
                 id,

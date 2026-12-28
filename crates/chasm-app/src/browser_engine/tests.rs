@@ -273,7 +273,22 @@ div { position: absolute; top: 0; width: 40px; height: 40px; }
 <script>addEventListener("resize", () => heard.style.background = "rgb(0, 255, 0)");</script>
 </body></html>"#;
 
-    /// Serves `wait_page.html` at `/wait`, `SCHEME` at `/scheme` and,
+    /// Text in a paragraph, a field, an editor and a shadow root, each 40
+    /// points tall.
+    const TEXT: &str = r#"<!doctype html><html><head><style>
+body { margin: 0; font: 20px/40px monospace; }
+body > * { position: absolute; left: 0; margin: 0; width: 600px; height: 40px; }
+#tall { top: 400px; height: 3000px; }
+</style></head><body>
+<h2 style="top:0">Late agents</h2>
+<p style="top:40px">Ask in <b>any chat</b> in plain words.</p>
+<input style="top:80px;font:inherit;border:0;padding:0" value="typed in a field">
+<div style="top:120px" contenteditable>typed in an editor</div>
+<div style="top:160px" id="host"></div><div id="tall"></div>
+<script>host.attachShadow({mode: "open"}).innerHTML = "<span>in the shadow</span>";</script>
+</body></html>"#;
+
+    /// Serves `TEXT` at `/text`, `wait_page.html` at `/wait`, `SCHEME` at `/scheme` and,
     /// after a while, at `/late`, `STILL` at `/still`, `FADE` at `/fade`, `STORE` at `/store`, `FINE` at `/fine`,
     /// `LOGIN` at `/login`, whether it signed in at `/private`,
     /// `OPEN` at `/open`, `DIALOG` at `/dialog` and `PAGE` at anything else
@@ -322,6 +337,8 @@ div { position: absolute; top: 0; width: 40px; height: 40px; }
             FADE
         } else if request.starts_with("GET /wait ") {
             include_str!("../shell/browser/wait_page.html")
+        } else if request.starts_with("GET /text ") {
+            TEXT
         } else if request.starts_with("GET /fine ") {
             FINE
         } else if request.starts_with("GET /open ") {
@@ -725,6 +742,90 @@ div { position: absolute; top: 0; width: 40px; height: 40px; }
         assert!(!alive(pid) && !dir.exists(), "helper left behind");
         let left: Vec<_> = tree.iter().filter(|(id, _)| alive(*id)).collect();
         assert!(left.is_empty(), "left running: {left:?}");
+    }
+
+    #[test]
+    fn browser_engine_tells_of_text_that_the_user_selects() {
+        let page = address(&format!("127.0.0.1:{}/text", serve())).unwrap();
+        let mut h = Harness::new();
+        h.engine.show(640, 400, 1.);
+        h.engine.load(Some(&page));
+        h.wait_status(None);
+        h.engine.focus(true);
+        let run = |h: &Harness, body: &str, page: bool| {
+            futures_lite::future::block_on(h.engine.run(body, page).recv())
+                .unwrap()
+                .unwrap()
+        };
+        let drag = |h: &Harness, y: f32| {
+            let none = Modifiers::default();
+            h.engine.pointer(Pointer::Move, 2., y, none);
+            h.engine.pointer(Pointer::Down(Button::Left), 2., y, none);
+            h.engine.pointer(Pointer::Move, 90., y, none);
+            h.engine.pointer(Pointer::Move, 180., y, none);
+            h.engine.pointer(Pointer::Up(Button::Left), 180., y, none);
+        };
+        let place = |nav: &Nav| match nav {
+            Nav::Selected(place) if !place.is_empty() => Some(place.clone()),
+            _ => None,
+        };
+        let read = "return JSON.stringify(chasmSelection())";
+
+        drag(&h, 60.);
+        let sent = h.wait_ask(place);
+        let sent: [f64; 10] = serde_json::from_str(&sent).unwrap();
+        assert_eq!(sent[..2], [640., 400.]);
+        assert!(sent[3] >= 40. && sent[3] + sent[5] <= 80., "{sent:?}");
+        let read_now: serde_json::Value = serde_json::from_str(&run(&h, read, false)).unwrap();
+        let text = read_now["text"].as_str().unwrap();
+        assert!(text.starts_with("Ask in any"), "{read_now}");
+        assert_eq!(read_now["heading"], "Late agents");
+        let after = read_now["after"].as_str().unwrap();
+        assert!(
+            format!("{text}{after}").contains("in plain words."),
+            "{read_now}"
+        );
+
+        // It goes as the page scrolls, and the page can't bring it back.
+        h.navs.clear();
+        h.engine.scroll(300., 300., 0., 5., Modifiers::default());
+        h.wait_nav(Nav::Selected(String::new()));
+        assert_eq!(run(&h, "return typeof chasmSelection", true), "undefined");
+        assert_eq!(
+            run(
+                &h,
+                "return typeof window.webkit?.messageHandlers?.chasmSelection",
+                true
+            ),
+            "undefined"
+        );
+        // Longer than a change still counts as the user's.
+        std::thread::sleep(Duration::from_millis(400));
+        run(
+            &h,
+            "scrollTo(0, 0); getSelection().selectAllChildren(document.querySelector('h2'));
+             for (const kind of ['mousedown', 'mouseup'])
+                 document.body.dispatchEvent(new MouseEvent(kind, {bubbles: true}));
+             return ''",
+            true,
+        );
+        std::thread::sleep(Duration::from_millis(600));
+        while let Ok(nav) = h.nav.try_recv() {
+            assert_eq!(place(&nav), None, "the page's own selection");
+        }
+
+        // What is typed into isn't told of.
+        for y in [100., 140.] {
+            drag(&h, y);
+            std::thread::sleep(Duration::from_millis(500));
+            while let Ok(nav) = h.nav.try_recv() {
+                assert_eq!(place(&nav), None, "selected at {y}");
+            }
+            assert_eq!(run(&h, read, false), "null", "at {y}");
+        }
+        drag(&h, 180.);
+        h.wait_ask(place);
+        assert!(run(&h, read, false).contains(r#""text":"in the shadow""#));
     }
 
     #[test]

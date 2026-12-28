@@ -17,6 +17,7 @@ mod host;
 #[path = "windows.rs"]
 mod host;
 mod notes;
+mod selection;
 mod server;
 #[cfg(test)]
 mod server_tests;
@@ -81,6 +82,14 @@ const NOT_LOCAL: &str = "Only local web pages can open here.";
 /// What Annotate reads of the page's layout, which a capture holds still.
 /// Each script a host freezes with ends in a NUL.
 const LAYOUT: &str = concat!(include_str!("layout.js"), "\0");
+/// The same with the text selected on the page and what is around it, as
+/// `selection.js` reads them.
+const SELECTED: &str = concat!(
+    "(() => {\nconst page = JSON.parse(\n",
+    include_str!("layout.js"),
+    ");\npage.selection = globalThis.chasmSelection?.() ?? null;\n",
+    "return JSON.stringify(page);\n})()\0"
+);
 
 /// What the page's host tells the browser.
 #[cfg(any(unix, test))]
@@ -104,6 +113,8 @@ enum Event {
     /// A server's page called this loopback port, or for 0, it is a new
     /// document. The page can make it say anything.
     Called(u16),
+    /// Where the user selected text on the page, or that none is any more.
+    Selected(Option<selection::Place>),
     /// The page called alert, confirm or prompt, `default` being a
     /// prompt's text, and its script waits until the host answers `id`.
     Dialog {
@@ -832,6 +843,8 @@ pub(super) struct Browser {
     refs_given: u64,
     /// The notes kept to send together, and the tray that lists them.
     notes: notes::Tray,
+    /// Where text is selected on the page, for a button to comment on it.
+    selected: Option<selection::Place>,
     /// The field a kept note's text turns into, to edit it.
     row_editor: Entity<Editor>,
     /// The tray's, while the keyboard moves between its rows.
@@ -1003,6 +1016,7 @@ impl Browser {
             error: None,
             delivery: Delivery::Idle,
             notes: Default::default(),
+            selected: None,
             row_editor: cx.new(|cx| {
                 chasm_ui::theme::editor(
                     "",
@@ -1080,6 +1094,10 @@ impl Browser {
             Event::Moved { url, sent } => self.moved(&url, sent, cx),
             Event::Open(url) => self.open_new_window(&url, cx),
             Event::Called(port) => self.called(port, cx),
+            Event::Selected(place) => {
+                self.selected = place;
+                cx.notify();
+            }
             Event::Dialog {
                 id,
                 ask,
@@ -1336,8 +1354,9 @@ impl Browser {
         }
     }
 
-    /// Freezes the page to mark an area of it, now or, if something
-    /// over it has the keys, once that is gone.
+    /// Freezes the page to mark an area of it, or to write a note on the
+    /// text the button is beside, now or, if something over it has the
+    /// keys, once that is gone.
     fn annotate(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.annotate_blocked().is_some() {
             return;
@@ -1619,6 +1638,10 @@ impl Browser {
         // must not reach the page. A page that has the keys keeps its
         // focus until captured, with what shows only while it has it, as
         // an open list of suggestions.
+        let script = match self.selected.take() {
+            Some(_) => SELECTED,
+            None => LAYOUT,
+        };
         self.mode = Mode::Capturing;
         if self.restore == Some(Restore::Page) {
             // GPUI's keys are with the browser already, or the page's
@@ -1628,18 +1651,18 @@ impl Browser {
             self.host.return_focus();
             self.focus(window, cx);
         }
-        self.capture(window, cx);
+        self.capture(script, window, cx);
     }
 
-    /// Takes the page's pixels and layout at the pane's size, to freeze
-    /// it with once they come, or again if the pane changed size, the
+    /// Takes the page's pixels and what `script` reads at the pane's size, to
+    /// freeze it with once they come, or again if the pane changed size, the
     /// window's scale changed or the page turned light or dark first.
-    fn capture(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    fn capture(&mut self, script: &'static str, window: &mut Window, cx: &mut Context<Self>) {
         let epoch = self.epoch;
         let size = self.bounds.get().size;
         let scale = window.scale_factor();
         let dark = self.dark;
-        let capture = self.host.freeze(window, LAYOUT);
+        let capture = self.host.freeze(window, script);
         cx.spawn_in(window, async move |this, cx| {
             let frame = capture.await;
             let _ = this.update_in(cx, |b, window, cx| {
@@ -1649,22 +1672,23 @@ impl Browser {
                 let outdated =
                     size != b.bounds.get().size || scale != window.scale_factor() || dark != b.dark;
                 if outdated && !b.hidden() {
-                    return b.capture(window, cx);
+                    return b.capture(script, window, cx);
                 }
                 b.host.hold_keys(false);
                 if let Some(frame) = frame.filter(|_| !b.hidden()) {
                     b.host.hide(cx);
+                    b.error = None;
+                    let quoted = frame.quote(size, b.page.as_deref()).unzip();
+                    b.mode = Mode::Frozen {
+                        frame,
+                        size,
+                        drag: quoted.0.map(|r: Rect| (r.origin, r.bottom_right())),
+                        crop: quoted.1,
+                    };
                     // From the page's own handle, if it had the keys.
                     if b.focus.contains_focused(window, cx) {
                         b.focus(window, cx)
                     }
-                    b.error = None;
-                    b.mode = Mode::Frozen {
-                        frame,
-                        size,
-                        drag: None,
-                        crop: None,
-                    };
                 } else {
                     b.mode = Mode::Live;
                     b.error = Some("Capture failed or page changed. Try Annotate again.".into());

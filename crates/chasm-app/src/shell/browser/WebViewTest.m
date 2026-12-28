@@ -304,7 +304,7 @@ static int keys(void) {
     window.contentView = parent;
     int focuses = 0;
     ChasmBrowser *web = (__bridge ChasmBrowser *)chasm_browser_new(
-        &focuses, nothing, took_focus, no_history, no_move, nothing, no_ask, no_pick, "", NULL,
+        &focuses, nothing, took_focus, no_history, no_move, nothing, no_ask, no_pick, nothing, "", "", NULL,
         NULL);
     chasm_browser_show(web, parent, 0, 0, 400, 300);
     [web loadHTMLString:KEYS_PAGE baseURL:[NSURL URLWithString:@"http://localhost/"]];
@@ -520,7 +520,7 @@ static int guard(char **argv) {
     NSString *other = [NSString stringWithFormat:@"http://127.0.0.1:%s/", argv[3]];
     int focuses = 0;
     ChasmBrowser *web = (__bridge ChasmBrowser *)chasm_browser_new(
-        &focuses, hear_status, took_focus, no_history, hear_move, nothing, no_ask, no_pick, "", NULL,
+        &focuses, hear_status, took_focus, no_history, hear_move, nothing, no_ask, no_pick, nothing, "", "", NULL,
         NULL);
     ports = [NSMutableArray new];
     chasm_browser_watch(web, NULL, hear_call, argv[6], argv[7]);
@@ -624,7 +624,7 @@ static int dark(void) {
     window.contentView = parent;
     int focuses = 0;
     ChasmBrowser *web = (__bridge ChasmBrowser *)chasm_browser_new(
-        &focuses, nothing, took_focus, no_history, no_move, nothing, no_ask, no_pick, "", NULL,
+        &focuses, nothing, took_focus, no_history, no_move, nothing, no_ask, no_pick, nothing, "", "", NULL,
         NULL);
     chasm_browser_dark(web, false);
     chasm_browser_show(web, parent, 0, 0, 400, 300);
@@ -700,7 +700,7 @@ static int dark(void) {
 static ChasmBrowser *storePage(const char *identifier, const char *sessions) {
     static int context;
     ChasmBrowser *web = (__bridge_transfer ChasmBrowser *)chasm_browser_new(
-        &context, nothing, took_focus, no_history, no_move, nothing, no_ask, no_pick, "", identifier,
+        &context, nothing, took_focus, no_history, no_move, nothing, no_ask, no_pick, nothing, "", "", identifier,
         sessions);
     __block BOOL loading = NO;
     [web.store step:^(dispatch_block_t done) {
@@ -843,7 +843,7 @@ static NSString *capture(ChasmBrowser *web, uint32_t w, uint32_t h) {
 
 static void testCapture(void) {
     ChasmBrowser *web = (__bridge ChasmBrowser *)chasm_browser_new(
-        NULL, nothing, no_focus, no_history, no_move, nothing, no_ask, no_pick, "", NULL, NULL);
+        NULL, nothing, no_focus, no_history, no_move, nothing, no_ask, no_pick, nothing, "", "", NULL, NULL);
     void (^load)(void) = ^{
       [web loadHTMLString:OUT_OF_VIEW baseURL:[NSURL URLWithString:@"http://localhost/"]];
       waitUntil(@"the page", ^BOOL {
@@ -886,7 +886,7 @@ static int look(const char *script, const char *page, const char *cases) {
     };
     int focuses = 0;
     ChasmBrowser *web = (__bridge ChasmBrowser *)chasm_browser_new(
-        &focuses, nothing, took_focus, no_history, no_move, nothing, no_ask, no_pick, "", NULL,
+        &focuses, nothing, took_focus, no_history, no_move, nothing, no_ask, no_pick, nothing, "", "", NULL,
         NULL);
     [web loadHTMLString:text(page) baseURL:[NSURL URLWithString:@"http://localhost/"]];
     waitUntil(@"the page", ^BOOL {
@@ -964,7 +964,7 @@ int main(int argc, char **argv) {
         window.contentView = parent;
         int focuses = 0;
         ChasmBrowser *web = (__bridge ChasmBrowser *)chasm_browser_new(
-            &focuses, nothing, took_focus, no_history, no_move, nothing, no_ask, no_pick, "", NULL,
+            &focuses, nothing, took_focus, no_history, no_move, nothing, no_ask, no_pick, nothing, "", "", NULL,
             NULL);
         chasm_browser_show(web, parent, 0, 0, 400, 300);
         [web loadHTMLString:PAGE baseURL:[NSURL URLWithString:@"http://localhost/"]];

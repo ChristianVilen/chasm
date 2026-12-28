@@ -4,6 +4,7 @@ use std::ffi::{CStr, CString, c_char, c_int, c_void};
 use std::ptr;
 
 use super::capture::Frame;
+use super::selection::Place;
 use super::store::Store;
 use super::{Ask, Browser, Event, Rect};
 use chasm_protocol::PageSize;
@@ -24,7 +25,9 @@ unsafe extern "C" {
         open: unsafe extern "C" fn(*const c_void, *const c_char),
         ask: unsafe extern "C" fn(*const c_void, u32, c_int, *const c_char, *const c_char),
         pick: unsafe extern "C" fn(*const c_void, u32, bool, bool),
+        selected: unsafe extern "C" fn(*const c_void, *const c_char),
         console: *const c_char,
+        selection: *const c_char,
         store: *const c_char,
         sessions: *const c_char,
     ) -> *mut c_void;
@@ -131,6 +134,13 @@ unsafe extern "C" fn called(ctx: *const c_void, port: u16) {
     // SAFETY: as for `status`.
     let tx = unsafe { &*ctx.cast::<Events>() };
     let _ = tx.try_send(Event::Called(port));
+}
+
+unsafe extern "C" fn selected(ctx: *const c_void, place: *const c_char) {
+    // SAFETY: as for `status`, with a NUL-terminated text it owns.
+    let tx = unsafe { &*ctx.cast::<Events>() };
+    let place = unsafe { CStr::from_ptr(place) }.to_string_lossy();
+    let _ = tx.try_send(Event::Selected(Place::read(&place)));
 }
 
 unsafe extern "C" fn ask(
@@ -258,7 +268,9 @@ impl Host {
                     open,
                     ask,
                     pick,
+                    selected,
                     concat!(include_str!("console.js"), "\0").as_ptr().cast(),
+                    concat!(include_str!("selection.js"), "\0").as_ptr().cast(),
                     store,
                     sessions,
                 )

@@ -43,7 +43,8 @@ fn property(key: &str) -> String {
 }
 
 /// What the line says of `layout`: for a page the region's size and how
-/// many elements are listed, for a device the view and its source.
+/// many elements are listed, for selected text how it starts, for a device
+/// the view and its source.
 pub fn summary(layout: &str) -> String {
     let value: Value = serde_json::from_str(layout).unwrap_or_default();
     if Kind::of(layout) == Kind::Device {
@@ -56,6 +57,9 @@ pub fn summary(layout: &str) -> String {
             None => name.to_owned(),
         };
     }
+    if let (Kind::Text, Some(text)) = (Kind::of(layout), value["selected"].as_str()) {
+        return format!("“{}”", start(text));
+    }
     let size = |i: usize| value["region"][i].as_f64().map(|n| n.round().to_string());
     let elements = match value["elements"].as_array().map_or(0, Vec::len) {
         1 => "1 element".to_owned(),
@@ -67,12 +71,31 @@ pub fn summary(layout: &str) -> String {
     }
 }
 
+/// The most characters of selected text that a line starts with.
+const MOST_SHOWN: usize = 120;
+
+/// How `text` starts, on one line.
+fn start(text: &str) -> String {
+    let mut words = text.split_whitespace();
+    let mut out = words.next().unwrap_or_default().to_owned();
+    // No more words than can show, as the text can be long.
+    for word in words.take(MOST_SHOWN) {
+        out.push(' ');
+        out.push_str(word);
+    }
+    match out.char_indices().nth(MOST_SHOWN) {
+        Some((end, _)) => format!("{}…", out[..end].trim_end()),
+        None => out,
+    }
+}
+
 /// `layout` for reading.
 #[derive(Debug, PartialEq)]
 pub(super) struct Listing {
     /// The marked region and the viewport it is in.
     region: String,
-    /// Each element's selector, and its box and styles.
+    /// Each element's selector, and its box and styles, after what a note
+    /// on selected text quotes.
     elements: Vec<(String, String)>,
 }
 
@@ -99,6 +122,18 @@ pub(super) fn listing(layout: &str) -> Listing {
         let selector = element["selector"].as_str().unwrap_or("element");
         Some((selector.to_owned(), details.join(" · ")))
     };
+    let quoted = [
+        ("selected text", "selected"),
+        ("cut", "cut"),
+        ("page", "page"),
+        ("under heading", "under_heading"),
+        ("text before", "text_before"),
+        ("text after", "text_after"),
+    ];
+    let quoted = (quoted.iter()).filter_map(|(name, key)| {
+        let said = value[*key].as_str().filter(|said| !said.is_empty())?;
+        Some(((*name).to_owned(), said.to_owned()))
+    });
     Listing {
         region: format!(
             "region {} in a {} × {} viewport",
@@ -106,8 +141,8 @@ pub(super) fn listing(layout: &str) -> Listing {
             number(&value["viewport"][0]),
             number(&value["viewport"][1]),
         ),
-        elements: (value["elements"].as_array().into_iter().flatten())
-            .filter_map(element)
+        elements: quoted
+            .chain((value["elements"].as_array().into_iter().flatten()).filter_map(element))
             .collect(),
     }
 }
@@ -164,6 +199,7 @@ impl ChatView {
         let open = self.disclosed.contains(&(key.clone(), disclosure));
         let label = match Kind::of(layout) {
             Kind::Page => "Layout data",
+            Kind::Text => "Selected text",
             Kind::Device => "Device view",
         };
         let mut line = self.note_line(key, disclosure, numbered, label, summary(layout), cx);

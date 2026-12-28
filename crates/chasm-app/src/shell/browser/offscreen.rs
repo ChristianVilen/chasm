@@ -15,6 +15,7 @@ use gpui::{
 };
 
 use super::capture::{self, Frame};
+use super::selection::Place;
 use super::store::Store;
 use super::{Browser, Event, Mode, Rect};
 use crate::browser_engine::{Button, DialogKind, Engine, Modifiers, Nav, Pointer};
@@ -85,6 +86,7 @@ impl Host {
                     Nav::Moved { url, sent } => Event::Moved { url, sent },
                     Nav::Open(url) => Event::Open(url),
                     Nav::Called(port) => Event::Called(port),
+                    Nav::Selected(place) => Event::Selected(Place::read(&place)),
                     Nav::Dialog {
                         id,
                         kind,

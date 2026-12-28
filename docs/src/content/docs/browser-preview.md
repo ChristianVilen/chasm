@@ -30,7 +30,10 @@ The data stays on your computer, unencrypted, in files only your user account ca
 To give visual feedback on what's rendered, click **Annotate** (or run **Annotate the local page** from the command palette). Chasm freezes the current frame so you can drag to select any region of the page and write a note about what should change.
 
 - Send a single note immediately, or keep multiple notes in the tray at the bottom of the pane and send them all together as one prompt.
+- To comment on text, select it on the page and click the **Comment** button that appears beside it, or press `⇧⌘M` (`Ctrl+Shift+M` on Linux). The same note opens on the selected text, and the agent gets that text word for word with the page's address, the heading above it and some of the text around it. Notes on text and on areas can go in one prompt.
 - Each note automatically attaches a cropped screenshot of the selected region along with its page layout context, so the agent sees exactly what you're pointing at.
+
+The **Comment** button doesn't appear for text in form fields, editors or embedded frames. Of a very long selection, the agent gets about the first 40 KB. Annotate still works on all of these.
 
 ## Pages on a server
 

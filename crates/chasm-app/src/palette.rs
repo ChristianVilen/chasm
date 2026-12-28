@@ -389,7 +389,7 @@ const SPECS: &[Spec] = &[
         "annotate-page",
         "Annotate the local page",
         Group::Panes,
-        "browser web page mark area region screenshot capture note comment",
+        "browser web page mark area region screenshot capture note comment selected text",
     ),
     spec(
         "toggle-browser",

@@ -209,7 +209,8 @@ impl Browser {
     }
 
     /// Keeps the card's note in the tray and leaves the page frozen to
-    /// mark another area.
+    /// mark another area, or after one on selected text live, to select
+    /// more.
     pub(super) fn keep_note(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.delivery != Delivery::Idle || self.editor.read(cx).is_composing() {
             return;
@@ -235,6 +236,7 @@ impl Browser {
         let rect = capture::selection(start, end, *size);
         let crop = crop.take().expect("checked above");
         *drag = None;
+        let quotes = crop.quotes;
         self.notes.push(Note {
             id: 0,
             crop,
@@ -245,6 +247,9 @@ impl Browser {
         });
         self.error = None;
         self.editor.update(cx, |e, cx| e.set_text("", cx));
+        if quotes {
+            return self.stop_annotating(window, cx);
+        }
         window.focus(&self.focus, cx);
         cx.notify();
     }

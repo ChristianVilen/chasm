@@ -301,7 +301,7 @@ On macOS, you can also open the composer pickers directly: `⌥⌘A` (agent), `�
 | Find in pane (next / prev) | - | `⌘F` (`⌘G` / `⇧⌘G`) | `Ctrl+Shift+F` (`Ctrl+Shift+G` / `Ctrl+Shift+R`) |
 | Switch profile / last profile | `⌃P` / - | `⇧⌘U` / `⇧⌘J` | - |
 | Select theme | `t` | - | - |
-| Annotate local browser preview | - | `⇧⌘M` | `Ctrl+Shift+M` |
+| Annotate local browser preview, or comment on its selected text | - | `⇧⌘M` | `Ctrl+Shift+M` |
 | Larger / smaller / reset text size | - | `⌘+` / `⌘-` / `⌘0` | `Ctrl++` / `Ctrl+-` / `Ctrl+0` |
 | All shortcuts card | `?` | `⌘/` | `Ctrl+Shift+I` |
 | Settings | - | `⌘,` | `Ctrl+,` |

@@ -1,5 +1,7 @@
 use super::Rect;
-use gpui::{Pixels, Point, RenderImage, Size, point};
+use chasm_model::browser_note;
+use gpui::{Pixels, Point, RenderImage, Size, point, px};
+use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::sync::Arc;
 
@@ -14,6 +16,65 @@ pub(super) struct Crop {
     /// The region's size and how many elements `layout` lists, as the
     /// chat says it of the note once sent.
     pub summary: gpui::SharedString,
+    /// It is of text the user selected, which `layout` quotes.
+    pub quotes: bool,
+}
+
+/// The page around the selected text that its crop shows too, in the
+/// page's pixels.
+const AROUND: f64 = 4.;
+/// The most bytes of the heading and of the text on each side that go with
+/// selected text.
+const MOST_NEAR: usize = 1024;
+
+/// The text selected on a page, as `selection.js` read it.
+#[derive(Deserialize)]
+struct Selection {
+    text: String,
+    /// How long all of it is, in JavaScript's characters.
+    length: usize,
+    heading: String,
+    before: String,
+    after: String,
+    region: [f64; 4],
+}
+
+/// What goes with a note on selected text. The first key names its kind.
+#[derive(Serialize)]
+struct Quote<'a> {
+    selected: &'a str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    cut: Option<String>,
+    page: Option<&'a str>,
+    under_heading: &'a str,
+    text_before: &'a str,
+    text_after: &'a str,
+    viewport: [f64; 2],
+    region: [f64; 4],
+    elements: Vec<&'a Value>,
+}
+
+/// The start of `text` that takes at most `most` bytes in JSON.
+fn fitting(text: &str, most: usize) -> &str {
+    let mut bytes = 0;
+    let end = text.char_indices().find(|(_, c)| {
+        bytes += match c {
+            '"' | '\\' | '\n' | '\r' | '\t' => 2,
+            c if c.is_ascii_control() => 6,
+            c => c.len_utf8(),
+        };
+        bytes > most
+    });
+    &text[..end.map_or(text.len(), |(i, _)| i)]
+}
+
+/// A part of a page: its picture, and in the page's pixels the page's size,
+/// where the part is, and the elements in it.
+struct Part<'a> {
+    image: Arc<RenderImage>,
+    viewport: [f64; 2],
+    region: [f64; 4],
+    elements: Vec<&'a Value>,
 }
 
 fn image(bitmap: image::RgbaImage) -> Arc<RenderImage> {
@@ -49,6 +110,64 @@ impl Frame {
     }
 
     pub fn crop(&self, viewport: Size<Pixels>, rect: Rect) -> Option<Crop> {
+        let part = self.part(viewport, rect)?;
+        let layout = json!({
+            "viewport": part.viewport,
+            "region": part.region,
+            "elements": part.elements,
+        });
+        Some(Self::noted(part.image, layout.to_string(), false))
+    }
+
+    /// The text that was selected on the page as it froze, at `page`, and
+    /// where it is on the page drawn at `viewport`.
+    pub fn quote(&self, viewport: Size<Pixels>, page: Option<&str>) -> Option<(Rect, Crop)> {
+        let selection = Selection::deserialize(&self.layout["selection"]).ok()?;
+        let w = self.layout["width"].as_f64()?;
+        let h = self.layout["height"].as_f64()?;
+        let [x, y, width, height] = selection.region;
+        let at = |x: f64, y: f64| {
+            let share = |n: f64, of: f64| (n / of).clamp(0., 1.) as f32;
+            point(viewport.width * share(x, w), viewport.height * share(y, h))
+        };
+        let rect = Rect::from_corners(
+            at(x - AROUND, y - AROUND),
+            at(x + width + AROUND, y + height + AROUND),
+        );
+        if rect.size.width <= px(0.) || rect.size.height <= px(0.) {
+            return None;
+        }
+        let selected = fitting(&selection.text, browser_note::MAX_SELECTED);
+        let left = (selection.length).saturating_sub(selected.encode_utf16().count());
+        if selected.trim().is_empty() {
+            return None;
+        }
+        let part = self.part(viewport, rect)?;
+        let layout = serde_json::to_string(&Quote {
+            selected,
+            cut: (left > 0).then(|| format!("{left} more characters were selected")),
+            page: page.map(|page| fitting(page, 2 * MOST_NEAR)),
+            under_heading: fitting(&selection.heading, MOST_NEAR),
+            text_before: fitting(&selection.before, MOST_NEAR),
+            text_after: fitting(&selection.after, MOST_NEAR),
+            viewport: part.viewport,
+            region: part.region,
+            elements: part.elements,
+        })
+        .ok()?;
+        Some((rect, Self::noted(part.image, layout, true)))
+    }
+
+    fn noted(image: Arc<RenderImage>, layout: String, quotes: bool) -> Crop {
+        Crop {
+            image,
+            summary: crate::chat::browser_note::summary(&layout).into(),
+            layout,
+            quotes,
+        }
+    }
+
+    fn part(&self, viewport: Size<Pixels>, rect: Rect) -> Option<Part<'_>> {
         let bitmap = self.image.size(0);
         let width = u32::from(bitmap.width);
         let height = u32::from(bitmap.height);
@@ -113,11 +232,11 @@ impl Frame {
         }
         let region = [left * w, top * h, (right - left) * w, (bottom - top) * h]
             .map(|n| (n * 10.).round() / 10.);
-        let layout = json!({"viewport":[w,h],"region":region,"elements":picked}).to_string();
-        Some(Crop {
+        Some(Part {
             image: image(cropped),
-            summary: crate::chat::browser_note::summary(&layout).into(),
-            layout,
+            viewport: [w, h],
+            region,
+            elements: picked,
         })
     }
 }
@@ -174,5 +293,52 @@ mod tests {
             )
             .unwrap();
         assert!(empty.layout.contains("\"elements\":[]"));
+    }
+
+    #[test]
+    fn selected_text_of_any_length_makes_a_layout_the_daemon_takes() {
+        let quote = |text: &str| {
+            let json = json!({"width":400,"height":200,"elements":[],"selection":{
+                "text": text, "length": text.encode_utf16().count(), "heading": "\u{1}".repeat(9000),
+                "before": "“".repeat(9000), "after": "", "region": [20, 0, 100, 40],
+            }});
+            let bytes = vec![255; 40 * 20 * 4];
+            let frame = Frame::new(40, 20, bytes, json.to_string().as_bytes()).unwrap();
+            frame.quote(size(px(200.), px(100.)), Some("localhost:1/"))
+        };
+        let (rect, crop) = quote("a \"b\"\nc").unwrap();
+        // The page shows at half its size, and the area is a little larger
+        // than the text, but no larger than the page.
+        assert_eq!(
+            rect,
+            Rect::new(point(px(8.), px(0.)), size(px(54.), px(22.)))
+        );
+        let layout: Value = serde_json::from_str(&crop.layout).unwrap();
+        assert_eq!(layout["selected"], "a \"b\"\nc");
+        assert_eq!(layout["cut"], Value::Null);
+        assert_eq!(layout["page"], "localhost:1/");
+        for text in [
+            "é\n".repeat(40_000),
+            "\u{1}".repeat(40_000) + "a",
+            "\"".repeat(40_000),
+        ] {
+            let (_, crop) = quote(&text).unwrap();
+            assert!(
+                browser_note::is_layout(&crop.layout),
+                "{}",
+                crop.layout.len()
+            );
+            let layout: Value = serde_json::from_str(&crop.layout).unwrap();
+            let selected = layout["selected"].as_str().unwrap();
+            assert!(text.starts_with(selected));
+            let left = text.encode_utf16().count() - selected.encode_utf16().count();
+            assert!(
+                layout["cut"]
+                    .as_str()
+                    .unwrap()
+                    .starts_with(&left.to_string())
+            );
+        }
+        assert!(quote(" \n").is_none());
     }
 }

@@ -20,6 +20,8 @@ bool chasm_browser_local(const char *url) { return local([NSURL URLWithString:@(
 
 // The name `calls.js` sends its messages to.
 static NSString *const CALLS = @"chasmCalls";
+// And the one `selection.js` does.
+static NSString *const SELECTION = @"chasmSelection";
 
 typedef void (*Status)(void *, const char *);
 typedef void (*Focused)(void *);
@@ -29,6 +31,7 @@ typedef void (*History)(void *, bool, bool);
 typedef void (*Moved)(void *, const char *, bool);
 typedef void (*Open)(void *, const char *);
 typedef void (*Called)(void *, uint16_t);
+typedef void (*Selected)(void *, const char *);
 typedef void (*Ask)(void *, uint32_t, int, const char *, const char *);
 typedef void (*Pick)(void *, uint32_t, bool, bool);
 // Settles what the page waits for: a dialog with `text`, nil to cancel,
@@ -48,6 +51,7 @@ typedef void (^Settle)(NSString *text, NSArray<NSURL *> *urls);
 @property(copy) void (^moved)(const char *, bool);
 @property(copy) void (^open)(const char *);
 @property(copy) void (^called)(uint16_t);
+@property(copy) void (^selected)(const char *);
 // The content rules in force, those asked for since, and what was to load
 // meanwhile. A page whose rules WebKit doesn't take loads nothing.
 @property WKContentRuleList *rules;
@@ -225,9 +229,15 @@ static bool allowed(NSURL *url, BOOL mainFrame) {
     return nil;
 }
 
-// A port from `calls.js`.
+// A port from `calls.js`, or a place from `selection.js`.
 - (void)userContentController:(WKUserContentController *)content
       didReceiveScriptMessage:(WKScriptMessage *)message {
+    if ([message.name isEqual:SELECTION]) {
+        NSString *where = message.body;
+        if ([where isKindOfClass:NSString.class] && where.length <= 512 && self.selected)
+            self.selected(where.UTF8String ?: "");
+        return;
+    }
     if (![message.body isKindOfClass:NSNumber.class])
         return;
     double port = [message.body doubleValue];
@@ -559,12 +569,13 @@ void chasm_browser_clear(const char *identifier, const char *sessions, void *tok
 
 // Rust owns one retained view. Delegates and the status callback are detached
 // before its event channel is dropped.
-// `console` runs in the page's world as each of its documents starts. The
+// `console` runs in the page's world as each of its documents starts, and
+// `selection` in chasm's, telling `selected` where text is selected. The
 // page shares the cookies and site data of store `identifier`, or with NULL
 // has its own, in memory.
 void *chasm_browser_new(void *context, Status status, Focused focused, History history, Moved moved,
-                        Open open, Ask ask, Pick pick, const char *console, const char *identifier,
-                        const char *sessions) {
+                        Open open, Ask ask, Pick pick, Selected selected, const char *console,
+                        const char *selection, const char *identifier, const char *sessions) {
     WKWebViewConfiguration *config = [WKWebViewConfiguration new];
     ChasmStore *store =
         identifier ? [ChasmStore storeFor:@(identifier) sessions:@(sessions)] : nil;
@@ -575,6 +586,11 @@ void *chasm_browser_new(void *context, Status status, Focused focused, History h
                                              injectionTime:WKUserScriptInjectionTimeAtDocumentStart
                                           forMainFrameOnly:YES
                                             inContentWorld:WKContentWorld.pageWorld]];
+    [config.userContentController
+        addUserScript:[[WKUserScript alloc] initWithSource:@(selection)
+                                             injectionTime:WKUserScriptInjectionTimeAtDocumentStart
+                                          forMainFrameOnly:YES
+                                            inContentWorld:WKContentWorld.defaultClientWorld]];
     // The timers of a page out of view, which an agent may be using, run once
     // a second. By default WebKit slows them more the longer it stays so.
     if (@available(macOS 14.0, *))
@@ -606,6 +622,12 @@ void *chasm_browser_new(void *context, Status status, Focused focused, History h
     web.pick = ^(uint32_t id, bool multiple, bool directories) {
       pick(context, id, multiple, directories);
     };
+    web.selected = ^(const char *where) {
+      selected(context, where);
+    };
+    [web.configuration.userContentController addScriptMessageHandler:web
+                                                        contentWorld:WKContentWorld.defaultClientWorld
+                                                                name:SELECTION];
     web.waiting = [NSMutableDictionary new];
     [web addObserver:web forKeyPath:@"canGoBack" options:0 context:NULL];
     [web addObserver:web forKeyPath:@"canGoForward" options:0 context:NULL];
@@ -695,10 +717,12 @@ void chasm_browser_drop(void *owned) {
       (void)url, (void)sent;
     };
     web.called = nil;
+    web.selected = nil;
     // The controller holds the view otherwise.
-    [web.configuration.userContentController
-        removeScriptMessageHandlerForName:CALLS
-                             contentWorld:WKContentWorld.defaultClientWorld];
+    for (NSString *name in @[ CALLS, SELECTION ])
+        [web.configuration.userContentController
+            removeScriptMessageHandlerForName:name
+                                 contentWorld:WKContentWorld.defaultClientWorld];
     web.held = nil;
     web.open = ^(const char *url) {
       (void)url;

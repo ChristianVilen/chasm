@@ -559,22 +559,39 @@ static void call(Page *p, uint32_t id, gboolean page, const char *body, size_t l
                                                    NULL, NULL, called, GUINT_TO_POINTER(id));
 }
 
-// Runs `script` in the page's world as each of its documents starts, and
-// keeps chasm's world for the view's life.
-static void add_console(Page *p, const char *script, size_t len) {
-    g_autofree char *source = g_strndup(script, len);
+// Where text is selected, from `selection.js`.
+static void selected(WebKitUserContentManager *content, WebKitJavascriptResult *result,
+                     gpointer data) {
+    JSCValue *value = webkit_javascript_result_get_js_value(result);
+    g_autofree char *where = jsc_value_is_string(value) ? jsc_value_to_string(value) : NULL;
+    if (where && strlen(where) <= 512)
+        send_text(data, 'K', where);
+}
+
+// Runs two scripts, a NUL between them, as each of the page's documents
+// starts: the first in the page's world, and the second in chasm's. WebKit
+// forgets a script world nothing holds, and what chasm keeps in its world
+// with it; the second script holds it for as long as the view.
+static void add_scripts(Page *p, const char *scripts, size_t len) {
+    g_autofree char *in_page = g_strndup(scripts, len);
+    size_t first = strlen(in_page) + 1;
+    if (first >= len)
+        return;
+    g_autofree char *own = g_strndup(scripts + first, len - first);
+    WebKitUserContentManager *content = webkit_web_view_get_user_content_manager(p->web);
     WebKitUserScript *user =
-        webkit_user_script_new(source, WEBKIT_USER_CONTENT_INJECT_TOP_FRAME,
+        webkit_user_script_new(in_page, WEBKIT_USER_CONTENT_INJECT_TOP_FRAME,
                                WEBKIT_USER_SCRIPT_INJECT_AT_DOCUMENT_START, NULL, NULL);
-    webkit_user_content_manager_add_script(webkit_web_view_get_user_content_manager(p->web), user);
+    webkit_user_content_manager_add_script(content, user);
     webkit_user_script_unref(user);
-    // WebKit forgets a script world nothing holds, and what chasm keeps in
-    // its world with it; this script holds it for as long as the view.
-    WebKitUserScript *keep = webkit_user_script_new_for_world(
-        ";", WEBKIT_USER_CONTENT_INJECT_TOP_FRAME, WEBKIT_USER_SCRIPT_INJECT_AT_DOCUMENT_END,
-        "chasm", NULL, NULL);
-    webkit_user_content_manager_add_script(webkit_web_view_get_user_content_manager(p->web), keep);
-    webkit_user_script_unref(keep);
+    g_signal_connect(content, "script-message-received::chasmSelection", G_CALLBACK(selected), p);
+    webkit_user_content_manager_register_script_message_handler_in_world(content, "chasmSelection",
+                                                                         "chasm");
+    user = webkit_user_script_new_for_world(own, WEBKIT_USER_CONTENT_INJECT_TOP_FRAME,
+                                            WEBKIT_USER_SCRIPT_INJECT_AT_DOCUMENT_START, "chasm",
+                                            NULL, NULL);
+    webkit_user_content_manager_add_script(content, user);
+    webkit_user_script_unref(user);
 }
 
 static void send_call(Page *p, uint16_t port) {
@@ -1416,7 +1433,7 @@ static void command(Page *p, const uint8_t *m, size_t len) {
             call(p, u32(a), a[4] != 0, (const char *)a + 5, n - 5);
         return;
     case 'C':
-        return add_console(p, (const char *)a, n);
+        return add_scripts(p, (const char *)a, n);
     case 'Q':
         return watch(p, (const char *)a, n);
     case 'B':

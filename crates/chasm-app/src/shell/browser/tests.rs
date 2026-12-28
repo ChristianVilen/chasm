@@ -270,6 +270,61 @@ fn kept_notes_go_together_numbered_in_one_prompt(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn a_note_on_text_leaves_the_page_live_and_goes_with_one_on_an_area(cx: &mut TestAppContext) {
+    let home = tempfile::tempdir().unwrap();
+    let owner: SessionId = format!("{:026}", 1).parse().unwrap();
+    let (pane, _, mut cx) = frozen_pane(owner, home.path(), cx);
+    let cx = &mut cx;
+    let frame = Frame::new(
+        600,
+        400,
+        vec![255; 600 * 400 * 4],
+        br#"{"width":600,"height":400,"elements":[],"selection":{"text":"Ask in any chat","length":15,
+            "heading":"Agents","before":"","after":"","region":[20,20,100,18]}}"#,
+    )
+    .unwrap();
+    pane.update_in(cx, |b, window, cx| {
+        let size = size(px(600.), px(400.));
+        let (rect, crop) = frame.quote(size, b.page.as_deref()).unwrap();
+        b.mode = Mode::Frozen {
+            frame,
+            size,
+            drag: Some((rect.origin, rect.bottom_right())),
+            crop: Some(crop),
+        };
+        b.focus(window, cx);
+        cx.notify();
+    });
+    cx.run_until_parked_with_frame();
+    cx.simulate_keystrokes("r e w o r d alt-enter");
+    pane.read_with(cx, |b, _| {
+        assert!(matches!(b.mode, Mode::Live), "more text can be selected");
+        assert_eq!(b.notes.notes.len(), 1);
+    });
+    freeze_pane(&pane, cx);
+    mark(&pane, (20., 300.), (120., 360.), cx);
+    cx.simulate_keystrokes("g a p");
+    cx.simulate_keystrokes(chasm_editor::secondary!("enter"));
+    cx.run_until_parked_with_frame();
+    pane.read_with(cx, |_, cx| {
+        let actions = Actions::global(cx).read(cx);
+        let prompts = actions.prompts.all(owner).collect::<Vec<_>>();
+        assert_eq!(
+            prompts[0].text,
+            "2 notes on localhost:5173/usage\n\n1. reword\n2. gap"
+        );
+        let wire = chasm_model::browser_note::wire("", &prompts[0].attachments).into_owned();
+        let [text, area] = wire.split("\n\n").collect::<Vec<_>>()[..] else {
+            panic!("{wire}")
+        };
+        assert!(text.starts_with("Selected text (image 1)"), "{text}");
+        assert!(text.contains(r#""selected":"Ask in any chat","page":"localhost:5173/usage""#));
+        assert!(area.starts_with("Browser crop (image 2)"), "{area}");
+        assert!(!area.contains("Ask in any chat"));
+    });
+}
+
+#[gpui::test]
 fn removed_notes_come_back_and_closing_with_notes_asks(cx: &mut TestAppContext) {
     let home = tempfile::tempdir().unwrap();
     let owner: SessionId = format!("{:026}", 1).parse().unwrap();

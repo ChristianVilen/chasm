@@ -9,6 +9,8 @@ const NOTE_WIDTH: f32 = 320.;
 /// The room the card needs under or over the area, with its three rows
 /// of text and a line of trouble.
 const NOTE_HEIGHT: f32 = 190.;
+/// What two lines of quoted text add to that.
+const QUOTE_HEIGHT: f32 = 42.;
 /// The space kept between the card and the page's edges and the area.
 const NOTE_GAP: f32 = 8.;
 /// The pane's width below which the toolbar drops what it can spare.
@@ -818,9 +820,17 @@ impl Browser {
     }
 
     /// The frozen page dimmed around `selection`, the area's outline and
-    /// its size, which tells a gap or a control's measure while dragging.
-    /// Both are in the page's pixels, drawn `scale` as large.
-    fn marked(&self, selection: Rect, size: Size<Pixels>, scale: f32, window: &Window) -> Vec<Div> {
+    /// if `measured` its size, which tells a gap or a control's measure
+    /// while dragging. Both are in the page's pixels, drawn `scale` as
+    /// large.
+    fn marked(
+        &self,
+        selection: Rect,
+        size: Size<Pixels>,
+        scale: f32,
+        measured: bool,
+        window: &Window,
+    ) -> Vec<Div> {
         // GPUI rounds absolute positions and lengths independently. Snap
         // both corners first so adjacent shades meet on the same pixel
         // even when the pointer is between pixels.
@@ -843,7 +853,7 @@ impl Browser {
             true => rect.origin.y - badge_height - px(4.),
             false => rect.origin.y + px(4.),
         };
-        vec![
+        let mut marked = vec![
             shade(px(0.), px(0.), size.width, rect.origin.y),
             shade(
                 px(0.),
@@ -876,6 +886,8 @@ impl Browser {
                 .h(rect.size.height)
                 .border_1()
                 .border_color(style::accent()),
+        ];
+        let badge = measured.then(|| {
             div()
                 .absolute()
                 .left(rect.origin.x.min(size.width - px(72.)).max(px(0.)))
@@ -894,8 +906,10 @@ impl Browser {
                     "{} × {}",
                     f32::from(selection.size.width).round(),
                     f32::from(selection.size.height).round()
-                )),
-        ]
+                ))
+        });
+        marked.extend(badge);
+        marked
     }
 
     /// The note for the marked area, a card beside it: under it where
@@ -908,7 +922,8 @@ impl Browser {
             .to_pixels(rem)
             .min(bounds.width - gap * 2.)
             .max(px(0.));
-        let height = style::r(NOTE_HEIGHT).to_pixels(rem);
+        let quote = if crop.quotes { QUOTE_HEIGHT } else { 0. };
+        let height = style::r(NOTE_HEIGHT + quote).to_pixels(rem);
         let left = rect.origin.x.min(bounds.width - width - gap).max(gap);
         let below = rect.bottom() + gap;
         let sending = self.delivery != Delivery::Idle;
@@ -976,6 +991,20 @@ impl Browser {
                             .child(SharedString::from(self.title.clone())),
                     ),
             )
+            // The picture can't always tell which of its words are meant.
+            .when(crop.quotes, |card| {
+                card.child(
+                    div()
+                        .pl(style::space::S8)
+                        .border_l_2()
+                        .border_color(style::edge())
+                        .ty(style::ty::CAPTION)
+                        .text_color(style::muted())
+                        .line_clamp(2)
+                        .text_ellipsis()
+                        .child(crop.summary.clone()),
+                )
+            })
             .child(comment_field(&self.editor, "browser-comment", window, cx))
             .children(self.error.as_deref().map(trouble))
             .child(
@@ -1007,7 +1036,9 @@ impl Browser {
                                             .object_fit(gpui::ObjectFit::Cover),
                                     ),
                             )
-                            .child(div().min_w_0().truncate().child(crop.summary.clone())),
+                            .when(!crop.quotes, |line| {
+                                line.child(div().min_w_0().truncate().child(crop.summary.clone()))
+                            }),
                     )
                     .child(self.keep_button(sending, cx))
                     .child(send),
@@ -1305,8 +1336,9 @@ impl Render for Browser {
                 match drag {
                     Some((start, end)) => {
                         let rect = capture::selection(*start, *end, *size);
+                        let measured = !crop.as_ref().is_some_and(|crop| crop.quotes);
                         body = body
-                            .children(self.marked(rect, *size, scale, window))
+                            .children(self.marked(rect, *size, scale, measured, window))
                             .children(pins);
                         if let Some(crop) = crop {
                             noted = true;
@@ -1327,7 +1359,9 @@ impl Render for Browser {
                 }
             }
             Mode::Live if self.annotate_blocked().is_none() => {
-                body = body.children(maybe_target(|| "browser-ready"))
+                body = body
+                    .children(maybe_target(|| "browser-ready"))
+                    .children(self.comment_button(window, cx))
             }
             _ => {}
         }
