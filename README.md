@@ -23,6 +23,7 @@ It's built to replace tmux without breaking muscle memory. There are prefix-base
 - Reads `.chasm.yaml` project settings and handles PR checkouts, serialized rebases, merges, cleanup, and 30-day worktree snapshots.
 - Shows your projects and worktrees in a sidebar, notifies you when an agent finishes or needs input, and includes a diff panel (branch, commit, turn and uncommitted diffs) with inline review comments (yours and a GitHub pull request's), discard, rebase, merge and push.
 - Opens localhost browser previews in a split beside your chat, where you can annotate regions directly for the agent or let the agent inspect and drive the page.
+- Gives each worktree its own iOS Simulator beside the chat (macOS), where agents build and try your app and you can step in.
 - Runs agents and terminals on Linux servers over SSH, where they keep working while your computer sleeps.
 - Isolates work and personal accounts into separate profiles, each with its own harness config directories, credentials, project roots, sidebar, and live usage meters.
 - Scriptable like tmux via the `chasm` CLI: automate worktrees, tabs, splits, terminals, and browser previews, and let agents start workers, message each other, and watch CI.
@@ -59,6 +60,7 @@ Read the full documentation at **[chasm.build](https://chasm.build)**, or point 
 - [Coordinating agents](https://chasm.build/coordinating-agents/): leads and workers, and answering workers from one chat
 - [Changes](https://chasm.build/changes/): reviewing diffs, commenting on lines, and rebasing, merging, or pushing
 - [Browser preview](https://chasm.build/browser-preview/): local and server pages beside a chat, with annotations
+- [Devices](https://chasm.build/devices/): an iOS Simulator for each worktree, used by agents and by you, with inspect and recordings
 - [Worktrees](https://chasm.build/worktrees/): parallel branches, PR checkouts, serialized rebase/merge, cleanup, and 30-day snapshots
 - [Terminals](https://chasm.build/terminals/): GPU terminals, nested splits, overlay popups, and persistent sessions
 - [Servers](https://chasm.build/servers/): agents on a Linux server over SSH, copying projects, files, ports, and connection problems
@@ -159,6 +161,11 @@ Chasm covers most of the day-to-day workflow of [Orca](https://github.com/stably
 - **Everything beyond panes is a hack.** Tmux only gives you terminal panes, so even a [project sidebar](https://workmux.dev/guide/sidebar/) means running a separate TUI process in a split inside every single window. In a native GUI, a sidebar, diff panel, search, and notifications are just part of the app.
 
 ## Screenshots
+
+<p align="center">
+  <img src="docs/src/assets/screenshots/device.webp" alt="Agent chat beside a live iPhone simulator, where the agent taps a filter it has just added to a mountain huts app" />
+  <br /><sub><strong>iOS Simulators (macOS).</strong> Each worktree gets its own simulator beside the chat. Watch the agent build your app and try it out, or take over yourself. <a href="https://chasm.build/devices/">See how.</a></sub>
+</p>
 
 <table>
   <tr>
