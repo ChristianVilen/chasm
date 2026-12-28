@@ -30,7 +30,10 @@ upstream no longer needs a texture of the window's size for paths.
   The tests in this file are left out.
 - `build.rs`: finds the `gpui` crate, whose types the shader header is
   generated from, with `cargo metadata`, as it isn't in a directory beside
-  this one.
+  this one. On a host that isn't a Mac, where Metal shaders can't be compiled,
+  it writes an empty `shaders.metallib`, so that `scripts/clippy-darwin` can
+  type-check the crate there. A Mac host always compiles the real ones and
+  fails if it can't.
 - `Cargo.toml`: the dependencies the zed workspace gives are written out, and
   the tests and what only they use are left out. cargo-machete is told that
   `build.rs` uses `cbindgen`.

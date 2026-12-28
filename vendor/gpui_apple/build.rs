@@ -4,6 +4,19 @@
 fn main() {
     #[cfg(any(target_os = "macos", target_os = "ios"))]
     apple_build::run();
+    #[cfg(not(any(target_os = "macos", target_os = "ios")))]
+    write_empty_metallib();
+}
+
+/// Metal shaders compile only on an Apple host. Elsewhere this crate can be
+/// type-checked but not linked, and `include_bytes!` only needs the file to
+/// exist. It has to be written here: a build cache may replace OUT_DIR with
+/// what this script left in it.
+#[cfg(not(any(target_os = "macos", target_os = "ios")))]
+fn write_empty_metallib() {
+    println!("cargo:rerun-if-changed=build.rs");
+    let out_dir = std::path::PathBuf::from(std::env::var_os("OUT_DIR").unwrap());
+    std::fs::write(out_dir.join("shaders.metallib"), []).unwrap();
 }
 
 #[cfg(any(target_os = "macos", target_os = "ios"))]
