@@ -1123,6 +1123,8 @@ impl ChangesView {
         self.acting.listing_unseen();
         self.rows.clear();
         self.tree_shown.clear();
+        // A height held for other rows would leave a gap or hide some.
+        self.tree_held = None;
         self.selected = None;
         self.patches.clear();
         self.compares.clear();

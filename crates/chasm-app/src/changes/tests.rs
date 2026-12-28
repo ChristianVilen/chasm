@@ -2204,3 +2204,38 @@ fn local_files_read_as_text_at_most_the_cap_and_never_binary() {
 fn fetches(view: &Entity<ChangesView>, cx: &mut VisualTestContext) -> Vec<(FetchId, FetchReq)> {
     view.read_with(cx, |view, cx| view.hub.read(cx).asked().to_vec())
 }
+
+/// The height held for the files of one worktree, or of one scope, isn't kept
+/// for those of another.
+#[gpui::test]
+fn the_tree_has_the_height_of_what_it_lists(cx: &mut TestAppContext) {
+    let many: Vec<String> = (0..12).map(|n| format!("f{n}.rs")).collect();
+    let many: Vec<&str> = many.iter().map(String::as_str).collect();
+    let (view, cx) = tree_panel(&many, cx);
+    cx.simulate_resize(gpui::size(px(500.), px(1000.)));
+    view.update(cx, |view, cx| view.set_all_files(true, cx));
+    let show = |to: WorktreeRef, cx: &mut VisualTestContext| {
+        view.update(cx, |view, cx| {
+            view.set_target(Some(to), Some(recipient(false)), cx)
+        });
+        cx.run_until_parked();
+    };
+    show(other_worktree(), cx);
+    listed_files(&view, &["a.rs"], cx);
+    let few = tree_height(cx);
+    show(worktree(), cx);
+    listed_files(&view, &many, cx);
+    assert!(tree_height(cx) > few);
+    // Read again while its diff is scrolled, the list keeps its height.
+    view.update(cx, |view, cx| {
+        view.jump(ListOffset {
+            item_ix: 5,
+            offset_in_item: px(0.),
+        });
+        view.refresh(cx);
+    });
+    listed_files(&view, &many, cx);
+    assert!(view.read_with(cx, |view, _| view.tree_held.is_some()));
+    show(other_worktree(), cx);
+    assert_eq!(tree_height(cx), few);
+}
