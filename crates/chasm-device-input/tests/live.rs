@@ -291,6 +291,10 @@ impl Device for Acting<'_> {
     fn is_at_rest(&mut self) -> bool {
         self.app.capture.is_at_rest()
     }
+
+    fn is_turning(&mut self) -> bool {
+        self.app.sim.is_turning(self.app.capture.still_for())
+    }
 }
 
 fn typing(field: Target, text: &str, replace: bool) -> Action {
@@ -935,6 +939,7 @@ fn a_tap_during_a_turn_lands() {
             SOON,
             || (app.events("mark").len() > seen).then_some(()),
         );
+        assert_eq!(app.event("mark")["id"], n % 5);
     }
 }
 

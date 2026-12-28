@@ -19,6 +19,8 @@ struct Script {
     refuses_input: bool,
     /// Until when a sheet slides in.
     moving_until: Duration,
+    /// From when to when the device turns.
+    turning: Option<(Duration, Duration)>,
     /// Where it was told that an action goes.
     aimed: Vec<Aim>,
 }
@@ -36,6 +38,7 @@ impl Script {
             failing_until: Duration::ZERO,
             refuses_input: false,
             moving_until: Duration::ZERO,
+            turning: None,
             aimed: Vec::new(),
         }
     }
@@ -69,6 +72,10 @@ impl Device for Script {
 
     fn is_at_rest(&mut self) -> bool {
         self.now >= self.moving_until
+    }
+
+    fn is_turning(&mut self) -> bool {
+        (self.turning).is_some_and(|(from, to)| (from..to).contains(&self.now))
     }
 
     fn send(&mut self, event: &InputEvent) -> Result<(), &'static str> {
@@ -906,6 +913,39 @@ fn a_touch_waits_until_the_picture_is_at_rest() {
     assert!(resolve(500 * MS) < 600 * MS);
     // One that never rests is tapped all the same.
     assert!(resolve(Duration::MAX) < STILL_LIMIT + still * 2);
+}
+
+#[test]
+fn a_touch_waits_until_a_turn_is_over_and_is_refused_if_it_does_not_end() {
+    let tap = |target: Target, turning_until| {
+        let mut app = Script::new(tree([node(1, Kind::Button, "Save")]), nothing);
+        app.turning = Some((Duration::ZERO, turning_until));
+        // The button is elsewhere once the turn is over.
+        let mut moved = node(1, Kind::Button, "Save");
+        let after = Rect::new(200.0, 300.0, 40.0, 40.0);
+        (moved.frame, moved.visible) = (Some(after), Some(after));
+        app.later.push((2000 * MS, tree([moved])));
+        let result = app.act(Action::Tap(target));
+        (result.map(|_| tapped_at(&app.sent)), app.sent.len())
+    };
+    let moved = Point::new(220.0, 320.0);
+    assert_eq!(tap(labelled("Save"), 3000 * MS), (Ok(moved), 2));
+    let refused = || (Err(ActError::Turning), 0);
+    assert_eq!(tap(labelled("Save"), Duration::MAX), refused());
+    assert_eq!(tap(Target::Point(moved), Duration::MAX), refused());
+}
+
+#[test]
+fn a_turn_that_begins_during_the_wait_for_another_thing_is_waited_for() {
+    let mut app = Script::new(tree([node(1, Kind::Button, "Save")]), |event, now, _| {
+        if matches!(event, InputEvent::TouchDown { .. }) {
+            assert!(now >= 1500 * MS);
+        }
+    });
+    app.moving_until = 300 * MS;
+    app.turning = Some((300 * MS, 1500 * MS));
+    app.act(Action::Tap(labelled("Save"))).unwrap();
+    assert_eq!(app.sent.len(), 2);
 }
 
 #[test]

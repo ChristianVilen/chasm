@@ -380,6 +380,7 @@ pub fn failure(error: ActError<StepError>) -> Result<Outcome, StepError> {
         ActError::OffScreen(_)
         | ActError::Covered { .. }
         | ActError::Unplaced(_)
+        | ActError::Turning
         | ActError::Disabled(_)
         | ActError::PointOffScreen(_)
         | ActError::Refused(_) => Stop::Failed {

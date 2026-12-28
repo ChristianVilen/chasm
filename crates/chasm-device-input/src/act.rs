@@ -39,6 +39,11 @@ pub trait Device {
     fn is_at_rest(&mut self) -> bool {
         true
     }
+    /// Whether a turn of the device may still go on. Until it is over, touches
+    /// go through the interface as it is while it turns, or are lost.
+    fn is_turning(&mut self) -> bool {
+        false
+    }
     /// Hears where the action is about to touch the screen, for people to
     /// see. The touch doesn't wait for them.
     fn aim(&mut self, _aim: &Aim) {}
@@ -180,6 +185,8 @@ pub enum ActError<E> {
     Covered { target: Box<Node>, by: String },
     /// Another process draws the element, and where isn't known.
     Unplaced(Box<Node>),
+    /// The device is still turning, and a touch would land elsewhere.
+    Turning,
     /// The element takes no touches now.
     Disabled(Box<Node>),
     /// The point isn't on the screen.
@@ -228,6 +235,7 @@ impl<E: fmt::Display> fmt::Display for ActError<E> {
                  screenshot and tap by place",
                 node.name()
             ),
+            ActError::Turning => f.write_str("the device is still turning; try again in a moment"),
             ActError::Disabled(node) => write!(f, "{:?} is disabled", node.name()),
             ActError::PointOffScreen(p) => write!(f, "({}, {}) is off the screen", p.x, p.y),
             ActError::Refused(why) => why.fmt(f),
@@ -261,6 +269,9 @@ const CLEAR_PAUSES: [Duration; 3] = [
 ];
 /// How long to wait for a moving target or picture to stop.
 const STILL_LIMIT: Duration = Duration::from_secs(1);
+/// How long to wait for a turn of the device to end, which takes about two
+/// seconds and longer on a busy Mac.
+const TURN_LIMIT: Duration = Duration::from_secs(5);
 /// How often to see whether the picture is at rest, which costs nothing.
 const PICTURE_INTERVAL: Duration = Duration::from_millis(10);
 /// How long an app may take to go on changing typed text. One that shows
@@ -326,8 +337,10 @@ impl<'a, D: Device> Actor<'a, D> {
         let started = self.device.now();
         let before = self.read_ready(action)?;
         let mut before = self.wait_until_still(action, before)?;
-        if touches(action, &before) && self.wait_for_picture()? {
-            // What came to rest may have brought something else.
+        let picture = self.device.now();
+        while touches(action, &before) && self.wait_for_picture(picture)? {
+            // What came to rest may have brought something else, or the device
+            // may turn by now.
             before = self.read_ready(action)?;
         }
         // What is wrong with the target is found when it is acted on.
@@ -468,11 +481,23 @@ impl<'a, D: Device> Actor<'a, D> {
         Ok(tree)
     }
 
-    /// Waits until the picture is at rest, and says whether it wasn't.
-    fn wait_for_picture(&mut self) -> Result_<bool, D> {
-        let started = self.device.now();
+    /// Waits until the picture is at rest and any turn of the device is over,
+    /// for as long as that may take from `started`, and says whether it had
+    /// to.
+    fn wait_for_picture(&mut self, started: Duration) -> Result_<bool, D> {
         let mut waited = false;
-        while !self.device.is_at_rest() && self.device.now() - started < STILL_LIMIT {
+        loop {
+            let turning = self.device.is_turning();
+            if !turning && self.device.is_at_rest() {
+                break;
+            }
+            let waiting = self.device.now() - started;
+            if turning && waiting >= TURN_LIMIT {
+                return Err(ActError::Turning);
+            }
+            if !turning && waiting >= STILL_LIMIT {
+                break;
+            }
             if !self.pause(PICTURE_INTERVAL) {
                 return Err(ActError::Interrupted);
             }

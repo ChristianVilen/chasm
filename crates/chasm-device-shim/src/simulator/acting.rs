@@ -219,6 +219,11 @@ impl Device for Acting<'_> {
         (self.device.capture.get()).is_none_or(Capture::is_at_rest)
     }
 
+    fn is_turning(&mut self) -> bool {
+        let still = self.device.capture.get().map(Capture::still_for);
+        self.device.sim.is_turning(still.unwrap_or(Duration::MAX))
+    }
+
     fn aim(&mut self, aim: &act::Aim) {
         let aim = Aim {
             element: aim.element.as_ref().map(|(node, _)| convert::element(node)),

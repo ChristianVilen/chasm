@@ -6,6 +6,8 @@
 //! there. Only the picture tells when that is. What moves all the time, such
 //! as a video, says nothing of it.
 
+use std::time::Duration;
+
 /// Points of the screen that are looked at, a few of a device's own points
 /// apart: the last of a sheet's way moves little but the edges of its text.
 pub const COLUMNS: usize = 120;
@@ -78,8 +80,14 @@ impl Motion {
 
     /// Whether nothing is on its way to somewhere.
     pub fn is_at_rest(&self, now: u64) -> bool {
-        self.last
-            .is_none_or(|last| now.saturating_sub(last) >= REST)
+        self.still_for(now) >= Duration::from_nanos(REST)
+    }
+
+    /// How long nothing has been on its way to somewhere.
+    pub fn still_for(&self, now: u64) -> Duration {
+        self.last.map_or(Duration::MAX, |last| {
+            Duration::from_nanos(now.saturating_sub(last))
+        })
     }
 
     /// Whether something in the block or beside it always moves.

@@ -229,6 +229,13 @@ impl Capture {
         self.shared.run(|engine| engine.motion.is_at_rest(now_ns()))
     }
 
+    /// How long nothing has been on its way to somewhere, as
+    /// [`is_at_rest`](Self::is_at_rest) sees it. `Duration::MAX` if nothing
+    /// was yet.
+    pub fn still_for(&self) -> Duration {
+        self.shared.run(|engine| engine.motion.still_for(now_ns()))
+    }
+
     /// Waits until [`changes`](Self::changes) isn't `seen`, a
     /// [`nudge`](Self::nudge) or the `timeout`, and returns the changes. For
     /// one thread at a time.
