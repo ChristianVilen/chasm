@@ -1271,14 +1271,22 @@ fn bridge_preserves_ipc_frames_across_mid_header_and_mid_payload_pauses() {
 /// Runs `chasm` with this process's arguments, passing on at most `rate`
 /// bytes a second in each direction.
 fn run_slow_link(rate: usize) {
+    // Goes by the bytes passed on, as a pipe may give few at a time and a
+    // busy machine sleeps for longer than asked. Time lost to that is made
+    // up for, but not time without anything to pass on.
     fn crawl(mut from: impl Read, mut to: impl Write, rate: usize) {
         const TURNS: usize = 20;
+        const MADE_UP: Duration = Duration::from_millis(250);
         let mut buf = vec![0; rate / TURNS];
+        let mut due = Instant::now();
         while let Ok(n @ 1..) = from.read(&mut buf) {
             if to.write_all(&buf[..n]).and_then(|()| to.flush()).is_err() {
                 break;
             }
-            std::thread::sleep(Duration::from_secs(1) / TURNS as u32);
+            let now = Instant::now();
+            due = due.max(now.checked_sub(MADE_UP).unwrap_or(now))
+                + Duration::from_secs_f64(n as f64 / rate as f64);
+            std::thread::sleep(due.saturating_duration_since(now));
         }
     }
     let mut args: Vec<String> = std::env::args().skip(1).collect();
