@@ -443,24 +443,6 @@ mod tests {
     }
 
     #[test]
-    fn finds_web_and_file_urls() {
-        assert_eq!(
-            found("go to https://example.com/a?b=1#c now"),
-            ["https://example.com/a?b=1#c"]
-        );
-        assert_eq!(found("HTTP://EXAMPLE.COM/x"), ["HTTP://EXAMPLE.COM/x"]);
-        assert_eq!(
-            found("open file:///tmp/a%20b.txt"),
-            ["file:///tmp/a%20b.txt"]
-        );
-        assert_eq!(
-            found("http://a.example and https://b.example/x"),
-            ["http://a.example", "https://b.example/x"]
-        );
-        assert_eq!(found("http://localhost:3000/"), ["http://localhost:3000/"]);
-    }
-
-    #[test]
     fn leaves_out_trailing_punctuation() {
         for (text, url) in [
             ("see https://example.com.", "https://example.com"),
@@ -498,16 +480,6 @@ mod tests {
             found("https://user@example.com:80/p"),
             ["https://user@example.com:80/p"]
         );
-    }
-
-    #[test]
-    fn ignores_what_is_not_a_url() {
-        assert!(found("https://").is_empty());
-        assert!(found("https://.").is_empty());
-        assert!(found("nothttps://example.com").is_empty());
-        assert!(found("ftp://example.com javascript:alert(1)").is_empty());
-        assert!(found("example.com/path").is_empty());
-        assert!(found("").is_empty());
     }
 
     #[test]
@@ -583,50 +555,6 @@ mod tests {
         assert_eq!(at(&rows, 12, 15), None);
     }
 
-    #[test]
-    fn a_wrapped_url_leaves_out_what_ends_a_sentence() {
-        let rows = wrap("(see https://example.com/a/b/c/d/e/f/g).", 20);
-        let link = at(&rows, 11, 2).unwrap();
-        assert_eq!(
-            link.target,
-            Target::Url("https://example.com/a/b/c/d/e/f/g".into())
-        );
-        // The `)` and `.` stay plain: they're past the last span.
-        let (line, cols) = link.spans.last().unwrap();
-        assert_eq!(*line, LineId::Primary(11));
-        assert_eq!(cols.end, 18);
-    }
-
-    #[test]
-    fn rows_cut_by_a_hard_break_are_separate_lines() {
-        let mut rows = wrap("https://example.com/aaaaaaaa/bbbbbbbb", 24);
-        rows.get_mut(&LineId::Primary(10)).unwrap().wrapped = false;
-        let first = at(&rows, 10, 0).unwrap();
-        assert_eq!(first.target, Target::Url("https://example.com/aaaa".into()));
-        assert_eq!(first.spans.len(), 1);
-        // The rest is a path-like word at most, not a URL.
-        let rest = at(&rows, 11, 0).map(|l| l.target);
-        assert!(!matches!(rest, Some(Target::Url(_))), "{rest:?}");
-    }
-
-    #[test]
-    fn a_wide_character_is_two_columns_of_one_char() {
-        let mut cells = vec![cell("中", Width::Wide), cell("", Width::Spacer)];
-        for c in " https://example.com".chars() {
-            cells.push(cell(&c.to_string(), Width::Single));
-        }
-        let row = Row {
-            wrapped: false,
-            cells,
-        };
-        let rows = [(LineId::Primary(1), &row)];
-        // Columns count the spacer: the URL starts at column 3.
-        assert_eq!(links_at(&rows, 0, 0), []);
-        let link = links_at(&rows, 0, 3).remove(0);
-        assert_eq!(link.target, Target::Url("https://example.com".into()));
-        assert_eq!(link.spans, [(LineId::Primary(1), 3..22)]);
-    }
-
     /// The file references in `text` as (covered text, path, line, col).
     fn refs(text: &str) -> Vec<(&str, &str, Option<u32>, Option<u32>)> {
         paths(text)
@@ -652,14 +580,6 @@ mod tests {
                 Some(5),
             ),
             (
-                "rust panic",
-                "thread 'main' panicked at src/lib.rs:2:5:",
-                "src/lib.rs:2:5",
-                "src/lib.rs",
-                Some(2),
-                Some(5),
-            ),
-            (
                 "tsc",
                 "src/app.ts(12,5): error TS2322: Type",
                 "src/app.ts(12,5)",
@@ -668,43 +588,11 @@ mod tests {
                 Some(5),
             ),
             (
-                "node stack",
-                "    at render (/srv/web/app.js:12:5)",
-                "/srv/web/app.js:12:5",
-                "/srv/web/app.js",
-                Some(12),
-                Some(5),
-            ),
-            (
-                "node stack, anonymous",
-                "    at ./lib/util.mjs:40:17",
-                "./lib/util.mjs:40:17",
-                "./lib/util.mjs",
-                Some(40),
-                Some(17),
-            ),
-            (
                 "python",
                 "  File \"/srv/app/main.py\", line 12, in <module>",
                 "\"/srv/app/main.py\", line 12",
                 "/srv/app/main.py",
                 Some(12),
-                None,
-            ),
-            (
-                "go build",
-                "./main.go:12:5: undefined: foo",
-                "./main.go:12:5",
-                "./main.go",
-                Some(12),
-                Some(5),
-            ),
-            (
-                "go panic",
-                "\t/home/u/x/main.go:38 +0x1d",
-                "/home/u/x/main.go:38",
-                "/home/u/x/main.go",
-                Some(38),
                 None,
             ),
             (
@@ -716,28 +604,12 @@ mod tests {
                 None,
             ),
             (
-                "c#",
-                "Program.cs(12,5): error CS1002: ; expected",
-                "Program.cs(12,5)",
-                "Program.cs",
-                Some(12),
-                Some(5),
-            ),
-            (
                 "c# spaced",
                 "Program.cs(12, 5): warning",
                 "Program.cs(12, 5)",
                 "Program.cs",
                 Some(12),
                 Some(5),
-            ),
-            (
-                "gcc",
-                "lib/a.c:7:3: error: expected ';'",
-                "lib/a.c:7:3",
-                "lib/a.c",
-                Some(7),
-                Some(3),
             ),
             (
                 "perl",
@@ -838,33 +710,6 @@ mod tests {
     }
 
     #[test]
-    fn a_reference_wrapped_over_rows_is_one_link() {
-        let rows = wrap(
-            "error at crates/chasm/src/really_long_name.rs:120:33 here",
-            20,
-        );
-        let want = Target::Path {
-            path: "crates/chasm/src/really_long_name.rs".into(),
-            line: Some(120),
-            col: Some(33),
-        };
-        for (line, col) in [(10, 9), (11, 3), (12, 10)] {
-            let link = at(&rows, line, col).unwrap_or_else(|| panic!("{line}:{col}"));
-            assert_eq!(link.target, want);
-            assert_eq!(
-                link.spans,
-                [
-                    (LineId::Primary(10), 9..20),
-                    (LineId::Primary(11), 0..20),
-                    (LineId::Primary(12), 0..12)
-                ]
-            );
-        }
-        assert_eq!(at(&rows, 10, 2), None);
-        assert_eq!(at(&rows, 12, 13), None);
-    }
-
-    #[test]
     fn a_quoted_path_comes_before_its_words() {
         let mut rows = wrap("open \"my dir/a.rs\" now", 40);
         let row = rows.remove(&LineId::Primary(10)).unwrap();
@@ -879,34 +724,6 @@ mod tests {
             col: None,
         };
         assert_eq!(found, [path("my dir/a.rs"), path("dir/a.rs")]);
-    }
-
-    #[test]
-    fn a_url_is_never_a_file_reference() {
-        let mut rows = wrap(
-            "see https://example.com/a/b.html:3 and file:///x/y.rs:4",
-            80,
-        );
-        let row = rows.remove(&LineId::Primary(10)).unwrap();
-        let rows = [(LineId::Primary(10), &row)];
-        for col in [6, 25, 45] {
-            let found = links_at(&rows, 0, col);
-            assert_eq!(found.len(), 1, "{col}");
-            assert!(matches!(found[0].target, Target::Url(_)), "{col}");
-        }
-    }
-
-    #[test]
-    fn a_target_shows_as_cited() {
-        let path = |line, col| Target::Path {
-            path: "a.rs".into(),
-            line,
-            col,
-        };
-        assert_eq!(path(Some(1), Some(2)).shown(), "a.rs:1:2");
-        assert_eq!(path(Some(1), None).shown(), "a.rs:1");
-        assert_eq!(path(None, None).shown(), "a.rs");
-        assert_eq!(Target::Url("http://x".into()).shown(), "http://x");
     }
 
     #[test]

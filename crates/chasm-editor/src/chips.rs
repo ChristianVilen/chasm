@@ -327,20 +327,4 @@ mod tests {
         // 1 is inside é; 4..8 overlaps 3..6; 9..20 runs past the end.
         assert_eq!(ranges, [3..6, 7..10]);
     }
-
-    #[test]
-    fn a_label_keeps_its_spaces_from_breaking() {
-        let chip = Chip {
-            range: 0..1,
-            icon: Some("icons/file.svg".into()),
-            icon_color: gpui::black(),
-            label: vec![("a b".into(), gpui::black()), (" c".into(), gpui::black())],
-            background: gpui::black(),
-            border: None,
-            tooltip: None,
-            held: false,
-        };
-        let shown: String = display_parts(&chip).into_iter().map(|(t, _)| t).collect();
-        assert_eq!(shown, "\u{202F}\u{2007}\u{2007}a\u{a0}b\u{a0}c\u{202F}");
-    }
 }

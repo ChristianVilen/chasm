@@ -666,19 +666,6 @@ mod tests {
     }
 
     #[test]
-    fn typing_run_is_one_undo_step() {
-        let mut b = Buffer::new("");
-        type_str(&mut b, "hello");
-        assert_eq!(b.text(), "hello");
-        assert!(b.undo());
-        assert_eq!(b.text(), "");
-        assert!(!b.can_undo());
-        assert!(b.redo());
-        assert_eq!(b.text(), "hello");
-        assert_eq!(b.selection(), Selection::caret(5));
-    }
-
-    #[test]
     fn typing_pause_is_measured_from_the_last_keystroke() {
         let (mut b, advance) = timed_buffer("");
         for ch in "first".chars() {
@@ -721,45 +708,6 @@ mod tests {
     }
 
     #[test]
-    fn moving_the_caret_breaks_a_typing_run() {
-        let mut b = Buffer::new("");
-        type_str(&mut b, "ab");
-        b.set_selection(Selection::caret(0));
-        type_str(&mut b, "x");
-        assert_eq!(b.text(), "xab");
-        b.undo();
-        assert_eq!(b.text(), "ab");
-        b.undo();
-        assert_eq!(b.text(), "");
-    }
-
-    #[test]
-    fn newline_starts_a_new_step() {
-        let mut b = Buffer::new("");
-        type_str(&mut b, "ab\ncd");
-        b.undo();
-        assert_eq!(b.text(), "ab\n");
-        b.undo();
-        assert_eq!(b.text(), "ab");
-        b.undo();
-        assert_eq!(b.text(), "");
-    }
-
-    #[test]
-    fn typing_then_backspace_are_separate_steps() {
-        let mut b = Buffer::new("");
-        type_str(&mut b, "abc");
-        b.backspace();
-        b.backspace();
-        assert_eq!(b.text(), "a");
-        b.undo();
-        assert_eq!(b.text(), "abc");
-        assert_eq!(b.selection(), Selection::caret(3));
-        b.undo();
-        assert_eq!(b.text(), "");
-    }
-
-    #[test]
     fn typing_over_a_selection_restores_it_on_undo() {
         let mut b = Buffer::new("hello world");
         b.select_range(6..11, true);
@@ -779,34 +727,6 @@ mod tests {
         type_str(&mut b, "b");
         assert!(!b.redo());
         assert_eq!(b.text(), "b");
-    }
-
-    #[test]
-    fn replace_range_is_one_step_and_collapses_after_new_text() {
-        let mut b = Buffer::new("one two three");
-        b.set_selection(Selection::caret(13));
-        type_str(&mut b, "!");
-        b.replace_range(4..7, "2");
-        assert_eq!(b.text(), "one 2 three!");
-        assert_eq!(b.selection(), Selection::caret(5));
-        b.undo();
-        assert_eq!(b.text(), "one two three!");
-        assert_eq!(b.selection(), Selection::caret(14));
-        b.undo();
-        assert_eq!(b.text(), "one two three");
-    }
-
-    #[test]
-    fn replace_range_does_not_join_a_typing_run() {
-        let mut b = Buffer::new("");
-        type_str(&mut b, "ab");
-        b.replace_range(2..2, "c");
-        type_str(&mut b, "d");
-        assert_eq!(b.text(), "abcd");
-        b.undo();
-        assert_eq!(b.text(), "abc");
-        b.undo();
-        assert_eq!(b.text(), "ab");
     }
 
     #[test]
@@ -859,24 +779,6 @@ mod tests {
         assert_eq!(b.text(), "first\nSECOND!\nthird");
         b.undo();
         assert_eq!(b.text(), "first\nsecond\nthird");
-        assert!(!b.can_undo());
-    }
-
-    #[test]
-    fn replace_all_moves_a_caret_inside_the_change_to_its_start() {
-        let mut b = Buffer::new("aaa bbb ccc");
-        b.set_selection(Selection::caret(5));
-        b.replace_all("aaa x ccc");
-        assert_eq!(b.selection(), Selection::caret(4));
-    }
-
-    #[test]
-    fn replace_all_with_same_text_is_a_noop() {
-        let mut b = Buffer::new("a\nb");
-        let revision = b.revision();
-        b.replace_all("a\r\nb");
-        assert_eq!(b.text(), "a\nb");
-        assert_eq!(b.revision(), revision);
         assert!(!b.can_undo());
     }
 

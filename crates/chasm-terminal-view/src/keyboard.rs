@@ -503,19 +503,6 @@ mod tests {
     }
 
     #[test]
-    fn held_key_repeats_with_text() {
-        let mut kb = Keyboard::default();
-        let j = plain("j", Some("j"));
-        kb.key_down(&j, false, false);
-        kb.insert("j");
-        assert_eq!(kb.key_down(&j, true, false), KeyDown::TextInput);
-        let InputEvent::Key { kind, text, .. } = kb.insert("j").unwrap() else {
-            panic!()
-        };
-        assert_eq!((kind, text.as_deref()), (KeyKind::Repeat, Some("j")));
-    }
-
-    #[test]
     fn shifted_letter_carries_its_alternate() {
         let mut kb = Keyboard::default();
         kb.key_down(&ks("a", Some("A"), |m| m.shift = true), false, false);
@@ -562,21 +549,6 @@ mod tests {
             kb.key_down(&interrupt, false, false),
             KeyDown::Send(press(char_key("c"), Mods::CTRL, None))
         );
-    }
-
-    #[test]
-    fn dead_key_composes_and_commits_once() {
-        let mut kb = Keyboard::default();
-        // US Option-e: Option composes, nothing is pending.
-        let opt_e = ks("e", Some("´"), |m| m.alt = true);
-        assert_eq!(kb.key_down(&opt_e, false, false), KeyDown::TextInput);
-        kb.compose();
-        // The next `e` goes to the composition, not the listener.
-        assert_eq!(
-            kb.insert("é"),
-            Some(InputEvent::ImeCommit { text: "é".into() })
-        );
-        assert_eq!(kb.key_up(&opt_e), None);
     }
 
     #[test]

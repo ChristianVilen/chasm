@@ -1388,7 +1388,6 @@ dependencies = [
 name = "chasm-editor"
 version = "0.1.12"
 dependencies = [
- "comrak",
  "gpui",
  "unicode-segmentation",
 ]

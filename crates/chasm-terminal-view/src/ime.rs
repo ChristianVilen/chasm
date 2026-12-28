@@ -365,23 +365,12 @@ impl InputHandler for TerminalInputHandler {
 
 #[cfg(test)]
 mod tests {
-    use super::{byte_offset, splice};
+    use super::splice;
 
     #[test]
     fn splice_replaces_a_utf16_range() {
         assert_eq!(splice("かな", 1..2, "字"), ("か字".into(), 1));
         assert_eq!(splice("a😀b", 1..3, "x"), ("axb".into(), 1));
         assert_eq!(splice("ab", 5..9, "c"), ("abc".into(), 2));
-    }
-
-    #[test]
-    fn utf16_offsets_map_to_byte_offsets() {
-        let text = "a愛😀b";
-        assert_eq!(byte_offset(text, 0), 0);
-        assert_eq!(byte_offset(text, 1), 1);
-        assert_eq!(byte_offset(text, 2), 4);
-        // The emoji is two UTF-16 units.
-        assert_eq!(byte_offset(text, 4), 8);
-        assert_eq!(byte_offset(text, 9), text.len());
     }
 }

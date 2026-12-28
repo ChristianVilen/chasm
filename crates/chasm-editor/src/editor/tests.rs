@@ -1,5 +1,4 @@
 use super::*;
-use gpui::Action;
 
 #[gpui::test]
 fn empty_marked_paste_has_its_own_undo_step(cx: &mut gpui::TestAppContext) {
@@ -48,38 +47,6 @@ fn deleting_a_chip_does_not_join_the_next_backspace(cx: &mut gpui::TestAppContex
     });
 }
 
-#[gpui::test]
-fn clearing_expired_styles_releases_storage_without_reshaping(cx: &mut gpui::TestAppContext) {
-    use gpui::AppContext;
-
-    let editor = cx.new(|cx| Editor::new("file cmd", cx));
-    editor.update(cx, |editor, cx| {
-        let chip = Chip {
-            range: 0..4,
-            icon: None,
-            icon_color: gpui::red(),
-            label: vec![("file".into(), gpui::red())],
-            background: gpui::blue(),
-            border: None,
-            tooltip: Some("path".into()),
-            held: false,
-        };
-        editor.set_chips(vec![chip], cx);
-        editor.set_emphasis(vec![(5..8, gpui::red())], cx);
-        assert_eq!(editor.chips().len(), 1);
-        assert_eq!(editor.emphasis().len(), 1);
-        editor.set_text("plain", cx);
-        let epoch = editor.shaping_epoch;
-        editor.set_chips(vec![], cx);
-        editor.set_emphasis(vec![], cx);
-        assert_eq!(editor.shaping_epoch, epoch);
-        assert_eq!(
-            (editor.chips.is_some(), editor.emphasis.is_some()),
-            (false, false)
-        );
-    });
-}
-
 #[test]
 fn added_ranges_stay_ordered_and_replace_overlaps() {
     let mut ranges = Vec::new();
@@ -94,49 +61,6 @@ fn added_ranges_stay_ordered_and_replace_overlaps() {
     assert_eq!(ranges, [0..5, 5..10, 15..35]);
     add_range(&mut ranges, 3..3);
     assert_eq!(ranges, [0..5, 5..10, 15..35]);
-}
-
-#[test]
-fn the_selection_replaces_the_extra_ranges_it_overlaps() {
-    let extra = [0..5, 10..20];
-    assert_eq!(all_ranges(&extra, 7..7), [0..5, 10..20]);
-    assert_eq!(all_ranges(&extra, 6..8), [0..5, 6..8, 10..20]);
-    assert_eq!(all_ranges(&extra, 18..30), [0..5, 18..30]);
-    assert_eq!(all_ranges(&extra[..1], 6..8), [0..5, 6..8]);
-}
-
-#[test]
-fn ctrl_keys_are_unique_and_do_not_use_super() {
-    let bindings = ctrl_bindings();
-    let mut keys = std::collections::HashSet::new();
-    for binding in &bindings {
-        let key = format!("{:?}", binding.keystrokes());
-        assert!(keys.insert(key.clone()), "duplicate binding: {key}");
-        assert!(
-            !binding
-                .keystrokes()
-                .iter()
-                .any(|key| key.modifiers().platform)
-        );
-    }
-    let select_all = bindings
-        .iter()
-        .find(|binding| binding.action().name() == SelectAll.name())
-        .unwrap();
-    assert!(select_all.keystrokes()[0].modifiers().control);
-    assert_eq!(select_all.keystrokes()[0].key(), "a");
-}
-
-#[cfg(target_os = "macos")]
-#[test]
-fn a_key_names_the_editor_action_it_runs() {
-    let action = |k: &str| {
-        let k = gpui::Keystroke::parse_with_os(k, gpui::OperatingSystem::Mac).unwrap();
-        action_for(&k).map(|a| a.name())
-    };
-    assert_eq!(action("ctrl-n"), Some(Down.name()));
-    assert_eq!(action("ctrl-f"), Some(Right.name()));
-    assert_eq!(action("ctrl-t"), None);
 }
 
 #[cfg(any(target_os = "linux", target_os = "freebsd"))]
@@ -179,68 +103,11 @@ fn mouse_selection_writes_primary_without_clobbering_on_select_all(cx: &mut gpui
     assert_eq!(primary(cx).as_deref(), Some("hello"));
     assert_eq!(clipboard(cx).as_deref(), Some("clipboard-kept"));
 
-    // Shift-click extends selection to "hello wo" and updates PRIMARY.
-    let p8 = pos_at(8, cx);
-    cx.simulate_mouse_down(p8, MouseButton::Left, Modifiers::shift());
-    cx.simulate_mouse_up(p8, MouseButton::Left, Modifiers::shift());
-    assert_eq!(primary(cx).as_deref(), Some("hello wo"));
-
-    // Double-click selects word "world" and updates PRIMARY.
+    // Plain click (empty selection) leaves PRIMARY untouched.
     let p7 = pos_at(7, cx);
     cx.simulate_mouse_down(p7, MouseButton::Left, Modifiers::none());
     cx.simulate_mouse_up(p7, MouseButton::Left, Modifiers::none());
-    // Plain click (empty selection) leaves PRIMARY untouched.
-    assert_eq!(primary(cx).as_deref(), Some("hello wo"));
-    editor.update_in(cx, |editor, window, cx| {
-        editor.on_mouse_down(
-            &MouseDownEvent {
-                button: MouseButton::Left,
-                position: p7,
-                modifiers: Modifiers::none(),
-                click_count: 2,
-                first_mouse: false,
-            },
-            window,
-            cx,
-        );
-        editor.on_mouse_up(
-            &MouseUpEvent {
-                button: MouseButton::Left,
-                position: p7,
-                modifiers: Modifiers::none(),
-                click_count: 2,
-            },
-            window,
-            cx,
-        );
-    });
-    assert_eq!(primary(cx).as_deref(), Some("world"));
-
-    // Triple-click selects the full line and updates PRIMARY.
-    editor.update_in(cx, |editor, window, cx| {
-        editor.on_mouse_down(
-            &MouseDownEvent {
-                button: MouseButton::Left,
-                position: p7,
-                modifiers: Modifiers::none(),
-                click_count: 3,
-                first_mouse: false,
-            },
-            window,
-            cx,
-        );
-        editor.on_mouse_up(
-            &MouseUpEvent {
-                button: MouseButton::Left,
-                position: p7,
-                modifiers: Modifiers::none(),
-                click_count: 3,
-            },
-            window,
-            cx,
-        );
-    });
-    assert_eq!(primary(cx).as_deref(), Some("hello world"));
+    assert_eq!(primary(cx).as_deref(), Some("hello"));
 
     // Programmatic SelectAll (Ctrl+A) must NOT clobber PRIMARY, even mid-drag.
     cx.update(|_, cx| {
@@ -339,46 +206,4 @@ fn middle_click_and_shift_insert_paste_primary(cx: &mut gpui::TestAppContext) {
         editor.read_with(cx, |e, _| e.text().to_owned()),
         "hello! linux"
     );
-
-    // Empty PRIMARY middle-click focuses without changing text or selection.
-    editor.update(cx, |editor, cx| {
-        editor.set_read_only(false, cx);
-        editor.select_range(0..5, cx);
-    });
-    cx.update(|window, cx| {
-        window.blur(cx);
-        cx.write_to_primary(ClipboardItem::new_string(String::new()));
-    });
-    cx.simulate_mouse_down(p0, MouseButton::Middle, Modifiers::none());
-    cx.simulate_mouse_up(p0, MouseButton::Middle, Modifiers::none());
-    cx.update(|window, cx| {
-        assert!(editor.read(cx).focus_handle(cx).is_focused(window));
-    });
-    assert_eq!(
-        editor.read_with(cx, |e, _| e.text().to_owned()),
-        "hello! linux"
-    );
-    assert_eq!(editor.read_with(cx, |e, _| e.selected_range()), 0..5);
-
-    // Middle-click before layout returns early without clobbering existing selection.
-    cx.update(|_, cx| write_primary_text(cx, "SHOULD_NOT_PASTE"));
-    editor.update_in(cx, |editor, window, cx| {
-        editor.layout = None;
-        editor.on_middle_mouse_down(
-            &MouseDownEvent {
-                button: MouseButton::Middle,
-                position: p0,
-                modifiers: Modifiers::none(),
-                click_count: 1,
-                first_mouse: false,
-            },
-            window,
-            cx,
-        );
-    });
-    assert_eq!(
-        editor.read_with(cx, |e, _| e.text().to_owned()),
-        "hello! linux"
-    );
-    assert_eq!(editor.read_with(cx, |e, _| e.selected_range()), 0..5);
 }

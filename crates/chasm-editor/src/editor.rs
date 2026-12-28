@@ -231,7 +231,7 @@ fn bindings() -> Vec<KeyBinding> {
     ctrl_bindings()
 }
 
-#[cfg(any(test, not(target_os = "macos")))]
+#[cfg(not(target_os = "macos"))]
 fn ctrl_bindings() -> Vec<KeyBinding> {
     let ctx = Some(KEY_CONTEXT);
     vec![

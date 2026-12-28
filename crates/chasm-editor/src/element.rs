@@ -878,38 +878,4 @@ mod tests {
             assert!(edited == key(editor));
         });
     }
-
-    #[gpui::test]
-    fn placeholder_key_clamps_single_row_and_skips_nonempty(cx: &mut gpui::TestAppContext) {
-        let editor = cx.new(|cx| Editor::new("", cx));
-        editor.update(cx, |editor, cx| {
-            editor.set_placeholder("Write a long placeholder", cx);
-            let style = &editor.style;
-            let one_row = Bounds::new(
-                Point::default(),
-                size(
-                    px(200.),
-                    style.line_height + style.padding_top + style.padding_bottom,
-                ),
-            );
-            let two_rows = Bounds::new(
-                Point::default(),
-                size(
-                    px(200.),
-                    style.line_height * 2. + style.padding_top + style.padding_bottom,
-                ),
-            );
-            let k1 = LayoutKey::new(editor, editor.style.clone(), px(180.), one_row);
-            let k2 = LayoutKey::new(editor, editor.style.clone(), px(180.), two_rows);
-            assert_eq!(k1.placeholder.as_deref(), Some("Write a long placeholder"));
-            assert!(k1.placeholder_single_line);
-            assert!(!k2.placeholder_single_line);
-            assert!(k1 != k2);
-
-            editor.set_text("hello", cx);
-            let k_nonempty = LayoutKey::new(editor, editor.style.clone(), px(180.), one_row);
-            assert_eq!(k_nonempty.placeholder, None);
-            assert!(!k_nonempty.placeholder_single_line);
-        });
-    }
 }

@@ -495,6 +495,8 @@ mod tests {
         let reply = "```sh\none\n```\n\n- then\n  ```Bash title=x\n  two \\\n    --flag\n  ```\n\n\
                      ```rust\nfn main() {}\n```\n\n```\noutput\n```\n\n    indented\n";
         assert_eq!(last(reply).as_deref(), Some("two \\\n  --flag"));
+        // Blank lines at the end are dropped.
+        assert_eq!(last("```sh\nls\n\n\n```").as_deref(), Some("ls"));
     }
 
     #[test]
@@ -514,11 +516,6 @@ mod tests {
             let command = last_command(&closed, streaming);
             assert_eq!(command.as_deref(), Some("rm -rf build/x"));
         }
-    }
-
-    #[test]
-    fn blank_lines_at_the_end_are_dropped() {
-        assert_eq!(last("```sh\nls\n\n\n```").as_deref(), Some("ls"));
     }
 
     #[test]

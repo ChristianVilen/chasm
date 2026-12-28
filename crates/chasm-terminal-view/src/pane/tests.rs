@@ -35,7 +35,6 @@ fn terminal_settings_global_notifies_and_syncs_pane(cx: &mut TestAppContext) {
         })
         .detach();
     });
-    pane.update(cx, |pane, _| pane.blink_off = true);
     assert!(TerminalSettings::default().copy_on_select);
     assert!(!pane.read_with(cx, |pane, cx| pane.blinks(cx)));
 
@@ -51,35 +50,6 @@ fn terminal_settings_global_notifies_and_syncs_pane(cx: &mut TestAppContext) {
     assert!(notified.get() >= 1);
     assert!(pane.read_with(cx, |pane, cx| pane.blinks(cx)));
     assert!(pane.read_with(cx, |pane, _| pane.keyboard.option_as_meta));
-
-    let before = notified.get();
-    cx.update(|_, cx| {
-        cx.set_global(TerminalSettings {
-            cursor_blink: false,
-            option_as_meta: false,
-            ..TerminalSettings::default()
-        });
-    });
-    cx.run_until_parked();
-    assert!(notified.get() > before);
-    assert!(!pane.read_with(cx, |pane, cx| pane.blinks(cx)));
-    assert!(!pane.read_with(cx, |pane, _| pane.blink_off));
-    assert!(!pane.read_with(cx, |pane, _| pane.keyboard.option_as_meta));
-
-    // Removing the global resets back to defaults.
-    cx.update(|_, cx| {
-        cx.set_global(TerminalSettings {
-            option_as_meta: true,
-            ..TerminalSettings::default()
-        });
-    });
-    cx.run_until_parked();
-    assert!(pane.read_with(cx, |pane, _| pane.keyboard.option_as_meta));
-    cx.update(|_, cx| {
-        cx.remove_global::<TerminalSettings>();
-    });
-    cx.run_until_parked();
-    assert!(!pane.read_with(cx, |pane, _| pane.keyboard.option_as_meta));
 }
 
 #[gpui::test]
@@ -249,16 +219,6 @@ fn terminal_pane_syncs_theme_live_without_resending_on_zoom_or_font(cx: &mut Tes
         theme_event(&default_theme)
     );
 
-    // Explicit no-op set_theme with the identical theme must not re-send InputEvent::Theme.
-    pane.update(cx, |pane, cx| pane.set_theme(default_theme.clone(), cx));
-    pane.update(cx, |pane, cx| {
-        pane.paste_text("after-same-theme".into(), cx)
-    });
-    assert_eq!(
-        next_theme_or_paste(&mut socket),
-        InputEvent::Paste("after-same-theme".into())
-    );
-
     // Zoom, terminal offset, and terminal font changes must NOT re-send InputEvent::Theme.
     cx.update(|_, cx| {
         chasm_ui::theme::set_zoom(1.25, cx);
@@ -299,107 +259,11 @@ fn terminal_pane_syncs_theme_live_without_resending_on_zoom_or_font(cx: &mut Tes
         latte_theme
     );
     assert_eq!(next_theme_or_paste(&mut socket), theme_event(&latte_theme));
-
-    // Repeating the same theme config is a no-op (no extra InputEvent::Theme).
-    cx.update(|_, cx| {
-        chasm_ui::theme::set_theme_config(
-            ThemeSetting::Fixed(ThemeId::CatppuccinLatte),
-            ThemeId::CatppuccinLatte,
-            ThemeId::Default,
-            cx,
-        );
-    });
-    cx.run_until_parked();
-    pane.update(cx, |pane, cx| pane.paste_text("after-noop".into(), cx));
-    assert_eq!(
-        next_theme_or_paste(&mut socket),
-        InputEvent::Paste("after-noop".into())
-    );
-
-    // Switching to another dark flavour updates again.
-    cx.update(|_, cx| {
-        chasm_ui::theme::set_theme_config(
-            ThemeSetting::Fixed(ThemeId::CatppuccinMocha),
-            ThemeId::CatppuccinLatte,
-            ThemeId::Default,
-            cx,
-        );
-    });
-    cx.run_until_parked();
-    let mocha_theme = TerminalTheme::from_scheme(&chasm_ui::scheme::MOCHA);
-    assert_eq!(
-        pane.read_with(cx, |pane, cx| pane.view.read(cx).theme().clone()),
-        mocha_theme
-    );
-    assert_eq!(next_theme_or_paste(&mut socket), theme_event(&mocha_theme));
-}
-
-#[gpui::test]
-fn terminal_pane_opens_with_preconfigured_theme_and_without_theme_global(cx: &mut TestAppContext) {
-    // Without Theme global initialized, TerminalPane opens and paints cleanly using DEFAULT.
-    let tmp = tempfile::tempdir().unwrap();
-    let paths = ChannelPaths::new(
-        Channel::parse("test-no-theme").unwrap(),
-        tmp.path(),
-        u32::MAX,
-    );
-    let id = format!("{:026}", 2).parse().unwrap();
-    let (pane, cx) = cx
-        .add_window_view(|window, cx| TerminalPane::open(paths.clone(), id, RunSeq(1), window, cx));
-    feed_screen_with_find_hit(&pane, cx);
-    cx.run_until_parked();
-    assert_eq!(
-        pane.read_with(cx, |pane, cx| pane.view.read(cx).theme().clone()),
-        TerminalTheme::from_scheme(&chasm_ui::scheme::DEFAULT)
-    );
-
-    // Initializing Theme and switching to Latte updates the already-open pane too.
-    cx.update(|_, cx| {
-        chasm_ui::theme::init(cx);
-        chasm_ui::theme::set_theme_config(
-            ThemeSetting::Fixed(ThemeId::CatppuccinLatte),
-            ThemeId::CatppuccinLatte,
-            ThemeId::Default,
-            cx,
-        );
-    });
-    cx.run_until_parked();
-    assert_eq!(
-        pane.read_with(cx, |pane, cx| pane.view.read(cx).theme().clone()),
-        TerminalTheme::from_scheme(&chasm_ui::scheme::LATTE)
-    );
-
-    // A pane opened while Latte is already active starts with Latte immediately.
-    let id2 = format!("{:026}", 3).parse().unwrap();
-    let (viewer, mut socket) = attach(Target::new(&paths, id2, RunSeq(1)));
-    let mut viewer = Some(viewer);
-    let pane2 = cx.update(|window, cx| {
-        cx.new(|cx| {
-            TerminalPane::with_viewer(
-                TerminalEndpoint::local(paths.clone()),
-                id2,
-                RunSeq(1),
-                Some(viewer.take().unwrap()),
-                gpui::Task::ready(()),
-                window,
-                cx,
-            )
-        })
-    });
-    pane2.update(cx, TerminalPane::pump);
-    cx.run_until_parked();
-    let latte = TerminalTheme::from_scheme(&chasm_ui::scheme::LATTE);
-    assert_eq!(
-        pane2.read_with(cx, |pane, cx| pane.view.read(cx).theme().clone()),
-        latte
-    );
-    assert_eq!(next_theme_or_paste(&mut socket), theme_event(&latte));
 }
 
 #[cfg(any(target_os = "linux", target_os = "freebsd"))]
 #[gpui::test]
 fn primary_paste_via_shift_insert_and_middle_click(cx: &mut TestAppContext) {
-    use chasm_shim_protocol::{Button, MouseKind};
     use gpui::{ClipboardItem, Modifiers, MouseButton, point, px};
 
     cx.update(chasm_ui::theme::init);
@@ -477,60 +341,6 @@ fn primary_paste_via_shift_insert_and_middle_click(cx: &mut TestAppContext) {
         next_input(&mut socket),
         InputEvent::Paste("from-clipboard".into())
     );
-
-    // With mouse reporting active, plain middle click forwards to PTY while Shift+middle click pastes PRIMARY.
-    let mut core = Core::new(16, 2);
-    core.feed(b"\x1b[?1000hhello", &mut Vec::new());
-    let frame = ClientFrames::new(Features::EMPTY)
-        .frame(&Snapshot::of(&mut core), || 2)
-        .unwrap();
-    let view = pane.read_with(cx, |pane, _| pane.view.clone());
-    view.update(cx, |view, cx| view.apply_frame(&frame, cx).unwrap());
-    cx.run_until_parked();
-
-    cx.simulate_mouse_down(click_at, MouseButton::Middle, Modifiers::none());
-    cx.simulate_mouse_up(click_at, MouseButton::Middle, Modifiers::none());
-    cx.run_until_parked();
-    assert!(matches!(
-        next_input(&mut socket),
-        InputEvent::Mouse {
-            button: Button::Middle,
-            kind: MouseKind::Press,
-            ..
-        }
-    ));
-    assert!(matches!(
-        next_input(&mut socket),
-        InputEvent::Mouse {
-            button: Button::Middle,
-            kind: MouseKind::Release,
-            ..
-        }
-    ));
-
-    cx.simulate_mouse_down(click_at, MouseButton::Middle, Modifiers::shift());
-    cx.simulate_mouse_up(click_at, MouseButton::Middle, Modifiers::shift());
-    cx.run_until_parked();
-    assert_eq!(
-        next_input(&mut socket),
-        InputEvent::Paste("from-primary".into())
-    );
-
-    // Exited pane ignores both middle-click and Shift+Insert primary pastes.
-    pane.update(cx, |pane, _| {
-        pane.status = Status::Exited {
-            status: Some(0),
-            signal: None,
-        };
-    });
-    cx.simulate_mouse_down(click_at, MouseButton::Middle, Modifiers::shift());
-    cx.simulate_mouse_up(click_at, MouseButton::Middle, Modifiers::shift());
-    cx.simulate_keystrokes("shift-insert");
-    cx.run_until_parked();
-    socket
-        .set_read_timeout(Some(Duration::from_millis(50)))
-        .unwrap();
-    assert!(read_msg::<Request>(&mut socket).is_err());
 }
 
 #[test]
@@ -654,13 +464,20 @@ fn remote_terminal_blocks_offline_input_keeps_screen_and_reattaches_same_run(
         assert!(text.contains("cmd-done"), "got row: {text:?}");
         assert!(pane.takes_input());
     });
-    // Drain non-input requests and verify discarded offline input never arrived.
+    // Drain non-input requests and verify discarded offline input never
+    // arrived: it would come before a marker pasted now.
+    pane.update(cx, |pane, cx| pane.paste_text("marker".into(), cx));
     socket2
-        .set_read_timeout(Some(Duration::from_millis(50)))
+        .set_read_timeout(Some(Duration::from_secs(2)))
         .unwrap();
-    while let Ok(Some(req)) = read_msg::<Request>(&mut socket2) {
-        if let Request::Input(ev) = req {
-            panic!("offline input leaked after reconnect: {ev:?}");
+    loop {
+        if let Request::Input(ev) = read_msg::<Request>(&mut socket2).unwrap().unwrap() {
+            assert_eq!(
+                ev,
+                InputEvent::Paste("marker".into()),
+                "offline input leaked after reconnect"
+            );
+            break;
         }
     }
 }

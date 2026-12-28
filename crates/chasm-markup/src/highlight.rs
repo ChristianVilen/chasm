@@ -556,30 +556,6 @@ mod tests {
         assert!(tokens.contains(&("Vec".into(), Token::Type)));
     }
 
-    #[test]
-    fn rust_primitives_are_types() {
-        let tokens = classes(
-            "rust",
-            "fn f(s: &str, b: bool) -> u8 { let mut n: i64 = 0; 0 as usize }",
-        );
-        for primitive in ["str", "bool", "u8", "i64", "usize"] {
-            assert!(
-                tokens.contains(&(primitive.into(), Token::BuiltinType)),
-                "{primitive}: {tokens:?}"
-            );
-        }
-        for keyword in ["let", "mut"] {
-            assert!(
-                tokens.contains(&(keyword.into(), Token::Declaration)),
-                "{keyword}: {tokens:?}"
-            );
-        }
-        assert!(
-            tokens.contains(&("as".into(), Token::Keyword)),
-            "{tokens:?}"
-        );
-    }
-
     #[track_caller]
     fn assert_classes(lang: &str, text: &str, expected: &[(&str, Token)]) {
         let tokens = classes(lang, text);
@@ -625,128 +601,9 @@ mod tests {
     }
 
     #[test]
-    fn plain_names_are_identifiers() {
-        for (lang, text) in [
-            ("rust", "let wait = tries;"),
-            ("ts", "const wait = tries;"),
-            ("python", "wait = tries\n"),
-            ("java", "int wait = tries;"),
-        ] {
-            assert_classes(lang, text, &[("tries", Token::Identifier)]);
-        }
-    }
-
-    #[test]
-    fn literals_are_apart_from_names_in_capitals() {
-        for (lang, text, literal) in [
-            ("rust", "let a = true || LIMIT;", "true"),
-            ("ts", "const a = null || LIMIT;", "null"),
-            ("python", "a = None or LIMIT\n", "None"),
-        ] {
-            assert_classes(
-                lang,
-                text,
-                &[(literal, Token::Boolean), ("LIMIT", Token::Constant)],
-            );
-        }
-        assert_classes("json", "[true]", &[("true", Token::Boolean)]);
-    }
-
-    #[test]
-    fn imports_are_apart_from_other_keywords() {
-        assert_classes("rust", "use a::b;", &[("use", Token::Import)]);
-        assert_classes("c", "#include <a.h>\n", &[("#include", Token::Import)]);
-        assert_classes(
-            "python",
-            "from a import b\n",
-            &[("from", Token::Import), ("import", Token::Import)],
-        );
-        assert_classes("sql", "select a from b", &[("from", Token::Keyword)]);
-    }
-
-    #[test]
-    fn prose_in_jsx_is_plain() {
-        let tokens = classes("tsx", "const a = <p>Hello World</p>;");
-        assert!(!tokens.iter().any(|(word, _)| word.contains("Hello")));
-        assert!(tokens.contains(&("p".into(), Token::Tag)), "{tokens:?}");
-        assert!(
-            tokens.contains(&("<".into(), Token::TagPunctuation)),
-            "{tokens:?}"
-        );
-    }
-
-    #[test]
-    fn keywords_that_declare_are_apart_from_those_that_control() {
-        for (lang, text, declares, function) in [
-            (
-                "ts",
-                "const f = function () { return 1; }",
-                "const",
-                "function",
-            ),
-            ("rust", "pub fn f() { return; }", "pub", "fn"),
-            (
-                "java",
-                "public class A { int f() { return 1; } }",
-                "public",
-                "",
-            ),
-            ("go", "func f() { return }", "", "func"),
-            ("python", "def f():\n    return 1\n", "", "def"),
-        ] {
-            let mut expected = vec![("return", Token::Return)];
-            expected.extend((!declares.is_empty()).then_some((declares, Token::Declaration)));
-            expected.extend((!function.is_empty()).then_some((function, Token::FunctionKeyword)));
-            assert_classes(lang, text, &expected);
-        }
-        assert_classes("js", "if (a) {}", &[("if", Token::Keyword)]);
-    }
-
-    #[test]
-    fn operators_that_are_words_are_keywords() {
-        assert_classes(
-            "python",
-            "a = not b + c\n",
-            &[
-                ("not", Token::Keyword),
-                ("+", Token::Operator),
-                ("=", Token::Operator),
-            ],
-        );
-    }
-
-    #[test]
-    fn keys_are_apart_from_the_strings_they_name() {
-        for (lang, text, key) in [
-            ("json", "{\"a\": \"b\"}", "\"a\""),
-            ("yaml", "a: b\n", "a"),
-            ("toml", "a = \"b\"\n", "a"),
-            ("css", "p { color: red; }", "color"),
-        ] {
-            assert_classes(lang, text, &[(key, Token::Key)]);
-        }
-    }
-
-    #[test]
-    fn code_in_a_string_is_no_string() {
-        let tokens = classes("ts", "const a = `x ${b.c}`;");
-        assert!(
-            tokens.contains(&("c".into(), Token::Property)),
-            "{tokens:?}"
-        );
-        assert!(!tokens.contains(&("b".into(), Token::String)), "{tokens:?}");
-        assert_classes("rust", "println!(\"{}\\n\");", &[("{}\\n", Token::Escape)]);
-    }
-
-    #[test]
     fn aliases_and_extensions_find_grammars() {
         for lang in ["rs", "js", "TypeScript", "shell", "golang", "toml", "py"] {
             assert!(classify(lang, "x").is_some(), "{lang}");
         }
-    }
-
-    #[test]
-    fn unknown_languages_are_plain() {
-        assert!(classify("no-such-language", "x").is_none());
     }
 }

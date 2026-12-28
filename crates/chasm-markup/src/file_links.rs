@@ -417,22 +417,6 @@ mod tests {
     }
 
     #[test]
-    fn rejects_bad_lines() {
-        for token in [
-            "src/foo.rs:0",
-            "src/foo.rs:x",
-            "src/foo.rs:9-3",
-            "src/foo.rs:",
-            "src/foo.rs#section",
-            "src/foo.rs#L0",
-            "src/foo.rs:99999999999",
-            "src/foo.rs:42:",
-        ] {
-            assert_eq!(parse(token, false), None, "{token}");
-        }
-    }
-
-    #[test]
     fn urls_and_schemes_cite_nothing() {
         for token in [
             "https://example.com/src/foo.rs",

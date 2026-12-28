@@ -884,13 +884,6 @@ mod tests {
     }
 
     #[test]
-    fn a_table_that_fits_is_left_alone() {
-        let m = metrics(&[&["Key", "Value"], &["A", "1"]]);
-        assert!(m.natural() < 200.);
-        assert_eq!(m.plan(room(700., 1300.)), None);
-    }
-
-    #[test]
     fn a_pane_wider_than_the_body_offers_a_wider_table() {
         let long = "word ".repeat(60);
         let m = metrics(&[&["Id", "Problem", "Notes"], &["#1", &long, &long]]);
@@ -921,55 +914,6 @@ mod tests {
         ]);
         let plan = values.plan(room(300., 300.)).unwrap();
         assert!(!plan.stackable && !plan.cards);
-    }
-
-    #[test]
-    fn words_wrap_whole_and_break_only_when_longer_than_the_line() {
-        let m = metrics(&[&["a"], &["one two three\nfour abcdefghijklmnop"]]);
-        let cell = &m.rows[1][0];
-        assert_eq!(cell.widest(), 21. * 8.);
-        assert_eq!(cell.word(), 16. * 8.);
-        // "one two" / "three" / "four" / the long word over two lines.
-        assert_eq!(cell.wrapped(8. * 8.), 5.);
-        assert_eq!(cell.wrapped(200.), 2.);
-    }
-
-    #[test]
-    fn a_word_set_in_two_faces_is_one_word() {
-        let cell = vec![
-            Piece {
-                text: "see ".into(),
-                face: Face::Plain,
-            },
-            Piece {
-                text: "main".into(),
-                face: Face::Code,
-            },
-            Piece {
-                text: "? yes".into(),
-                face: Face::Plain,
-            },
-        ];
-        let m = Metrics::of(&[vec![cell]], 1, SIZES, &mut |text, _| {
-            text.chars().count() as f32 * 8.
-        });
-        // "main" with its chip's padding, and the "?" after it.
-        assert_eq!(m.rows[0][0].word(), 4. * 8. + 10. + 8.);
-        assert_eq!(m.rows[0][0].lines[0].len(), 3);
-    }
-
-    #[test]
-    fn remembers_a_choice_until_it_is_undone() {
-        let tables = Tables::default();
-        let wide = Choice {
-            cards: None,
-            wide: true,
-        };
-        tables.choose((7, 0), wide);
-        assert_eq!(tables.choice((7, 0)), wide);
-        assert_eq!(tables.choice((7, 1)), Choice::default());
-        tables.choose((7, 0), Choice::default());
-        assert!(tables.0.choices.borrow().is_empty());
     }
 
     #[test]

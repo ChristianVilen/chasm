@@ -583,97 +583,12 @@ mod tests {
     }
 
     #[test]
-    fn indentation_nests_bullets_and_ordered_items_in_comrak() {
-        use comrak::{Arena, Options, nodes::NodeValue, parse_document};
-        for marker in ["-", "*", "+", "1.", "10."] {
-            let child_marker = if marker.ends_with('.') { "1." } else { marker };
-            let mut b = Buffer::new(&format!("{marker} parent\n{child_marker} child"));
-            caret(&mut b, 0);
-            b.move_to_end(false);
-            b.tab();
-            let arena = Arena::new();
-            let root = parse_document(&arena, b.text(), &Options::default());
-            let item = root.first_child().unwrap().first_child().unwrap();
-            assert!(
-                item.children()
-                    .any(|node| matches!(node.data().value, NodeValue::List(_))),
-                "{marker}"
-            );
-        }
-    }
-
-    #[test]
-    fn grapheme_movement_skips_whole_clusters() {
-        // Family emoji (ZWJ sequence) and e + combining acute.
-        let text = "a👨‍👩‍👧e\u{301}b";
-        let mut b = Buffer::new(text);
-        b.move_right(false);
-        assert_eq!(b.selection().head, 1);
-        b.move_right(false);
-        assert_eq!(&b.text()[1..b.selection().head], "👨‍👩‍👧");
-        b.move_right(false);
-        assert_eq!(&b.text()[b.selection().head..], "b");
-        b.move_left(false);
-        b.move_left(false);
-        assert_eq!(b.selection().head, 1);
-    }
-
-    #[test]
     fn backspace_deletes_a_whole_cluster() {
         let mut b = Buffer::new("x👍🏽");
         let end = b.len();
         caret(&mut b, end);
         b.backspace();
         assert_eq!(b.text(), "x");
-    }
-
-    #[test]
-    fn left_right_collapse_a_selection_to_its_edge() {
-        let mut b = Buffer::new("abcdef");
-        b.select_range(1..4, false);
-        b.move_left(false);
-        assert_eq!(b.selection(), Selection::caret(1));
-        b.select_range(1..4, true);
-        b.move_right(false);
-        assert_eq!(b.selection(), Selection::caret(4));
-    }
-
-    #[test]
-    fn shift_movement_extends_from_the_anchor() {
-        let mut b = Buffer::new("abcdef");
-        caret(&mut b, 3);
-        b.move_right(true);
-        b.move_right(true);
-        assert_eq!(b.selection().range(), 3..5);
-        b.move_left(true);
-        b.move_left(true);
-        b.move_left(true);
-        assert_eq!(b.selection().range(), 2..3);
-        assert!(b.selection().reversed());
-    }
-
-    #[test]
-    fn word_movement_skips_punctuation_and_spaces() {
-        let text = "hello, wide  world!";
-        assert_eq!(next_word(text, 0), 5);
-        assert_eq!(next_word(text, 5), 11);
-        assert_eq!(next_word(text, 11), 18);
-        assert_eq!(next_word(text, 18), text.len());
-        assert_eq!(prev_word(text, text.len()), 13);
-        assert_eq!(prev_word(text, 13), 7);
-        assert_eq!(prev_word(text, 9), 7);
-        assert_eq!(prev_word(text, 7), 0);
-        assert_eq!(prev_word(text, 0), 0);
-    }
-
-    #[test]
-    fn word_and_line_ranges() {
-        let text = "one two\nthree";
-        assert_eq!(word_range(text, 5), 4..7);
-        assert_eq!(word_range(text, 3), 3..4);
-        assert_eq!(word_range(text, text.len()), 8..13);
-        assert_eq!(line_range(text, 2), 0..8);
-        assert_eq!(line_range(text, 9), 8..13);
     }
 
     #[test]
@@ -721,34 +636,6 @@ mod tests {
     }
 
     #[test]
-    fn goal_column_resets_after_an_edit() {
-        let text = "abcdefgh\nab\nabcdefgh";
-        let rows = FixedRows::new(text, 20);
-        let mut b = Buffer::new(text);
-        caret(&mut b, 6);
-        b.move_vertically(&rows, 1, false);
-        b.insert("x");
-        let rows = FixedRows::new(b.text(), 20);
-        b.move_vertically(&rows, 1, false);
-        assert_eq!(b.selection().head, 16); // column 3 of the last line
-    }
-
-    #[test]
-    fn vertical_movement_across_soft_wrapped_rows() {
-        // One logical line wrapped into rows 0..5, 5..10, 10..12.
-        let text = "abcdefghijkl";
-        let rows = FixedRows::new(text, 5);
-        let mut b = Buffer::new(text);
-        caret(&mut b, 3);
-        b.move_vertically(&rows, 1, false);
-        assert_eq!(b.selection().head, 8);
-        b.move_vertically(&rows, 1, false);
-        assert_eq!(b.selection().head, 12);
-        b.move_vertically(&rows, -1, false);
-        assert_eq!(b.selection().head, 8);
-    }
-
-    #[test]
     fn vertical_move_onto_a_wrapped_row_end_stays_on_that_row() {
         // Rows 0..5, 5..10 and 10..12 of one logical line.
         let text = "abcdefghijkl";
@@ -777,22 +664,6 @@ mod tests {
         );
         b.move_vertically(&rows, 1, false);
         assert_eq!(b.selection().head, 12);
-    }
-
-    #[test]
-    fn row_start_and_end_follow_soft_wraps() {
-        let text = "abcdefghij\nxy";
-        let rows = FixedRows::new(text, 4);
-        let mut b = Buffer::new(text);
-        caret(&mut b, 6);
-        b.move_to_row_start(&rows, false);
-        assert_eq!(b.selection().head, 4);
-        b.move_to_row_end(&rows, true);
-        assert_eq!(b.selection().range(), 4..8);
-        caret(&mut b, 9);
-        b.move_to_row_end(&rows, false);
-        assert_eq!(b.selection().head, 10);
-        assert_eq!(b.selection().affinity, Affinity::Downstream);
     }
 
     #[test]

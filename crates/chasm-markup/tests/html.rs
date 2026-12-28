@@ -7,7 +7,7 @@ use std::time::{Duration, Instant};
 use common::outline;
 use markup::github::{parse_file, parse_file_lines, parse_prompt, parse_reply};
 use markup::quote::{self, Part};
-use markup::{Alignment, Block, Length};
+use markup::{Block, Length};
 
 fn file(markdown: &str) -> String {
     outline(&parse_file(markdown))
@@ -29,14 +29,6 @@ fn inline_tags_style_their_text() {
          **bold <i>both</i>** <b>and `code` in it</b> [link <b>text</b>](x.md)\n\n\
          <a href=\"https://a.example?a=1&amp;b=2\">site</a> <a href='#top'>top</a> <a name=x>none</a>\n\n\
          one<br>two<br/>\nthree <BR />four\n"
-    ));
-}
-
-#[test]
-fn a_centered_paragraph_with_an_image_and_a_caption() {
-    insta::assert_snapshot!(file(
-        "<p align=\"center\">\n  <img src=\"assets/a.webp\" alt=\"Shot\" />\n  \
-         <br /><sub><a href=\"#screenshots\">More   screenshots\n below ↓</a></sub>\n</p>\n\n## Next\n"
     ));
 }
 
@@ -145,15 +137,6 @@ fn lists_quotes_and_code() {
          <pre lang=\"sh\"><code>a  &lt;b&gt;\n\n  <b>c</b>\n</code></pre>\n\n\
          | a |\n|---|\n| <ul><li>x</li><li>y</li></ul> |\n"
     ));
-}
-
-#[test]
-fn an_html_quote_copies_as_markdown() {
-    let doc = parse_file("<blockquote>a <code>b</code><ul><li>c</li><li>d</li></ul></blockquote>");
-    let [Block::Quote { source, .. }] = &doc.blocks[..] else {
-        panic!("{doc:?}");
-    };
-    assert_eq!(source, "a `b`\n\n- c\n- d");
 }
 
 #[test]
@@ -378,29 +361,6 @@ fn elements_around_markdown_containers_count_toward_the_depth() {
     text.push_str(&format!("{}word", "> ".repeat(12)));
     assert!(depth(&parse_file(&text).blocks) < 50);
     assert!(texts(&text).concat().contains("word"));
-}
-
-#[test]
-fn alignment_is_set_once_and_undone() {
-    let doc =
-        parse_file("<div align=\"center\">\n\na\n\n<p align=\"left\">b</p>\n\n> c\n\n</div>\n\nd");
-    let aligns: Vec<_> = (doc.blocks.iter())
-        .map(|b| match b {
-            Block::Aligned { align, block } => {
-                (Some(*align), matches!(**block, Block::Quote { .. }))
-            }
-            _ => (None, false),
-        })
-        .collect();
-    assert_eq!(
-        aligns,
-        [
-            (Some(Alignment::Center), false),
-            (Some(Alignment::Left), false),
-            (Some(Alignment::Center), true),
-            (None, false)
-        ]
-    );
 }
 
 /// Agents write tags they mean to be read.

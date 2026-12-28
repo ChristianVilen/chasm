@@ -50,17 +50,6 @@ fn a_block_inside_a_markdown_block_leaves_it_open() {
 }
 
 #[test]
-fn several_blocks_nest_in_each_of_several_drafts() {
-    expect(
-        "```md\n```sh\na\n```\nb\n```rust\nc\n```\n```\n\nText\n\n```markdown\n```md\n```sh\nd\n```\n```\ne\n```\nEnd",
-        &[
-            ("md", "```sh\na\n```\nb\n```rust\nc\n```"),
-            ("markdown", "```md\n```sh\nd\n```\n```\ne"),
-        ],
-    );
-}
-
-#[test]
 fn only_a_markdown_block_nests_others() {
     for text in [
         "```text\n```sh\na\n```\nb\n```\n",

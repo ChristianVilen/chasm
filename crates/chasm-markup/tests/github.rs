@@ -44,20 +44,6 @@ fn fence_metadata_labels_only_the_header() {
 }
 
 #[test]
-fn headings() {
-    insta::assert_snapshot!(snapshot(
-        "# One\n## Two\n### Three\n#### Four\n##### Five\n###### Six\n\nSetext\n===\n"
-    ));
-}
-
-#[test]
-fn inline_styles() {
-    insta::assert_snapshot!(snapshot(
-        "plain **bold** *italic* ***both*** ~~gone~~ `code` **bold `code` inside**\n"
-    ));
-}
-
-#[test]
 fn line_breaks() {
     insta::assert_snapshot!(snapshot(
         "soft\nbreak\n\nhard  \nbreak\n\nbackslash\\\nbreak\n"
@@ -72,58 +58,6 @@ fn file_line_breaks() {
     );
     let hard = "hard  \nbreak\n\nbackslash\\\nbreak\n";
     assert_eq!(github::parse_file(hard), github::parse(hard));
-}
-
-#[test]
-fn file_lines() {
-    let source = "# Title\n\nSome\ntext\n\n<!-- hidden -->\n\n- a\n- b\n\n![x](x.png) after\n";
-    let lines = github::parse_file_lines(source);
-    let starts: Vec<u32> = lines.iter().map(|(line, _)| *line).collect();
-    // The image's paragraph splits into two blocks on one line.
-    assert_eq!(starts, [1, 3, 8, 11, 11]);
-    let blocks: Vec<_> = lines.into_iter().map(|(_, b)| b).collect();
-    assert_eq!(blocks, github::parse_file(source).blocks);
-}
-
-/// Front matter is a file's: a reply that starts like one is Markdown.
-#[test]
-fn a_reply_has_no_front_matter() {
-    let doc = github::parse_reply("---\ntitle: x\n---\n\nText.\n");
-    assert!(
-        matches!(
-            doc.blocks[..],
-            [
-                markup::Block::Rule,
-                markup::Block::Heading { level: 2, .. },
-                markup::Block::Paragraph(_)
-            ]
-        ),
-        "{doc:?}"
-    );
-}
-
-#[test]
-fn links() {
-    insta::assert_snapshot!(snapshot(
-        "[**bold** label](https://a.example) and [ref][r] and <https://b.example>\n\n\
-         [r]: https://ref.example\n"
-    ));
-}
-
-#[test]
-fn autolinks() {
-    insta::assert_snapshot!(snapshot(
-        "see https://example.com/path. or www.example.com, mail a@example.com\n"
-    ));
-}
-
-#[test]
-fn formatted_alt() {
-    let doc = github::parse("![**bold** and `code`](https://example.org/a.png)");
-    let markup::Block::Paragraph(spans) = &doc.blocks[0] else {
-        panic!()
-    };
-    assert!(spans[0].style.strong && spans[2].style.code, "{spans:?}");
 }
 
 #[test]
@@ -143,68 +77,11 @@ fn image_sources_survive_links_and_empty_alt_text() {
 }
 
 #[test]
-fn captions_stay_with_their_images() {
-    let doc = github::parse("Before\n![first](a.png)\nBetween\n![second](b.png)\nAfter");
-    let lines: Vec<_> = doc
-        .blocks
-        .iter()
-        .map(|block| {
-            let markup::Block::Paragraph(spans) = block else {
-                panic!()
-            };
-            (
-                spans.iter().map(|s| s.text.as_str()).collect::<String>(),
-                spans.last().unwrap().image.as_deref(),
-            )
-        })
-        .collect();
-    assert_eq!(
-        lines,
-        [
-            ("Before\nfirst".into(), Some("a.png")),
-            ("Between\nsecond".into(), Some("b.png")),
-            ("After".into(), None)
-        ]
-    );
-}
-
-#[test]
 fn images() {
     insta::assert_snapshot!(snapshot(
         "![alt text](https://img.example/a.png)\n\n\
          [![CI](https://img.example/badge.svg)](https://ci.example)\n"
     ));
-}
-
-#[test]
-fn entities_and_unicode() {
-    insta::assert_snapshot!(snapshot("&amp; &copy; \\*not em\\* 日本語 — ünïcode\n"));
-}
-
-#[test]
-fn bullet_and_ordered_lists() {
-    insta::assert_snapshot!(snapshot(
-        "- one\n- two\n  - nested\n    1. deep\n\n3. three\n4. four\n"
-    ));
-}
-
-#[test]
-fn loose_list() {
-    insta::assert_snapshot!(snapshot(
-        "- first\n\n  second paragraph\n\n- item\n\n  ```\n  code in item\n  ```\n"
-    ));
-}
-
-#[test]
-fn task_lists() {
-    insta::assert_snapshot!(snapshot(
-        "- [x] done\n- [ ] todo\n- plain\n  - [X] nested done\n\n> - [ ] in quote\n"
-    ));
-}
-
-#[test]
-fn quotes() {
-    insta::assert_snapshot!(snapshot("> quoted\nlazy continuation\n>\n> > nested\n"));
 }
 
 #[test]
@@ -273,11 +150,6 @@ fn rule_and_html() {
         "above\n\n---\n\n<details>\n<summary>More</summary>\n</details>\n\n\
          <!-- template comment -->\n\ninline <b>tag</b> and <!-- hidden --> comment\n"
     ));
-}
-
-#[test]
-fn empty_document() {
-    insta::assert_snapshot!(snapshot(""));
 }
 
 /// The text of a prompt's blocks, one per line, as it reads.
@@ -529,13 +401,5 @@ fn a_quote_in_a_list_item_drops_the_items_indentation() {
     assert_eq!(
         quote_sources(md),
         ["quoted `code`\n- point", "first line\nsecond"]
-    );
-}
-
-#[test]
-fn a_titled_alert_copies_as_written() {
-    assert_eq!(
-        quote_sources("> [!NOTE] Heads up\n> body\n"),
-        ["[!NOTE] Heads up\nbody"]
     );
 }

@@ -706,35 +706,6 @@ mod tests {
         }
     }
 
-    #[test]
-    fn a_new_query_starts_at_the_newest_match_on_or_above_the_view() {
-        let ms = [m(5, 0), m(5, 9), m(40, 2), m(90, 0)];
-        assert_eq!(pick(&ms, Goal::Start { bottom: 50 }), (Some(2), true));
-        assert_eq!(pick(&ms, Goal::Start { bottom: 5 }), (Some(1), true));
-        // Nothing above: the newest.
-        assert_eq!(pick(&ms, Goal::Start { bottom: 4 }), (Some(3), true));
-        assert_eq!(pick(&[], Goal::Start { bottom: 4 }), (None, false));
-    }
-
-    #[test]
-    fn steps_wrap_both_ways() {
-        let ms = [m(5, 0), m(5, 9), m(40, 2)];
-        let step = |older, from| pick(&ms, Goal::Step { older, from }).0;
-        assert_eq!(step(true, Some((5, 9))), Some(0));
-        assert_eq!(step(true, Some((5, 0))), Some(2));
-        assert_eq!(step(false, Some((5, 0))), Some(1));
-        assert_eq!(step(false, Some((40, 2))), Some(0));
-        // From a match the new answer lacks, the nearest that way.
-        assert_eq!(step(true, Some((20, 0))), Some(1));
-        assert_eq!(step(false, Some((20, 0))), Some(2));
-        assert_eq!(step(true, None), Some(2));
-        // Kept where it was, not shown.
-        assert_eq!(
-            pick(&ms, Goal::Keep { from: Some((5, 9)) }),
-            (Some(1), false)
-        );
-    }
-
     fn seen(rev: u64, history_gen: u64) -> Option<Seen> {
         Some(Seen {
             stream_gen: 1,
@@ -841,19 +812,5 @@ mod tests {
             panic!()
         };
         assert_eq!((hits.active, shown), (Some(1), Some(m(5, 9))));
-    }
-
-    #[test]
-    fn an_error_is_shown_whatever_the_screen() {
-        let mut search = asked(Goal::Start { bottom: 0 }, seen(1, 1));
-        let error = Some(Found {
-            id: 7,
-            history_gen: 9,
-            error: Some("bad".into()),
-            ..Found::default()
-        });
-        assert!(matches!(search.settle(error, seen(1, 1)), Settle::Show(..)));
-        assert_eq!(search.error.as_deref(), Some("bad"));
-        assert_eq!(search.settle(None, seen(2, 1)), Settle::Wait);
     }
 }

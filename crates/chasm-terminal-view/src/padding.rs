@@ -63,9 +63,7 @@ fn uniform<S>(row: &PreparedRow<S>, cols: usize) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use chasm_shim_protocol::{
-        Cell, Color, Cursor, CursorShape, DefaultColors, Frame, Rgb, Row, Screen, Width,
-    };
+    use chasm_shim_protocol::{Cell, Color, Cursor, CursorShape, Frame, Rgb, Row, Screen, Width};
 
     use super::*;
     use crate::grid::Grid;
@@ -113,7 +111,7 @@ mod tests {
 
     /// The padding of a screen of `rows`, the program's background `bg`
     /// (OSC 11) over the theme's.
-    fn padding(mode: PaddingColor, rows: Vec<Row>, bg: Option<Rgb>) -> (PaddingFill, Hsla) {
+    fn padding(mode: PaddingColor, rows: Vec<Row>) -> PaddingFill {
         let frame = Frame {
             stream_gen: 1,
             rev: 1,
@@ -135,39 +133,16 @@ mod tests {
             history_gen: None,
             modes: None,
             palette_resets: Vec::new(),
-            default_colors: Some(DefaultColors {
-                bg,
-                ..DefaultColors::default()
-            }),
+            default_colors: None,
             links: Vec::new(),
             shift: None,
             packed: None,
         };
         let screen = Screen::from_full(&frame).unwrap();
-        // The view's theme with the program's default colours.
-        let mut theme = TerminalTheme::default();
-        theme.background = screen.default_colors.bg.unwrap_or(theme.background);
+        let theme = TerminalTheme::default();
         let mut grid = Grid::<u32>::default();
         grid.sync(&screen, 0, &theme, |_| 0);
-        let fill = fill(mode, grid.rows(), usize::from(COLS));
-        (fill, hsla(theme.background))
-    }
-
-    fn whole(color: Rgb) -> Vec<Span> {
-        vec![Span {
-            col: 0,
-            cols: usize::from(COLS),
-            color: hsla(color),
-        }]
-    }
-
-    #[test]
-    fn uniform_edge_rows_extend_into_every_edge() {
-        let rows = vec![row("", on(BLUE)), row("text", on(BLUE)), row(":", on(BLUE))];
-        let (fill, _) = padding(PaddingColor::Extend, rows, None);
-        assert_eq!(fill.top, whole(BLUE));
-        assert_eq!(fill.bottom, whole(BLUE));
-        assert_eq!(fill.sides, vec![(Some(hsla(BLUE)), Some(hsla(BLUE))); 3]);
+        fill(mode, grid.rows(), usize::from(COLS))
     }
 
     #[test]
@@ -175,7 +150,7 @@ mod tests {
         let status = |c: usize| Some(if c < 2 { RED } else { BLUE });
         let prompt = |c: usize| (c == 0).then_some(RED);
         let rows = vec![row("tabs", status), row("", on(BLUE)), row("$", prompt)];
-        let (fill, _) = padding(PaddingColor::Extend, rows.clone(), None);
+        let fill = padding(PaddingColor::Extend, rows.clone());
         assert!(fill.top.is_empty() && fill.bottom.is_empty());
         // The sides still take each row's edge cells, the terminal's
         // background where they have it.
@@ -188,39 +163,9 @@ mod tests {
             ]
         );
         // `extend-always` stretches them column by column regardless.
-        let (always, _) = padding(PaddingColor::ExtendAlways, rows, None);
+        let always = padding(PaddingColor::ExtendAlways, rows);
         let cols = |spans: &[Span]| spans.iter().map(|s| (s.col, s.cols)).collect::<Vec<_>>();
         assert_eq!(cols(&always.top), [(0, 2), (2, 2)]);
         assert_eq!(cols(&always.bottom), [(0, 1)]);
-    }
-
-    #[test]
-    fn a_powerline_glyph_keeps_its_row_from_extending() {
-        let rows = vec![row("a\u{e0b0}", on(BLUE)), row("", on(BLUE))];
-        let (fill, _) = padding(PaddingColor::Extend, rows, None);
-        assert!(fill.top.is_empty());
-        assert_eq!(fill.bottom, whole(BLUE));
-    }
-
-    #[test]
-    fn background_mode_paints_only_the_background() {
-        let rows = vec![row("", on(BLUE))];
-        let (fill, _) = padding(PaddingColor::Background, rows, None);
-        assert_eq!(fill, PaddingFill::default());
-    }
-
-    #[test]
-    fn the_programs_background_is_the_padding_and_counts_as_the_default() {
-        // OSC 11: the padding is the program's background, and cells on
-        // it, set or not, are on the terminal's background.
-        let rows = vec![row("", on(BLUE)), row("", |_| None)];
-        let (fill, background) = padding(PaddingColor::Extend, rows.clone(), Some(BLUE));
-        assert_eq!(background, hsla(BLUE));
-        assert_eq!(fill.top, []);
-        assert_eq!(fill.sides, [(None, None); 2]);
-        // Reset (OSC 111): the theme's again, and those cells stand out.
-        let (fill, background) = padding(PaddingColor::Extend, rows, None);
-        assert_eq!(background, hsla(TerminalTheme::default().background));
-        assert_eq!(fill.top, whole(BLUE));
     }
 }

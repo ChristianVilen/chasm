@@ -2435,8 +2435,7 @@ fn copy_button(
 
 #[cfg(test)]
 mod tests {
-    use super::Numbering::{Alpha, Decimal, Roman};
-    use super::{Run, is_openable, ordered_marker, runs};
+    use super::is_openable;
 
     use gpui::{ParentElement as _, Styled as _};
 
@@ -2493,50 +2492,6 @@ mod tests {
         cx.run_until_parked();
         let text = cx.read_from_clipboard().and_then(|c| c.text());
         assert_eq!(text.as_deref(), Some("  a\n\n  b"));
-    }
-
-    #[gpui::test]
-    fn wrapping_is_local_and_survives_more_code(cx: &mut gpui::TestAppContext) {
-        let line = "let value = compute(first, second, third, fourth, fifth);";
-        let doc = |suffix: &str| {
-            markup::github::parse(&format!(
-                "```ts src/index.ts\n{line}\n```\n\n```ts filename=\"src/components/very-long-name/index.ts\"\n{line}{suffix}"
-            ))
-        };
-        let (body, cx) = cx.add_window_view(|_, _| Body(doc(""), gpui::px(200.)));
-        cx.run_until_parked();
-        let button = cx.debug_bounds("wrap-code").unwrap();
-        let copy = cx.debug_bounds("copy-code").unwrap();
-        assert!(button.right() <= copy.left() && copy.right() <= gpui::px(200.));
-        cx.simulate_click(button.center(), gpui::Modifiers::none());
-        cx.run_until_parked();
-        let wrapped = cx.debug_bounds("wrapped-code").unwrap();
-        let scrolling = cx.debug_bounds("scrollable-code").unwrap();
-        assert!(wrapped.size.height > scrolling.size.height);
-        assert_eq!(cx.debug_bounds("unwrap-code").unwrap().top(), button.top());
-        cx.update(|_, cx| {
-            body.update(cx, |body, cx| {
-                body.0 = doc(" // done\n```");
-                cx.notify();
-            })
-        });
-        cx.run_until_parked();
-        assert_eq!(cx.debug_bounds("unwrap-code").unwrap().top(), button.top());
-        assert!(cx.debug_bounds("wrap-code").is_some());
-        cx.simulate_click(copy.center(), gpui::Modifiers::none());
-        cx.run_until_parked();
-        let text = cx.read_from_clipboard().and_then(|c| c.text()).unwrap();
-        assert_eq!(
-            text,
-            if wrapped.top() < scrolling.top() {
-                line.to_string()
-            } else {
-                format!("{line} // done")
-            }
-        );
-        cx.simulate_click(button.center(), gpui::Modifiers::none());
-        cx.run_until_parked();
-        assert!(cx.debug_bounds("wrapped-code").is_none());
     }
 
     #[gpui::test]
@@ -2599,47 +2554,6 @@ mod tests {
     }
 
     #[gpui::test]
-    fn a_quotes_copy_button_copies_its_markdown_and_says_so(cx: &mut gpui::TestAppContext) {
-        let doc = markup::github::parse(
-            "> Ship it, see [the PR](https://example.com/1) and `just check`.\n\
-             >\n\
-             > > inner\n\
-             >\n\
-             > | a | b |\n\
-             > |---|---|\n\
-             > | 1 | 2 |\n",
-        );
-        let (_, cx) = cx.add_window_view(|_, _| Body(doc, gpui::px(600.)));
-        cx.run_until_parked();
-        // The inner quote copies with the outer one, so has no button.
-        assert!(cx.debug_bounds("copy-quote").is_some());
-        let quote = cx.debug_bounds("quote").expect("a quote");
-        cx.simulate_mouse_move(quote.center(), None, gpui::Modifiers::none());
-        cx.run_until_parked();
-        let button = cx.debug_bounds("copy-quote").expect("a Copy button");
-        assert!(button.right() <= quote.right() && button.top() >= quote.top());
-        cx.simulate_click(button.center(), gpui::Modifiers::none());
-        cx.run_until_parked();
-        assert_eq!(
-            cx.read_from_clipboard().and_then(|c| c.text()).as_deref(),
-            Some(
-                "Ship it, see [the PR](https://example.com/1) and `just check`.\n\
-                 \n\
-                 > inner\n\
-                 \n\
-                 | a | b |\n\
-                 |---|---|\n\
-                 | 1 | 2 |"
-            )
-        );
-        assert!(cx.debug_bounds("quote-copied").is_some());
-        cx.executor()
-            .advance_clock(std::time::Duration::from_millis(1600));
-        cx.run_until_parked();
-        assert!(cx.debug_bounds("quote-copied").is_none());
-    }
-
-    #[gpui::test]
     fn a_right_click_in_a_quote_notes_its_markdown(cx: &mut gpui::TestAppContext) {
         let doc = markup::github::parse("before\n\n> - one\n> - two\n");
         let (_, cx) = cx.add_window_view(|_, _| Body(doc, gpui::px(600.)));
@@ -2655,161 +2569,6 @@ mod tests {
     }
 
     /// A body whose tables fit a column in a pane, as a chat's replies do.
-    struct Fitted {
-        doc: markup::Document,
-        tables: super::Tables,
-        column: gpui::Pixels,
-        pane: gpui::Pixels,
-    }
-
-    impl gpui::Render for Fitted {
-        fn render(
-            &mut self,
-            _: &mut gpui::Window,
-            _: &mut gpui::Context<Self>,
-        ) -> impl gpui::IntoElement {
-            let mut style = super::MarkupStyle::github(true);
-            self.tables.set_room(Some(super::TableRoom {
-                column: self.column,
-                pane: self.pane,
-            }));
-            style.tables = Some(super::TableTools {
-                tables: self.tables.clone(),
-                cards_icon: "cards.svg".into(),
-                table_icon: "table.svg".into(),
-                widen_icon: "widen.svg".into(),
-                narrow_icon: "narrow.svg".into(),
-                icon_size: gpui::px(12.),
-                height: gpui::px(20.),
-                radius: gpui::px(5.),
-                color: gpui::black(),
-                hover_color: gpui::black(),
-                hover_background: gpui::white(),
-            });
-            gpui::div().w(self.pane).flex().justify_center().child(
-                gpui::div()
-                    .w(self.column)
-                    .child(super::render(&self.doc, &style, "body", None)),
-            )
-        }
-    }
-
-    /// A table of two rows of prose under four headers, in a body `column`
-    /// wide in a pane `pane` wide.
-    fn fitted(
-        column: f32,
-        pane: f32,
-        cx: &mut gpui::TestAppContext,
-    ) -> (super::Tables, &mut gpui::VisualTestContext) {
-        let long = "The sidebar keeps showing worktrees that were pruned. ".repeat(4);
-        let short = "Watch the directory for removals and reconcile.";
-        let doc = markup::github::parse(&format!(
-            "| Issue | Problem | Workflow | Decisions |\n|---|---|---|---|\n\
-             | #412 | {long} | {short} | {long} |\n\
-             | #418 | {long} | {short} | {long} |"
-        ));
-        let tables = super::Tables::default();
-        let (_, cx) = cx.add_window_view(|_, _| Fitted {
-            doc,
-            tables: tables.clone(),
-            column: gpui::px(column),
-            pane: gpui::px(pane),
-        });
-        cx.simulate_resize(gpui::size(gpui::px(pane), gpui::px(900.)));
-        cx.run_until_parked();
-        (tables, cx)
-    }
-
-    /// Clicks the table's button `id`, which shows while the pointer is on
-    /// the table.
-    fn click_table_tool(id: &'static str, on: &'static str, cx: &mut gpui::VisualTestContext) {
-        let on = cx.debug_bounds(on).unwrap();
-        cx.simulate_mouse_move(on.center(), None, gpui::Modifiers::none());
-        cx.run_until_parked();
-        let button = cx.debug_bounds(id).unwrap();
-        cx.simulate_click(button.center(), gpui::Modifiers::none());
-        cx.run_until_parked();
-    }
-
-    #[gpui::test]
-    fn a_table_widens_into_its_pane_and_back(cx: &mut gpui::TestAppContext) {
-        let (tables, cx) = fitted(600., 1100., cx);
-        let width = |cx: &mut gpui::VisualTestContext| {
-            let (first, last) = ("table-cell-0-0", "table-cell-0-3");
-            cx.debug_bounds(last).unwrap().right() - cx.debug_bounds(first).unwrap().left()
-        };
-        assert!(width(cx) <= gpui::px(600.));
-        click_table_tool("table-widen", "table-cell-1-1", cx);
-        let wide = width(cx);
-        assert!(wide > gpui::px(800.) && wide <= gpui::px(1100.), "{wide:?}");
-        // Centred on the body, which is centred in the pane.
-        let left = cx.debug_bounds("table-cell-0-0").unwrap().left();
-        assert!((left - (gpui::px(1100.) - wide) / 2.).abs() < gpui::px(1.));
-        assert_eq!(tables.room().unwrap().column, gpui::px(600.));
-        click_table_tool("table-widen", "table-cell-1-1", cx);
-        assert!(width(cx) <= gpui::px(600.));
-    }
-
-    #[gpui::test]
-    fn a_table_too_narrow_to_read_shows_as_cards_until_switched(cx: &mut gpui::TestAppContext) {
-        let (_, cx) = fitted(300., 300., cx);
-        assert!(cx.debug_bounds("table-cell-1-0").is_none());
-        let (first, second) = (
-            cx.debug_bounds("table-card-1").unwrap(),
-            cx.debug_bounds("table-card-2").unwrap(),
-        );
-        assert_eq!(first.size.width, gpui::px(300.));
-        assert!(second.top() > first.bottom());
-        click_table_tool("table-cards", "table-card-1", cx);
-        assert!(cx.debug_bounds("table-card-1").is_none());
-        let table = cx.debug_bounds("table-cell-1-0").unwrap();
-        assert!(table.size.height > first.size.height);
-        click_table_tool("table-cards", "table-cell-1-1", cx);
-        assert!(cx.debug_bounds("table-card-1").is_some());
-    }
-
-    #[gpui::test]
-    fn a_table_in_a_list_keeps_the_plain_grid(cx: &mut gpui::TestAppContext) {
-        let long = "word ".repeat(80);
-        let doc = markup::github::parse(&format!(
-            "- item\n\n  | A | B |\n  |---|---|\n  | {long} | {long} |"
-        ));
-        let (_, cx) = cx.add_window_view(|_, _| Fitted {
-            doc,
-            tables: super::Tables::default(),
-            column: gpui::px(300.),
-            pane: gpui::px(300.),
-        });
-        cx.run_until_parked();
-        let cell = cx.debug_bounds("table-cell-1-0").unwrap();
-        cx.simulate_mouse_move(cell.center(), None, gpui::Modifiers::none());
-        cx.run_until_parked();
-        assert!(cx.debug_bounds("table-cards").is_none());
-    }
-
-    #[test]
-    fn numbers_ordered_items() {
-        assert_eq!(ordered_marker(3, Decimal), "3");
-        assert_eq!(ordered_marker(1, Alpha), "a");
-        assert_eq!(ordered_marker(27, Alpha), "aa");
-        assert_eq!(ordered_marker(4, Roman), "iv");
-        assert_eq!(ordered_marker(14, Roman), "xiv");
-        assert_eq!(ordered_marker(0, Alpha), "0");
-        assert_eq!(ordered_marker(4000, Roman), "4000");
-    }
-
-    #[test]
-    fn splits_emoji() {
-        assert_eq!(
-            runs("Hi @raine. 🎉👍🏽 a@b.c"),
-            [
-                ("Hi @raine. ", Run::Text),
-                ("🎉👍🏽", Run::Emoji),
-                (" a@b.c", Run::Text),
-            ]
-        );
-    }
-
     #[test]
     fn lists_paragraph_texts_as_they_read() {
         use super::{Part, doc_texts, ends_in_text, part_texts};

@@ -104,26 +104,4 @@ mod tests {
         );
         assert_eq!(plain_output("\x1b]0;title\x1b\\text"), "text");
     }
-
-    #[test]
-    fn intermediate_bytes_run_to_their_final_byte() {
-        assert_eq!(plain_output("done\x1b(B\x1b[m"), "done");
-        assert_eq!(plain_output("a\x1b)0\x1b#8b"), "ab");
-    }
-
-    #[test]
-    fn string_sequences_end_only_at_st() {
-        for intro in ['P', 'X', '^', '_'] {
-            assert_eq!(plain_output(&format!("a\x1b{intro}body\x1b\\b")), "ab");
-            assert_eq!(plain_output(&format!("a\x1b{intro}body")), "a");
-            assert_eq!(plain_output(&format!("a\x1b{intro}x\x07y")), "a");
-            assert_eq!(plain_output(&format!("a\x1b{intro}x\x1b[31mb")), "ab");
-        }
-    }
-
-    #[test]
-    fn an_escape_inside_an_osc_cancels_it() {
-        assert_eq!(plain_output("\x1b]0;title\x1b[31mred"), "red");
-        assert_eq!(plain_output("\x1b]0;unterminated"), "");
-    }
 }

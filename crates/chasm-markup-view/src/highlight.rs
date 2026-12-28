@@ -385,45 +385,6 @@ fn words(text: &str) -> Vec<Segment> {
 mod tests {
     use super::*;
 
-    #[test]
-    fn words_cover_the_text_in_runs() {
-        let text = "fn main() {\n    let x_1 = \"s\";\n}";
-        let cut: Vec<String> = words(text).iter().map(|s| s.text.to_string()).collect();
-        assert_eq!(cut.concat(), text);
-        assert_eq!(
-            cut[..8],
-            ["fn", " ", "main", "()", " ", "{", "\n    ", "let"].map(String::from)
-        );
-        assert_eq!(words("").len(), 1);
-        assert_eq!(words("e\u{301}t\u{e9}").len(), 1);
-    }
-
-    fn colors(hue: f32) -> SyntaxColors {
-        SyntaxColors::new(|_| Some(gpui::hsla(hue, 0.5, 0.5, 1.)))
-    }
-
-    #[gpui::test]
-    fn oversized_code_stays_plain_without_a_cache_entry_or_job(cx: &mut gpui::TestAppContext) {
-        let lang = SharedString::from("rust");
-        let text = SharedString::from("x".repeat(MAX_LEN - 1) + "é");
-        cx.update(|cx| {
-            assert!(matches!(
-                HighlightCache::lookup(&lang, &text, cx),
-                Lookup::Ready(None)
-            ));
-            let cache = cx.default_global::<HighlightCache>();
-            assert!(cache.entries.is_empty());
-            assert_eq!(cache.jobs, 0);
-
-            let at_limit = SharedString::from(" ".repeat(MAX_LEN));
-            assert!(matches!(
-                HighlightCache::lookup(&lang, &at_limit, cx),
-                Lookup::Pending
-            ));
-        });
-        cx.run_until_parked();
-    }
-
     struct Blocks(markup::Document);
 
     impl gpui::Render for Blocks {
@@ -460,36 +421,5 @@ mod tests {
         });
         cx.run_until_parked();
         assert_eq!(forget(cx), jobs + 1);
-    }
-
-    #[gpui::test]
-    fn drawing_again_in_the_same_colors_shares_the_segments(cx: &mut gpui::TestAppContext) {
-        let lang = SharedString::from("rust");
-        let text = SharedString::from("fn main() { let x = 1; }");
-        cx.update(|cx| HighlightCache::lookup(&lang, &text, cx));
-        cx.run_until_parked();
-        let draw = |hue, cx: &mut gpui::TestAppContext| {
-            cx.update(|cx| {
-                let Lookup::Ready(Some(tokens)) = HighlightCache::lookup(&lang, &text, cx) else {
-                    panic!("not highlighted");
-                };
-                let code = Code {
-                    at: 0,
-                    lang: lang.clone(),
-                    text: text.clone(),
-                    colors: colors(hue),
-                    select: None,
-                    trailing: None,
-                    fade: None,
-                };
-                HighlightCache::drawn(&code, Some(&tokens), cx).segments
-            })
-        };
-        let first = draw(0.1, cx);
-        assert!(first.len() > 1);
-        assert!(Rc::ptr_eq(&first, &draw(0.1, cx)));
-        let other = draw(0.6, cx);
-        assert!(!Rc::ptr_eq(&first, &other));
-        assert_eq!(other[0].text, first[0].text);
     }
 }

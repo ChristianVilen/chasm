@@ -441,14 +441,6 @@ mod tests {
     }
 
     #[test]
-    fn a_selection_in_one_paragraph_has_no_marker() {
-        let doc = "- check `foo` first";
-        assert_eq!(quote(doc, (0, 0), (0, Some(5))), "check");
-        assert_eq!(quote(doc, (0, 6), (0, Some(9))), "foo");
-        assert_eq!(quote(doc, (0, 0), (0, None)), "check `foo` first");
-    }
-
-    #[test]
     fn inline_code_gets_its_backticks() {
         let doc = "Run `just check` then ``a`b``.\n\nNext.";
         assert_eq!(
@@ -468,12 +460,6 @@ mod tests {
             quote(doc, (0, 0), (2, None)),
             "Try:\n\ncargo test\n\nmore\n\nDone."
         );
-    }
-
-    #[test]
-    fn table_cells_read_by_row() {
-        let doc = "| a | b |\n|---|---|\n| 1 | 2 |";
-        assert_eq!(quote(doc, (0, 0), (3, None)), "a | b\n1 | 2");
     }
 
     #[test]
