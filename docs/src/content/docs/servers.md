@@ -5,7 +5,12 @@ description: Run agents and terminals on a Linux server over SSH, send work ther
 
 You can start an agent on a Linux server from a new chat on your computer. The agent keeps working if you close Chasm, put your computer to sleep or lose your connection.
 
-Each server has its own section in the sidebar, alongside your local projects. You can open projects there, create worktrees, run terminals and review changes. The files and chat history stay on the server. Servers don't have [devices](/devices/): iOS Simulators run only for local worktrees on macOS.
+Each server has its own section in the sidebar, alongside your local projects. You can open projects there, create worktrees, run terminals and review changes. The files and chat history stay on the server.
+
+![Sidebar with the projects of This Mac above those of the server build-box, beside a chat on build-box whose agent is running a load test](../../assets/screenshots/server-projects.png)
+![Sidebar with the projects of This Mac above those of the server build-box, beside a chat on build-box whose agent is running a load test](../../assets/screenshots/server-projects-light.png)
+
+<p class="media-caption">The same project can be on both machines. The chat's header names the server it runs on.</p>
 
 Only one Chasm window can be connected to a given server at a time. To switch computers, disconnect the server in the first window and reconnect it in the other.
 
@@ -35,6 +40,11 @@ Check and accept the host key on your first connection. Chasm needs to log in wi
 2. Pick a host from your SSH config or enter a hostname or `user@host`.
 3. Click **Connect**. If Chasm isn't installed on the server, click **Install**, then **Done** once the checks pass.
 
+![Dialog Chasm installed on build-box, with three steps checked: copy the binaries over SSH, start the background service, and check that it outlives the last login](../../assets/screenshots/server-added.png)
+![Dialog Chasm installed on build-box, with three steps checked: copy the binaries over SSH, start the background service, and check that it outlives the last login](../../assets/screenshots/server-added-light.png)
+
+<p class="media-caption">The last check makes sure that agents keep running after you log out.</p>
+
 Chasm installs a background service for your account in `~/.local/lib/chasm`. It also turns on systemd's lingering for your account, which keeps agents and terminals running after you log out. Some servers, such as those without polkit, only let an administrator do that. The dialog then shows a `sudo` command to run on the server before you click **Retry**.
 
 **Installation details** shows which files Chasm will install and where. To install it yourself, expand **Install it yourself**, run the command on the server and connect again.
@@ -50,6 +60,11 @@ Under the server's name, choose where the agent should work:
 - Pick an existing worktree to work on the files already there.
 - Pick **From main** to create a new worktree from `main`. The name follows the project's main branch.
 - Pick **Use current files** to [send a copy of the worktree on your computer](#send-work-in-progress).
+
+![New chat with its location list open and filtered to trail-tiles: worktrees on This Mac, then those on build-box, where From main is selected](../../assets/screenshots/server-launch.png)
+![New chat with its location list open and filtered to trail-tiles: worktrees on This Mac, then those on build-box, where From main is selected](../../assets/screenshots/server-launch-light.png)
+
+<p class="media-caption">Type a project's name to see where you can start on each machine.</p>
 
 With an existing or new worktree selected, type your prompt and press `Enter`. The agent starts on the server.
 
@@ -124,6 +139,11 @@ If the editor's command-line tool, such as `code`, isn't installed, the menu ite
 ## Open a web page or forward a port
 
 Click a web port in the sidebar. Chasm forwards the port to your computer and opens the page [beside the chat](/browser-preview/#pages-on-a-server). `Shift`-click it to use your system browser instead. A `localhost` link in a server's chat or terminal, and a port in a worktree without a chat, always open in the system browser.
+
+![Chat on build-box about contour lines, beside a preview of the map page that runs on the server's port 8000](../../assets/screenshots/server-page.webp)
+![Chat on build-box about contour lines, beside a preview of the map page that runs on the server's port 8000](../../assets/screenshots/server-page-light.webp)
+
+<p class="media-caption">A page from port 8000 on the server, beside the chat that made it.</p>
 
 If the port is already in use on your computer, Chasm picks another and shows both numbers. For example, **localhost:5174 → build-box :5173** means you can open `localhost:5174` on your computer to reach port 5173 on `build-box`.
 
