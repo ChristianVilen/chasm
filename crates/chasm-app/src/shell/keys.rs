@@ -877,8 +877,11 @@ impl Shell {
                 })
             });
             let n = lines.len();
+            let passed = (self.line_gap(&focus).zip(self.selected()))
+                .and_then(|(gap, own)| super::left_line::step(&lines, gap, &own, forward));
             match at {
                 _ if n == 0 => None,
+                _ if passed.is_some() => passed,
                 Some(at) if forward => Some(lines[(at + 1) % n]),
                 Some(at) => Some(lines[(at + n - 1) % n]),
                 None if forward => lines.first().copied(),
@@ -2148,6 +2151,16 @@ impl Shell {
         }
         if !self.lists_current(cx) {
             return self.hint("chasmd isn't connected; the layout can't change now.", cx);
+        }
+        let shown = self.loose.is_none()
+            && match &target {
+                Target::Worktree(worktree) => self.worktree.as_ref() == Some(worktree),
+                Target::Tab(worktree, window) => (self.tab.as_ref())
+                    .is_some_and(|t| t.worktree == *worktree && t.window.id == *window),
+                _ => false,
+            };
+        if let Some(selection) = self.selected().filter(|_| shown) {
+            self.picked_again(selection, cx);
         }
         match target {
             Target::NewShell(worktree) => self.open_in(worktree, opens, cx),

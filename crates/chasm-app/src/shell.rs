@@ -69,6 +69,7 @@ mod last_command_tests;
 mod launch;
 mod launch_logo;
 mod leaving;
+mod left_line;
 #[cfg(test)]
 mod machines_tests;
 mod marks;
@@ -719,6 +720,8 @@ pub struct Shell {
     theme_steps: themes::ThemeSteps,
     /// Where ⌃F Space last went.
     traversal: Option<traversal::Cursor>,
+    /// Where the line of the session in view was as it was snoozed.
+    left_line: Option<left_line::LeftLine>,
     prefix: Prefix,
     /// The selection the prefix was armed over.
     armed_over: Option<Selection>,
@@ -1351,6 +1354,7 @@ impl Shell {
             toasts: ToastStack::default(),
             theme_steps: themes::ThemeSteps::default(),
             traversal: None,
+            left_line: None,
             prefix: Prefix::new(prefix_focus),
             armed_over: None,
             popup: None,
@@ -1740,7 +1744,9 @@ impl Shell {
             self.save_known_soon(cx);
         }
         let before = self.model.setups.clone();
-        self.model = self.scoped(reuse.then_some(&self.model));
+        let model = self.scoped(reuse.then_some(&self.model));
+        self.note_left_line(&model, cx);
+        self.model = model;
         self.setups_changed(&before, cx);
         self.moves_model_changed(cx);
         self.jobs_model_changed(cx);
@@ -2802,6 +2808,7 @@ impl Shell {
     /// Notes where the user is now in [`Self::visits`], once the window
     /// knows its profile's projects and what it shows.
     fn note_visit(&mut self) {
+        self.forget_left_line();
         self.note_navigation();
         if !self.workspace_loaded || !self.loaded || self.switch_pending() {
             return;
@@ -2975,6 +2982,7 @@ impl Shell {
             SidebarEvent::Select(selection) => {
                 self.chosen.clear();
                 self.chosen_worktrees.clear();
+                self.picked_again(selection, cx);
                 self.show(selection, cx)
             }
             SidebarEvent::Choose(session, how) => self.choose(session, how, cx),
@@ -3441,6 +3449,10 @@ impl Shell {
         match waits {
             true => self.chosen.let_go_later(),
             false => _ = self.chosen.clear(),
+        }
+        // Choosing the lines took the keys from the chat, which stays in view.
+        if matches!(op, FocusOp::Snooze(_)) {
+            self.focus_selected = true;
         }
     }
 
@@ -7418,17 +7430,23 @@ impl Root {
         let host_ids = HostRegistry::try_global(cx)
             .map(|r| r.read(cx).host_ids())
             .unwrap_or_else(|| vec![HostId::Local]);
+        // The stops of the machines above, and where among them all the
+        // line of a session snoozed in view was.
+        let (mut before, mut gap) = (0, None);
         let per_host: Vec<(HostId, bool, Vec<Selection>)> = host_ids
             .into_iter()
             .filter_map(|id| {
                 let shell = self.shell_for(&id)?;
                 let collapsed = self.collapsed_hosts.contains(&id);
-                let stops = shell
-                    .read(cx)
-                    .focus_model(cx)
-                    .stops()
-                    .map(|l| l.selection())
-                    .collect();
+                let shell = shell.read(cx);
+                let focus = shell.focus_model(cx);
+                let stops: Vec<_> = focus.stops().map(|l| l.selection()).collect();
+                if id == self.active_host && !collapsed {
+                    gap = shell.line_gap(&focus).map(|gap| before + gap);
+                }
+                if !collapsed {
+                    before += stops.len();
+                }
                 Some((id, collapsed, stops))
             })
             .collect();
@@ -7445,12 +7463,14 @@ impl Root {
             .as_ref()
             .and_then(|cur| flat.iter().position(|stop| stop == cur));
         let n = flat.len();
-        let next = match at {
+        let passed = (gap.zip(current_sel.as_ref()))
+            .and_then(|(gap, own)| left_line::step(&flat, gap, own, forward));
+        let next = passed.unwrap_or_else(|| match at {
             Some(i) if forward => flat[(i + 1) % n].clone(),
             Some(i) => flat[(i + n - 1) % n].clone(),
             None if forward => flat[0].clone(),
             None => flat[n - 1].clone(),
-        };
+        });
         self.traversal = None;
         self.open_selection(next, window, cx);
     }

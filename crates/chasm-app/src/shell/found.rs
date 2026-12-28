@@ -42,6 +42,7 @@ impl Shell {
                     found,
                     fresh: !shown,
                 });
+                self.picked_again(Selection::Agent(session), cx);
                 self.show_chat(session, cx);
                 cx.notify();
             }

@@ -471,6 +471,53 @@ const REVEAL_WAIT: std::time::Duration = std::time::Duration::from_secs(2);
 /// How many times a reveal scrolls to a row before giving up on it.
 const REVEAL_TRIES: u8 = 4;
 
+/// Where a list that showed `old` from `top` shows `now` from, for what is
+/// under the eye to stay there: the row at its top, else the nearest one,
+/// under it first. Not one that moved among the others, as the card of a
+/// session that wakes does: it would take the list along.
+pub(super) fn carried<K: PartialEq>(
+    old: &[K],
+    now: &[K],
+    top: gpui::ListOffset,
+) -> Option<gpui::ListOffset> {
+    let stayed = stayed(old, now);
+    let under = stayed.partition_point(|(was, _)| *was < top.item_ix);
+    let &(was, item_ix) = (stayed.get(under)).or_else(|| stayed[..under].last())?;
+    let offset_in_item = match was == top.item_ix {
+        true => top.offset_in_item,
+        false => px(0.),
+    };
+    Some(gpui::ListOffset {
+        item_ix,
+        offset_in_item,
+    })
+}
+
+/// The most rows of `old` that are in `now` in the same order, by their
+/// places in both: those besides moved, came or went.
+fn stayed<K: PartialEq>(old: &[K], now: &[K]) -> Vec<(usize, usize)> {
+    let kept: Vec<(usize, usize)> = (old.iter().enumerate())
+        .filter_map(|(was, key)| Some((was, now.iter().position(|k| k == key)?)))
+        .collect();
+    // The longest run of rising places: `ends[n]` ends the one of `n + 1`
+    // rows that ends the earliest, and `before` leads back through it.
+    let mut ends: Vec<usize> = Vec::new();
+    let mut before = Vec::with_capacity(kept.len());
+    for (k, (_, is)) in kept.iter().enumerate() {
+        let n = ends.partition_point(|&e| kept[e].1 < *is);
+        before.push(n.checked_sub(1).map(|n| ends[n]));
+        match ends.get_mut(n) {
+            Some(end) => *end = k,
+            None => ends.push(k),
+        }
+    }
+    let mut run: Vec<_> = std::iter::successors(ends.last().copied(), |&k| before[k])
+        .map(|k| kept[k])
+        .collect();
+    run.reverse();
+    run
+}
+
 impl SidebarView {
     pub fn new(
         shell: &Entity<Shell>,
@@ -756,17 +803,11 @@ impl SidebarView {
         let refocused = (self.listed.as_ref()).is_some_and(|l| l.key.1.focused != key.1.focused);
         let top = self.list.logical_scroll_top();
         let restart = refocused || (top.item_ix == 0 && top.offset_in_item <= px(0.));
-        let kept = (!restart)
-            .then(|| old.get(top.item_ix))
-            .flatten()
-            .and_then(|key| keys.iter().position(|k| k == key));
+        let kept = (!restart).then(|| carried(old, keys, top)).flatten();
         self.list
             .splice(head..old.len() - tail, keys.len() - head - tail);
-        if let Some(item_ix) = kept {
-            self.list.scroll_to(gpui::ListOffset {
-                item_ix,
-                offset_in_item: top.offset_in_item,
-            });
+        if let Some(kept) = kept {
+            self.list.scroll_to(kept);
         } else if restart {
             self.list.scroll_to(gpui::ListOffset::default());
         }
@@ -1118,9 +1159,16 @@ impl Render for SidebarView {
         let key = shell.list_key(cx);
         if self.listed.as_ref().is_none_or(|l| l.key != key) {
             // A snoozed session coming into view shows its row under the
-            // closed group's heading, at the list's end: scroll to it.
+            // closed group's heading, at the list's end: scroll to it. One
+            // snoozed while in view leaves the list where the user has it.
             let was = self.listed.as_ref().and_then(|l| l.key.5);
+            let snoozed_now = |id: SessionId| {
+                (self.listed.as_ref())
+                    .and_then(|l| l.model().agent(id))
+                    .is_some_and(|a| !a.snoozed())
+            };
             if let Some(id) = key.5.filter(|id| was != Some(*id) && !key.1.snoozed_open)
+                && !snoozed_now(id)
                 && self.reveal.is_none()
             {
                 self.reveal = Some(Revealing {
@@ -2050,6 +2098,102 @@ pub(crate) mod tests {
         shell.update(cx, |shell, cx| shell.switch_project(first.clone(), cx));
         draw_frames(cx);
         assert_eq!(top(&shell, cx), before);
+    }
+
+    #[test]
+    fn a_list_holds_on_to_a_row_that_kept_its_place() {
+        let carried = |old: &str, now: &str, item_ix, offset: f32| {
+            let chars = |s: &str| s.chars().collect::<Vec<_>>();
+            let top = gpui::ListOffset {
+                item_ix,
+                offset_in_item: px(offset),
+            };
+            let to = super::carried(&chars(old), &chars(now), top)?;
+            Some((now.chars().nth(to.item_ix)?, to.offset_in_item))
+        };
+        assert_eq!(carried("abcde", "xabde", 3, 5.), Some(('d', px(5.))));
+        // The row at the top went, and one far above too.
+        assert_eq!(carried("abcde", "bde", 2, 5.), Some(('d', px(0.))));
+        // It went and the one under it moved up; or it moved itself.
+        assert_eq!(carried("abcqwde", "awbcde", 3, 5.), Some(('d', px(0.))));
+        assert_eq!(carried("abcwde", "awbcde", 3, 5.), Some(('d', px(0.))));
+        // Nothing under it stayed.
+        assert_eq!(carried("abcw", "awbc", 3, 5.), Some(('c', px(0.))));
+        assert_eq!(carried("ab", "xy", 1, 5.), None);
+    }
+
+    #[gpui::test]
+    fn snoozing_and_waking_the_session_in_view_keep_the_users_place(cx: &mut TestAppContext) {
+        use chasm_protocol::{Disposition, Row, SnoozeUntil, Topic};
+        let (shell, mut cx) = mount(cx);
+        let cx = &mut cx;
+        let rows = projects(12, 3);
+        crate::shell::sidebar_toggle::tests::load_rows(cx, 0, "{}", None, rows.clone());
+        let mut seq = 0;
+        let mut set = |cx: &mut VisualTestContext, which: &[Selection], snoozed: bool| {
+            let changed = (rows.iter().cloned())
+                .filter_map(|mut row| {
+                    let Row::Session(s) = &mut row else {
+                        return None;
+                    };
+                    s.disposition = snoozed.then_some(Disposition::Snoozed {
+                        until: SnoozeUntil::UntilWoken {},
+                        since_ms: 1,
+                    });
+                    which.contains(&Selection::Agent(s.id)).then_some(row)
+                })
+                .collect();
+            seq += 1;
+            let hub = cx.update(|_, cx| SyncHub::global(cx));
+            hub.update(cx, |hub, cx| {
+                let index = hub.handle(&Topic::Index {}).unwrap();
+                hub.apply_events(index_events(index, false, seq, changed), cx);
+            });
+            draw_frames(cx);
+        };
+        let show = |cx: &mut VisualTestContext, selection| {
+            shell.update(cx, |s, cx| s.show_loose(selection, cx));
+            draw_frames(cx);
+        };
+        let selected = |cx: &mut VisualTestContext| shell.read_with(cx, |s, _| s.selected());
+        let step = |cx: &mut VisualTestContext, forward| {
+            cx.dispatch_action(crate::prefix::Run(crate::prefix::Cmd::StepLine { forward }));
+            draw_frames(cx);
+        };
+
+        let own = agent_of(5, 2);
+        show(cx, own);
+        reveal(&shell, cx, agent_of(7, 0));
+        let place = top(&shell, cx);
+        let start = sidebar_of(&shell, cx).read_with(cx, |s, _| s.list.logical_scroll_top());
+        assert!(start.item_ix > 0, "the list isn't scrolled");
+        set(cx, &[own], true);
+        assert_eq!(top(&shell, cx), place, "snoozing scrolled the list");
+        assert_eq!(selected(cx), Some(own));
+        set(cx, &[own], false);
+        assert_eq!(top(&shell, cx), place, "waking scrolled the list");
+
+        // Both lines of its card, and the first of the list, at once.
+        set(cx, &[own, agent_of(5, 3), agent_of(0, 0)], true);
+        assert_eq!(top(&shell, cx), place, "snoozing several scrolled the list");
+
+        // The keys go on from where it was, until something else shows.
+        step(cx, true);
+        assert_eq!(selected(cx), Some(agent_of(5, 4)));
+        // Opened on purpose, its row shows, and they go on from there.
+        show(cx, own);
+        assert_ne!(top(&shell, cx), place, "its row wasn't revealed");
+        let first = shell.read_with(cx, |s, cx| {
+            let focus = s.focus_model(cx);
+            focus.shown().next().map(|l| l.selection())
+        });
+        step(cx, true);
+        assert_eq!(selected(cx), first);
+
+        show(cx, agent_of(6, 2));
+        set(cx, &[agent_of(6, 2)], true);
+        step(cx, false);
+        assert_eq!(selected(cx), Some(agent_of(6, 1)));
     }
 
     /// The Index's events, as chasmd sends them, for the view under

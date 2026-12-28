@@ -923,6 +923,9 @@ impl Shell {
     pub(super) fn undo_focus(&mut self, session: SessionId, offered: Undo, cx: &mut Context<Self>) {
         if matches!(offered, Undo::Archive(_)) {
             self.restoring.insert(session);
+        } else {
+            // The click took the keys from the chat, which stays in view.
+            self.focus_selected = true;
         }
         self.actions.update(cx, |a, cx| a.undo(offered, cx));
     }

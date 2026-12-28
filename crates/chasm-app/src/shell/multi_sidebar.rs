@@ -20,7 +20,7 @@ use gpui::{
 };
 
 use super::sidebar_view::{
-    DRAG_EDGE, DRAG_STEP, ListKey, Listed, OVERDRAW, ROW_HINT, SidebarInputs, build_listed,
+    DRAG_EDGE, DRAG_STEP, ListKey, Listed, OVERDRAW, ROW_HINT, SidebarInputs, build_listed, carried,
 };
 use super::{Root, Shell};
 use crate::hosts::{HostId, HostRegistry, Hosted, ServerId};
@@ -627,17 +627,11 @@ impl MultiSidebar {
         let top = self.list.logical_scroll_top();
         // At its top it stays there, also under a row that is new.
         let at_top = top.item_ix == 0 && top.offset_in_item <= px(0.);
-        let kept = (!at_top)
-            .then(|| old.get(top.item_ix))
-            .flatten()
-            .and_then(|key| new_keys.iter().position(|k| k == key));
+        let kept = (!at_top).then(|| carried(old, &new_keys, top)).flatten();
         self.list
             .splice(head..old.len() - tail, new_keys.len() - head - tail);
-        if let Some(item_ix) = kept {
-            self.list.scroll_to(gpui::ListOffset {
-                item_ix,
-                offset_in_item: top.offset_in_item,
-            });
+        if let Some(kept) = kept {
+            self.list.scroll_to(kept);
         } else if at_top {
             self.list.scroll_to(gpui::ListOffset::default());
         }
