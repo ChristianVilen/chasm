@@ -77,7 +77,9 @@ impl Shell {
                 DeviceEvent::Attach(chat, png, name) => {
                     shell.attach_screenshot(*chat, png.clone(), name.clone(), cx)
                 }
-                DeviceEvent::Done(what) => shell.toast(what.clone(), None, cx),
+                DeviceEvent::Done(what) | DeviceEvent::GaveUp(what) => {
+                    shell.toast(what.clone(), None, cx)
+                }
                 DeviceEvent::Failed(why) => shell.hint(why.clone(), cx),
                 DeviceEvent::Turn {
                     session,

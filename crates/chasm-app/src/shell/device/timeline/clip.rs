@@ -361,6 +361,7 @@ impl DevicePane {
     pub(in crate::shell::device) fn saving_row(&self, cx: &Context<Self>) -> Option<Div> {
         let saving = self.timeline.saving.as_ref()?;
         let (what, done) = (saving.what.clone(), saving.done.clamp(0., 1.));
+        let narrow = self.timeline.room.get() <= Room::Narrow;
         let track = div()
             .flex_1()
             .min_w(px(40.))
@@ -382,7 +383,10 @@ impl DevicePane {
                     div()
                         .id("device-saving-what")
                         .min_w_0()
-                        .truncate()
+                        .map(|what| match narrow {
+                            true => what.flex_1(),
+                            false => what.truncate(),
+                        })
                         .child(saving.what.clone())
                         .tooltip_beside(move |_, cx| crate::tooltip::text(what.clone(), cx)),
                 )
@@ -391,7 +395,8 @@ impl DevicePane {
                         .flex_none()
                         .child(format!("{}%", (done * 100.) as u32)),
                 )
-                .child(track)
+                // Where there is little room the words need it, on two lines.
+                .children((!narrow).then_some(track))
                 .child(
                     ui::small_button("device-saving-stop", "Stop", ui::Tone::Secondary, true)
                         .tooltip_beside(|_, cx| crate::tooltip::text("Stop saving", cx))

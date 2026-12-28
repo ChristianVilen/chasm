@@ -131,6 +131,9 @@ enum DeviceEvent {
     Maximise(bool),
     /// Something the user asked for is done.
     Done(SharedString),
+    /// What went on by itself didn't work out, and the user may be busy with
+    /// something else by then.
+    GaveUp(SharedString),
     Failed(SharedString),
     /// Shows the turn of an agent of `session` that was going on at a time
     /// of day, or the files it changed.

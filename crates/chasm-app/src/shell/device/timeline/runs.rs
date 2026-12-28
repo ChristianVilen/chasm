@@ -349,7 +349,9 @@ impl DevicePane {
                         format!("Saved {name} in Downloads").into(),
                     )),
                     Ok(None) => {}
-                    Err(why) => this.fail(format!("Couldn't save the video: {why}."), cx),
+                    Err(why) => cx.emit(DeviceEvent::GaveUp(
+                        format!("Couldn't save the clip: {why}").into(),
+                    )),
                 }
                 cx.notify();
             });

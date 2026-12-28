@@ -71,7 +71,8 @@ pub struct Drawn<'a> {
 
 #[derive(Debug, thiserror::Error)]
 pub enum ExportError {
-    #[error("{0}")]
+    /// Without the path, which is of a hidden file.
+    #[error("{}", .0.kind())]
     Io(#[from] io::Error),
     #[error("the video can't be converted ({0})")]
     Video(i32),
