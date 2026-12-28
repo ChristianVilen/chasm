@@ -2,6 +2,54 @@
 
 ## Unreleased
 
+- New: [Automations](https://chasm.build/automations/) run a saved prompt on a schedule, such as every night at 2 or weekdays at 9, each time in a new chat. Ask any agent for one. You're told only when a run finds something, leaves changes, needs you or fails.
+- New: Automations have a section in the sidebar, with each run's result and chat, and an editor for the schedule, agent, permissions and prompt. Jobs that change code can get a new worktree each run. In a terminal, use `chasm automation`.
+- New: [See a pull request's open review comments](https://chasm.build/changes/#review-comments-from-github) on their lines in the Changes panel, and send the ones you choose to the agent together with your own. It needs the `gh` CLI, signed in.
+- New: Go from comment to comment in the Changes panel with ⇧N and ⇧P, and press X to leave one out of what is sent.
+- New: [Send the text selected in a terminal](https://chasm.build/terminals/#send-it-at-once) to the chat beside it with ⌘↩ (Ctrl+Alt+Enter on Linux and Windows). Rebind it as `terminal-send-to-chat`.
+- New: Save part of an iOS Simulator recording as a video, with taps and captions drawn in and waiting cut out. Look back at the device and press Clip.
+- New: Relaunch an app, open a link, or change the appearance and text size from the simulator's “…” menu. Drop photos and videos on the simulator to add them to its library.
+- New: Agents can drag, double-tap and pinch in the simulator, fill in Safari's sign-in sheet, pick photos and use the share sheet.
+- New: Agents can set the simulator's dark mode, text size, location, permissions and photos, and find an app's data.
+- New: Go to the simulator's home screen with ⇧⌘H.
+- New: The simulator's log shows requests that failed to connect.
+- New: Click “6 landed” on a branch to list what was merged into it and open those commits in the Changes panel.
+- New: Right-click a video or file in a chat to copy its path or reveal it in Finder. Pictures you sent have Reveal in Finder too.
+- Changed: [Updating the main checkout](https://chasm.build/worktrees/#keeping-the-main-checkout-up-to-date) puts your unpushed commits on top of the remote's new ones instead of refusing. If they conflict, nothing changes, and Chasm offers to ask an agent.
+- UX: Send a single collected comment from its right-click menu in the Changes panel.
+- UX: The sidebar says which command an agent waits to have approved.
+- UX: Sidebar rows ease in and out as agents come and go and groups fold.
+- UX: With `sidebar.compact_worktrees`, every worktree with one agent names its branch on a second line.
+- UX: The hover card of a merging worktree shows its diff.
+- UX: A prompt that didn't reach its agent looks like a sent one, with the reason, Resend and Discard above it.
+- UX: The Processes popup explains freed memory and window buffers.
+- UX: Coordinators no longer ask workers to run checks that merging runs anyway.
+- UX: The simulator's timeline marks what was done and, in red, what failed, and its “…” menu has Buttons and Rotate submenus.
+- Perf: Chasm's background service gives back about 40 MB of memory once the chats you read are idle.
+- Perf: A graph in the status bar no longer takes up to 109 MB of memory on large displays.
+- Fix: Creating several worktrees at once no longer fails or loses their base branch.
+- Fix: A worktree started from a commit counts only its own changes. Merging or rebasing it asks for a target unless the commit is part of main.
+- Fix: When an agent dies, its queued prompts stay above the composer and say they weren't sent, instead of looking as if the agent were working.
+- Fix: A message no longer stays queued for good if Chasm's background service died just as it started the agent.
+- Fix: Commands that wait for approval, or for another command, no longer show as running, and their time leaves out the wait.
+- Fix: A running command that has scrolled out of view is listed above the composer, also while the chat follows its end.
+- Fix: Sorted by activity, the sidebar no longer reorders agents while their subagents and background commands work.
+- Fix: The sidebar's lines between an agent, its subagents and its workers join up.
+- Fix: Pointing at a pull request's number in the sidebar always shows its card.
+- Fix: Your comments in the Changes panel follow a file that is renamed.
+- Fix: Coming back to an unfinished comment puts the cursor at its end, and its box is always in view while you type.
+- Fix: The Changes panel's file list no longer keeps the height of another worktree's list.
+- Fix: The open tab stays in view when tabs don't fit.
+- Fix: Long drafts, buttons, banners and the model picker stay readable and in place in small windows and narrow panes.
+- Fix: A double click on “Sign in” and other buttons that open a terminal popup no longer closes it again.
+- Fix: Code blocks, tables and quotes in lists have room above and below.
+- Fix: Chasm starts when its log can't be written, for example on a full disk.
+- Fix: Closing a menu with a click, or a scroll that began in the chat, no longer touches the simulator or takes control from an agent.
+- Fix: Agents leave a simulator alone once you take control while their command waits, and are told what became of a gesture that was cut off.
+- Fix: Links opened on a simulator are shown and recorded without their user name, password, query and fragment.
+- Fix: An agent's first tap after an iPad simulator turns, or after a sign-in question opens, is no longer lost, and replacing text in a web page no longer crashes Safari's sign-in sheet.
+- Fix: `chasm device build` shows each build error with its notes and code, and which symbols the linker missed.
+
 ## v0.1.12 (2026-12-28)
 
 - New: [Run agents and terminals on a Linux server](https://chasm.build/servers/) over SSH. They keep working while your computer sleeps or is offline, and Chasm shows what happened while you were away. Add a server in Settings → Servers, and Chasm installs and updates itself there, on x86-64 or arm64.
