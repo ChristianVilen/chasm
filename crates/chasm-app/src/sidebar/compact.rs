@@ -7,9 +7,10 @@
 use super::focus::Workers;
 use super::*;
 
-/// How far a line is indented under its worktree's heading, so that its
-/// number stands under the branch's name.
-const LINE_INDENT: f32 = 20.;
+/// How far a line is indented under its worktree's heading, and its number
+/// inside it, which so stands under the branch's name.
+const LINE_INDENT: f32 = 17.;
+const LINE_START: f32 = 5.;
 
 /// The indent of a row and of a heading, inside its side border's width.
 const START: f32 = 2.;
@@ -48,7 +49,8 @@ pub(super) struct Parts {
 /// the way in.
 pub(super) fn indented(frame: Stateful<Div>, shown: f32, cx: &Ctx) -> Stateful<Div> {
     match cx.props.compact {
-        true => (frame.ml(style::r(LINE_INDENT * shown))).pl(style::r(START)),
+        true => (frame.ml(style::r(LINE_INDENT * shown)))
+            .pl(style::r(START + (LINE_START - START) * shown)),
         false => frame,
     }
 }
@@ -201,7 +203,9 @@ pub(super) fn row(card: &Card, l: &Line, a: &AgentLine, cx: &Ctx) -> Div {
         .child(
             line_stack()
                 .when_some(turned, |d, (done, _)| {
-                    d.ml(style::r(LINE_INDENT * (1. - done)))
+                    // From where its number stood under the heading.
+                    let from = LINE_INDENT + LINE_START - START - 1.;
+                    d.ml(style::r(from * (1. - done)))
                 })
                 .children(first),
         )
