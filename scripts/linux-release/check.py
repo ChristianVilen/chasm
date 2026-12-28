@@ -45,7 +45,9 @@ def audit(binary):
     if binary.name == "chasm-webkit":
         allowed = {"libc.so.6", "libm.so.6", "libwebkit2gtk-4.1.so.0", "libgtk-3.so.0",
                    "libgdk-3.so.0", "libcairo.so.2", "libjavascriptcoregtk-4.1.so.0",
-                   "libgobject-2.0.so.0", "libglib-2.0.so.0"}
+                   "libgobject-2.0.so.0", "libglib-2.0.so.0",
+                   # WebKitGTK 4.1 needs it itself, so it is always there.
+                   "libsoup-3.0.so.0"}
     assert set(needed) <= allowed, set(needed) - allowed
     assert glibc <= (2, 35) and "GLIBC_PRIVATE" not in versions
     resolved = run("ldd", "-r", binary, stderr=subprocess.STDOUT)
