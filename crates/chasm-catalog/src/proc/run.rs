@@ -882,8 +882,10 @@ sleep 0.3; echo ready; wait"#,
         let mut stopped = Instant::now();
         let ended = run
             .wait_lines(WAIT, &stop, &mut |_| {
-                stopped = Instant::now();
-                stop.store(true, Ordering::Relaxed)
+                // Some versions of bash tell of the job that ended, too.
+                if !stop.swap(true, Ordering::Relaxed) {
+                    stopped = Instant::now();
+                }
             })
             .unwrap();
         assert_eq!(ended, Ended::Stopped);
