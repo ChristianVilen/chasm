@@ -52,8 +52,8 @@ pub(super) struct Glide<K> {
     pub(super) enabled: bool,
 }
 
-impl<K> Default for Glide<K> {
-    fn default() -> Self {
+impl<K> Glide<K> {
+    pub(super) fn new(enabled: bool) -> Self {
         Self {
             from: 0.,
             started: None,
@@ -64,7 +64,7 @@ impl<K> Default for Glide<K> {
             pinned_top: None,
             width: None,
             following: false,
-            enabled: !cfg!(test),
+            enabled,
         }
     }
 }

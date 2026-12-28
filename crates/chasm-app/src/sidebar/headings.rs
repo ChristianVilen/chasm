@@ -486,36 +486,7 @@ pub fn fit_pips(required: &[bool], room: f32, marker: impl Fn(usize) -> f32) -> 
         .collect()
 }
 
-/// The width `text` takes in the window's font at `size` and `weight`,
-/// or in `family`.
-/// `text`'s width at `size`, in pixels at the design's text size, as the
-/// sidebar's widths are written.
-pub(crate) fn text_width(
-    window: &Window,
-    text: &str,
-    t: style::ty::Type,
-    weight: FontWeight,
-) -> f32 {
-    let mut font = window.text_style().font();
-    font.weight = weight;
-    font.family = t.family();
-    font.features = t.features();
-    let run = gpui::TextRun {
-        len: text.len(),
-        font,
-        color: style::text().into(),
-        background_color: None,
-        underline: None,
-        strikethrough: None,
-    };
-    let line = (window.text_system()).shape_line(
-        SharedString::from(text.to_owned()),
-        style::design_px(t.size),
-        &[run],
-        None,
-    );
-    f32::from(line.width)
-}
+pub(crate) use crate::window::text_width;
 
 /// A project's line, which folds it: folded, a pip per agent and what
 /// they come to. Its path shows on hover.

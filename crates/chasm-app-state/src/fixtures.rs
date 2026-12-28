@@ -1,14 +1,17 @@
 //! What the tests of several modules are set up with: rows as chasmd sends
 //! them, and a server that isn't there.
 
+use std::cell::Cell;
+
 use chasm_client::{ConnState, Event};
 use chasm_model::{ActionId, RunSeq, SessionId, TerminalId};
 use chasm_protocol::*;
-use gpui::Entity;
+use gpui::{Entity, VisualTestContext};
 
 use crate::hosts::{HostId, HostRegistry};
 use crate::servers::{CheckResult, InstallationStatus, Preflight, Versions};
 use crate::sidebar::model::AgentRow;
+use crate::sync::SyncHub;
 
 mod forwards;
 
@@ -376,5 +379,41 @@ pub fn bring_ready(
     hub.update(cx, |h, cx| {
         h.apply_events(daemon_ready_events(store_id), cx);
     });
+    cx.run_until_parked_with_frame();
+}
+
+thread_local! {
+    /// The next subscription to serve a chat under.
+    static SERVED: Cell<u32> = const { Cell::new(300) };
+}
+
+/// Serves the chats of `hub`'s host that were newly opened, each session in
+/// the state `live`.
+pub fn serve_chats_of(hub: &Entity<SyncHub>, live: LiveSnapshot, cx: &mut VisualTestContext) {
+    let stale = hub.update(cx, |hub, _| hub.stale());
+    let events = stale.into_iter().flat_map(|(handle, topic)| {
+        let body = match topic {
+            Topic::Live { .. } => TopicSnapshot::Live {
+                live: Box::new(live.clone()),
+            },
+            Topic::Timeline { .. } => TopicSnapshot::Timeline {
+                rows: Vec::new(),
+                len: 0,
+                older: None,
+            },
+            _ => return Vec::new(),
+        };
+        // Never one served before: a client ignores those.
+        let sub = SubId(SERVED.replace(SERVED.get() + 1));
+        vec![
+            Event::Resubscribed { handle, sub },
+            Event::Topic {
+                handle,
+                msg: ServerMsg::Snapshot { sub, seq: 0, body },
+            },
+        ]
+    });
+    let events = events.collect();
+    hub.update(cx, |hub, cx| hub.apply_events(events, cx));
     cx.run_until_parked_with_frame();
 }

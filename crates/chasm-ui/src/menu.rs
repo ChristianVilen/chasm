@@ -114,6 +114,32 @@ impl<A> MenuItem<A> {
         }
     }
 
+    /// The same row, with `f` of its action in its place.
+    pub fn map_action<B>(self, f: impl FnOnce(A) -> B) -> MenuItem<B> {
+        MenuItem {
+            label: self.label,
+            checked: self.checked,
+            enabled: self.enabled,
+            action: self.action.map(f),
+            detail: self.detail,
+            aside: self.aside,
+            heading: self.heading,
+            icon: self.icon,
+            icon_color: self.icon_color,
+            subtitle: self.subtitle,
+            danger: self.danger,
+            icon_image: self.icon_image,
+            picture: self.picture,
+            spinner: self.spinner,
+            swatch: self.swatch,
+            emoji: self.emoji,
+            mark: self.mark,
+            words: self.words,
+            unlisted: self.unlisted,
+            leads: self.leads,
+        }
+    }
+
     /// A section heading row with no action.
     pub fn heading(label: impl Into<SharedString>) -> Self {
         Self {

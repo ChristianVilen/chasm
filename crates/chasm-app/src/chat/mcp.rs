@@ -581,8 +581,8 @@ fn summary(rows: &[McpServer]) -> String {
 
 /// Dev control records ordinary links, including their query strings.
 /// Authorization URLs must never enter that record.
-pub(crate) fn url_handoff(url: &BrowserAuth, _cx: &gpui::App) -> bool {
-    let simulate = cfg!(test) || crate::dev_control::enabled();
+pub(crate) fn url_handoff(url: &BrowserAuth, cx: &gpui::App) -> bool {
+    let simulate = cx.is_test() || crate::control::enabled();
     #[cfg(target_os = "macos")]
     {
         // GPUI logs the full input if Foundation rejects the URL.
@@ -596,7 +596,7 @@ pub(crate) fn url_handoff(url: &BrowserAuth, _cx: &gpui::App) -> bool {
         // The opener runs off the UI thread and reports a failure as a
         // shell notice that never includes the URL.
         if !simulate {
-            crate::desktop::open_unnoted(url.as_str(), _cx);
+            crate::desktop::open_unnoted(url.as_str(), cx);
         }
         true
     }

@@ -17,9 +17,9 @@ use super::ChatView;
 use super::dock::duration;
 use super::ui;
 use crate::icons::{Icon, icon};
-use crate::sidebar::now_ms;
 use crate::style;
 use crate::style::Typed as _;
+use crate::times::now_ms;
 use crate::tooltip::text as tip;
 
 /// An open list scrolls past this height.

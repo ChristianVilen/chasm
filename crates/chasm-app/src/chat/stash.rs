@@ -56,7 +56,7 @@ impl ChatView {
         let can_act = self.hub.read(cx).state().can_act();
         let actions = self.actions.read(cx);
         let session = self.session;
-        let now = crate::sidebar::now_ms();
+        let now = crate::times::now_ms();
         let tab = div()
             .id("stash-tab")
             .debug_selector(|| "stash-tab".to_owned())
@@ -138,10 +138,7 @@ impl ChatView {
                             .flex_none()
                             .ty(style::ty::CAPTION)
                             .text_color(style::faint())
-                            .child(SharedString::from(crate::sidebar::ago(
-                                entry.stashed_ms,
-                                now,
-                            ))),
+                            .child(SharedString::from(crate::times::ago(entry.stashed_ms, now))),
                     )
                     .child(
                         div()

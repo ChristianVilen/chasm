@@ -19,7 +19,7 @@ use gpui::{
 };
 
 use super::ChatView;
-use crate::dev_control::maybe_target;
+use crate::control::maybe_target;
 use crate::status_bar::SETTLE;
 use crate::status_bar::preview::{Cut, OnTheBar, Preview};
 use crate::style;

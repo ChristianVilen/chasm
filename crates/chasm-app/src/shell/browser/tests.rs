@@ -967,7 +967,7 @@ mod in_the_shell {
         assert_eq!(browser.read_with(cx, |b, _| b.host.pressed.get()), 1);
         cx.simulate_mouse_up(chat, MouseButton::Left, Modifiers::none());
         assert_eq!(browser.read_with(cx, |b, _| b.host.pressed.get()), 0);
-        crate::chat::tests::hold(cx, "x");
+        crate::chat::fixtures::hold(cx, "x");
         assert!(typed("x", cx));
 
         // Annotate from the page: it keeps the keys, and what shows only

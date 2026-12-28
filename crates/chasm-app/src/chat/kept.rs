@@ -1,9 +1,9 @@
 //! The answers being written in a chat, kept while the app starts itself
-//! again ([`crate::kept`]).
+//! again, by the app, which installs [`AnswerStore`].
 
 use std::collections::HashMap;
 
-use chasm_model::RequestId;
+use chasm_model::{RequestId, SessionId};
 use gpui::{App, Context};
 use serde::{Deserialize, Serialize};
 
@@ -24,6 +24,22 @@ pub struct KeptAnswers {
     inline: HashMap<String, String>,
     /// The blank session was to start in a new worktree.
     worktree: Option<super::launch::KeptForm>,
+}
+
+/// Where the answers left by a closed chat wait for the session's next one.
+#[derive(Clone, Copy)]
+pub struct AnswerStore {
+    /// The answers left for a chat of the session, which has them from now on.
+    pub take: fn(SessionId, &mut App) -> Option<KeptAnswers>,
+    /// Leaves answers for the next chat of the session.
+    pub leave: fn(SessionId, KeptAnswers, &mut App),
+}
+
+impl gpui::Global for AnswerStore {}
+
+pub(super) fn take_answers(session: SessionId, cx: &mut App) -> Option<KeptAnswers> {
+    let store = cx.try_global::<AnswerStore>().copied()?;
+    (store.take)(session, cx)
 }
 
 impl ChatView {
@@ -61,8 +77,10 @@ impl ChatView {
     /// Leaves the answers being written for the session's next chat, as
     /// this one closes.
     pub(crate) fn leave_answers(&self, cx: &mut App) {
-        if let Some(answers) = self.answers_to_leave(cx) {
-            crate::kept::leave_answers(self.session, answers, cx);
+        if let Some(answers) = self.answers_to_leave(cx)
+            && let Some(store) = cx.try_global::<AnswerStore>().copied()
+        {
+            (store.leave)(self.session, answers, cx);
         }
     }
 

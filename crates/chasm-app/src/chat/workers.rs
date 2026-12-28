@@ -1061,7 +1061,7 @@ impl Workers {
                     }
                     cx.notify();
                 }))
-                .children(crate::dev_control::maybe_target(|| "worker-show-all"))
+                .children(crate::control::maybe_target(|| "worker-show-all"))
                 .child(match (whole, lines) {
                     (true, _) => "Show less".to_owned(),
                     (false, 0..=1) => "Show all".to_owned(),
@@ -1106,7 +1106,7 @@ impl Workers {
                 )
                 .relative()
                 .debug_selector(|| "worker-open".into())
-                .children(crate::dev_control::maybe_target(|| "worker-open"))
+                .children(crate::control::maybe_target(|| "worker-open"))
                 .on_click(cx.listener(move |_, _: &ClickEvent, _, cx| {
                     cx.emit(super::ShowSession(session));
                 }))
@@ -1165,7 +1165,7 @@ impl Workers {
             .child(place)
             .children(
                 ready
-                    .then(|| crate::dev_control::maybe_target(|| selector))
+                    .then(|| crate::control::maybe_target(|| selector))
                     .flatten(),
             )
             .when(enabled, |b| {
@@ -1259,7 +1259,7 @@ impl Workers {
                     this.sweep(cx);
                     cx.notify();
                 }))
-                .children(crate::dev_control::maybe_target(|| "workers-more"))
+                .children(crate::control::maybe_target(|| "workers-more"))
                 .child(label)
                 .child(
                     icon(chevron, style::icon::I12)

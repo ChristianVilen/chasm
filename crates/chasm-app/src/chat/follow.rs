@@ -134,7 +134,7 @@ impl ChatView {
             .text_color(style::text())
             .cursor_pointer()
             .hover(|s| s.bg(style::hover()))
-            .children(crate::dev_control::maybe_target(move || id))
+            .children(crate::control::maybe_target(move || id))
     }
 
     pub(super) fn new_pill(&self, cx: &Context<Self>) -> Option<AnyElement> {

@@ -102,7 +102,7 @@ pub(crate) fn earlier(runs: &[EarlierRun], now_ms: i64) -> Vec<(Option<String>, 
                     (how, "") => crate::fmt::capitalised(how),
                     (how, text) => format!("{}: {text}", crate::fmt::capitalised(how)),
                 };
-                let at = crate::sidebar::automations::when_title(*at_ms, now_ms);
+                let at = crate::times::when_title(*at_ms, now_ms);
                 (Some(at), what)
             }
         })

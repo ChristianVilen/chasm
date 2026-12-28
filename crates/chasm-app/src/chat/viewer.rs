@@ -885,7 +885,7 @@ pub(crate) trait ImageHost: Sized + 'static {
     /// The viewed image's menu, while open. It is the viewer's own, over
     /// it, and keeps the keys within it, so the viewer stays open.
     fn render_image_menu(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
-        use crate::sidebar::menu::{OpenIn, Pick, image_menu};
+        use crate::file_menu::{FilePick, OpenIn, image_menu};
         let at = self.image_viewer().as_ref()?.menu?;
         let (image, named) = self.viewed_file(cx)?;
         let is_remote = !self.image_host_id(cx).is_local();
@@ -907,15 +907,15 @@ pub(crate) trait ImageHost: Sized + 'static {
                 let _ = pick.update(cx, |this, cx| {
                     close(this);
                     match picked {
-                        Pick::CopyImage(_) => this.copy_viewed(cx),
-                        Pick::Copy(text) => cx.write_clipboard(
+                        FilePick::CopyImage(_) => this.copy_viewed(cx),
+                        FilePick::Copy(text) => cx.write_clipboard(
                             gpui::ClipboardKind::Standard,
                             gpui::ClipboardItem::new_string(text),
                         ),
-                        Pick::OpenIn(OpenIn::FileManager) if !is_remote || !named => {
-                            crate::shell::reveal(&image, cx)
+                        FilePick::OpenIn(OpenIn::FileManager) if !is_remote || !named => {
+                            crate::desktop::reveal(&image, cx)
                         }
-                        Pick::OpenIn(OpenIn::Editor) if !is_remote => {
+                        FilePick::OpenIn(OpenIn::Editor) if !is_remote => {
                             this.edit_image(image.clone(), cx)
                         }
                         _ => {}
@@ -1618,7 +1618,7 @@ pub(crate) trait ImageHost: Sized + 'static {
                     button("image-reveal", crate::open_in::REVEAL)
                         .child(glyph(Icon::Folder))
                         .tooltip_beside(|_, cx| crate::tooltip::text(crate::open_in::REVEAL, cx))
-                        .on_click(move |_, _, cx| crate::shell::reveal(&path, cx)),
+                        .on_click(move |_, _, cx| crate::desktop::reveal(&path, cx)),
                 ),
                 // Its room, where going on to a file would bring it.
                 None if viewer.files && pager_shown => {
@@ -1666,7 +1666,7 @@ pub(crate) trait ImageHost: Sized + 'static {
                     .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
                         this.close_image(&CloseImage, window, cx)
                     }))
-                    .children(crate::dev_control::maybe_target(|| "image-close")),
+                    .children(crate::control::maybe_target(|| "image-close")),
             );
 
         let shown: SharedString = "image-viewer".into();

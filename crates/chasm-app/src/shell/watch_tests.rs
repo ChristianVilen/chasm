@@ -117,7 +117,7 @@ fn stop_in_the_popover_stops_the_watch(cx: &mut TestAppContext) {
 /// the reply may be from before it.
 #[gpui::test]
 fn a_change_during_a_fetch_is_fetched_too(cx: &mut TestAppContext) {
-    use crate::chat::watches::tests::detail;
+    use crate::chat::fixtures::detail;
     let (_, mut cx) = shown(cx);
     let cx = &mut cx;
     let paused = watch(

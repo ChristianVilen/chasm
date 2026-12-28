@@ -25,4 +25,4 @@ pub(super) mod tests;
 pub(super) use band::Room;
 pub(super) use pane::{MomentNote, Timeline};
 pub(super) use playback::{Past, paint as paint_past};
-pub(crate) use stills::{MomentPicture, then};
+pub(crate) use stills::then;

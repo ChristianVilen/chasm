@@ -19,8 +19,8 @@ use gpui::{
 use super::ChatView;
 use super::rows::fold_after;
 use super::ui::{self, Tone};
+use crate::automation_acts::Act;
 use crate::icons::{Icon, icon};
-use crate::sidebar::automation_acts::Act;
 use crate::style;
 use crate::style::Typed as _;
 use crate::sync::SyncHub;
@@ -261,7 +261,7 @@ impl ChatView {
             ui::button(selector.clone(), "", Tone::Secondary, why.is_none())
                 .debug_selector(move || shown.to_string())
                 .relative()
-                .children(crate::dev_control::maybe_target(|| selector.to_string()))
+                .children(crate::control::maybe_target(|| selector.to_string()))
                 .child(icon(act.icon(), style::icon::I11).text_color(style::muted()))
                 .child(act.label())
                 .map(|b| match why {
@@ -345,7 +345,7 @@ fn target(part: &str, id: AutomationKey) -> Stateful<Div> {
     (div().id(name.clone()))
         .debug_selector(move || shown.to_string())
         .relative()
-        .children(crate::dev_control::maybe_target(|| name.to_string()))
+        .children(crate::control::maybe_target(|| name.to_string()))
 }
 
 /// The start of a prompt too long for the card.

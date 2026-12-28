@@ -7,7 +7,8 @@ use gpui::{TestAppContext, VisualTestContext};
 use super::subagent_tests::shown;
 use super::tests::{acted, id, serve_chats_with};
 use super::*;
-use crate::chat::tests::{live, running_live};
+use crate::chat::fixtures::running_live;
+use crate::fixtures::live;
 use crate::prefix::Cmd;
 
 fn stop_turn_of(shell: &Entity<Shell>, cx: &mut VisualTestContext, n: u8) {

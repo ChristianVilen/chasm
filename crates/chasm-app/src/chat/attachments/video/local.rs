@@ -102,7 +102,14 @@ impl MediaRead for Card {
     const KEY: &'static str = "markdown-video";
 
     fn spawn(path: PathBuf, cx: &App) -> gpui::Task<Option<Self>> {
-        cx.background_spawn(async move { read_card(&path) })
+        // Tests make no stills: Quick Look or ffmpeg can wait seconds on a
+        // file that isn't really a video.
+        let stills = !cx.is_test();
+        let still = move |path: &Path| match stills {
+            true => super::still(path, super::POSTER_SIDE),
+            false => None,
+        };
+        cx.background_spawn(async move { read_card(&path, still) })
     }
 
     fn kept(path: &Path) -> Option<Self> {
@@ -126,17 +133,7 @@ static KEPT_CARDS: Mutex<VecDeque<(PathBuf, Stamp, Card)>> = Mutex::new(VecDeque
 /// The card for the video at `path`, kept from an earlier read of the
 /// file as it is now, or read now and kept. `None` if it isn't a regular
 /// file that can be read.
-fn read_card(path: &Path) -> Option<Card> {
-    // Tests make no stills: Quick Look or ffmpeg can wait seconds on a
-    // file that isn't really a video.
-    let still = |path: &Path| match cfg!(test) {
-        true => None,
-        false => super::still(path, super::POSTER_SIDE),
-    };
-    read_card_with(path, still)
-}
-
-fn read_card_with(path: &Path, still: impl FnOnce(&Path) -> Option<Vec<u8>>) -> Option<Card> {
+fn read_card(path: &Path, still: impl FnOnce(&Path) -> Option<Vec<u8>>) -> Option<Card> {
     let meta = std::fs::metadata(path).ok()?;
     if !meta.is_file() {
         return None;
@@ -222,17 +219,17 @@ mod tests {
             made.set(made.get() + 1);
             Some(png(48, 27))
         };
-        let card = read_card_with(&path, still).unwrap();
+        let card = read_card(&path, still).unwrap();
         assert_eq!((card.bytes, card.duration_ms), (18, None));
         let image = card.still.as_ref().unwrap();
         let size = image.size(0);
         assert_eq!((size.width.0, size.height.0), (48, 27));
         assert_eq!(&image.as_bytes(0).unwrap()[..4], &[30, 20, 10, 255], "BGRA");
         assert_eq!(detail(&card).as_ref(), "1 KB");
-        read_card_with(&path, still).unwrap();
+        read_card(&path, still).unwrap();
         assert_eq!(made.get(), 1, "kept from the first read");
         std::fs::write(&path, b"a longer file than before").unwrap();
-        assert_eq!(read_card_with(&path, still).unwrap().bytes, 25);
+        assert_eq!(read_card(&path, still).unwrap().bytes, 25);
         assert_eq!(made.get(), 2, "read again once changed");
         assert_eq!(lock().iter().filter(|(p, ..)| *p == path).count(), 1);
     }

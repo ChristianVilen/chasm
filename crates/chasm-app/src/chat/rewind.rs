@@ -22,7 +22,7 @@ use gpui::{
 
 use super::attachments;
 use crate::actions::draft::describe;
-use crate::dev_control::maybe_target;
+use crate::control::maybe_target;
 use crate::fmt::plural;
 use crate::icons::Icon;
 use crate::sheet::{
@@ -570,7 +570,7 @@ impl Rewind {
                     "rewind-list",
                     count,
                     cx.processor(|this, range: Range<usize>, window, cx| {
-                        let now = crate::sidebar::now_ms();
+                        let now = crate::times::now_ms();
                         range
                             .map(|at| this.timeline_row(at, now, window, cx))
                             .collect()
@@ -778,7 +778,7 @@ impl Rewind {
                     .justify_end()
                     .text_color(style::faint())
                     .child(SharedString::from(
-                        match crate::sidebar::ago(prompt.at_ms, now) {
+                        match crate::times::ago(prompt.at_ms, now) {
                             ago if ago == "now" => ago,
                             ago => format!("{ago} ago"),
                         },

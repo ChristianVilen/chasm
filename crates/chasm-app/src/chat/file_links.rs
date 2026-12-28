@@ -571,11 +571,11 @@ fn document_link(
                     })
                     .ok();
                 }
-                _ if !video::is_plain_file(path) => crate::shell::reveal(path, cx),
+                _ if !video::is_plain_file(path) => crate::desktop::reveal(path, cx),
                 _ => {
                     if let Ok(mut url) = url::Url::from_file_path(path) {
                         url.set_fragment(fragment.as_deref());
-                        crate::dev_control::open_url(url.as_str(), cx);
+                        crate::desktop::open_url(url.as_str(), cx);
                     }
                 }
             }
@@ -627,7 +627,7 @@ fn image_link(
                                 });
                             });
                         }
-                        None => crate::shell::reveal(&path, cx),
+                        None => crate::desktop::reveal(&path, cx),
                     })
                     .ok();
                 })
@@ -683,7 +683,7 @@ fn file_link(
             };
             let edit = edit_click(window, cx);
             match &chat {
-                _ if !viewable => crate::shell::reveal(&path, cx),
+                _ if !viewable => crate::desktop::reveal(&path, cx),
                 Some(chat) if edit => {
                     let path = path.clone();
                     chat.update(cx, |chat, cx| {
@@ -708,7 +708,7 @@ fn file_link(
                     .ok();
                 }
                 None if opens_externally(&path).is_some() => open_externally(&path, cx),
-                None => crate::shell::reveal(&path, cx),
+                None => crate::desktop::reveal(&path, cx),
             }
         }),
         tooltip: Box::new(move |_, cx| crate::tooltip::text(tip.clone(), cx)),
@@ -745,7 +745,7 @@ pub(crate) fn open_externally(path: &Path, cx: &mut gpui::App) {
     if opens_externally(path).is_some()
         && let Ok(url) = url::Url::from_file_path(path)
     {
-        crate::dev_control::open_url(url.as_str(), cx);
+        crate::desktop::open_url(url.as_str(), cx);
     }
 }
 
@@ -962,7 +962,7 @@ impl ChatView {
                 if crate::remote_ports::own_port(url).is_some() {
                     return Some(server_page(url, chat.clone()));
                 }
-                (!crate::shell::link_policy::is_local_only_url(url))
+                (!crate::link_policy::is_local_only_url(url))
                     .then(|| Link::Url(url.to_owned().into()))
             })
         });
@@ -1560,7 +1560,7 @@ mod tests {
             click_first(&format!("[Build](<{target}>)"), style(), cx);
             assert_eq!(cx.platform().opened_url(), None, "{target}");
             assert_eq!(
-                crate::shell::REVEALED.take(),
+                crate::desktop::REVEALED.take(),
                 std::slice::from_ref(path),
                 "{target}"
             );
@@ -1571,7 +1571,7 @@ mod tests {
             cx.platform().opened_url(),
             Some(format!("file://{}", log.display()))
         );
-        assert!(crate::shell::REVEALED.take().is_empty());
+        assert!(crate::desktop::REVEALED.take().is_empty());
 
         let link = local_document_links(Some((dir.path().into(), String::new())), None);
         assert!(link("run.log:11:4").is_some());
@@ -1642,14 +1642,14 @@ mod tests {
                 (page.clone(), None)
             ]
         );
-        assert!(crate::shell::REVEALED.take().is_empty());
+        assert!(crate::desktop::REVEALED.take().is_empty());
         for (path, target) in [
             (&bundle, bundle.display().to_string()),
             (&dir.path().to_path_buf(), dir.path().display().to_string()),
         ] {
             click_first(&format!("[Build](<{target}>)"), markup.clone(), cx);
             assert_eq!(
-                crate::shell::REVEALED.take(),
+                crate::desktop::REVEALED.take(),
                 std::slice::from_ref(path),
                 "{target}"
             );
@@ -1698,7 +1698,7 @@ mod tests {
         let style = || Rc::new(style::chat_markup(true, 1.));
         click_first(&format!("[Run](<{}>)", script.display()), style(), cx);
         assert_eq!(cx.platform().opened_url(), None);
-        assert_eq!(crate::shell::REVEALED.take(), [script]);
+        assert_eq!(crate::desktop::REVEALED.take(), [script]);
 
         let markdown = format!(
             "[Watch the walkthrough](<{}>) — 33 seconds",
@@ -1709,7 +1709,7 @@ mod tests {
             cx.platform().opened_url(),
             Some(format!("file://{}", video.display()))
         );
-        assert!(crate::shell::REVEALED.take().is_empty());
+        assert!(crate::desktop::REVEALED.take().is_empty());
     }
 
     #[test]
@@ -1827,7 +1827,10 @@ mod tests {
             Some(url::Url::from_file_path(&page).unwrap().to_string())
         );
         open(&folder, cx);
-        assert_eq!(crate::shell::REVEALED.take(), std::slice::from_ref(&folder));
+        assert_eq!(
+            crate::desktop::REVEALED.take(),
+            std::slice::from_ref(&folder)
+        );
         assert!(viewed.take().is_empty());
 
         let secondary = cx.update(|_, cx| Modifiers::secondary_key(cx));

@@ -53,7 +53,7 @@ impl ChatView {
                 div()
                     .flex_none()
                     .text_color(style::faint())
-                    .child(clock(card.at_ms, crate::sidebar::now_ms()))
+                    .child(clock(card.at_ms, crate::times::now_ms()))
                     .beside(style::ty::CAPTION, style::ty::BODY),
             );
         let shown = shown_items(card, self.findings.is_expanded(id));

@@ -1262,7 +1262,7 @@ impl gpui::Render for Markup {
                     .h(style::height::H24)
                     .child(ui::kbd(DONE_KEY, Cap::OnAccent))
                     .on_click(cx.listener(|this, _: &ClickEvent, window, cx| this.done(window, cx)))
-                    .children(crate::dev_control::maybe_target(|| "markup-done")),
+                    .children(crate::control::maybe_target(|| "markup-done")),
             );
 
         let context = if self.typing.is_some() {

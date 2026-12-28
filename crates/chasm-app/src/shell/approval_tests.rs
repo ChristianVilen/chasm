@@ -9,7 +9,8 @@ use super::sidebar_view::tests::{index_events, mount};
 use super::tests::{acted, id, serve_chats, workspace_events};
 use super::watch_tests::serve_live;
 use super::*;
-use crate::chat::tests::{approval, live};
+use crate::chat::fixtures::approval;
+use crate::fixtures::live;
 use crate::fixtures::{project, session, worktree};
 
 /// Agents 0 and 1 beside a terminal, in panes 1 to 3; `selected` selected.
@@ -218,7 +219,7 @@ fn a_held_chord_answers_one_request(cx: &mut TestAppContext) {
     cx.update(|_, cx| crate::keymap::apply(&keymap, cx));
     shell.update(cx, |_, cx| cx.notify());
     cx.run_until_parked_with_frame();
-    crate::chat::tests::hold(cx, chord);
+    crate::chat::fixtures::hold(cx, chord);
     settle(cx);
     cx.simulate_event(KeyDownEvent {
         keystroke: Keystroke::parse(chord).unwrap(),

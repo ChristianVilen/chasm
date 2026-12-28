@@ -513,7 +513,7 @@ pub(in crate::chat::rows) fn request_line(
                     })
                 )
             ),
-            |d| d.children(crate::dev_control::maybe_target(|| "approval-denied")),
+            |d| d.children(crate::control::maybe_target(|| "approval-denied")),
         )
 }
 

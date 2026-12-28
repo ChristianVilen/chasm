@@ -201,3 +201,6 @@ impl GlyphTone {
         }
     }
 }
+
+/// The height of a strip of tabs, in design pixels.
+pub const TABS_H: f32 = 34.;

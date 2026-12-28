@@ -5,10 +5,11 @@ use gpui::{Entity, Keystroke, TestAppContext, VisualTestContext};
 
 use super::super::approval_tests::{beside_one_agent, select, settle, shown};
 use super::super::machines_tests::{mount as machines, server};
-use super::super::tests::{ack, acted, id, index_delta, last_acted, serve_chats, serve_chats_of};
+use super::super::tests::{ack, acted, id, index_delta, last_acted, serve_chats};
 use super::super::watch_tests::serve_live;
 use super::super::*;
 use super::*;
+use crate::fixtures::serve_chats_of;
 use crate::fixtures::{session, terminal};
 
 const TERMINAL: u8 = 9;
@@ -358,8 +359,8 @@ fn send_to_working(cx: &mut TestAppContext) -> (SendMode, String) {
         });
     }
     index_delta(cx, 2, vec![Op::Upsert(Box::new(row))]);
-    let mut live = crate::chat::tests::running_live();
-    let asked = crate::chat::tests::asking(&[(2, false)]);
+    let mut live = crate::chat::fixtures::running_live();
+    let asked = crate::chat::fixtures::asking(&[(2, false)]);
     live.state.open_requests = asked.state.open_requests;
     serve_live(cx, 1, live, 40);
     select_text(&shell, cx, "error: no", false);
@@ -489,7 +490,7 @@ fn held_down_the_key_sends_once_and_types_nothing(cx: &mut TestAppContext) {
     let _home = store(cx);
     index(cx, 1, &[0, 1]);
     select_text(&shell, cx, "error: no", false);
-    crate::chat::tests::hold(cx, SEND_KEY);
+    crate::chat::fixtures::hold(cx, SEND_KEY);
     answer(cx, done());
     assert!(!selects(&shell, cx));
     // Its repeats are swallowed until it is let go of.

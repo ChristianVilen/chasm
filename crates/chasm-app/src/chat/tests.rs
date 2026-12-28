@@ -1,23 +1,11 @@
-use std::cell::RefCell;
 use std::time::Instant;
 
-use gpui::{
-    EntityId, EntityInputHandler, FocusHandle, StyleRefinement, TestAppContext, VisualTestContext,
-};
+use gpui::{EntityInputHandler, FocusHandle, TestAppContext, VisualTestContext};
 
+pub(crate) use super::fixtures::*;
 use super::*;
 use crate::actions::draft::SAVE_DELAY;
 pub(crate) use crate::fixtures::live;
-
-thread_local! {
-    /// How many times each chat rendered on this thread.
-    pub static RENDERS: RefCell<HashMap<EntityId, usize>> = RefCell::default();
-}
-
-/// How many times `chat` rendered.
-pub fn renders(chat: &Entity<ChatView>) -> usize {
-    RENDERS.with_borrow(|r| r.get(&chat.entity_id()).copied().unwrap_or(0))
-}
 
 /// Two chats side by side under a host holding focus, as a split
 /// would mount them.
@@ -36,10 +24,6 @@ impl Render for Host {
             .child(self.left.clone())
             .child(self.right.clone())
     }
-}
-
-pub(super) fn session(n: u8) -> SessionId {
-    format!("{:026}", n).parse().unwrap()
 }
 
 pub(super) fn mount(cx: &mut TestAppContext) -> (Entity<Host>, VisualTestContext) {
@@ -65,74 +49,6 @@ pub(super) fn mount(cx: &mut TestAppContext) -> (Entity<Host>, VisualTestContext
     })
 }
 
-/// Three chats side by side as cached views under a host that isn't,
-/// in its own spin scope, with the spinners' layer over them, as the
-/// shell shows a split.
-struct Split {
-    chats: Vec<Entity<ChatView>>,
-    layer: Entity<crate::icons::Spinners>,
-}
-
-impl Render for Split {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let chats = div()
-            .size_full()
-            .flex()
-            .children(self.chats.iter().map(|chat| {
-                div()
-                    .flex_1()
-                    .h_full()
-                    .flex()
-                    .flex_col()
-                    .child(chat.clone().cached(StyleRefinement::default().size_full()))
-            }));
-        div()
-            .size_full()
-            .relative()
-            .child(spin_scope(cx.entity_id(), chats))
-            .child(self.layer.clone())
-    }
-}
-
-pub(super) fn mount_split(cx: &mut TestAppContext) -> (Vec<Entity<ChatView>>, VisualTestContext) {
-    let (_, chats, window_cx) = mount_split_host(cx);
-    (chats, window_cx)
-}
-
-fn mount_split_host(
-    cx: &mut TestAppContext,
-) -> (Entity<Split>, Vec<Entity<ChatView>>, VisualTestContext) {
-    cx.update(|cx| {
-        chasm_editor::init(cx);
-        composer::init(cx);
-        find::init(cx);
-        viewer::init(cx);
-        markup::init(cx);
-        output_view::init(cx);
-        rewind::init(cx);
-        minimap::init(cx);
-        SyncHub::init_offline(cx);
-        Actions::init(cx);
-    });
-    let (split, mut window_cx) = cx.add_window_view(|window, cx| {
-        let chats: Vec<_> = (1..=3)
-            .map(|n| {
-                let mode = if n == 1 { Mode::Active } else { Mode::ReadOnly };
-                cx.new(|cx| ChatView::new(session(n), mode, window, cx))
-            })
-            .collect();
-        let scopes = std::iter::once(cx.entity_id())
-            .chain(chats.iter().map(Entity::entity_id))
-            .collect();
-        let layer = cx.new(|_| crate::icons::Spinners::new(scopes));
-        Split { chats, layer }
-    });
-    let cx = &mut window_cx;
-    cx.run_until_parked_with_frame();
-    let chats = split.read_with(cx, |split, _| split.chats.clone());
-    (split, chats, window_cx)
-}
-
 /// Scrolls the transcript to its top and asks for the frame that shows it,
 /// as scrolling a list alone doesn't.
 fn scroll_to_top(chat: &Entity<ChatView>, cx: &mut VisualTestContext) {
@@ -143,189 +59,8 @@ fn scroll_to_top(chat: &Entity<ChatView>, cx: &mut VisualTestContext) {
 }
 
 /// Each chat's renders so far.
-/// Presses `keys` one after another and lets go of none.
-pub(crate) fn hold(cx: &mut VisualTestContext, keys: &'static str) {
-    for key in keys.split(' ') {
-        cx.simulate_event(gpui::KeyDownEvent {
-            keystroke: gpui::Keystroke::parse(key).unwrap(),
-            is_held: false,
-            prefer_character_input: false,
-        });
-        cx.run_until_parked_with_frame();
-    }
-}
-
 fn all_renders(chats: &[Entity<ChatView>]) -> Vec<usize> {
     chats.iter().map(renders).collect()
-}
-
-/// chasmd's events serving `Live` of each `session(n)`: its snapshot at
-/// `seq` 0, a delta after.
-pub(super) fn serve_live(
-    cx: &mut VisualTestContext,
-    lives: Vec<(u8, chasm_protocol::LiveSnapshot)>,
-    seq: u64,
-) {
-    serve_live_on(cx, lives, seq, 0)
-}
-
-/// [`serve_live`] on connection `n` from 0: its snapshots, at `seq` 0,
-/// come on subscriptions of their own, as after a reconnect.
-pub(super) fn serve_live_on(
-    cx: &mut VisualTestContext,
-    lives: Vec<(u8, chasm_protocol::LiveSnapshot)>,
-    seq: u64,
-    n: u32,
-) {
-    let hub = cx.update(|_, cx| SyncHub::global(cx));
-    serve_live_to(&hub, cx, lives, seq, n)
-}
-
-/// [`serve_live_on`], from the chasmd of `hub`.
-fn serve_live_to(
-    hub: &Entity<SyncHub>,
-    cx: &mut VisualTestContext,
-    lives: Vec<(u8, chasm_protocol::LiveSnapshot)>,
-    seq: u64,
-    n: u32,
-) {
-    use chasm_client::{ConnState, Event};
-    let base = n * 1000;
-    use chasm_protocol::{DaemonPhase, Op, Row, ServerMsg, SubId, TopicSnapshot};
-    let mut events = Vec::new();
-    if seq == 0 {
-        events.extend([
-            Event::State(ConnState::Connecting),
-            Event::State(ConnState::Negotiating),
-            Event::Welcome {
-                instance: "01JEB6Q8Z3M4N5P6Q7R8S9T0VW".parse().unwrap(),
-                build_id: "b".into(),
-                build_seq: 1,
-                projection_epoch: 1,
-                phase: DaemonPhase::Ready {},
-                store_id: String::new(),
-            },
-            Event::State(ConnState::Synchronizing),
-        ]);
-        // The chats' facts come from the Index.
-        let handle = hub.read_with(cx, |hub, _| hub.handle(&Topic::Index {}).unwrap());
-        events.push(Event::Resubscribed {
-            handle,
-            sub: SubId(base + 99),
-        });
-        events.push(Event::Topic {
-            handle,
-            msg: ServerMsg::Snapshot {
-                sub: SubId(base + 99),
-                seq: 0,
-                body: TopicSnapshot::Index { rows: Vec::new() },
-            },
-        });
-        // And the modes new sessions start in from the Workspace.
-        let handle = hub.read_with(cx, |hub, _| hub.handle(&Topic::Workspace {}).unwrap());
-        events.push(Event::Resubscribed {
-            handle,
-            sub: SubId(base + 98),
-        });
-        events.push(Event::Topic {
-            handle,
-            msg: ServerMsg::Snapshot {
-                sub: SubId(base + 98),
-                seq: 0,
-                body: TopicSnapshot::Workspace {
-                    sidebar_projects: Vec::new(),
-                    profile: None,
-                    ui_state: None,
-                    display: None,
-                    config: None,
-                    rows: Vec::new(),
-                },
-            },
-        });
-    }
-    for (n, live) in lives {
-        let session = session(n);
-        let handle = hub.read_with(cx, |hub, _| hub.handle(&Topic::Live { session }).unwrap());
-        let sub = SubId(base + 100 + u32::from(n));
-        let msg = if seq == 0 {
-            events.push(Event::Resubscribed { handle, sub });
-            ServerMsg::Snapshot {
-                sub,
-                seq,
-                body: TopicSnapshot::Live {
-                    live: Box::new(live),
-                },
-            }
-        } else {
-            ServerMsg::Delta {
-                sub,
-                seq,
-                ops: vec![Op::Upsert(Box::new(Row::Live(Box::new(live))))],
-            }
-        };
-        events.push(Event::Topic { handle, msg });
-    }
-    if seq == 0 {
-        events.push(Event::State(ConnState::Ready));
-    }
-    hub.update(cx, |hub, cx| hub.apply_events(events, cx));
-    cx.run_until_parked_with_frame();
-}
-
-/// chasmd's snapshot of the main scope of `session(n)` holding `rows`,
-/// once `serve_live` connected.
-pub(super) fn serve_timeline(
-    cx: &mut VisualTestContext,
-    n: u8,
-    rows: Vec<chasm_protocol::TimelineRow>,
-) {
-    serve_scope(cx, n, ScopeId::Main {}, u32::from(n) + 200, rows)
-}
-
-pub(super) fn serve_scope(
-    cx: &mut VisualTestContext,
-    n: u8,
-    scope: ScopeId,
-    sub: u32,
-    rows: Vec<chasm_protocol::TimelineRow>,
-) {
-    let hub = cx.update(|_, cx| SyncHub::global(cx));
-    serve_scope_to(&hub, cx, n, scope, sub, rows)
-}
-
-/// [`serve_scope`], from the chasmd of `hub`.
-fn serve_scope_to(
-    hub: &Entity<SyncHub>,
-    cx: &mut VisualTestContext,
-    n: u8,
-    scope: ScopeId,
-    sub: u32,
-    rows: Vec<chasm_protocol::TimelineRow>,
-) {
-    use chasm_client::Event;
-    use chasm_protocol::{ServerMsg, SubId, TopicSnapshot};
-    let handle = hub.read_with(cx, |hub, _| {
-        hub.handle(&timeline(session(n), scope)).unwrap()
-    });
-    let sub = SubId(sub);
-    let len = rows.len() as u64;
-    let events = vec![
-        Event::Resubscribed { handle, sub },
-        Event::Topic {
-            handle,
-            msg: ServerMsg::Snapshot {
-                sub,
-                seq: 0,
-                body: TopicSnapshot::Timeline {
-                    rows,
-                    len,
-                    older: None,
-                },
-            },
-        },
-    ];
-    hub.update(cx, |hub, cx| hub.apply_events(events, cx));
-    cx.run_until_parked_with_frame();
 }
 
 pub(super) fn reply(
@@ -433,96 +168,6 @@ pub(super) fn scope_delta(
     };
     hub.update(cx, |hub, cx| hub.apply_events(vec![delta], cx));
     cx.run_until_parked_with_frame();
-}
-
-/// `session(1)`'s `Live` with an open question request for each of
-/// `questions`, given as its options' count and whether several may
-/// be chosen.
-pub(crate) fn asking(questions: &[(usize, bool)]) -> chasm_protocol::LiveSnapshot {
-    let questions = questions
-        .iter()
-        .enumerate()
-        .map(|(qi, &(n, multi_select))| chasm_model::Question {
-            id: None,
-            question: format!("q{qi}"),
-            header: None,
-            options: (0..n)
-                .map(|oi| chasm_model::QuestionOption {
-                    label: format!("o{oi}"),
-                    description: None,
-                })
-                .collect(),
-            multi_select,
-        })
-        .collect();
-    let state = chasm_model::LiveState {
-        open_requests: vec![chasm_model::OpenRequest {
-            id: ask_id(),
-            req: chasm_model::Request::Question { questions },
-            opened_ms: 0,
-        }],
-        ..chasm_model::LiveState::default()
-    };
-    chasm_protocol::LiveSnapshot {
-        state,
-        ..live(1, "")
-    }
-}
-
-pub(super) fn ask_id() -> RequestId {
-    RequestId {
-        run: chasm_model::RunSeq(1),
-        provider: "ask-1".into(),
-    }
-}
-
-/// The first chat, active, with its composer focused, showing `live`.
-pub(crate) fn asked(
-    cx: &mut TestAppContext,
-    live: chasm_protocol::LiveSnapshot,
-) -> (Entity<ChatView>, VisualTestContext) {
-    let (chats, mut window_cx) = mount_split(cx);
-    let cx = &mut window_cx;
-    serve_live(
-        cx,
-        vec![(1, live), (2, self::live(1, "")), (3, self::live(1, ""))],
-        0,
-    );
-    // Every view current, actions can go.
-    for n in 1..=3 {
-        serve_timeline(cx, n, Vec::new());
-    }
-    let chat = chats[0].clone();
-    cx.update(|window, cx| {
-        let focus = chat.read(cx).editor.read(cx).focus_handle(cx);
-        window.focus(&focus, cx);
-    });
-    cx.run_until_parked_with_frame();
-    (chat, window_cx)
-}
-
-pub(crate) fn approval(provider: &str, command: &str) -> chasm_model::OpenRequest {
-    chasm_model::OpenRequest {
-        id: RequestId {
-            provider: provider.into(),
-            ..ask_id()
-        },
-        req: chasm_model::Request::Approval {
-            tool: "Bash".into(),
-            input: serde_json::json!({"command": command}),
-            item: None,
-            always: Some(chasm_model::AlwaysOffer::Rules {
-                rules: vec![chasm_model::PermissionRule {
-                    tool: "Bash".into(),
-                    content: Some("echo:*".into()),
-                }],
-            }),
-            options: None,
-            subagent: None,
-            flagged: None,
-        },
-        opened_ms: 0,
-    }
 }
 
 fn answering(cx: &mut VisualTestContext) -> bool {
@@ -738,23 +383,6 @@ fn asked_prompts(chat: &Entity<ChatView>, cx: &mut VisualTestContext) -> bool {
 
 fn caret(chat: &Entity<ChatView>, cx: &mut VisualTestContext) -> usize {
     chat.read_with(cx, |chat, cx| chat.editor.read(cx).selected_range().start)
-}
-
-pub(crate) fn running_live() -> chasm_protocol::LiveSnapshot {
-    let mut l = live(1, "");
-    l.state.turn = chasm_model::TurnState::Running {
-        turn: chasm_model::TurnId {
-            run: chasm_model::RunSeq(1),
-            n: 1,
-        },
-        cause: chasm_model::TurnCause::Prompt {
-            action: None,
-            message: None,
-        },
-        since_ms: 0,
-        work: chasm_model::WorkClock::start(0),
-    };
-    l
 }
 
 fn interrupting(cx: &mut VisualTestContext) -> bool {

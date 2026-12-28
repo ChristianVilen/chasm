@@ -257,3 +257,17 @@ fn an_unsaved_edit_of_a_queued_prompt_is_restored_beside_the_draft(cx: &mut Test
         "the file outlived what it kept"
     );
 }
+
+/// The answers a chat leaves are in the file for the next process, until the
+/// session's next chat takes them.
+#[gpui::test]
+fn a_closed_chat_s_answers_wait_in_the_file(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    start(dir.path(), cx);
+    let store = cx.update(|cx| *cx.global::<crate::chat::AnswerStore>());
+    cx.update(|cx| (store.leave)(session(), KeptAnswers::default(), cx));
+    assert_eq!(saved(dir.path()).unwrap().answers.len(), 1);
+    assert!(cx.update(|cx| (store.take)(session(), cx)).is_some());
+    assert!(cx.update(|cx| (store.take)(session(), cx)).is_none());
+    assert!(saved(dir.path()).is_none());
+}

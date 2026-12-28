@@ -48,7 +48,7 @@ pub fn segments(mention: &GithubMention, zoom: f32) -> Vec<Segment> {
     file_mention::segments(
         &look(mention),
         zoom,
-        Box::new(move |_, cx| crate::dev_control::open_url(&url, cx)),
+        Box::new(move |_, cx| crate::desktop::open_url(&url, cx)),
         None,
     )
 }

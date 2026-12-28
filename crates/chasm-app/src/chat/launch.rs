@@ -3,7 +3,7 @@
 //! or on a branch that exists or a pull request's. ⌘N turns the fields on
 //! and off; the project before them opens a menu of where else the agent
 //! can run (the main checkout, another worktree, a branch or pull request
-//! picked in [`crate::branch_picker`]), and a chevron after the base one of
+//! picked in the branch picker), and a chevron after the base one of
 //! the branches to start from. Sending creates the
 //! worktree with the draft as its agent's first prompt, and the new
 //! agent's chat takes over while the setup goes on in it. A branch left
@@ -40,7 +40,7 @@ use super::facts::{Place, ProjectWorktree};
 use super::ui::text_button;
 use super::{ChatView, Mode};
 use crate::actions::worktree::{self, Outcome};
-use crate::branch_picker::{Picked, invalid_name};
+use crate::branches::{Picked, invalid_name};
 use crate::icons::{Icon, icon};
 use crate::remote_launch::{
     CurrentFiles, LaunchChoice, LaunchPlace as CrossHostTarget, RemoteLaunchCoordinator,
@@ -286,7 +286,12 @@ impl<T> Default for Remote<T> {
     }
 }
 
-/// The new-worktree form as [`crate::kept`] keeps it.
+/// What a move goes to: the branch, or the directory without one.
+pub fn moves_to(row: &WorktreeOpRow) -> String {
+    (row.branch.clone()).unwrap_or_else(|| crate::paths::basename(&row.path).to_owned())
+}
+
+/// The new-worktree form as [`super::KeptAnswers`] keeps it.
 #[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct KeptForm {
     branch: String,
@@ -341,7 +346,7 @@ impl Existing {
             true => "checks out the remote branch",
             false => "checks out the local branch",
         };
-        let ago = self.at_ms.map(|at| crate::shell::ago(at, now_ms));
+        let ago = self.at_ms.map(|at| crate::times::ago_in_words(at, now_ms));
         let last: Vec<String> = [Some(self.author.clone()).filter(|a| !a.is_empty()), ago]
             .into_iter()
             .flatten()
@@ -489,7 +494,7 @@ fn filter_style() -> EditorStyle {
 
 /// A pull request typed: `#123`, or a GitHub pull request's URL.
 fn typed_pull(text: &str) -> Option<Chosen> {
-    let typed = crate::branch_picker::typed_pull(text)?;
+    let typed = crate::branches::typed_pull(text)?;
     Some(Chosen {
         arg: text.trim().to_owned(),
         label: format!("#{}", typed.number),
@@ -2000,7 +2005,7 @@ impl ChatView {
         let detail = match b.at_ms {
             None => "not fetched yet".to_owned(),
             Some(at) => {
-                let ago = crate::shell::ago(at, crate::sidebar::now_ms());
+                let ago = crate::times::ago_in_words(at, crate::times::now_ms());
                 match (&b.remote, b.author.as_str()) {
                     (None, _) => format!("{ago} · local"),
                     (_, "") => ago,
@@ -2779,7 +2784,7 @@ impl ChatView {
                         .min_w_0()
                         .truncate()
                         .text_color(style::faint())
-                        .child(SharedString::from(branch.says(crate::sidebar::now_ms()))),
+                        .child(SharedString::from(branch.says(crate::times::now_ms()))),
                 )
                 .child(div().flex_1())
                 .child(self.change_branch(can_act, cx))
@@ -2985,9 +2990,7 @@ impl ChatView {
                 };
                 actions.push(
                     text_button("launch-open-left", "Open worktree", true)
-                        .children(crate::dev_control::maybe_target(
-                            || "composer-launch-open-left",
-                        ))
+                        .children(crate::control::maybe_target(|| "composer-launch-open-left"))
                         .on_click(cx.listener(move |_, _, _, cx| cx.emit(open.clone())))
                         .into_any_element(),
                 );
@@ -3000,7 +3003,7 @@ impl ChatView {
                 let request_id = launch.request_id;
                 actions.push(
                     text_button("launch-reconnect-check", "Reconnect and check", true)
-                        .children(crate::dev_control::maybe_target(
+                        .children(crate::control::maybe_target(
                             || "composer-launch-reconnect-check",
                         ))
                         .on_click(cx.listener(move |_, _, _, cx| {
@@ -3043,9 +3046,7 @@ impl ChatView {
                     .border_color(style::border())
                     .ty(style::ty::CAPTION)
                     .bg(style::panel2())
-                    .children(crate::dev_control::maybe_target(
-                        || "composer-launch-status",
-                    ))
+                    .children(crate::control::maybe_target(|| "composer-launch-status"))
                     .child(
                         div()
                             .flex_none()
@@ -3106,7 +3107,7 @@ impl ChatView {
                 .child(
                     div()
                         .id("launch-location")
-                        .children(crate::dev_control::maybe_target(|| "launch-location"))
+                        .children(crate::control::maybe_target(|| "launch-location"))
                         .flex_none()
                         .h(style::r(22.))
                         .px(style::space::S6)
@@ -3672,7 +3673,7 @@ mod tests {
             // A base set before is not sent with a branch that exists.
             let base = new.base.clone();
             base.update(cx, |e, cx| e.set_text("old", cx));
-            let picked = Picked::Branch(crate::branch_picker::Branch {
+            let picked = Picked::Branch(crate::branches::Branch {
                 name: "origin/fix/search".into(),
                 remote: Some("origin".into()),
                 author: "Ada".into(),
@@ -4625,7 +4626,7 @@ mod tests {
         });
         let cx = &mut cx;
         let before = local.read_with(cx, |h, _| h.acted().len());
-        crate::shell::tests::serve_chats_of(&build, crate::fixtures::live(1, ""), cx);
+        crate::fixtures::serve_chats_of(&build, crate::fixtures::live(1, ""), cx);
         build.update(cx, |h, cx| {
             let handle = h.handle(&Topic::Workspace {}).unwrap();
             let (sub, seq) = (SubId(900), 0);

@@ -85,7 +85,7 @@ pub(in crate::chat) fn previews(
         let link = Link::Action(Rc::new(LinkAction {
             shift: false,
             target: target.clone(),
-            open: Box::new(move |_, cx| crate::shell::reveal(&path, cx)),
+            open: Box::new(move |_, cx| crate::desktop::reveal(&path, cx)),
             tooltip: Box::new(move |_, cx| crate::tooltip::text(target.clone(), cx)),
             menu: None,
         }));

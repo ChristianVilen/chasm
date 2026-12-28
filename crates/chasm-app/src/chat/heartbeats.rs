@@ -214,7 +214,7 @@ impl ChatView {
     /// The header's marks: the time of the next wake-up, and how many
     /// heartbeats repeat. Either opens the popover that lists them all.
     pub(crate) fn heartbeat_marks(&self, me: WeakEntity<Self>, cx: &App) -> Vec<AnyElement> {
-        let now = crate::sidebar::now_ms();
+        let now = crate::times::now_ms();
         let (wakes, repeats) = live(self.heartbeats(cx));
         let mark = |id: String, glyph: Icon, label: String, tip: String| {
             let me = me.clone();
@@ -305,7 +305,7 @@ impl ChatView {
         if !self.heartbeat_menu {
             return None;
         }
-        let now = crate::sidebar::now_ms();
+        let now = crate::times::now_ms();
         let live_state = &self.live_ref(cx)?.state;
         let (wakes, repeats) = live(self.heartbeats(cx));
         if wakes.is_empty() && repeats.is_empty() {
@@ -598,7 +598,7 @@ impl ChatView {
     /// Cancel while it hasn't; once over, that it woke the agent or was
     /// cancelled. `None` while the snapshot doesn't list it.
     pub(super) fn wake_up_row(&self, id: &str, cx: &mut Context<Self>) -> Option<AnyElement> {
-        let now = crate::sidebar::now_ms();
+        let now = crate::times::now_ms();
         let beat = self.heartbeats(cx).iter().find(|b| b.id == id)?.clone();
         let HeartbeatCadence::At { at_ms } = beat.cadence.clone() else {
             return None;

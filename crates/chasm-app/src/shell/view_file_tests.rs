@@ -128,6 +128,8 @@ fn quote_rendered_markdown_into_the_selected_chat(cx: &mut TestAppContext) {
 #[cfg(unix)]
 #[gpui::test]
 fn an_executable_is_viewed_and_edited_and_never_run(cx: &mut TestAppContext) {
+    use crate::desktop::REVEALED;
+
     use std::os::unix::fs::PermissionsExt;
 
     cx.update(crate::changes::init);

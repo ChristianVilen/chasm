@@ -59,8 +59,8 @@ pub enum Mode {
 
 /// The mode `CHASM_STREAM_REVEAL` sets. Tests of the rows, which run on a
 /// clock the reveals don't follow, see text as it arrives.
-pub fn mode() -> Mode {
-    if cfg!(test) {
+pub fn mode(cx: &gpui::App) -> Mode {
+    if cx.is_test() {
         return Mode::Off;
     }
     static MODE: OnceLock<Mode> = OnceLock::new();
@@ -76,12 +76,6 @@ pub struct Reveals {
     #[cfg(test)]
     pub force_full: bool,
     items: HashMap<ItemId, Reveal>,
-}
-
-impl Default for Reveals {
-    fn default() -> Self {
-        Self::new(mode())
-    }
 }
 
 struct Reveal {

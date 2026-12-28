@@ -629,7 +629,7 @@ impl ChatView {
                 body = body.child(line(text).text_color(style::faint()));
             }
         }
-        let no_resume = paused.and_then(|_| resume_blocked(watch, crate::sidebar::now_ms()));
+        let no_resume = paused.and_then(|_| resume_blocked(watch, crate::times::now_ms()));
         if let Some(reason) = paused.filter(|r| pause_warns(r)) {
             body = body.child(warning(reason.text(), style::wait()));
         }
@@ -642,7 +642,7 @@ impl ChatView {
             let target = selector.clone();
             ui::button(selector.clone(), label, Tone::Secondary, enabled)
                 .relative()
-                .children(crate::dev_control::maybe_target(move || target.clone()))
+                .children(crate::control::maybe_target(move || target.clone()))
                 .debug_selector(move || selector.clone())
                 .when(enabled, |b| {
                     b.on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
@@ -707,7 +707,7 @@ impl ChatView {
                     move || format!("header-watches-{session}")
                 })
                 .relative()
-                .children(crate::dev_control::maybe_target({
+                .children(crate::control::maybe_target({
                     let session = self.session;
                     move || format!("header-watches-{session}")
                 }))
@@ -788,7 +788,7 @@ impl ChatView {
                         chat.watches.ticking = None;
                         return false;
                     }
-                    let now = crate::sidebar::now_ms();
+                    let now = crate::times::now_ms();
                     let pending: Vec<_> = (running(chat.watch_list(cx)).into_iter())
                         .filter(|w| chat.watches.pending(w, now))
                         .map(|w| w.id.clone())
@@ -813,7 +813,7 @@ impl ChatView {
         if !self.watches.menu {
             return None;
         }
-        let now = crate::sidebar::now_ms();
+        let now = crate::times::now_ms();
         let running = running(self.watch_list(cx));
         if running.is_empty() {
             return None;
@@ -1076,75 +1076,9 @@ impl ChatView {
 }
 
 #[cfg(test)]
-pub(crate) mod tests {
-    use chasm_protocol::{WatchKeyRule, WatchLimits, WatchProposal};
-
+mod tests {
     use super::*;
-
-    pub(crate) fn summary(id: &str, state: WatchState) -> WatchSummary {
-        WatchSummary {
-            id: WatchId(id.into()),
-            session: crate::chat::tests::session(1),
-            profile: "default".into(),
-            title: format!("Crash reports {id}"),
-            state,
-            trigger: WatchTrigger::New {},
-            lifetime: WatchLifetime::Ongoing {},
-            repeat: chasm_protocol::Repeat::Every { every_ms: 900_000 },
-            model: Some(WatchModel {
-                harness: Harness::Claude,
-                model: "haiku".into(),
-            }),
-            created_ms: 0,
-            next_ms: None,
-            last_attempt_ms: None,
-            last_ok_ms: None,
-            attempts: 0,
-            failures: 0,
-            max_runs: None,
-            expires_ms: None,
-            findings: 0,
-            baselined: false,
-        }
-    }
-
-    pub(crate) fn detail(summary: &WatchSummary) -> WatchDetail {
-        WatchDetail {
-            summary: summary.clone(),
-            spec: WatchSpec {
-                profile: "default".into(),
-                proposal: WatchProposal {
-                    title: summary.title.clone(),
-                    brief: "Only crashes on startup. Skip duplicates.".into(),
-                    matches: "The issue reports a crash".into(),
-                    trigger: summary.trigger,
-                    lifetime: summary.lifetime,
-                    repeat: summary.repeat.clone(),
-                    sources: vec![WatchSource {
-                        source: "issues".into(),
-                        argv: vec!["feed".into(), "search".into(), "crash on start".into()],
-                        output: Default::default(),
-                        records: "/data/results".into(),
-                        key: WatchKeyRule::Pointer {
-                            pointer: "/number".into(),
-                        },
-                        link: Some("/url".into()),
-                        fields: vec!["/title".into(), "/state".into()],
-                        coverage: "newest 30 results".into(),
-                    }],
-                    model: summary.model.clone(),
-                    ignore: vec![],
-                    seeds: vec![],
-                    seeds_complete: false,
-                    max_runs: None,
-                    expires_in_ms: None,
-                    limits: WatchLimits::default(),
-                    caveats: vec![],
-                },
-            },
-            runs: vec![],
-        }
-    }
+    use crate::chat::fixtures::{detail, summary};
 
     #[test]
     fn a_command_shows_its_arguments_quoted() {

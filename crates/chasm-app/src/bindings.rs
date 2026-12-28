@@ -251,7 +251,7 @@ mod tests {
     }
 
     fn running_composer(cx: &mut gpui::TestAppContext, map: Keymap) -> gpui::VisualTestContext {
-        use crate::chat::tests::{asked, running_live};
+        use crate::chat::fixtures::{asked, running_live};
         let (_, mut window_cx) = asked(cx, running_live());
         let cx = &mut window_cx;
         cx.update(|_, cx| apply(&map, cx));
@@ -277,7 +277,8 @@ mod tests {
 
     #[gpui::test]
     fn idle_enter_sends_a_normal_prompt(cx: &mut gpui::TestAppContext) {
-        use crate::chat::tests::{asked, live};
+        use crate::chat::fixtures::asked;
+        use crate::fixtures::live;
         let (_, mut cx) = asked(cx, live(1, ""));
         let cx = &mut cx;
         cx.update(|_, cx| apply(&Keymap::default(), cx));

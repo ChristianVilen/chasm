@@ -836,8 +836,8 @@ impl ChatView {
         let others = tabs.iter().any(|a| a.task.as_ref() != Some(&task));
         let finished = tabs.iter().any(|a| !a.is_live());
         let items = [
-            // The rule for icons is at `sidebar::menu::marked`.
-            crate::sidebar::menu::marked(MenuItem::action("Close tab", TabMenu::Close), Icon::X),
+            // The rule for icons is at `marked`.
+            crate::ui::marked(MenuItem::action("Close tab", TabMenu::Close), Icon::X),
             MenuItem::action("Close other tabs", TabMenu::CloseOthers).enabled(others),
             MenuItem::action("Close finished tabs", TabMenu::CloseFinished).enabled(finished),
         ];
@@ -940,7 +940,7 @@ impl ChatView {
                         let key = key.clone();
                         move || format!("agent-pane-tab-{key}")
                     })
-                    .children(crate::dev_control::maybe_target(|| {
+                    .children(crate::control::maybe_target(|| {
                         format!("subagent-pane-tab-{key}")
                     }))
                     .group(group.clone())
@@ -1022,7 +1022,7 @@ impl ChatView {
         let close = div()
             .id("agent-pane-close")
             .debug_selector(|| "agent-pane-close".to_owned())
-            .children(crate::dev_control::maybe_target(|| "subagent-pane-close"))
+            .children(crate::control::maybe_target(|| "subagent-pane-close"))
             .group("agent-pane-close")
             .flex_none()
             .ml_auto()
@@ -1041,7 +1041,7 @@ impl ChatView {
             .flex_none()
             .flex()
             .items_stretch()
-            .h(style::r(crate::tabs::HEIGHT))
+            .h(style::r(style::TABS_H))
             .bg(style::panel())
             .border_b_1()
             .border_color(style::border())
@@ -1082,7 +1082,7 @@ impl ChatView {
         fit: usize,
         cx: &mut Context<Self>,
     ) -> Div {
-        let now = crate::sidebar::now_ms();
+        let now = crate::times::now_ms();
         let title = agent.map(|a| a.title.clone()).unwrap_or_default();
         let stop = self.can_stop_subagent(task, cx).then(|| {
             let task = task.clone();
@@ -1093,7 +1093,7 @@ impl ChatView {
                 true,
             )
             .debug_selector(|| "agent-pane-stop".to_owned())
-            .children(crate::dev_control::maybe_target(|| "subagent-pane-stop"))
+            .children(crate::control::maybe_target(|| "subagent-pane-stop"))
             .child(
                 div()
                     .size(style::r(8.))
@@ -1129,7 +1129,7 @@ impl ChatView {
                                     .repeat()
                                     .with_max_fps(1.),
                                 move |el, _| {
-                                    let now = crate::sidebar::now_ms();
+                                    let now = crate::times::now_ms();
                                     el.child(SharedString::from(state_text(&agent, now)))
                                 },
                             )
@@ -1268,7 +1268,7 @@ impl ChatView {
         if brief.is_empty() {
             return div().h(style::space::S16).into_any_element();
         }
-        let now = crate::sidebar::now_ms();
+        let now = crate::times::now_ms();
         let clipped = clip(brief);
         let open = self.agent_pane.brief_open;
         let shown = match (&clipped, open) {
@@ -1307,7 +1307,7 @@ impl ChatView {
             div()
                 .id("agent-pane-brief")
                 .debug_selector(|| "agent-pane-brief".to_owned())
-                .children(crate::dev_control::maybe_target(|| "subagent-pane-brief"))
+                .children(crate::control::maybe_target(|| "subagent-pane-brief"))
                 .mt(style::r(3.))
                 .ty(style::ty::LABEL)
                 .text_color(style::accent())
@@ -1354,7 +1354,7 @@ impl ChatView {
         let Some(agent) = agent else {
             return div().into_any_element();
         };
-        let now = crate::sidebar::now_ms();
+        let now = crate::times::now_ms();
         let note = end_note(agent, lead, now);
         self.load_ended_report(agent, cx);
         let key = agent.report.clone().or_else(|| agent.launch.clone());
@@ -1385,7 +1385,7 @@ impl ChatView {
         let open = self.agent_pane.launch_open;
         let launch = div()
             .id("agent-pane-launch")
-            .children(crate::dev_control::maybe_target(|| "subagent-pane-launch"))
+            .children(crate::control::maybe_target(|| "subagent-pane-launch"))
             .flex()
             .items_center()
             .gap(style::space::S6)

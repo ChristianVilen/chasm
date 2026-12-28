@@ -44,7 +44,7 @@ fn panel(m: &Machines, host: &HostId, cx: &mut VisualTestContext) -> Entity<Chan
 /// Answers the reads of `host`'s chats, which hold up its actions.
 fn serve(m: &Machines, host: &HostId, cx: &mut VisualTestContext) {
     let hub = m.hub(host, cx);
-    tests::serve_chats_of(&hub, crate::fixtures::live(1, ""), cx);
+    crate::fixtures::serve_chats_of(&hub, crate::fixtures::live(1, ""), cx);
 }
 
 fn redraw(cx: &mut VisualTestContext) {

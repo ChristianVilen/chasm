@@ -527,7 +527,7 @@ impl<'a> Pen<'a> {
             said => said,
         };
         let clicked = id.to_owned();
-        let target = crate::dev_control::maybe_target(|| match place {
+        let target = crate::control::maybe_target(|| match place {
             Place::Bar => format!("status-bar-piece-{id}"),
             Place::Card => format!("status-card-piece-{id}"),
         });

@@ -4,7 +4,7 @@
 use chasm_protocol::{Action, FetchBody, FetchReq, WatchPause, WatchState};
 
 use super::*;
-use crate::chat::watches::tests::{detail, summary};
+use crate::chat::fixtures::{detail, summary};
 
 /// The `FetchReq::Watch` asked so far, by ID, with the watch each asks.
 fn watch_fetches(cx: &mut VisualTestContext) -> Vec<(chasm_protocol::FetchId, String)> {

@@ -3,7 +3,9 @@
 
 use std::rc::Rc;
 
-use gpui::{App, IntoElement, KeyContext, Pixels, Styled as _, Window};
+use gpui::{App, FontWeight, IntoElement, KeyContext, Pixels, SharedString, Styled as _, Window};
+
+use crate::style;
 
 /// The config file as it is now, for `channel`, for what is needed before
 /// chasmd tells it. `None` if it doesn't read.
@@ -34,4 +36,30 @@ pub fn edge(cell: Rc<std::cell::Cell<Option<gpui::Bounds<Pixels>>>>) -> impl Int
     gpui::canvas(move |bounds, _, _| cell.set(Some(bounds)), |_, _, _, _| {})
         .w_full()
         .h_0()
+}
+
+/// The width `text` takes in the window's font at `size` and `weight`,
+/// or in `family`.
+/// `text`'s width at `size`, in pixels at the design's text size, as the
+/// sidebar's widths are written.
+pub fn text_width(window: &Window, text: &str, t: style::ty::Type, weight: FontWeight) -> f32 {
+    let mut font = window.text_style().font();
+    font.weight = weight;
+    font.family = t.family();
+    font.features = t.features();
+    let run = gpui::TextRun {
+        len: text.len(),
+        font,
+        color: style::text().into(),
+        background_color: None,
+        underline: None,
+        strikethrough: None,
+    };
+    let line = (window.text_system()).shape_line(
+        SharedString::from(text.to_owned()),
+        style::design_px(t.size),
+        &[run],
+        None,
+    );
+    f32::from(line.width)
 }

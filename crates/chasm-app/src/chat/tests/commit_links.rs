@@ -125,10 +125,4 @@ fn a_reply_s_hashes_open_their_commits(cx: &mut TestAppContext) {
     let menus = repo.menus.take();
     let of = menus[0].commit.as_ref().expect("the commit's menu");
     assert_eq!((&of.hash, of.pushed), (&first, None));
-    let items = crate::sidebar::menu::commit_menu(&menus[0], Some("https://github.com/a/b"));
-    let labels: Vec<&str> = items.iter().map(|item| &*item.label).collect();
-    assert_eq!(
-        labels,
-        ["Refer to in chat", "", "Copy hash", "Copy message"]
-    );
 }

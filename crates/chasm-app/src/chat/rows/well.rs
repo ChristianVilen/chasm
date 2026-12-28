@@ -121,7 +121,7 @@ impl ChatView {
                     .text_color(style::muted())
                     .group_hover(ID, |s| s.text_color(style::text())),
             )
-            .children(crate::dev_control::maybe_target(|| ID));
+            .children(crate::control::maybe_target(|| ID));
         Hover::revealed(button, group)
     }
 

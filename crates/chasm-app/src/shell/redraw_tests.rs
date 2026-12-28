@@ -90,7 +90,7 @@ fn a_chat_covered_and_uncovered_is_drawn_so(cx: &mut TestAppContext) {
     let cx = &mut cx;
     frames(cx);
     let chat = shell.read_with(cx, |shell, _| shell.selected_chat().cloned().unwrap());
-    let renders = || crate::chat::tests::renders(&chat);
+    let renders = || crate::chat::fixtures::renders(&chat);
     let mode = |cx: &mut VisualTestContext| chat.read_with(cx, |chat, _| chat.mode());
     let was = mode(cx);
     let before = renders();

@@ -37,7 +37,7 @@ pub(in crate::chat) fn ticking(
             gpui::Animation::new(std::time::Duration::from_secs(1))
                 .repeat()
                 .with_max_fps(1.),
-            move |el, _| el.child(label(crate::sidebar::now_ms() - since_ms)),
+            move |el, _| el.child(label(crate::times::now_ms() - since_ms)),
         ),
     )
 }
@@ -157,7 +157,7 @@ pub(in crate::chat::rows) fn working_line(since_ms: i64, prior_ms: i64) -> Div {
             .repeat()
             .with_max_fps(1.),
         move |el, _| {
-            let now = crate::sidebar::now_ms();
+            let now = crate::times::now_ms();
             let ran = crate::chat::dock::duration((prior_ms + (now - since_ms).max(0)) / 1000);
             el.child(
                 div()

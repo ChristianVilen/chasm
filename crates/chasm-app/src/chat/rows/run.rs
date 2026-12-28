@@ -15,7 +15,7 @@ impl ChatView {
         let dirs = self.dirs();
         // A fold sums up the subagents it holds too.
         let sentence = run_sentence(members, self.harness(), self.calls_cut());
-        let denied = crate::dev_control::targets_enabled()
+        let denied = crate::control::targets_enabled()
             && members.iter().any(|m| {
                 matches!(
                     m.item.body,
@@ -78,7 +78,7 @@ impl ChatView {
             return fold_header(open, cx.listener(toggle(key)))
                 .child(counts(line))
                 .when(denied && !open, |d| {
-                    d.children(crate::dev_control::maybe_target(|| "approval-fold"))
+                    d.children(crate::control::maybe_target(|| "approval-fold"))
                 })
                 .into_any_element();
         };
@@ -137,7 +137,7 @@ impl ChatView {
             gpui::Animation::new(std::time::Duration::from_secs(1))
                 .repeat()
                 .with_max_fps(1.),
-            move |el, _| match crate::sidebar::now_ms() - since_ms {
+            move |el, _| match crate::times::now_ms() - since_ms {
                 ms @ 2000.. => el.ml(style::space::S8).child(whole_secs(ms)),
                 _ => el,
             },

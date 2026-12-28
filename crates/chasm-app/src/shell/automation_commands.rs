@@ -22,7 +22,7 @@ use crate::chat::automations::{CardFacts, FromCard};
 use crate::chat::{ChatView, ui};
 use crate::hosts::{HostId, HostRegistry, Hosted};
 use crate::icons::{Icon, icon};
-use crate::sidebar::automation_acts::Act;
+use crate::sidebar::automation_acts::{self, Act};
 use crate::sidebar::automations::{self, Offline};
 use crate::sidebar::menu::MenuTarget;
 use crate::sidebar::{SidebarEvent, SidebarModel};
@@ -76,7 +76,8 @@ impl Shell {
         act: Act,
         cx: &App,
     ) -> Option<String> {
-        act.blocked(
+        automation_acts::blocked(
+            act,
             row,
             &self.all,
             (self.automations_offline(cx).as_ref()).map(|o| o.why.as_str()),

@@ -95,7 +95,7 @@ impl ChatView {
                 let tip = SharedString::from(format!("Open {}", agent.name()));
                 let target = format!("subagent-approval-open-{}", task.0);
                 link.relative()
-                    .children(crate::dev_control::maybe_target(|| target))
+                    .children(crate::control::maybe_target(|| target))
                     .cursor_pointer()
                     .hover(|s| s.text_color(style::text()))
                     .tooltip(move |_, cx| crate::tooltip::text(tip.clone(), cx))
@@ -152,7 +152,7 @@ impl ChatView {
                         .child(ui::chevron(!folded, style::icon::I12)),
                 )
                 .relative()
-                .children(crate::dev_control::maybe_target(|| "subagent-dock-fold"))
+                .children(crate::control::maybe_target(|| "subagent-dock-fold"))
                 .on_click(cx.listener(|this, _, _, cx| this.toggle_agents_folded(cx)));
         let requests = self.live_ref(cx).map(|l| &l.state.open_requests[..]);
         let rows = (!folded).then(|| {
@@ -268,7 +268,7 @@ impl ChatView {
                     })),
             )
             .children(
-                crate::dev_control::maybe_target(|| format!("subagent-dock-stop-{key}"))
+                crate::control::maybe_target(|| format!("subagent-dock-stop-{key}"))
                     .filter(|_| stoppable),
             )
             .children(stop);
@@ -280,7 +280,7 @@ impl ChatView {
             })
             .group(group.clone())
             .relative()
-            .children(crate::dev_control::maybe_target(|| {
+            .children(crate::control::maybe_target(|| {
                 format!("subagent-dock-row-{key}")
             }))
             .flex()

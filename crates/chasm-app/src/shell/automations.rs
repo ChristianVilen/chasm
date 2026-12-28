@@ -47,10 +47,6 @@ pub(super) struct Automations {
     pub(super) removed: Option<super::automation_tree::Removed>,
 }
 
-/// The height of a window whose page shows its facts over a run's chat:
-/// below it, as with large text, they would leave the chat no room.
-pub(crate) const ROOMY_H: f32 = 600.;
-
 /// The run of `row` that `run` names, where the `Index` has it.
 pub(super) fn listed(row: &AutomationRow, run: RunKey) -> Option<&AutomationRunRow> {
     words::runs(row).find(|r| RunKey::of(&r.id) == Some(run))

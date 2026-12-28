@@ -1,6 +1,6 @@
 //! The composer of a chat that was asked for and that chasmd hasn't made
 //! yet. It takes what is typed, pasted, dropped and sent for it, in order,
-//! until the shell can give that to the chat ([`crate::shell`]'s openings).
+//! until the shell can give that to the chat (the shell's openings).
 
 use std::collections::VecDeque;
 use std::path::PathBuf;

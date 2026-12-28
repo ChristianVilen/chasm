@@ -400,8 +400,21 @@ fn a_closed_chat_leaves_its_answers_for_the_next(cx: &mut TestAppContext) {
     let live = asking(&[(2, false), (2, false)]);
     let (chat, mut cx) = asked_of(cx, chasm_model::Harness::Claude, live, "");
     let cx = &mut cx;
-    let home = tempfile::tempdir().unwrap();
-    cx.update(|_, cx| crate::kept::init(home.path(), cx));
+    #[derive(Default)]
+    struct Left(Vec<(SessionId, KeptAnswers)>);
+    impl gpui::Global for Left {}
+    cx.update(|_, cx| {
+        cx.set_global(AnswerStore {
+            take: |session, cx| {
+                let left = &mut cx.default_global::<Left>().0;
+                let at = left.iter().position(|(s, _)| *s == session)?;
+                Some(left.remove(at).1)
+            },
+            leave: |session, answers, cx| {
+                cx.default_global::<Left>().0.push((session, answers));
+            },
+        });
+    });
     cx.simulate_keystrokes("escape 1 3");
     cx.simulate_input("mine");
     let kept = chat.read_with(cx, |chat, cx| chat.kept_answers(cx));

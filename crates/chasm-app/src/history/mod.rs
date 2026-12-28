@@ -3692,7 +3692,7 @@ mod tests {
             view.query.update(cx, |q, cx| q.set_text("yak", cx))
         });
         // Held: the key repeats without a release.
-        crate::chat::tests::hold(cx, "escape escape escape");
+        crate::chat::fixtures::hold(cx, "escape escape escape");
         assert!(!closed.get());
         view.read_with(cx, |view, cx| assert_eq!(view.query.read(cx).text(), ""));
         cx.simulate_event(gpui::KeyUpEvent {
@@ -4076,7 +4076,7 @@ mod tests {
         cx.simulate_keystrokes("shift-enter shift-enter");
         frames(cx);
         assert_eq!(at_match(&view, cx), (Some(1), true, true));
-        crate::chat::tests::hold(cx, "escape escape");
+        crate::chat::fixtures::hold(cx, "escape escape");
         frames(cx);
         assert_eq!(at_match(&view, cx).0, None);
         assert!(cx.update(|window, _| query.is_focused(window)));

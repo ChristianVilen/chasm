@@ -2094,7 +2094,9 @@ impl Shell {
                                 row,
                                 cx,
                             ))
-                            .child(name(super::setup::moves_to(op)).text_color(style::soft()))
+                            .child(
+                                name(crate::chat::launch::moves_to(op)).text_color(style::soft()),
+                            )
                             .when(waits, |d| {
                                 d.child(div().flex_none().child("when this turn ends"))
                             })

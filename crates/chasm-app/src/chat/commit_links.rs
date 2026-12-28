@@ -25,7 +25,7 @@ use gpui::{
 use markup::file_links::{SHORT_HASH, is_commit_hash};
 
 use super::ChatView;
-use crate::changes::CommitMenu;
+use crate::commit_menu::CommitMenu;
 use crate::hosts::{HostId, HostRegistry};
 
 /// How long a commit found stands before asking looks again: only pruning

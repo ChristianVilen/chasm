@@ -1,7 +1,8 @@
 //! The glyph of an agent's state.
 
 use chasm_model::{InterruptReason, RunOutcome};
-use chasm_protocol::{AttentionReason, SessionStatus};
+use chasm_protocol::{AttentionReason, Checks, PrState, SessionStatus};
+use gpui::Rgba;
 
 use super::model::{AgentRow, Setup};
 use crate::icons::Icon;
@@ -112,5 +113,17 @@ pub fn abnormal_exit(outcome: &RunOutcome, stopped: bool) -> Option<String> {
             reason: InterruptReason::ShimCrash,
         } => Some("crashed".to_owned()),
         _ => None,
+    }
+}
+
+/// A pull request's colour, from its state and checks: its state's, or
+/// failing checks' while it is open or a draft.
+pub fn pr_state_color(state: PrState, checks: Option<Checks>) -> Rgba {
+    match state {
+        PrState::Merged => style::merged(),
+        _ if checks == Some(Checks::Failing) => style::fail(),
+        PrState::Closed => style::faint(),
+        PrState::Open => style::run(),
+        PrState::Draft => style::draft(),
     }
 }

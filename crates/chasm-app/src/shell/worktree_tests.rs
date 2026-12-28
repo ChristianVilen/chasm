@@ -1006,7 +1006,7 @@ fn script_shortcuts_and_palette_capture_the_same_placed_chat(cx: &mut TestAppCon
         crate::keymap::apply(&shell.keymap, cx);
         call.clone()
     });
-    crate::chat::tests::hold(cx, "ctrl-shift-u");
+    crate::chat::fixtures::hold(cx, "ctrl-shift-u");
     shell.update(cx, |shell, _| {
         assert!(shell.prefix.held.as_ref().is_some_and(|h| h.is("u")));
         shell.switching = None;

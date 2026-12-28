@@ -655,7 +655,7 @@ fn handoff_tail(
                     .repeat()
                     .with_max_fps(1.),
                 move |el, _| {
-                    let now = crate::sidebar::now_ms();
+                    let now = crate::times::now_ms();
                     el.child(crate::fmt::duration((now - since).max(0) / 1000))
                 },
             )
@@ -703,7 +703,7 @@ fn handoff_tail(
 /// targets are drawn and the card's subagent is known.
 fn target(task: Option<&chasm_model::TaskId>, name: &str) -> Option<impl IntoElement> {
     let task = task?;
-    crate::dev_control::maybe_target(|| format!("{name}-{}", task.0))
+    crate::control::maybe_target(|| format!("{name}-{}", task.0))
 }
 
 /// A subagent's phase as a glyph and a word, in its colour.

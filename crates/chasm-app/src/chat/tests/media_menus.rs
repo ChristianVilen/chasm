@@ -9,8 +9,8 @@ use chasm_model::Attachment;
 use super::remote_files::{fixture_with, png};
 use super::*;
 use crate::file_actions::{FileMenuRequested, ImageMenuRequested};
+use crate::file_menu::{file_menu, image_menu};
 use crate::open_in::REVEAL;
-use crate::sidebar::menu::{file_menu, image_menu};
 
 /// What each menu asked for offers, with why an item is off.
 type Menus = Rc<RefCell<Vec<Vec<String>>>>;

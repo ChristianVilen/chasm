@@ -279,7 +279,7 @@ impl ChatView {
                     .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
                         this.dismiss_pasted(window, cx)
                     }))
-                    .children(crate::dev_control::maybe_target(|| "pasted-close")),
+                    .children(crate::control::maybe_target(|| "pasted-close")),
             );
 
         let view = self.pasted_view.as_ref()?;

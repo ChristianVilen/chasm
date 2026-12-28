@@ -144,6 +144,10 @@ pub fn init(data_dir: &Path, cx: &mut App) {
         leave_typed: crate::shell::leave_typed,
         held: crate::app_window::held,
     });
+    cx.set_global(crate::chat::AnswerStore {
+        take: take_answers,
+        leave: leave_answers,
+    });
     let left = read(data_dir);
     let acts: Vec<(ActionId, Action)> = (left.acts.iter())
         .filter_map(|(id, action)| Some((*id, serde_json::from_value(action.clone()).ok()?)))
@@ -240,7 +244,7 @@ fn global(cx: &App) -> Option<Entity<Kept>> {
 }
 
 /// The answers left for a chat of `session`, which has them from now on.
-pub fn take_answers(session: SessionId, cx: &mut App) -> Option<KeptAnswers> {
+fn take_answers(session: SessionId, cx: &mut App) -> Option<KeptAnswers> {
     global(cx)?.update(cx, |this, _| {
         let at = this.left.answers.iter().position(|(s, _)| *s == session)?;
         let (_, answers) = this.left.answers.remove(at);
@@ -251,7 +255,7 @@ pub fn take_answers(session: SessionId, cx: &mut App) -> Option<KeptAnswers> {
 
 /// Leaves `answers` for the next chat of `session`, in this process or
 /// another.
-pub fn leave_answers(session: SessionId, answers: KeptAnswers, cx: &mut App) {
+fn leave_answers(session: SessionId, answers: KeptAnswers, cx: &mut App) {
     let Some(kept) = global(cx) else {
         return;
     };

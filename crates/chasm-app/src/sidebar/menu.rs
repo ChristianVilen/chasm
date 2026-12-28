@@ -25,10 +25,13 @@ use super::project_icon::Automatic;
 use super::snooze_time::Unread;
 use crate::actions::focus::{FocusOp, UndoOffer};
 use crate::file_actions::ImageSource;
+pub use crate::file_menu::OpenIn;
+use crate::file_menu::{self, FilePick, OPEN_IN_EDITOR};
 use crate::hosts::Hosted;
 use crate::icons::Icon;
 use crate::remote_ports::ServerPorts;
 use crate::style;
+pub use crate::ui::marked;
 use crate::workspace::AutomationKey;
 
 /// What a menu does with a server's port.
@@ -279,13 +282,6 @@ pub struct SendItem {
     pub key: Option<String>,
     /// Whether that chat takes messages now.
     pub enabled: bool,
-}
-
-/// Where a worktree opens outside Chasm.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum OpenIn {
-    Editor,
-    FileManager,
 }
 
 /// Where a menu opens.
@@ -597,16 +593,6 @@ pub(super) fn disabled(
     MenuItem::action(label, op)
         .enabled(false)
         .when_some(detail, MenuItem::detail)
-}
-
-/// Gives an action item `glyph`. Context menus keep icons sparse: only a
-/// menu's main actions carry one, those that make something (a new agent
-/// or terminal, a split, a fork, a pull request) and the one that ends what
-/// the menu is about (archive, remove, close). Copying, renaming, opening
-/// elsewhere, snoozing, stopping and git operations stay plain. Rows
-/// without an icon keep the leading column, so labels stay aligned.
-pub fn marked<A>(item: MenuItem<A>, glyph: Icon) -> MenuItem<A> {
-    item.icon(glyph.path(), 14.)
 }
 
 fn heading(label: impl Into<SharedString>) -> MenuItem<Pick> {
@@ -1894,88 +1880,40 @@ pub fn terminal_menu(
     items
 }
 
-const OPEN_IN_EDITOR: &str = "Open in editor";
+impl From<FilePick> for Pick {
+    fn from(pick: FilePick) -> Self {
+        match pick {
+            FilePick::Copy(text) => Self::Copy(text),
+            FilePick::CopyDiff(diff) => Self::CopyDiff(diff),
+            FilePick::CopyImage(image) => Self::CopyImage(image),
+            FilePick::OpenIn(how) => Self::OpenIn(how),
+            FilePick::OpenWhole => Self::OpenWhole,
+            FilePick::OpenDiff => Self::OpenDiff,
+            FilePick::Discard(worktree, path) => Self::Discard(worktree, path),
+        }
+    }
+}
 
-/// A changed or linked file's menu: copy its path from its worktree's
-/// root, its whole path unless that is the path, and a changed file's
-/// diff, open it in the editor unless it is a video, and reveal it in the
-/// file manager. A file
-/// gone from disk can only be copied. `editor_blocked` is why the editor
-/// doesn't open a server's file, if it doesn't.
+fn picks(items: Vec<MenuItem<FilePick>>) -> Vec<MenuItem<Pick>> {
+    let pick = |item: MenuItem<FilePick>| item.map_action(Pick::from);
+    items.into_iter().map(pick).collect()
+}
+
+/// [`file_menu::file_menu`], with what the sidebar's menus do.
 pub fn file_menu(
     file: &crate::file_actions::FileTarget,
     editor_blocked: Option<String>,
 ) -> Vec<MenuItem<Pick>> {
-    let remote = !file.host.is_local();
-    let gone = || Some("missing".to_owned());
-    let there = |label: &str, how| {
-        if remote {
-            disabled(label.to_owned(), Some("remote".into()), Pick::OpenIn(how))
-        } else if file.exists {
-            item(label.to_owned(), None, Pick::OpenIn(how))
-        } else {
-            disabled(label.to_owned(), gone(), Pick::OpenIn(how))
-        }
-    };
-    let copy_label = if remote {
-        "Copy remote path"
-    } else {
-        "Copy path"
-    };
-    let mut items = Vec::new();
-    if let Some(label) = file.whole {
-        let key = crate::changes::WHOLE_KEY.to_owned();
-        // The panel shows a server's files too.
-        items.push(match file.exists || remote {
-            true => item(label, Some(key), Pick::OpenWhole),
-            false => disabled(label, gone(), Pick::OpenWhole),
-        });
-        items.push(separator());
-    }
-    items.push(item(copy_label, None, Pick::Copy(file.path.clone())));
-    if !file.is_absolute() {
-        items.push(item(
-            if remote {
-                "Copy absolute remote path"
-            } else {
-                "Copy absolute path"
-            },
-            None,
-            Pick::Copy(file.absolute()),
-        ));
-    }
-    if file.changed {
-        items.push(match &file.diff {
-            Some(diff) => item("Copy diff", None, Pick::CopyDiff(diff.clone())),
-            None => disabled("Copy diff", None, Pick::CopyDiff(String::new())),
-        });
-    }
-    items.push(separator());
-    if !crate::chat::attachments::video::is_video_path(std::path::Path::new(&file.path)) {
-        items.push(match editor_blocked {
-            Some(why) => disabled(OPEN_IN_EDITOR, Some(why), Pick::OpenIn(OpenIn::Editor)),
-            None if remote => item(OPEN_IN_EDITOR, None, Pick::OpenIn(OpenIn::Editor)),
-            None => there(OPEN_IN_EDITOR, OpenIn::Editor),
-        });
-    }
-    items.push(there(crate::open_in::REVEAL, OpenIn::FileManager));
-    // The lookup finishes after the menu opens. Keep earlier items in order.
-    if file.turn.is_some() {
-        items.push(item("Open diff", None, Pick::OpenDiff));
-    }
-    if let Some(discards) = &file.discards {
-        items.push(separator());
-        items.push(discard("Discard changes", discards, Some(&file.path)));
-    }
-    items
+    picks(file_menu::file_menu(file, editor_blocked))
 }
 
-fn discard(label: &str, of: &crate::changes::Discards, path: Option<&str>) -> MenuItem<Pick> {
-    let pick = Pick::Discard(of.worktree.clone(), path.map(str::to_owned));
-    match &of.blocked {
-        Some(why) => disabled(label.to_owned(), Some(why.clone()), pick),
-        None => item(label.to_owned(), None, pick),
-    }
+/// [`file_menu::image_menu`], with what the sidebar's menus do.
+pub fn image_menu(
+    image: &std::path::Path,
+    source: &ImageSource,
+    editor_blocked: Option<String>,
+) -> Vec<MenuItem<Pick>> {
+    picks(file_menu::image_menu(image, source, editor_blocked))
 }
 
 /// The menu of a row of the changes panel's timeline, or of a commit a chat
@@ -1988,7 +1926,7 @@ pub fn commit_menu(of: &crate::changes::CommitMenu, github: Option<&str>) -> Vec
         Pick::Refer(of.reference.clone()),
     )];
     if let Some(discards) = &of.discards {
-        items.push(discard("Discard all", discards, None));
+        items.push(file_menu::discard("Discard all", discards, None).map_action(Pick::from));
     }
     let Some(commit) = &of.commit else {
         return items;
@@ -2037,33 +1975,6 @@ pub fn comment_menu(of: &crate::changes::CommentMenu) -> Vec<MenuItem<Pick>> {
     if let Some(url) = &of.url {
         items.push(separator());
         items.push(item("Open on GitHub", None, Pick::OpenUrl(url.clone())));
-    }
-    items
-}
-
-/// An image's menu: copy the image file at `image`, then the menu of
-/// the file the chat names, or for one the user sent, reveal the store's
-/// copy, whose path means nothing to them.
-pub fn image_menu(
-    image: &std::path::Path,
-    source: &ImageSource,
-    editor_blocked: Option<String>,
-) -> Vec<MenuItem<Pick>> {
-    let mut items = vec![item("Copy Image", None, Pick::CopyImage(image.to_owned()))];
-    match source {
-        ImageSource::Named(file) => {
-            items.push(separator());
-            items.extend(file_menu(file, editor_blocked));
-        }
-        ImageSource::Sent { exists } => {
-            let reveal = Pick::OpenIn(OpenIn::FileManager);
-            items.push(separator());
-            items.push(match exists {
-                true => item(crate::open_in::REVEAL, None, reveal),
-                false => disabled(crate::open_in::REVEAL, Some("missing".into()), reveal),
-            });
-        }
-        ImageSource::Tool => {}
     }
     items
 }
@@ -2661,6 +2572,30 @@ pub(crate) mod tests {
                 "Open in editor",
                 crate::open_in::REVEAL,
             ]
+        );
+    }
+
+    #[test]
+    fn a_commit_a_chat_names_is_not_opened_on_github_before_it_is_known_there() {
+        let commit = crate::commit_menu::CommitMenu {
+            reference: chasm_model::GitReference::commit("c".repeat(40), "one"),
+            commit: Some(crate::commit_menu::MenuCommit {
+                worktree: WorktreeRef {
+                    project: ProjectId("a".into()),
+                    path: "/w".into(),
+                },
+                hash: "c".repeat(40),
+                message: "one".into(),
+                pushed: None,
+            }),
+            discards: None,
+            row: false,
+        };
+        let items = commit_menu(&commit, Some("https://github.com/a/b"));
+        let labels: Vec<&str> = items.iter().map(|item| &*item.label).collect();
+        assert_eq!(
+            labels,
+            ["Refer to in chat", "", "Copy hash", "Copy message"]
         );
     }
 

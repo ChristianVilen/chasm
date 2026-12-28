@@ -23,6 +23,7 @@ use gpui::{
 
 use super::Shell;
 use super::split::At;
+use crate::chat::launch::moves_to;
 use crate::chat::ui::{self, Tone};
 use crate::fmt::{capitalised, thousands};
 use crate::hosts::HostRegistry;
@@ -115,11 +116,6 @@ impl Head {
             .child(bar)
             .children(self.over)
     }
-}
-
-/// What a move goes to: the branch, or the directory without one.
-pub(crate) fn moves_to(row: &WorktreeOpRow) -> String {
-    (row.branch.clone()).unwrap_or_else(|| crate::paths::basename(&row.path).to_owned())
 }
 
 /// Whether `row` is a move to a worktree that is there which only just

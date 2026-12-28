@@ -6,56 +6,17 @@ use chasm_protocol::{
     AutomationOutcome, AutomationPause, AutomationPlace, AutomationRow, AutomationRunRow, DiffStat,
     ProjectKind, ReportKind,
 };
-use chrono::{DateTime, Local, TimeZone as _};
 
 use super::attention::RunAttention;
-use super::automation_acts::Act;
+use super::automation_acts::{Act, blocked};
 use super::headings::{fold_chevron, heading_frame, heading_name, needs_text, wait_pill};
 use super::lines::{bare_button, l1, line_frame, line_stack, time_label};
 use super::model::{SidebarModel, WorktreeGroup};
 pub(crate) use super::runs::{Look, unmerged};
 use super::*;
+use crate::times::day;
+pub(crate) use crate::times::{day_after, time_of_day, when, when_title};
 use crate::workspace::{AutomationKey, RunKey};
-
-/// `ms` in a sentence: "today 9:00", "Sun 22 Nov 9:00".
-pub(crate) fn when(ms: i64, now_ms: i64) -> String {
-    let (day, near) = day(ms, now_ms);
-    let day = if near { day.to_lowercase() } else { day };
-    format!("{day} {}", time_of_day(ms))
-}
-
-/// `ms` at the start of a line: "Today 9:00".
-pub(crate) fn when_title(ms: i64, now_ms: i64) -> String {
-    format!("{} {}", day(ms, now_ms).0, time_of_day(ms))
-}
-
-/// When the day of `ms` ends.
-pub(crate) fn day_after(ms: i64) -> Option<i64> {
-    let next = at(ms)?.date_naive().succ_opt()?.and_hms_opt(0, 0, 0)?;
-    let next = Local.from_local_datetime(&next).earliest()?;
-    Some(next.timestamp_millis())
-}
-
-pub(crate) fn time_of_day(ms: i64) -> String {
-    at(ms).map_or_else(String::new, |t| t.format("%-H:%M").to_string())
-}
-
-fn at(ms: i64) -> Option<DateTime<Local>> {
-    Local.timestamp_millis_opt(ms).single()
-}
-
-/// The day of `ms`, and whether it is said by how near it is.
-fn day(ms: i64, now_ms: i64) -> (String, bool) {
-    let (Some(t), Some(now)) = (at(ms), at(now_ms)) else {
-        return (String::new(), false);
-    };
-    match (t.date_naive() - now.date_naive()).num_days() {
-        0 => ("Today".into(), true),
-        1 => ("Tomorrow".into(), true),
-        -1 => ("Yesterday".into(), true),
-        _ => (t.format("%a %-d %b").to_string(), false),
-    }
-}
 
 /// How a run ended in a line, as the row and its page say it; `None` while
 /// it goes on.
@@ -554,7 +515,7 @@ impl Row {
                 .collect::<Vec<_>>()
                 .join("\n")
                 .into(),
-            held_back: (Act::RunNow.blocked(row, model, offline.map(|o| o.why.as_str())))
+            held_back: (blocked(Act::RunNow, row, model, offline.map(|o| o.why.as_str())))
                 .map(Into::into),
             changes_ms: match away {
                 Some(_) => (row.next_ms.filter(|at| *at > now_ms).into_iter())
@@ -960,6 +921,7 @@ mod tests {
     use chasm_protocol::{
         AutomationId, AutomationRunId, ProjectId, Repeat, Row as IndexRow, SessionStatus,
     };
+    use chrono::{Local, TimeZone as _};
 
     use super::*;
     use crate::fixtures::{id, project, session};

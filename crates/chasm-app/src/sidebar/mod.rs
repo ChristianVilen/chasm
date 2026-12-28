@@ -32,6 +32,7 @@ pub mod worktree_hover;
 
 pub use chasm_app_state::sidebar::{attention, glyph, limit, model, runs, traversal};
 pub use ease::{comes, goes};
+pub use glyph::pr_state_color;
 
 use std::collections::HashSet;
 use std::rc::Rc;
@@ -2076,17 +2077,6 @@ fn body_part(edge: Edge, gap: f32) -> Div {
 /// open or a draft.
 fn pr_color(pr: &PullRequest) -> Rgba {
     pr_state_color(pr.state, pr.checks)
-}
-
-/// [`pr_color`], from the pull request's state and checks alone.
-pub(crate) fn pr_state_color(state: PrState, checks: Option<Checks>) -> Rgba {
-    match state {
-        PrState::Merged => style::merged(),
-        _ if checks == Some(Checks::Failing) => style::fail(),
-        PrState::Closed => style::faint(),
-        PrState::Open => style::run(),
-        PrState::Draft => style::draft(),
-    }
 }
 
 /// The mark for how a pull request's checks stand.

@@ -31,9 +31,9 @@ mod commands;
 pub(crate) mod commit_links;
 pub(crate) mod completion;
 pub mod composer;
-mod device_call;
+pub mod device_call;
 pub(crate) mod diff;
-mod dock;
+pub mod dock;
 mod facts;
 pub(crate) mod file_links;
 pub mod file_mention;
@@ -169,7 +169,7 @@ pub struct ChatView {
     /// Its host runs commands from it in a terminal.
     offers_to_run: bool,
     /// The branch it was opened on, as it was picked.
-    about: Option<crate::branch_picker::About>,
+    about: Option<crate::branches::About>,
     /// Files chosen in the file picker while the chat wasn't active, taken
     /// into the composer once it is.
     picked: Vec<std::path::PathBuf>,
@@ -533,7 +533,7 @@ pub(crate) use file_links::{open_externally, opens_externally};
 pub use file_mention::{MentionMenu, OpenMentioned};
 pub use found_message::FoundMessage;
 pub use git_mention::{NoComposer, ReferInChat, Referred, ShowGitReference};
-pub use kept::KeptAnswers;
+pub use kept::{AnswerStore, KeptAnswers};
 pub use launch::{
     LocalDraftSwitched, OpenLeftWorktree, UseCurrentFilesRequested, WorktreeChosen, WorktreeStarted,
 };
@@ -1061,7 +1061,7 @@ impl ChatView {
             markup_plan: Rc::new(style::chat_markup(true, zoom)),
             tables: chasm_markup_view::Tables::default(),
             prompt_tables: chasm_markup_view::Tables::default(),
-            reveals: reveal::Reveals::default(),
+            reveals: reveal::Reveals::new(reveal::mode(cx)),
             #[cfg(test)]
             reply_projections: 0,
             #[cfg(test)]
@@ -1096,7 +1096,7 @@ impl ChatView {
             waiting_send: None,
             latch: latch::Latch::default(),
             bounce: Rc::default(),
-            glide: Rc::default(),
+            glide: Rc::new(RefCell::new(glide::Glide::new(!cx.is_test()))),
             arriving: true,
             sought: None,
             selection,
@@ -1118,7 +1118,7 @@ impl ChatView {
             workers_shown: false,
             goal_sent: None,
         };
-        if let Some(kept) = crate::kept::take_answers(session, cx) {
+        if let Some(kept) = kept::take_answers(session, cx) {
             view.restore_answers(kept, cx);
         }
         // A topic another view holds or that lingers already has its view.
@@ -1570,9 +1570,7 @@ impl ChatView {
         for steer in pending {
             let id = ItemId::for_action(steer.action);
             let timer = previous.remove(&id).unwrap_or_else(|| {
-                let elapsed = crate::sidebar::now_ms()
-                    .saturating_sub(steer.since_ms)
-                    .max(0);
+                let elapsed = crate::times::now_ms().saturating_sub(steer.since_ms).max(0);
                 let delay = 250 - elapsed;
                 if delay <= 0 {
                     return None;
@@ -2468,7 +2466,7 @@ impl ChatView {
             .collect();
         // A prompt that went out a moment ago, not one already on its way
         // when the view opened.
-        let now_ms = crate::sidebar::now_ms();
+        let now_ms = crate::times::now_ms();
         for p in &sent {
             if now_ms.saturating_sub(p.sent_ms) < LANDING_FRESH_MS {
                 self.landing
@@ -2854,7 +2852,7 @@ impl ChatView {
 impl Render for ChatView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         #[cfg(test)]
-        tests::RENDERS.with_borrow_mut(|r| *r.entry(cx.entity_id()).or_default() += 1);
+        fixtures::RENDERS.with_borrow_mut(|r| *r.entry(cx.entity_id()).or_default() += 1);
         self.room = chasm_ui::menu::room(window);
         // A toast's Undo asked for the markup back without a window.
         self.reopen_discarded(window, cx);
@@ -3086,7 +3084,7 @@ impl Render for ChatView {
             .children(pasted_view)
             .children(self.provider_wait_line(cx));
         // Of no height, right above the composer.
-        let edge = crate::shell::edge(self.composer_edge.clone());
+        let edge = crate::window::edge(self.composer_edge.clone());
         let show_composer = !self.checkout_missing || self.answering.is_some();
         let rewind_dock = self.rewind_dock();
         let pane = match (self.mode, rewind_dock) {
@@ -3177,4 +3175,6 @@ impl Render for ChatView {
 }
 
 #[cfg(test)]
-pub(crate) mod tests;
+pub mod fixtures;
+#[cfg(test)]
+mod tests;

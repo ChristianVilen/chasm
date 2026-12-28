@@ -129,7 +129,7 @@ impl ChatView {
             return Squeeze::None;
         };
         let width = |text: &str, size| {
-            crate::sidebar::text_width(window, text, size, FontWeight::NORMAL).ceil()
+            crate::window::text_width(window, text, size, FontWeight::NORMAL).ceil()
         };
         let mut need = 0.;
         let mut pills: usize = 0;

@@ -84,8 +84,8 @@ use phase::{Connection, Phase};
 pub(crate) use replace::{ReplaceDevice, ReplaceEvent, Replaced, init as init_replace};
 use rim::Seen;
 use text::Preedit;
+pub(crate) use timeline::then;
 use timeline::{MomentNote, Timeline};
-pub(crate) use timeline::{MomentPicture, then};
 use way::Way;
 
 actions!(device, [Leave]);

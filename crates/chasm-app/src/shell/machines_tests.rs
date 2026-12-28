@@ -966,7 +966,7 @@ fn a_side_chat_on_a_server_takes_the_attachments(cx: &mut TestAppContext) {
         attachments: vec![image.clone()],
     };
     let hub = m.hub(&build, cx);
-    tests::serve_chats_of(&hub, crate::fixtures::live(1, ""), cx);
+    crate::fixtures::serve_chats_of(&hub, crate::fixtures::live(1, ""), cx);
     shell.update(cx, |s, cx| s.start_side_chat(parent, &asked, &chat, cx));
     hub.update(cx, |hub, cx| {
         let sent = (hub.acted().iter())

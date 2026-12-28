@@ -35,12 +35,12 @@ use super::ui::{self, Cap, Tone, button, kbd, text_button};
 use super::{ChatView, Mode, attachments};
 use crate::actions::prompts::{needs_recovery, stranded, waits_for_user};
 use crate::actions::{Actions, Busy};
-use crate::app_window::key_contexts;
 use crate::icons::{Icon, icon};
 use crate::sidebar::limit::Limit;
 use crate::sidebar::model::still_to_move;
 use crate::style;
 use crate::style::Typed as _;
+use crate::window::key_contexts;
 
 /// The text of the prompts that weren't sent, which is selected apart from
 /// the transcript's.
@@ -274,6 +274,10 @@ impl OwnAnswer {
 }
 
 /// Whether `questions` are answered as a form rather than by one pick.
+/// The height of a window whose page shows its facts over a run's chat:
+/// below it, as with large text, they would leave the chat no room.
+pub const ROOMY_H: f32 = 600.;
+
 impl ChatView {
     /// Whether the questions are answered as a form, one question at a
     /// time: several questions, or one taking any number of answers, of a
@@ -284,7 +288,7 @@ impl ChatView {
     }
 
     pub(super) fn provider_wait_line(&mut self, cx: &mut Context<Self>) -> Option<Div> {
-        let now = crate::sidebar::now_ms();
+        let now = crate::times::now_ms();
         let state = self.live_ref(cx).map(|l| &l.state);
         let retry = state.and_then(|s| s.provider_retry.as_ref());
         let retrying = retry.is_some();
@@ -438,8 +442,7 @@ impl ChatView {
             .facts
             .as_ref()
             .is_some_and(|facts| facts.role == chasm_protocol::SessionRole::AutomationRun {});
-        let short = window.viewport_size().height
-            < style::r(crate::shell::ROOMY_H).to_pixels(window.rem_size());
+        let short = window.viewport_size().height < style::r(ROOMY_H).to_pixels(window.rem_size());
         relative(if run && short { 0.6 } else { 0.5 })
     }
 
@@ -836,7 +839,7 @@ impl ChatView {
                 let asker = (subagent.as_ref()).and_then(|task| self.find_subagent(task, cx));
                 let keys = self.reply_keys(open, cx);
                 let deny = deny.when(enabled, |b| {
-                    b.children(crate::dev_control::maybe_target(|| "approval-deny"))
+                    b.children(crate::control::maybe_target(|| "approval-deny"))
                 });
                 let deny = deny.children(key_caps("deny-keys", keys.deny, Cap::Fill));
                 let always = always_label(&open.req).map(|label| {
@@ -2017,10 +2020,10 @@ impl ChatView {
         let (resend, discard) = (
             text_button(format!("resend-{}", row.intent_id), "Resend", enabled)
                 .relative()
-                .children(crate::dev_control::maybe_target(|| "resend")),
+                .children(crate::control::maybe_target(|| "resend")),
             text_button(format!("discard-{}", row.intent_id), "Discard", enabled)
                 .relative()
-                .children(crate::dev_control::maybe_target(|| "discard")),
+                .children(crate::control::maybe_target(|| "discard")),
         );
         let discarded = row.intent_id.clone();
         div()
@@ -2705,7 +2708,7 @@ pub(super) use crate::fmt::duration;
 
 /// Seconds since `since_ms`, counting up each second, in a row of labels.
 pub(super) fn elapsed(id: &str, since_ms: i64) -> AnyElement {
-    let label = move || duration(((crate::sidebar::now_ms() - since_ms) / 1000).max(0));
+    let label = move || duration(((crate::times::now_ms() - since_ms) / 1000).max(0));
     div()
         .flex_none()
         .text_color(style::faint())
@@ -3456,7 +3459,7 @@ fn queue_waits(setup: Option<&WorktreeOpRow>, running: bool, asking: bool) -> (S
     let only_moves = row.kind == WorktreeOpKind::Move;
     let (why, tone) = match &row.state {
         WorktreeOpState::Waiting {} => {
-            let to = crate::shell::moves_to(row);
+            let to = super::launch::moves_to(row);
             return (format!("runs in {to} after this turn"), style::muted());
         }
         // One that stopped short holds the queue until the user retries it,

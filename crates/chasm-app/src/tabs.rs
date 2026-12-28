@@ -36,7 +36,7 @@ pub fn init(cx: &mut App) {
     ]);
 }
 
-pub const HEIGHT: f32 = 34.;
+pub use crate::style::TABS_H as HEIGHT;
 
 /// What a click in the strip asks for.
 #[derive(Clone, Debug, PartialEq, Eq)]

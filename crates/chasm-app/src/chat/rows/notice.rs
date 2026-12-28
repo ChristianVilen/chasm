@@ -24,7 +24,7 @@ impl ChatView {
             }
             button
                 .relative()
-                .children(crate::dev_control::maybe_target(|| "undo-rewind"))
+                .children(crate::control::maybe_target(|| "undo-rewind"))
                 .on_click(cx.listener(move |this, _, _, cx| {
                     this.actions.update(cx, |a, cx| {
                         a.act(
@@ -97,7 +97,7 @@ impl ChatView {
     ) -> AnyElement {
         let url = url.to_owned();
         let link = ui::text_button("published-open", "Open", true)
-            .on_click(move |_: &ClickEvent, _, cx| crate::dev_control::open_url(&url, cx))
+            .on_click(move |_: &ClickEvent, _, cx| crate::desktop::open_url(&url, cx))
             .into_any_element();
         notice_row(notice, Some(link), self.select_at(ix, 0))
     }
@@ -489,7 +489,7 @@ pub(crate) fn context_row(
         }
         _ => notice_glyph(notice),
     };
-    let when = crate::chat::heartbeats::clock(at_ms, crate::sidebar::now_ms());
+    let when = crate::chat::heartbeats::clock(at_ms, crate::times::now_ms());
     let tip = (!when.is_empty()).then(|| SharedString::from(when));
     divider(text, color, glyph, None, select, tip, false)
 }

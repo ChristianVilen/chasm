@@ -72,8 +72,8 @@ pub use self::said::{CommentMenu, OnlyThis};
 pub use self::sent::ChatName;
 pub use self::timeline::CommitMenu;
 pub use self::tree_split::TreeShare;
-pub(crate) use self::whole::WHOLE_KEY;
 pub use crate::file_actions::Discards;
+pub(crate) use crate::file_menu::WHOLE_KEY;
 
 use crate::style::Pressable;
 use chasm_ui::tip::Beside as _;

@@ -20,9 +20,9 @@ use crate::style::Typed as _;
 
 /// A pull request's title and number, or a branch's name, over who wrote it
 /// and when.
-fn branch_about(about: &crate::branch_picker::About, cx: &App) -> Div {
+fn branch_about(about: &crate::branches::About, cx: &App) -> Div {
     let age = about.at_ms.map(|at| {
-        let ago = crate::shell::ago(at, crate::sidebar::now_ms());
+        let ago = crate::times::ago_in_words(at, crate::times::now_ms());
         match about.commit {
             true => format!("last commit {ago}"),
             false => format!("updated {ago}"),
@@ -149,7 +149,7 @@ impl ChatView {
     }
 
     /// Says what it was opened on while it never ran.
-    pub(crate) fn set_about(&mut self, about: crate::branch_picker::About) {
+    pub(crate) fn set_about(&mut self, about: crate::branches::About) {
         self.about = Some(about);
     }
 
@@ -278,7 +278,7 @@ impl ChatView {
             let openable = self.can_choose_destination(cx) && multi_host && git;
             let chip = div()
                 .id("blank-location")
-                .children(crate::dev_control::maybe_target(|| "launch-location"))
+                .children(crate::control::maybe_target(|| "launch-location"))
                 .min_w_0()
                 .h(style::r(22.))
                 .overflow_hidden()

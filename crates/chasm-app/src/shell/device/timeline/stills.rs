@@ -3,33 +3,13 @@
 //! asked for.
 
 use std::collections::{HashMap, VecDeque};
-use std::sync::Arc;
 
-use gpui::{App, Global, RenderImage};
+use gpui::{App, Global};
+
+use crate::chat::device_call::{MomentPicture, Then};
 
 /// Pictures kept.
 const KEPT: usize = 96;
-
-/// What is known of a moment.
-#[derive(Clone, Default)]
-pub(crate) struct Then {
-    pub still: MomentPicture,
-    /// The crash that the last thing done by then led to, in words. The
-    /// system reports it seconds late.
-    pub crash: Option<gpui::SharedString>,
-}
-
-/// The picture of a moment.
-#[derive(Clone, Default)]
-#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
-pub(crate) enum MomentPicture {
-    There(Arc<RenderImage>),
-    /// It was left out of the recording on purpose, and why.
-    KeptOut(gpui::SharedString),
-    /// There is none, or not yet.
-    #[default]
-    None,
-}
 
 /// A worktree's path and a time of day.
 type Key = (String, u64);
@@ -305,7 +285,11 @@ mod work {
 
 #[cfg(test)]
 mod tests {
-    use gpui::{Context, IntoElement, Render, TestAppContext, Window, div, img, prelude::*};
+    use std::sync::Arc;
+
+    use gpui::{
+        Context, IntoElement, Render, RenderImage, TestAppContext, Window, div, img, prelude::*,
+    };
 
     use super::*;
 

@@ -9,9 +9,6 @@ use super::reading::Reading;
 use super::*;
 use crate::icons::{Icon, icon};
 
-/// The key that opens a file whole, as it is shown.
-pub(crate) const WHOLE_KEY: &str = "O";
-
 /// The diff as it was when a file went over it.
 pub(super) struct Behind {
     scope: ChangeScope,

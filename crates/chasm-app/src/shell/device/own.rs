@@ -26,16 +26,12 @@ use super::super::toasts::ToastAction;
 use super::lease::{self, Kind, Lease, Mark, Offer};
 use super::make;
 use super::replace::Replaced;
+pub use crate::chat::device_call::has_devices;
 use crate::icons::Icon;
 use crate::palette::List;
 use crate::prefix::Cmd;
 use crate::style;
 use crate::workspace;
-
-/// Whether this platform can show a device's screen.
-pub(crate) fn has_devices(cx: &App) -> bool {
-    cfg!(target_os = "macos") || cx.is_test()
-}
 
 impl Shell {
     /// All chasmd says of its devices, while they are turned on.

@@ -17,7 +17,6 @@ pub(crate) mod automation_editor;
 mod automation_runs;
 mod automation_tree;
 mod automations;
-pub(crate) use automations::ROOMY_H;
 #[cfg(test)]
 mod automations_tests;
 mod banners;
@@ -49,8 +48,7 @@ mod edit;
 mod link_diff;
 pub(crate) use automation_draft::Draft as AutomationDraft;
 pub(crate) use device::{
-    DeviceMark, Kind as DeviceKind, MomentPicture, has_devices,
-    init_replace as init_replace_device, then,
+    DeviceMark, Kind as DeviceKind, has_devices, init_replace as init_replace_device,
 };
 use device::{ReplaceDevice, ReplaceEvent};
 pub(crate) use relaunch::{leave_typed, typed_in};
@@ -90,6 +88,8 @@ mod open_file;
 mod open_file_tests;
 mod open_links;
 mod opening;
+#[cfg(test)]
+mod opening_tests;
 mod past_sessions;
 mod peers;
 mod popup;
@@ -109,17 +109,15 @@ mod rename;
 mod reopen_tests;
 mod reopening;
 mod replay;
+mod run_command;
+#[cfg(test)]
+mod run_command_tests;
 mod search_files;
 #[cfg(test)]
 mod search_files_tests;
 mod server_ports;
 mod session_commands;
 mod setup;
-mod update_main;
-pub(crate) use setup::moves_to;
-mod run_command;
-#[cfg(test)]
-mod run_command_tests;
 mod side_chat;
 mod sidebar_toggle;
 #[cfg(not(test))]
@@ -139,6 +137,7 @@ mod toasts;
 mod underway;
 #[cfg(test)]
 mod unread_worktrees_tests;
+mod update_main;
 mod usage;
 #[cfg(test)]
 mod view_file_tests;
@@ -148,9 +147,6 @@ mod web_links;
 #[cfg(test)]
 mod worker_row_tests;
 mod worktree_log;
-pub(crate) use worktree_log::ago;
-#[cfg(test)]
-mod opening_tests;
 #[cfg(test)]
 mod worktree_tests;
 
@@ -222,8 +218,6 @@ use rename::{RenameTarget, Renaming};
 use sidebar_view::{ActionsShown, Peekable, SidebarView};
 use toasts::{ToastAction, ToastStack};
 
-#[cfg(test)]
-pub(crate) use crate::desktop::REVEALED;
 pub(crate) use crate::desktop::reveal;
 pub(crate) use crate::link_policy;
 pub(crate) use crate::window::edge;
@@ -276,6 +270,7 @@ pub fn bind_browser_keys(taken: impl Fn(&str) -> bool, own: impl Fn(&str) -> boo
 /// the config, which [`crate::keymap::apply`] binds again.
 pub fn init(cx: &mut App) {
     crate::keymap::apply(&Keymap::default(), cx);
+    cx.set_global(crate::chat::device_call::DeviceMoments(device::then));
 }
 
 /// A shell's live view, kept while the shell is listed so switching back
@@ -7864,7 +7859,7 @@ impl Shell {
             - style::r(self.sidebar_width).to_pixels(rem)
             < style::r(setup::ROOMY).to_pixels(rem);
         self.main_short =
-            window.viewport_size().height < style::r(automations::ROOMY_H).to_pixels(rem);
+            window.viewport_size().height < style::r(crate::chat::dock::ROOMY_H).to_pixels(rem);
         let now = peek::Surroundings {
             selected,
             connection,
@@ -8567,49 +8562,10 @@ pub(crate) mod tests {
         serve_chats_with(cx, crate::fixtures::live(1, ""));
     }
 
-    thread_local! {
-        /// The next subscription to serve a chat under.
-        static SERVED: Cell<u32> = const { Cell::new(300) };
-    }
-
     /// [`serve_chats`], each session in the state `live`.
     pub(super) fn serve_chats_with(cx: &mut VisualTestContext, live: chasm_protocol::LiveSnapshot) {
         let hub = cx.update(|_, cx| SyncHub::global(cx));
-        serve_chats_of(&hub, live, cx);
-    }
-
-    /// [`serve_chats_with`] for the chats of `hub`'s host.
-    pub(crate) fn serve_chats_of(
-        hub: &gpui::Entity<SyncHub>,
-        live: chasm_protocol::LiveSnapshot,
-        cx: &mut VisualTestContext,
-    ) {
-        let stale = hub.update(cx, |hub, _| hub.stale());
-        let events = stale.into_iter().flat_map(|(handle, topic)| {
-            let body = match topic {
-                Topic::Live { .. } => TopicSnapshot::Live {
-                    live: Box::new(live.clone()),
-                },
-                Topic::Timeline { .. } => TopicSnapshot::Timeline {
-                    rows: Vec::new(),
-                    len: 0,
-                    older: None,
-                },
-                _ => return Vec::new(),
-            };
-            // Never one served before: a client ignores those.
-            let sub = SubId(SERVED.replace(SERVED.get() + 1));
-            vec![
-                Event::Resubscribed { handle, sub },
-                Event::Topic {
-                    handle,
-                    msg: ServerMsg::Snapshot { sub, seq: 0, body },
-                },
-            ]
-        });
-        let events = events.collect();
-        hub.update(cx, |hub, cx| hub.apply_events(events, cx));
-        cx.run_until_parked_with_frame();
+        crate::fixtures::serve_chats_of(&hub, live, cx);
     }
 
     pub(super) fn acted(cx: &mut VisualTestContext) -> Vec<(ActionId, Action)> {

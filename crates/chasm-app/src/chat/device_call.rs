@@ -4,24 +4,64 @@
 
 use std::cell::RefCell;
 use std::collections::HashMap;
+use std::sync::Arc;
 
 use chasm_client::{TimelineView, View};
 use chasm_model::{Item, ItemBody, ItemId, ToolKind};
 use chasm_protocol::{Topic, device_marked};
 use chasm_ui::tip::Beside as _;
 use gpui::{
-    AnyElement, App, ClickEvent, Context, Entity, EventEmitter, ObjectFit, SharedString, div, img,
-    prelude::*, px,
+    AnyElement, App, ClickEvent, Context, Entity, EventEmitter, ObjectFit, RenderImage,
+    SharedString, div, img, prelude::*, px,
 };
 
 use super::ChatView;
 use crate::icons::{Icon, icon};
-use crate::shell::MomentPicture;
 use crate::style::{self, Pressable as _, Typed as _};
 use crate::sync::{Lease, SyncHub};
 
 /// The card's height, in design pixels: the same before its picture comes.
 const HEIGHT: f32 = 84.;
+
+/// Whether this platform can show a device's screen.
+pub fn has_devices(cx: &App) -> bool {
+    cfg!(target_os = "macos") || cx.is_test()
+}
+
+/// What is known of a moment.
+#[derive(Clone, Default)]
+pub struct Then {
+    pub still: MomentPicture,
+    /// The crash that the last thing done by then led to, in words. The
+    /// system reports it seconds late.
+    pub crash: Option<gpui::SharedString>,
+}
+
+/// The picture of a moment.
+#[derive(Clone, Default)]
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+pub enum MomentPicture {
+    There(Arc<RenderImage>),
+    /// It was left out of the recording on purpose, and why.
+    KeptOut(gpui::SharedString),
+    /// There is none, or not yet.
+    #[default]
+    None,
+}
+
+/// How it was on the device of the worktree at a path at a time of day, as
+/// the app finds it. The windows are drawn again once more is known.
+#[derive(Clone, Copy)]
+pub struct DeviceMoments(pub fn(&str, u64, &mut App) -> Then);
+
+impl gpui::Global for DeviceMoments {}
+
+fn then(path: &str, wall_ms: u64, cx: &mut App) -> Then {
+    match cx.try_global::<DeviceMoments>().copied() {
+        Some(DeviceMoments(then)) => then(path, wall_ms, cx),
+        None => Then::default(),
+    }
+}
 
 /// The chat asks its host to show its worktree's device as it was at a time
 /// of day, in milliseconds since the Unix epoch.
@@ -44,7 +84,7 @@ impl Devices {
     /// Those of the machine of `hub`, the chat's own.
     pub fn follow(hub: &Entity<SyncHub>, cx: &mut Context<ChatView>) -> Self {
         let here = hub.read(cx).host().is_local();
-        let topic = (here && crate::shell::has_devices(cx))
+        let topic = (here && has_devices(cx))
             .then(|| hub.update(cx, |hub, cx| hub.acquire(Topic::Devices {}, cx)));
         if let Some(topic) = &topic {
             cx.observe(topic.cell(), |chat, _, cx| {
@@ -281,7 +321,7 @@ impl ChatView {
         let (at, acted, mut report) = done(item)?;
         let then = self
             .worktree()
-            .map(|w| crate::shell::then(&w.path, at, cx))
+            .map(|w| then(&w.path, at, cx))
             .unwrap_or_default();
         // The system's report can come after the command's answer.
         let crash = then.crash.filter(|_| acted);

@@ -418,7 +418,7 @@ impl ChatView {
         }
         let open = (self.disclosed).contains(&(key.clone(), super::Disclosure::Earlier));
         let toggled = key.clone();
-        let now = crate::sidebar::now_ms();
+        let now = crate::times::now_ms();
         let list = open.then(|| {
             div()
                 .debug_selector(|| "earlier-runs-list".to_owned())
@@ -442,7 +442,7 @@ impl ChatView {
             .id("earlier-runs")
             .debug_selector(|| "earlier-runs".to_owned())
             .relative()
-            .children(crate::dev_control::maybe_target(|| "earlier-runs"))
+            .children(crate::control::maybe_target(|| "earlier-runs"))
             .flex()
             .items_center()
             .gap(style::space::S4)
@@ -535,7 +535,7 @@ impl ChatView {
         )
         .debug_selector(|| "agent-report-read".to_owned())
         .when_some(
-            crate::dev_control::maybe_target(|| format!("agent-report-read-{ix}")),
+            crate::control::maybe_target(|| format!("agent-report-read-{ix}")),
             |d, t| d.child(t),
         )
         .on_click(cx.listener(toggle(key)));

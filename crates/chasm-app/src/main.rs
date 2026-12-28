@@ -4,10 +4,12 @@
 
 mod afterimage;
 mod app_window;
+mod automation_acts;
 #[cfg(target_os = "linux")]
 mod background;
 mod bindings;
 mod branch_picker;
+mod branches;
 #[cfg(target_os = "linux")]
 mod browser_engine;
 mod changes;
@@ -15,9 +17,11 @@ mod chat;
 mod chooser;
 mod cleanup;
 mod close_project;
+mod commit_menu;
 #[cfg(all(target_os = "macos", any(debug_assertions, feature = "dev-control")))]
 mod demo_clipboard;
 mod dev_control;
+mod file_menu;
 mod file_picker;
 mod file_search_window;
 mod history;

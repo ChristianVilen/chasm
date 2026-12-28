@@ -21,7 +21,7 @@ use chrono::{Local, TimeZone};
 
 use super::completion::{Choice, Entry, Heading};
 use crate::paths::basename;
-use crate::sidebar::ago;
+use crate::times::ago;
 
 /// The most rows of one group.
 const SHOWN: usize = 20;

@@ -1,6 +1,7 @@
 //! The chat's small parts after the prototype's CSS: key caps, buttons,
 //! status marks and the animated ones (spinner, shimmer, streaming caret).
 
+use chasm_ui::menu::MenuItem;
 use gpui::{
     AnyElement, Div, ElementId, FontWeight, Pixels, Rgba, SharedString, Stateful, div, prelude::*,
     px,
@@ -442,4 +443,14 @@ pub fn option_cap(number: impl Into<SharedString>, group: &SharedString, enabled
                 s.border_color(style::ask()).text_color(style::strong())
             })
         }))
+}
+
+/// Gives an action item `glyph`. Context menus keep icons sparse: only a
+/// menu's main actions carry one, those that make something (a new agent
+/// or terminal, a split, a fork, a pull request) and the one that ends what
+/// the menu is about (archive, remove, close). Copying, renaming, opening
+/// elsewhere, snoozing, stopping and git operations stay plain. Rows
+/// without an icon keep the leading column, so labels stay aligned.
+pub fn marked<A>(item: MenuItem<A>, glyph: Icon) -> MenuItem<A> {
+    item.icon(glyph.path(), 14.)
 }

@@ -955,7 +955,7 @@ impl ChatView {
             self.completing.known = rows.map(|rows| Known::of(rows, self.session));
         }
         let chats = (self.completing.known.as_ref())
-            .map(|known| known.chats(&answers.1, crate::sidebar::now_ms()))
+            .map(|known| known.chats(&answers.1, crate::times::now_ms()))
             .unwrap_or_default();
         self.show_choices(answers, references::after_files(files, chats), cx);
     }
@@ -2640,7 +2640,7 @@ impl ChatView {
                 .relative()
                 .children(
                     enabled
-                        .then(|| crate::dev_control::maybe_target(|| "composer-send"))
+                        .then(|| crate::control::maybe_target(|| "composer-send"))
                         .flatten(),
                 )
                 .when(enabled, |b| {
@@ -4038,7 +4038,7 @@ fn reference_row(listed: &Listed, hits: &[usize], fit: Fit, lit: bool) -> Div {
         (Group::Chats, _) => (Icon::Agent, style::muted()),
         (Group::Worktrees, _) => (Icon::Branch, style::muted()),
         (Group::Pulls, Some(item)) => {
-            let color = crate::sidebar::pr_state_color(item.state, item.checks);
+            let color = crate::sidebar::glyph::pr_state_color(item.state, item.checks);
             (Icon::Pr, color)
         }
         (Group::Pulls | Group::Issues, _) => (Icon::Issue, style::faint()),

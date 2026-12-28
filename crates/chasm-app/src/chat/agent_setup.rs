@@ -137,7 +137,7 @@ impl ChatView {
             },
             can_act && !checking,
         )
-        .children(crate::dev_control::maybe_target(|| "agent-setup-check"))
+        .children(crate::control::maybe_target(|| "agent-setup-check"))
         .tooltip_beside(move |_, cx| crate::tooltip::text(tip.clone(), cx))
         .when(can_act && !checking, |b| {
             b.on_click(cx.listener(|this, _, _, cx| this.recheck(true, cx)))
@@ -202,7 +202,7 @@ impl ChatView {
         let name = harness.as_str();
         div()
             .id(SharedString::from(format!("agent-setup-{name}")))
-            .children(crate::dev_control::maybe_target(|| {
+            .children(crate::control::maybe_target(|| {
                 format!("agent-setup-{name}")
             }))
             .flex()
@@ -269,7 +269,7 @@ impl ChatView {
         let command = match step {
             Step::Blocked(_) => return,
             Step::Guide => {
-                return crate::dev_control::open_url(crate::harness::install_guide(harness), cx);
+                return crate::desktop::open_url(crate::harness::install_guide(harness), cx);
             }
             Step::Install => crate::harness::install_command(harness).to_owned(),
             Step::SignIn => crate::harness::sign_in_command(
