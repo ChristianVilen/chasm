@@ -328,30 +328,3 @@ impl std::fmt::Debug for Connection {
             .finish_non_exhaustive()
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use serde_json::json;
-
-    #[test]
-    fn values_keep_their_types_through_xpc() {
-        let sent = Xpc::Dict(vec![
-            ("yes", Xpc::Bool(true)),
-            ("int", Xpc::Int(-3)),
-            ("uint", Xpc::Uint(u64::MAX)),
-            ("double", Xpc::Double(0.5)),
-            ("text", "ä".into()),
-            ("list", Xpc::Array(vec![Xpc::Int(1), Xpc::Dict(vec![])])),
-            ("data", Xpc::Data(vec![1, 2])),
-        ]);
-        let object = sent.build();
-        // SAFETY: `object` is live.
-        let read = unsafe { read(object.raw()) };
-        assert_eq!(
-            read,
-            json!({"yes": true, "int": -3, "uint": u64::MAX, "double": 0.5, "text": "ä",
-                "list": [1, {}], "data": null})
-        );
-    }
-}

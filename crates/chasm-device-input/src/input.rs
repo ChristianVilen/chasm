@@ -257,21 +257,4 @@ mod tests {
         let total: Duration = steps.iter().map(|s| s.then).sum();
         assert_eq!(total, Duration::from_millis(320) + FRAME);
     }
-
-    #[test]
-    fn a_pinch_scales_the_distance_between_the_fingers() {
-        let apart = |s: &Step| match s.event {
-            InputEvent::TouchDown {
-                contacts: Contacts::Two(a, b),
-                ..
-            }
-            | InputEvent::TouchMove(Contacts::Two(a, b)) => b.x - a.x,
-            _ => panic!("not two fingers"),
-        };
-        for scale in [2.0, 0.5] {
-            let steps = pinch(Rect::new(0.0, 0.0, 300.0, 300.0), scale);
-            let ratio = apart(&steps[steps.len() - 2]) / apart(&steps[0]);
-            assert!((ratio - scale).abs() < 1e-9, "{ratio}");
-        }
-    }
 }

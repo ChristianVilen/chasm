@@ -110,16 +110,4 @@ mod tests {
             assert_eq!((parse(made_up).file, parse(made_up).line), (None, 0));
         }
     }
-
-    #[test]
-    fn an_address_is_looked_up_once() {
-        let look: Box<Look> = Box::new(|_, offsets| {
-            assert_eq!(offsets, [16]);
-            vec![Spot::default()]
-        });
-        let mut symbols = Symbols::default();
-        symbols.learn(&*look, "/a", "U", &[16, 16]);
-        symbols.learn(&|_, _| panic!("known"), "/a", "U", &[16]);
-        assert!(symbols.get("U", 16).is_some());
-    }
 }

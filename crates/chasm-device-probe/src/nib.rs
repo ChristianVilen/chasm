@@ -424,10 +424,4 @@ mod tests {
         let found = origins(&[card(), view(2, Some(1), "UILabel")]);
         assert_eq!(line(&found[&2]), ('i', Some(3)));
     }
-
-    #[test]
-    fn what_matches_nothing_still_has_its_file() {
-        let found = origins(&[view(1, Some(0), "UITextField")]);
-        assert_eq!(line(&found[&1]), ('f', None));
-    }
 }

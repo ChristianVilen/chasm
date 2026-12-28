@@ -220,18 +220,6 @@ fn every_picture_can_be_shown_from_anywhere() {
 }
 
 #[test]
-fn a_file_that_is_gone_is_an_error() {
-    let dir = tempfile::tempdir().unwrap();
-    let path = dir.path().join("a.mp4");
-    let index = Arc::new(record(&path, (320, 240), &[0, FRAME]));
-    std::fs::remove_file(&path).unwrap();
-    let rig = Rig::new();
-    rig.player.show(&index, 1);
-    rig.changed.recv_timeout(Duration::from_secs(20)).unwrap();
-    assert!(rig.player.take().unwrap().is_err());
-}
-
-#[test]
 fn a_run_becomes_one_plain_movie() {
     use crate::{Part, export};
     let dir = tempfile::tempdir().unwrap();

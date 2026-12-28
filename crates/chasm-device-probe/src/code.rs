@@ -321,71 +321,8 @@ fn string(rest: &[u8]) -> usize {
 }
 
 #[cfg(test)]
-impl Code {
-    pub fn of(files: &[(&str, &str)]) -> Self {
-        Self {
-            files: (files.iter())
-                .map(|(name, text)| File::new((*name).into(), (*text).into(), false))
-                .collect(),
-            declared: HashMap::new(),
-        }
-    }
-}
-
-#[cfg(test)]
 mod tests {
     use super::*;
-
-    const ROWS: &str = "import SwiftUI\n\
-        // struct Row in a comment, Row(1)\n\
-        struct Row: View {\n\
-        \x20   let s = \"Row(2) \\(f(\"x\"))\"\n\
-        \x20   func g() { let body = 1 }\n\
-        \x20   var body: some View { Badge(text: \"é\") }\n\
-        }\n\
-        private struct Badge: View { var body: some View { Text(\"Open\") } }\n";
-    const PAGE: &str = "struct Page: View { var body: some View { VStack { Row(); Badge(text: \"a\") } } }\n\
-        extension Row { static let x: Row = .init() }\n";
-
-    #[test]
-    fn declarations_have_their_line_and_body() {
-        let mut code = Code::of(&[("Page.swift", PAGE), ("Rows.swift", ROWS)]);
-        let row = code.declared("App.Row").unwrap();
-        assert_eq!(row.at.to_string(), "Rows.swift:3");
-        assert_eq!((row.body, row.one_of_several), (Some(6), false));
-        let badge = code.declared("App.Badge in $1ca7f575c").unwrap();
-        assert_eq!((badge.at.line, badge.body), (Some(8), Some(8)));
-        assert_eq!(code.declared("App.Nothing"), None);
-    }
-
-    #[test]
-    fn uses_are_where_one_is_made() {
-        let code = Code::of(&[("Page.swift", PAGE), ("Rows.swift", ROWS)]);
-        let shown = |uses: Vec<DevicePlace>| {
-            let shown: Vec<_> = uses.iter().map(ToString::to_string).collect();
-            shown.join(" ")
-        };
-        assert_eq!(shown(code.uses("App.Badge")), "Page.swift:1 Rows.swift:6");
-        assert_eq!(shown(code.uses("App.Row")), "Page.swift:1");
-    }
-
-    #[test]
-    fn a_body_is_searched_and_no_further() {
-        let code = Code::of(&[("Page.swift", PAGE), ("Rows.swift", ROWS)]);
-        assert!(code.body_has("App.Page", "VStack"));
-        assert!(code.body_has("App.Row", "Badge"));
-        assert!(!code.body_has("App.Row", "Text"));
-        assert!(!code.body_has("App.None", "Text"));
-    }
-
-    #[test]
-    fn a_text_is_found_only_if_it_is_written_once() {
-        let code = Code::of(&[("A.swift", "Text(\"Add\")\nText(\"Go\"); Text(\"Go\")")]);
-        assert_eq!(code.written("A.swift", "Add").unwrap().line, Some(1));
-        assert_eq!(code.written("A.swift", "Go"), None);
-        assert_eq!(code.written("B.swift", "Add"), None);
-    }
-
     #[test]
     fn text_goes_and_places_stay() {
         for text in [

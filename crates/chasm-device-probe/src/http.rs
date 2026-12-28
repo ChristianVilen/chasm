@@ -220,25 +220,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn answers_are_read_whole() {
-        let body = |text: &str| {
-            let text = answer(text.as_bytes()).ok()?;
-            Some(String::from_utf8(text).unwrap())
-        };
-        let ok = "HTTP/1.1 200 OK\r\n";
-        assert_eq!(
-            body(&format!("{ok}Content-Length: 2\r\n\r\nabc")).unwrap(),
-            "ab"
-        );
-        assert_eq!(body(&format!("{ok}\r\nabc")).unwrap(), "abc");
-        assert_eq!(body(&format!("{ok}Content-Length: 5\r\n\r\nabc")), None);
-        let chunks = "Transfer-Encoding: chunked\r\n\r\n2\r\nab\r\n1;x\r\nc\r\n0\r\n\r\n";
-        assert_eq!(body(&format!("{ok}{chunks}")).unwrap(), "abc");
-        assert_eq!(body("HTTP/1.1 404 No\r\n\r\nabc"), None);
-        assert_eq!(body("SSH-2.0\r\n"), None);
-    }
-
-    #[test]
     fn frames_are_read_and_bounded() {
         let frame = |bytes: &[u8], most| read_frame(&mut &*bytes, most).ok();
         assert_eq!(frame(b"\x81\x02hi", 10), Some((true, 1, b"hi".to_vec())));

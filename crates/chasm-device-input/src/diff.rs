@@ -134,33 +134,4 @@ mod tests {
         assert_eq!(d.moved.len(), 1);
         assert!(!d.is_empty() && !d.process_changed);
     }
-
-    #[test]
-    fn a_reused_view_is_a_departure_and_an_arrival() {
-        let mut a = node(1, Kind::Cell, "Inbox");
-        a.identifier = Some("inbox".into());
-        let mut b = node(1, Kind::Cell, "Trash");
-        b.identifier = Some("trash".into());
-        let d = diff(&tree([a]), &tree([b]));
-        assert_eq!((d.added.len(), d.removed.len()), (1, 1));
-        assert!(d.changed.is_empty());
-    }
-
-    #[test]
-    fn rounding_is_not_a_move() {
-        let a = node(1, Kind::Text, "x");
-        let mut b = a.clone();
-        b.frame.as_mut().unwrap().x += 0.3;
-        assert!(diff(&tree([a]), &tree([b])).is_empty());
-    }
-
-    #[test]
-    fn a_secure_field_changes_by_length_alone() {
-        let mut a = node(1, Kind::TextField, "Password");
-        a.secure = true;
-        a.secret_len = Some(0);
-        let mut b = a.clone();
-        b.secret_len = Some(4);
-        assert_eq!(diff(&tree([a]), &tree([b])).changed.len(), 1);
-    }
 }

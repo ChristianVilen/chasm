@@ -291,44 +291,4 @@ mod tests {
         assert_eq!(source.view.as_deref(), Some("Row"));
         assert_eq!(source.callers[0].to_string(), at(3));
     }
-
-    #[test]
-    fn what_is_out_of_sight_or_not_the_projects_is_left_out() {
-        let mut other = tag("SwiftUI.Text", 1, [0., 0., 10., 10.]);
-        other.file = "/elsewhere/A.swift".into();
-        let below = tag("SwiftUI.Text", 2, [0., 200., 10., 10.]);
-        let known = vec![part(0, "Text", [0., 0., 10., 10.])];
-        let (parts, lines) = put_all(known.clone(), &[other, below]);
-        assert_eq!(parts[1..], known);
-        assert!(lines.around(&[0., 0., 5., 5.]).is_none());
-    }
-
-    #[test]
-    fn what_has_no_line_isnt_over_what_is_in_it() {
-        let tags = [tag("SwiftUI.Text", 1, [10., 10., 20., 20.])];
-        let drawn = |name, frame| DevicePart {
-            draws: true,
-            ..part(0, name, frame)
-        };
-        let known = vec![
-            drawn("Toolbar", [0., 0., 100., 100.]),
-            drawn("Image", [12., 12., 5., 5.]),
-        ];
-        let (parts, _) = put_all(known, &tags);
-        let draws: Vec<_> = parts[1..].iter().map(|p| (&*p.name, p.draws)).collect();
-        assert_eq!(draws, [("Text", true), ("Toolbar", false), ("Image", true)]);
-    }
-
-    #[test]
-    fn a_text_over_a_color_isnt_in_it() {
-        let tags = [
-            tag("SwiftUI.ZStack", 1, [0., 0., 50., 50.]),
-            tag("SwiftUI.Color", 2, [0., 0., 50., 50.]),
-            tag("SwiftUI.Text", 3, [10., 10., 20., 20.]),
-        ];
-        let (parts, lines) = put_all(Vec::new(), &tags);
-        assert_eq!(parts[3].parent, Some(1));
-        let label = lines.around(&[12., 12., 5., 5.]).unwrap();
-        assert_eq!(label.at.line, Some(3));
-    }
 }

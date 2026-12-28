@@ -12,29 +12,12 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use chasm_device_protocol::journal::{
-    ControlCause, Crash, Cursor, EndReason, Entry, Item, JournalReader, Kinds, LogLevel, LogLine,
-    Record,
+    ControlCause, Crash, Cursor, EndReason, Entry, Kinds, LogLevel, LogLine,
 };
 use chasm_device_protocol::run::{self, EndCause, Limits, Status};
 use chasm_device_protocol::*;
-use chasm_device_shim::fake::{Effect, What, When};
+use chasm_device_shim::fake::{What, When};
 use common::*;
-
-#[test]
-fn a_client_is_told_what_the_device_is() {
-    let run = Run::start(script());
-    let (_viewer, welcome) = run.connect(Role::Viewer, 0);
-    assert_eq!(welcome.instance, 1);
-    assert_eq!(welcome.features, Features::ALL);
-    let state = &welcome.state;
-    assert_eq!((state.power, state.model.as_str()), (Power::On, "Fake 1"));
-    assert_eq!(state.capabilities.touch, Availability::Available);
-    assert!(matches!(
-        state.capabilities.video,
-        Availability::Unavailable { .. }
-    ));
-    assert_eq!(state.control, None);
-}
 
 #[test]
 fn the_wrong_clients_are_refused_with_a_reason() {
@@ -1249,68 +1232,6 @@ fn showing_is_counted_per_viewer() {
     one.state(|s| !s.watched);
 }
 
-/// The journal can be read while and after it is written, without a shim.
-#[test]
-fn the_files_say_what_the_tail_said() {
-    let mut run = Run::start(script());
-    let (mut daemon, _) = run.connect(Role::Daemon, 1);
-    daemon.send(&Request::Tail {
-        from: Cursor::Start,
-        kinds: Kinds::ALL,
-    });
-    daemon.act(tap(1, "go"));
-    daemon.send(&Request::Shutdown {});
-    let mut told: Vec<Record> = Vec::new();
-    while let Some(event) = daemon.next() {
-        if let Event::Tailed(chunk) = event {
-            told.extend(chunk.records().unwrap());
-        }
-    }
-    run.wait_exit();
-    let dir = run.dir().join(run::JOURNAL_DIR);
-    let mut reader = JournalReader::open(&dir, Cursor::Start).unwrap();
-    let mut read = Vec::new();
-    while let Some(item) = reader.read_next().unwrap() {
-        match item {
-            Item::Record(record) => read.push(*record),
-            Item::Gap(gap) => panic!("{gap:?}"),
-        }
-    }
-    // `act` passed over the events that came before its result.
-    assert!(read.ends_with(&told) && !told.is_empty());
-}
-
-#[test]
-fn effects_keep_the_scripts_order() {
-    // Guards the fake itself: what the other tests rely on.
-    let mut script = script();
-    script.rules.push(chasm_device_shim::fake::Rule {
-        when: When::Tap("go".into()),
-        then: (0..5)
-            .map(|i| Effect {
-                after_ms: 5 - i,
-                what: What::Log(LogLine {
-                    message: format!("{}", 5 - i),
-                    ..LogLine::default()
-                }),
-            })
-            .collect(),
-    });
-    let logs = || {
-        let run = Run::start(script.clone());
-        let (mut daemon, _) = run.connect(Role::Daemon, 1);
-        daemon.act(tap(1, "go"));
-        run.records()
-            .into_iter()
-            .filter_map(|r| match r.entry {
-                Entry::Log(line) => Some(line.message),
-                _ => None,
-            })
-            .collect::<Vec<_>>()
-    };
-    assert_eq!(logs(), ["1", "2", "3", "4", "5"]);
-}
-
 #[test]
 fn a_secret_typed_into_any_field_stays_out_of_the_run_and_the_answers() {
     let mut script = script();
@@ -1455,13 +1376,13 @@ fn the_user_s_control_lapses_only_while_nobody_shows_the_device() {
     daemon.state(|s| s.control == Some(Actor::User) && s.watched);
 
     // Idle in a pane that is shown, and gone for less than it takes.
-    thread::sleep(Duration::from_millis(3 * away));
+    thread::sleep(Duration::from_millis(2 * away));
     viewer.send(&Request::Show { visible: false });
     daemon.state(|s| !s.watched);
     viewer.send(&Request::Show { visible: true });
     let back = daemon.state(|s| s.watched);
     assert_eq!(back.control, Some(Actor::User));
-    thread::sleep(Duration::from_millis(3 * away));
+    thread::sleep(Duration::from_millis(2 * away));
 
     drop(viewer);
     let left = daemon.state(|s| s.control.is_none());

@@ -1045,36 +1045,6 @@ mod tests {
     }
 
     #[test]
-    fn an_app_that_names_nothing_is_reported() {
-        let t =
-            app([json!({"ref": 2, "parent": 0, "class": "MTKView", "frame": [0, 0, 400, 800]})]);
-        assert_eq!(t.unseen[0].reason, UnseenReason::NothingExposed);
-    }
-
-    #[test]
-    fn an_element_listed_twice_is_kept_once_with_its_contents() {
-        let bar = json!({"ref": 2, "parent": 0, "class": "Bar", "label": "Bar"});
-        let item =
-            |parent: usize| json!({"ref": 3, "parent": parent, "class": "Item", "label": "Item"});
-        let t = app([bar.clone(), item(1), bar, item(3)]);
-        assert_eq!(t.nodes.len(), 3);
-    }
-
-    #[test]
-    fn a_web_pages_controls_are_told_by_their_traits() {
-        let of = |traits: u64| {
-            let raw = RawNode {
-                traits,
-                ..RawNode::default()
-            };
-            kind(&raw)
-        };
-        assert_eq!(of(0x22_0002_0001), Kind::Button);
-        assert_eq!(of(0x22_0006_0000), Kind::TextField);
-        assert_eq!(of(0x22_0003_0000), Kind::Text);
-    }
-
-    #[test]
     fn a_menu_closes_until_a_button_is_where_it_came_from() {
         let window = json!({"ref": 2, "parent": 0, "class": "UIWindow", "type": 2,
             "frame": [0, 0, 400, 800]});

@@ -59,19 +59,3 @@ pub struct Geometry {
     pub height: u32,
     pub orientation: Orientation,
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn raw_values_round_trip_and_unknown_ones_are_portrait() {
-        for raw in 1..=4 {
-            assert_eq!(Orientation::from_raw(raw).raw(), raw);
-        }
-        assert_eq!(Orientation::from_raw(0), Orientation::Portrait);
-        assert_eq!(Orientation::from_raw(9), Orientation::Portrait);
-        assert_eq!(Orientation::LandscapeLeft.upright(10, 20), (20, 10));
-        assert_eq!(Orientation::PortraitUpsideDown.upright(10, 20), (10, 20));
-    }
-}

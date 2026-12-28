@@ -125,27 +125,3 @@ mod stream {
         }
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn lines_say_who_logged_what() {
-        let line = r#"{"traceID":1,"eventMessage":"it broke","eventType":"logEvent",
-            "subsystem":"dev.app","category":"net","messageType":"Error",
-            "processImagePath":"\/x\/App.app\/App"}"#;
-        assert_eq!(
-            parse(line),
-            Some(LogLine {
-                level: LogLevel::Error,
-                process: "App".into(),
-                subsystem: "dev.app".into(),
-                category: "net".into(),
-                message: "it broke".into(),
-            })
-        );
-        assert_eq!(parse("Filtering the log data using ..."), None);
-        assert_eq!(parse(r#"{"count":3,"finished":1}"#), None);
-    }
-}

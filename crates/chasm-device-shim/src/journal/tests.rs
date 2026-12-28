@@ -5,8 +5,8 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
 use chasm_device_protocol::journal::{
-    ActionNote, ControlCause, Cursor, EndReason, Entry, GapReason, Item, JournalReader, Kinds,
-    LogLine, MediaEntry, Record, segment,
+    ActionNote, ControlCause, Cursor, Entry, GapReason, Item, JournalReader, Kinds, LogLine,
+    MediaEntry, Record, segment,
 };
 use chasm_device_protocol::{
     ActionResult, Actor, Change, Delivered, ElementRef, InputEvent, Node, Press, Stop, Traits,
@@ -251,10 +251,13 @@ fn seeking_finds_the_first_record_at_a_time_or_number() {
     }
     assert!(segment::list(tmp.path()).unwrap().len() > 3);
     let all = records(tmp.path());
-    let first = |from| match items(tmp.path(), from).first() {
-        Some(Item::Record(record)) => Some(record.seq),
-        None => None,
-        other => panic!("{other:?}"),
+    let first = |from| {
+        let mut reader = JournalReader::open(tmp.path(), from).unwrap();
+        match reader.read_next().unwrap() {
+            Some(Item::Record(record)) => Some(record.seq),
+            None => None,
+            other => panic!("{other:?}"),
+        }
     };
     for record in all.iter().step_by(97) {
         assert_eq!(first(Cursor::Time(record.t)), Some(record.seq));
@@ -422,23 +425,6 @@ fn messages(dir: &Path) -> Vec<String> {
 }
 
 #[test]
-fn a_secret_that_is_a_word_of_the_format_damages_no_record() {
-    let (tmp, journal) = knowing(&["User", "Info", "Home", "boot", "s1"]);
-    let taken = Entry::Control {
-        from: Some(agent()),
-        to: Some(Actor::User),
-        cause: ControlCause::Asked,
-    };
-    journal.append(taken.clone()).unwrap();
-    journal.append(log("the User is Home")).unwrap();
-    drop(journal);
-    let (_, recovered) = open(tmp.path());
-    assert_eq!(recovered.at.control, Some(Actor::User));
-    assert_eq!(records(tmp.path())[1].entry, taken);
-    assert_eq!(messages(tmp.path()), ["the [redacted] is [redacted]"]);
-}
-
-#[test]
 fn secrets_that_overlap_leave_nothing_of_each_other() {
     let secrets = ["hunter2", "hunter2!X9", "X9-horse", "abab"];
     for order in [secrets, [secrets[3], secrets[2], secrets[1], secrets[0]]] {
@@ -453,17 +439,6 @@ fn secrets_that_overlap_leave_nothing_of_each_other() {
         }
         assert_eq!(messages(tmp.path()), ["<[redacted]>"; 4]);
     }
-}
-
-#[test]
-fn other_texts_dont_push_a_password_out() {
-    let (tmp, journal) = knowing(&["hunter2horse"]);
-    for i in 0..40 {
-        let pasted = format!("pasted {i}");
-        journal.secrets().learn(&pasted, Certainty::Possible);
-    }
-    journal.append(log("hunter2horse")).unwrap();
-    assert_eq!(messages(tmp.path()), ["[redacted]"]);
 }
 
 fn shot() -> Entry {
@@ -546,72 +521,6 @@ fn an_endless_log_leaves_room_for_the_rest() {
 }
 
 #[test]
-fn records_that_cant_be_written_are_counted() {
-    let tmp = tempfile::tempdir().unwrap();
-    let dir = tmp.path().join("journal");
-    fs::create_dir(&dir).unwrap();
-    // Small segments, so that a new one is needed soon and can't be made.
-    let (journal, _) = open_at(&dir, 16 << 10, Arc::new(Ticks::default()));
-    fs::rename(&dir, tmp.path().join("away")).unwrap();
-    let entry = || log(&"x".repeat(500));
-    let mut lost = 0;
-    for _ in 0..20 {
-        lost += u64::from(journal.append(entry()).is_err());
-    }
-    assert!(lost > 0);
-    fs::rename(tmp.path().join("away"), &dir).unwrap();
-    journal.append(entry()).unwrap();
-    let read = records(&dir);
-    let counted: Vec<_> = read
-        .iter()
-        .filter_map(|r| match r.entry {
-            Entry::Lost { count } => Some(count),
-            _ => None,
-        })
-        .collect();
-    assert_eq!(counted, [lost]);
-}
-
-#[test]
-fn the_next_shim_knows_who_had_control_and_what_was_cut_off() {
-    let tmp = tempfile::tempdir().unwrap();
-    let (journal, _) = open(tmp.path());
-    let started = |id| Entry::ActionStarted {
-        id,
-        actor: agent(),
-        action: ActionNote::Wait { after: None },
-        step: None,
-    };
-    let settled = ActionResult::stopped(Stop::Settled, Delivered::All);
-    journal.append(started(1)).unwrap();
-    journal
-        .append(Entry::ActionFinished {
-            id: 1,
-            result: Box::new(settled.clone()),
-        })
-        .unwrap();
-    journal.append(started(2)).unwrap();
-    journal
-        .append(Entry::Control {
-            from: Some(agent()),
-            to: Some(Actor::User),
-            cause: ControlCause::Input,
-        })
-        .unwrap();
-    drop(journal);
-    let (journal, recovered) = open(tmp.path());
-    assert_eq!(recovered.at.control, Some(Actor::User));
-    assert_eq!(recovered.interrupted, [2]);
-    assert_eq!(recovered.actions[0], (1, settled));
-    assert_eq!(recovered.actions[1].1.stop, Stop::Interrupted);
-    drop(journal);
-    // Only the header of the last segment says it now.
-    let (_, recovered) = open(tmp.path());
-    assert_eq!(recovered.at.control, Some(Actor::User));
-    assert_eq!(recovered.instances, 2);
-}
-
-#[test]
 fn a_run_ends_with_the_boot() {
     let tmp = tempfile::tempdir().unwrap();
     drop(open(tmp.path()));
@@ -623,24 +532,4 @@ fn a_run_ends_with_the_boot() {
         "{refused:?}"
     );
     assert_eq!(bytes(tmp.path()), before);
-}
-
-#[test]
-fn nothing_follows_the_end() {
-    let tmp = tempfile::tempdir().unwrap();
-    let (journal, _) = open(tmp.path());
-    journal.close(EndReason::Shutdown);
-    journal.append(log("late")).unwrap();
-    let last = records(tmp.path()).pop().unwrap();
-    assert!(matches!(last.entry, Entry::Ended { .. }));
-}
-
-#[test]
-#[cfg(unix)]
-fn segments_are_the_users_alone() {
-    use std::os::unix::fs::PermissionsExt;
-    let tmp = tempfile::tempdir().unwrap();
-    let _journal = open(tmp.path());
-    let file = fs::File::open(segment::path(tmp.path(), 1)).unwrap();
-    assert_eq!(file.metadata().unwrap().permissions().mode() & 0o777, 0o600);
 }

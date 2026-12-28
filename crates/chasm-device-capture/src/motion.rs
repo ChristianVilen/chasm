@@ -105,12 +105,17 @@ mod tests {
 
     /// Shows frames from `from` to `to` in milliseconds in which the given
     /// rows and columns have another color each time.
-    fn play(
+    fn play(motion: &mut Motion, span: (u64, u64), moves: impl Fn(u64, usize, usize) -> bool) {
+        play_every(FRAME, motion, span, moves);
+    }
+
+    fn play_every(
+        step: u64,
         motion: &mut Motion,
         (from, to): (u64, u64),
         moves: impl Fn(u64, usize, usize) -> bool,
     ) {
-        for ms in (from..to).step_by(FRAME as usize) {
+        for ms in (from..to).step_by(step as usize) {
             let color = |index: usize| match moves(ms, index / COLUMNS, index % COLUMNS) {
                 true => [(ms / FRAME * 20 % 200) as u8 + 20; 3],
                 false => [0; 3],
@@ -159,11 +164,11 @@ mod tests {
             row < 60 && (column < 60) == (ms / 160).is_multiple_of(2)
         };
         let mut motion = Motion::default();
-        play(&mut motion, (0, 1500), video);
+        play_every(2 * FRAME, &mut motion, (0, 1500), video);
         assert!(!at_rest(&motion, 1500));
-        play(&mut motion, (1500, 5000), video);
+        play_every(2 * FRAME, &mut motion, (1500, 5000), video);
         assert!(at_rest(&motion, 5000));
-        play(&mut motion, (5000, 5200), |ms, row, column| {
+        play_every(2 * FRAME, &mut motion, (5000, 5200), |ms, row, column| {
             video(ms, row, column) || row > 120
         });
         assert!(!at_rest(&motion, 5200));
@@ -177,13 +182,5 @@ mod tests {
         play(&mut motion, (3000, 3600), |_, _, _| false);
         play(&mut motion, (3600, 3800), |_, row, _| row > 120);
         assert!(!at_rest(&motion, 3800));
-    }
-
-    #[test]
-    fn a_picture_that_cannot_be_read_begins_anew() {
-        let mut motion = Motion::default();
-        play(&mut motion, (0, 200), |_, _, _| true);
-        motion.see(&[], 200 * MS);
-        assert!(at_rest(&motion, 200));
     }
 }

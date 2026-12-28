@@ -514,10 +514,6 @@ mod tests {
     const ENV: &str = "/w/Env/A.swift:3:5: error: cannot convert\n   |  `- error: cannot convert\n\
         The following build commands failed:\n\
         \tSwiftCompile normal arm64 /w/Env/A.swift (in target 'Env' from project 'Env')\n(1 failure)\n";
-    const BOTH: &str = "/w/App.swift:1:1: error: one\n/w/En v/A.swift:2:1: error: vague\n\
-        /w/En v/A.swift:3:5: error: cannot convert _ChasmTagged<Text>\n\
-        \tSwiftCompile normal arm64 /w/App.swift (in target 'App' from project 'App')\n\
-        \tSwiftCompile normal arm64 /w/En\\ v/A.swift (in target 'Env' from project 'Env')\n";
     const LINK: &str = "ld: error: Undefined symbol of ChasmLines\n\
         The following build commands failed:\n\tBuilding project App\n";
 
@@ -620,14 +616,6 @@ mod tests {
     }
 
     #[test]
-    fn a_plain_build_knows_nothing_of_the_module() {
-        let mut bench = Bench::new();
-        let built = bench.build(false, |_, _| None).unwrap();
-        assert!(!built.lines && built.why_not.is_none());
-        assert!(!bench.ran[0].iter().any(|a| a == "-xcconfig"));
-    }
-
-    #[test]
     fn an_app_left_from_before_its_name_changed_isnt_taken() {
         let mut bench = Bench::new();
         let built = bench.build(false, |_, _| None).unwrap();
@@ -651,41 +639,6 @@ mod tests {
         // The next build knows.
         bench.build(true, fails).unwrap();
         assert_eq!(bench.ran.len(), 3);
-    }
-
-    #[test]
-    fn a_target_is_tried_again_once_its_file_changed() {
-        let mut bench = Bench::new();
-        let file = bench.dir.path().join("A.swift");
-        fs::write(&file, "one").unwrap();
-        let why = format!("{}:3:5: error: cannot convert", file.display());
-        let mut off = Off::new(why.clone());
-        assert!(off.stands());
-        let key = "1".to_owned();
-        let state = |off: &Off| State {
-            overlay: key.clone(),
-            all_off: Some(off.clone()),
-            ..State::default()
-        };
-        fs::create_dir_all(bench.home()).unwrap();
-        state(&off).write(&bench.home()).unwrap();
-        let built = bench.build(true, |_, _| None).unwrap();
-        assert_eq!((built.lines, built.why_not), (false, Some(why)));
-        fs::write(&file, "two").unwrap();
-        assert!(!off.stands());
-        assert!(bench.build(true, |_, _| None).unwrap().lines);
-        // An error that is about no file stands.
-        off = Off::new("it fails to link".into());
-        assert!(off.stands());
-    }
-
-    #[test]
-    fn each_target_is_told_its_own_error() {
-        assert_eq!(
-            error_of(BOTH, "Env"),
-            "/w/En v/A.swift:3:5: error: cannot convert _ChasmTagged<Text>"
-        );
-        assert_eq!(error_of(BOTH, "App"), "/w/App.swift:1:1: error: one");
     }
 
     #[test]

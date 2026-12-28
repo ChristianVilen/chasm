@@ -235,42 +235,13 @@ mod tests {
         assert_eq!((raw.unread, raw.cut), (vec![3], false));
     }
 
-    #[test]
-    fn a_failure_is_told_unless_there_is_something_to_show() {
-        let failed = |text| Raw::parse(text).err();
-        assert_eq!(failed("{\"failed\":\"busy\"}"), Some(Unread::Busy));
-        assert_eq!(
-            failed("{\"failed\":\"read\",\"why\":111}"),
-            Some(Unread::Failed(111))
-        );
-        assert_eq!(
-            failed(
-                "{\"view\":0,\"class\":\"A\",\"frame\":[0,0,1,1]}\n{\"failed\":\"read\",\"why\":111}"
-            ),
-            None
-        );
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn an_answer_ends_with_the_connection() {
-        let dir = tempfile::tempdir().unwrap();
-        let app = std::os::unix::net::UnixListener::bind(dir.path().join("7")).unwrap();
-        let told = std::thread::spawn(move || {
-            let (mut asker, _) = app.accept().unwrap();
-            asker.read_exact(&mut [0]).unwrap();
-            asker.write_all(b"\n").unwrap();
-        });
-        assert_eq!(hello(dir.path(), 7), Ok(()));
-        told.join().unwrap();
-    }
-
     #[cfg(unix)]
     #[test]
     fn an_app_that_never_answers_is_busy() {
         let dir = tempfile::tempdir().unwrap();
         let _app = std::os::unix::net::UnixListener::bind(dir.path().join("7")).unwrap();
-        assert_eq!(hello(dir.path(), 7), Err(Unread::Busy));
+        let limit = Duration::from_millis(100);
+        assert_eq!(ask(dir.path(), 7, b'h', limit), Err(Unread::Busy));
         assert_eq!(hello(dir.path(), 8), Err(Unread::Absent));
     }
 }

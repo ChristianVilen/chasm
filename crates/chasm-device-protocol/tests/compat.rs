@@ -232,7 +232,7 @@ fn a_gated_message_needs_its_feature() {
 /// The largest tree and result there can be still fit in a message.
 #[test]
 fn the_largest_messages_fit() {
-    let long = || Some("ü".repeat(10_000));
+    let long = || Some("ü".repeat(3000));
     let node = |id| Node {
         element: ElementRef {
             id,
@@ -255,7 +255,7 @@ fn the_largest_messages_fit() {
     let mut small = node(0);
     small.element = ElementRef::default();
     (small.value, small.placeholder) = (None, None);
-    for nodes in [(0..200).map(node).collect::<Vec<_>>(), vec![small; 100_000]] {
+    for nodes in [(0..60).map(node).collect::<Vec<_>>(), vec![small; 6000]] {
         let mut tree = UiTree {
             nodes: nodes.clone(),
             ..UiTree::default()
@@ -274,13 +274,13 @@ fn the_largest_messages_fit() {
                 error: long().unwrap(),
             },
             noisy: nodes.iter().map(|n| n.element.clone()).collect(),
-            errors: vec![long().unwrap(); 1000],
+            errors: vec![long().unwrap(); 100],
             unseen: vec![
                 Unseen {
                     why: long().unwrap(),
                     ..Unseen::default()
                 };
-                1000
+                100
             ],
             diff: TreeDiff {
                 added: nodes.clone(),

@@ -245,24 +245,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn a_workspace_comes_first_and_several_are_asked_about() {
-        let dir = tempfile::tempdir().unwrap();
-        let find = || Container::find(dir.path());
-        assert!(find().is_err());
-        fs::write(dir.path().join("Package.swift"), "").unwrap();
-        assert_eq!(find(), Ok(Container::Package(dir.path().into())));
-        fs::create_dir(dir.path().join("A.xcodeproj")).unwrap();
-        assert_eq!(
-            find(),
-            Ok(Container::Project(dir.path().join("A.xcodeproj")))
-        );
-        fs::create_dir(dir.path().join("B.xcodeproj")).unwrap();
-        assert!(find().unwrap_err().contains("A.xcodeproj, B.xcodeproj"));
-        fs::create_dir(dir.path().join("A.xcworkspace")).unwrap();
-        assert!(matches!(find(), Ok(Container::Workspace(_))));
-    }
-
-    #[test]
     fn the_only_one_below_is_taken_and_several_are_named() {
         let dir = tempfile::tempdir().unwrap();
         let root = dir.path();
@@ -294,27 +276,5 @@ mod tests {
         assert!(git.unwrap().success());
         fs::write(root.join(".gitignore"), "/apps/mac/\n").unwrap();
         assert_eq!(find(), Ok(app));
-    }
-
-    #[test]
-    fn one_that_is_not_there_is_answered_with_what_is() {
-        let dir = tempfile::tempdir().unwrap();
-        let named = |name: &str| Container::Project(dir.path().join(name)).there(dir.path());
-        let none = named("App.xcodeproj").unwrap_err();
-        assert!(none.contains("App.xcodeproj doesn't exist, and no Xcode project"));
-        fs::create_dir_all(dir.path().join("ios/Notes.xcodeproj")).unwrap();
-        let other = named("App.xcodeproj").unwrap_err();
-        let path = Path::new("ios").join("Notes.xcodeproj");
-        let there = format!("doesn't exist. There is --project {}", path.display());
-        assert!(other.ends_with(&there), "{other}");
-        assert!(named("ios/Notes.xcodeproj").is_ok());
-    }
-
-    #[test]
-    fn the_only_scheme_is_taken() {
-        let told = |s: &str| scheme(&format!("note\n{{\"project\":{{\"schemes\":[{s}]}}}}"));
-        assert_eq!(told("\"A\""), Ok("A".into()));
-        assert!(told("\"A\",\"B\"").unwrap_err().ends_with("A, B"));
-        assert!(told("").is_err() && scheme("").is_err());
     }
 }

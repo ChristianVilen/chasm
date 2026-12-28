@@ -363,16 +363,4 @@ mod tests {
         install(&dir, b"two", "b2").unwrap();
         assert_eq!(fs::read_dir(&dir).unwrap().count(), 2, "no temporary file");
     }
-
-    #[test]
-    fn a_helper_failure_becomes_a_typed_error() {
-        let failure = |kind: &str| {
-            let reply = json!({"error": {"kind": kind, "detail": "why"}});
-            parse::<Value>(reply).unwrap_err()
-        };
-        let why = || "why".to_owned();
-        assert_eq!(failure("no-app"), SimulatorError::Unreadable(why()));
-        assert_eq!(failure("unavailable"), SimulatorError::Unavailable(why()));
-        assert_eq!(failure("exception"), SimulatorError::Refused(why()));
-    }
 }

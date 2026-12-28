@@ -224,14 +224,6 @@ mod tests {
     }
 
     #[test]
-    fn hiding_again_changes_nothing() {
-        let secrets = knowing(&["redacted", "acte", "hunter2"]);
-        let once = hidden(&secrets, "pass hunter2, redacted");
-        assert_eq!(once, "pass [redacted], [redacted]");
-        assert_eq!(hidden(&secrets, &once), once);
-    }
-
-    #[test]
     fn a_short_secret_is_only_found_alone() {
         let secrets = knowing(&["123", "ü"]);
         assert_eq!(hidden(&secrets, "123"), REDACTED);

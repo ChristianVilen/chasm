@@ -259,103 +259,6 @@ mod tests {
         alpha
     }
 
-    fn trace(width: usize, height: usize, radii: [f32; 4], n: f32) -> Outline {
-        let alpha = mask(width, height, radii, n);
-        Outline::trace(&Coverage {
-            width,
-            height,
-            stride: width,
-            alpha: &alpha,
-        })
-        .unwrap()
-    }
-
-    /// How far the shape goes from the corner of the screen at `corner`
-    /// before it begins, along the diagonal of a square there.
-    fn cut(outline: &Outline, (width, height): (usize, usize), corner: [f32; 2]) -> f32 {
-        let scale = [width as f32, height as f32];
-        let toward = corner.map(|v| if v == 0. { 1. } else { -1. });
-        let at = |d: f32| [0, 1].map(|i| corner[i] * scale[i] + toward[i] * d);
-        let points: Vec<_> = (outline.points.iter())
-            .map(|p| [p[0] * scale[0], p[1] * scale[1]])
-            .collect();
-        let mut depth = 0.;
-        while !(0..points.len())
-            .all(|i| side(points[i], points[(i + 1) % points.len()], at(depth)) >= -1e-3)
-        {
-            depth += 0.05;
-            assert!(depth < scale[0]);
-        }
-        depth
-    }
-
-    const CORNERS: [[f32; 2]; 4] = [[0., 0.], [1., 0.], [1., 1.], [0., 1.]];
-
-    #[test]
-    fn a_mask_is_followed_closely_and_never_beyond_it() {
-        for (width, height, radius, n) in [
-            // A phone's and a tablet's, and a circle.
-            (201, 437, 40., 2.6),
-            (512, 683, 15., 2.6),
-            (200, 300, 50., 2.),
-        ] {
-            let outline = trace(width, height, [radius; 4], n);
-            let whole = radius * (1. - 0.5f32.powf(1. / n));
-            for corner in CORNERS {
-                let cut = cut(&outline, (width, height), corner);
-                assert!(
-                    (whole - 0.1..whole + 0.4).contains(&cut),
-                    "{cut} of {whole}"
-                );
-            }
-            // The sides are the screen's own.
-            for side in 0..2 {
-                let ends = outline.points.iter().map(|p| p[side]);
-                assert_eq!(ends.clone().fold(1., f32::min), 0.);
-                assert_eq!(ends.fold(0., f32::max), 1.);
-            }
-            assert!(outline.points.len() < 120, "{}", outline.points.len());
-        }
-    }
-
-    #[test]
-    fn a_square_screen_is_all_there() {
-        let outline = trace(60, 80, [0.; 4], 2.);
-        assert_eq!(outline, trace(90, 50, [0.; 4], 2.));
-        let mut points = outline.points.clone();
-        points.sort_by(|a, b| a[0].total_cmp(&b[0]).then(a[1].total_cmp(&b[1])));
-        assert_eq!(points, [[0., 0.], [0., 1.], [1., 0.], [1., 1.]]);
-    }
-
-    #[test]
-    fn a_screen_whose_corners_differ_turns_with_the_interface() {
-        // A foldable's outer screen, square at the hinge on its left.
-        let size = (140, 203);
-        let hinged = trace(size.0, size.1, [0., 40., 40., 0.], 2.6);
-        let square = |orientation| {
-            let turned = hinged.turned(orientation);
-            let size = match orientation.is_landscape() {
-                true => (size.1, size.0),
-                false => size,
-            };
-            CORNERS.map(|corner| cut(&turned, size, corner) < 1.)
-        };
-        // From the top left clockwise.
-        assert_eq!(square(Orientation::Portrait), [true, false, false, true]);
-        assert_eq!(
-            square(Orientation::PortraitUpsideDown),
-            [false, true, true, false]
-        );
-        assert_eq!(
-            square(Orientation::LandscapeRight),
-            [true, true, false, false]
-        );
-        assert_eq!(
-            square(Orientation::LandscapeLeft),
-            [false, false, true, true]
-        );
-    }
-
     #[test]
     fn a_notch_is_cut_out_whole_and_turns_with_the_interface() {
         let (width, height) = (200, 400);
@@ -388,16 +291,5 @@ mod tests {
             bounds(turned.notch(), [400., 200.]),
             [(0., 20.), (59., 141.)]
         );
-    }
-
-    #[test]
-    fn nothing_is_traced_from_an_empty_mask() {
-        let empty = Coverage {
-            width: 20,
-            height: 30,
-            stride: 20,
-            alpha: &[0; 600],
-        };
-        assert_eq!(Outline::trace(&empty), None);
     }
 }

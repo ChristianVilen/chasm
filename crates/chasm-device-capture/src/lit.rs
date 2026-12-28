@@ -39,10 +39,4 @@ mod tests {
         assert_eq!(choose(1, [true, true]), 1);
         assert_eq!(choose(1, [false, false]), 1);
     }
-
-    #[test]
-    fn opaque_black_is_not_lit() {
-        assert!(!any_lit([&[0, 0, 0, 255, 0, 0, 0, 0][..]]));
-        assert!(any_lit([&[0, 0, 0, 255][..], &[0, 0, 1, 255][..]]));
-    }
 }

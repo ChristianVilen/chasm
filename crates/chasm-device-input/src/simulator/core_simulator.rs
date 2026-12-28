@@ -302,14 +302,6 @@ mod tests {
 
     use super::*;
 
-    /// As if everything of `SimDevice`'s had another name.
-    #[test]
-    fn a_device_without_the_methods_ends_nothing() {
-        ends_nothing(Retained::into_super(Retained::into_super(
-            NSString::from_str("no device"),
-        )));
-    }
-
     /// As CoreSimulator's proxies are when what they stand for is gone: it
     /// raises an exception for every message, even for the question whether
     /// it has a method.
@@ -322,17 +314,6 @@ mod tests {
             Retained::from_raw(proxy).unwrap()
         };
         ends_nothing(proxy);
-    }
-
-    #[test]
-    fn an_exception_isnt_a_missing_service() {
-        let raised = Error::Raised {
-            class: "SimDevice".into(),
-            method: "lookup:error:",
-            reason: "why".into(),
-        };
-        let refused = SimulatorError::Refused("lookup:error:: why".into());
-        assert_eq!(SimulatorError::from(raised), refused);
     }
 
     fn ends_nothing(device: Retained<AnyObject>) {

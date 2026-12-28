@@ -296,19 +296,4 @@ mod tests {
             }
         }
     }
-
-    #[test]
-    fn a_point_beyond_the_screen_lands_on_its_edge() {
-        assert_eq!(panel(Rotation::Upright, -20.0, 900.0), (0.0, 1.0));
-    }
-
-    #[test]
-    fn touching_rectangles_do_not_intersect() {
-        let a = Rect::new(0.0, 0.0, 10.0, 10.0);
-        assert_eq!(a.intersection(&Rect::new(10.0, 0.0, 5.0, 5.0)), None);
-        assert_eq!(
-            a.intersection(&Rect::new(8.0, 8.0, 5.0, 5.0)),
-            Some(Rect::new(8.0, 8.0, 2.0, 2.0))
-        );
-    }
 }

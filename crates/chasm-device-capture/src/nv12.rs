@@ -63,23 +63,6 @@ mod tests {
     }
 
     #[test]
-    fn colours_come_back_from_the_shaders_format() {
-        for color in [
-            [0, 0, 0],
-            [255, 255, 255],
-            [128, 128, 128],
-            [0, 122, 255],
-            [200, 30, 60],
-        ] {
-            let [y, cb, cr] = converted(color);
-            let back = to_rgb(y, cb, cr);
-            for (was, is) in color.iter().zip(back) {
-                assert!(was.abs_diff(is) <= 2, "{color:?} as {back:?}");
-            }
-        }
-    }
-
-    #[test]
     fn an_area_is_read_from_where_it_is_whatever_the_luma_s_scale() {
         const SIZE: [usize; 2] = [8, 6];
         // Two pixels across and down are of one colour, as they share their

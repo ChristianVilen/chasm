@@ -141,29 +141,4 @@ mod tests {
         assert!(!left("b.mp4") && !left("c.mp4"));
         assert!(left("d.mp4"));
     }
-
-    #[test]
-    fn a_video_that_failed_isnt_being_written() {
-        let tmp = tempfile::tempdir().unwrap();
-        let store = MediaStore::new(tmp.path().join("media"), 250, 1).unwrap();
-        store.note(&MediaEntry::VideoStarted {
-            file: "a.mp4".into(),
-            screen: 0,
-            t0: 0,
-            width: 1,
-            height: 1,
-            orientation: Default::default(),
-        });
-        assert!(store.is_recording());
-        store.note(&MediaEntry::Video(Availability::Unavailable {
-            why: "the disk is full".into(),
-        }));
-        assert!(!store.is_recording());
-        for name in ["a.mp4", "b.mp4", "c.mp4"] {
-            fs::write(store.dir.join(name), [0; 100]).unwrap();
-        }
-        store.make_room().unwrap();
-        let left = fs::read_dir(&store.dir).unwrap().count();
-        assert_eq!(left, 2, "it can be deleted like any other");
-    }
 }

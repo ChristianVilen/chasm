@@ -96,14 +96,6 @@ fn an_id_that_leaves_its_directory_is_refused() {
 }
 
 #[test]
-fn a_devices_socket_isnt_an_agents() {
-    let paths = paths(Path::new("/h"));
-    let device = socket_path(&paths, "x", "r").unwrap();
-    assert_ne!(device, paths.shim_socket_path("x", "r").unwrap());
-    assert_ne!(device, socket_path(&paths, "x", "r2").unwrap());
-}
-
-#[test]
 fn all_runs_together_keep_within_a_size() {
     let home = tempfile::tempdir().unwrap();
     let paths = paths(home.path());

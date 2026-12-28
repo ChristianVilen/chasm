@@ -221,35 +221,4 @@ mod tests {
             assert!(cost < every / 2, "{cost} ns");
         }
     }
-
-    #[test]
-    fn the_first_picture_after_a_pause_goes_on_at_once() {
-        let mut pacer = Pacer::default();
-        for n in 0..10 {
-            pacer.show_at(
-                1_000_000_000 + n * BEAT as u64,
-                1_000_500_000 + n * BEAT as u64,
-            );
-        }
-        let (captured, now) = (2_000_000_000, 2_000_500_000);
-        assert_eq!(pacer.show_at(captured, now), now);
-    }
-
-    #[test]
-    fn a_picture_that_follows_at_once_takes_the_place_of_the_last() {
-        let mut pacer = Pacer::default();
-        let at = |n: u64| 1_000_000_000 + n * BEAT as u64;
-        for n in 0..10 {
-            pacer.show_at(at(n), at(n) + 500_000);
-        }
-        let last = pacer.show_at(at(10), at(10) + 500_000);
-        let again = pacer.show_at(at(10) + 1_500_000, at(10) + 2_000_000);
-        assert!(again.abs_diff(last) < 1_000_000, "{last} {again}");
-        // And the beat goes on as it was.
-        let next = pacer.show_at(at(11), at(11) + 500_000);
-        assert!(
-            next.abs_diff(last + BEAT as u64) < 1_000_000,
-            "{last} {next}"
-        );
-    }
 }

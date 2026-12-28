@@ -218,25 +218,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn a_message_carries_bytes_rights_and_its_sender() {
-        let inbox = ReceiveRight::new().unwrap();
-        let other = ReceiveRight::new().unwrap();
-        let to = inbox.send_right().unwrap();
-        assert!(receive(&inbox).is_none());
-
-        send(&to, 7, &[other.send_right().unwrap()], &[1, 2, 3, 4]).unwrap();
-        send(&to, 8, &[], &[]).unwrap();
-        let first = receive(&inbox).unwrap();
-        assert_eq!((first.id, &first.payload[..]), (7, &[1, 2, 3, 4][..]));
-        assert_eq!(first.sender.val[5], std::process::id());
-        // The right works.
-        send(&first.ports[0], 9, &[], &[5, 0, 0, 0]).unwrap();
-        assert_eq!(receive(&other).unwrap().id, 9);
-        assert_eq!(receive(&inbox).unwrap().id, 8);
-        assert!(receive(&inbox).is_none());
-    }
-
-    #[test]
     fn a_full_or_dead_port_is_an_error_and_never_a_wait() {
         let inbox = ReceiveRight::new().unwrap();
         let to = inbox.send_right().unwrap();

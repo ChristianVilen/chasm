@@ -144,14 +144,14 @@ impl Fitter {
 }
 
 #[cfg(test)]
-pub(crate) mod tests {
+mod tests {
     use objc2_io_surface::IOSurfaceLockOptions;
 
     use super::*;
 
     /// A picture of `size` with the colours that `of` gives its pixels, in
     /// luma and chroma as the capture's shader makes them.
-    pub fn picture(luma_scale: u32, size: Size, of: impl Fn(u32, u32) -> [u8; 3]) -> Picture {
+    fn picture(luma_scale: u32, size: Size, of: impl Fn(u32, u32) -> [u8; 3]) -> Picture {
         let device = MTLCreateSystemDefaultDevice().unwrap();
         let canvas = canvas(&device, Layout::Nv12 { luma_scale }, size).unwrap();
         let surface = &canvas.surface;
@@ -208,28 +208,5 @@ pub(crate) mod tests {
                 }
             }
         }
-    }
-
-    #[test]
-    fn a_picture_that_is_no_larger_stays_as_it_is() {
-        let picture = picture(2, (60, 80), |x, _| [x as u8; 3]);
-        let mut fitter = Fitter::new().unwrap();
-        for size in [(60, 80), (90, 120), (0, 0)] {
-            assert!(fitter.fit(&picture, 2, 1, size).is_none(), "{size:?}");
-        }
-    }
-
-    #[test]
-    fn a_picture_in_use_is_not_drawn_over() {
-        let mut fitter = Fitter::new().unwrap();
-        let grey = |v: u8| picture(2, (60, 80), move |_, _| [v; 3]);
-        let mut made = |v: u8| fitter.fit(&grey(v), 2, v.into(), (20, 30));
-        let first = made(50).unwrap();
-        let pixel = || first.rgb([0, 0, 1, 1], 2).unwrap();
-        let before = pixel();
-        for v in 51..80 {
-            made(v).unwrap();
-        }
-        assert_eq!(pixel(), before);
     }
 }

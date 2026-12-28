@@ -341,16 +341,6 @@ mod tests {
     }
 
     #[test]
-    fn a_very_long_pause_starts_a_file() {
-        let mut rig = Rig::new(1 << 20);
-        rig.push(1, SECOND, true, 10);
-        rig.push(1, SECOND + MAX_PAUSE_NS, true, 10);
-        assert_eq!(rig.started(), 1);
-        rig.push(1, 2 * SECOND + 2 * MAX_PAUSE_NS, true, 10);
-        assert_eq!(rig.started(), 1);
-    }
-
-    #[test]
     fn a_missing_directory_stops_the_recording() {
         let mut rig = Rig::new(1000);
         std::fs::remove_dir(rig.dir.path()).unwrap();

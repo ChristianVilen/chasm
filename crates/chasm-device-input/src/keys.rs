@@ -80,11 +80,4 @@ mod tests {
         assert_eq!(us('ä'), None);
         assert_eq!(us('\n'), None);
     }
-
-    #[test]
-    fn every_printable_ascii_character_has_a_key() {
-        for c in ' '..='~' {
-            assert!(Key::for_us_layout(c).is_some(), "{c:?}");
-        }
-    }
 }

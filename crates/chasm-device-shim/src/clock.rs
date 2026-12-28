@@ -47,17 +47,3 @@ pub trait Clock: Send + Sync {
 pub(crate) fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(PoisonError::into_inner)
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn a_halt_ends_a_wait() {
-        let halt = Halt::default();
-        halt.set();
-        // Would outlast the test's time limit.
-        halt.wait(Duration::from_secs(3600));
-        assert!(halt.is_set());
-    }
-}

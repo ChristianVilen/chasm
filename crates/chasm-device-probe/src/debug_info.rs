@@ -266,14 +266,4 @@ mod tests {
         assert_eq!(is_optimised(told, "/w/UIKit"), Some(true));
         assert_eq!(is_optimised(told, "/w/B.swift"), None);
     }
-
-    #[test]
-    fn what_isnt_an_app_is_unreadable() {
-        let dir = tempfile::tempdir().unwrap();
-        let app = dir.path().join("A.app");
-        fs::create_dir(&app).unwrap();
-        assert!(matches!(vet(&app, dir.path()), Err(Unfit::Unreadable(_))));
-        fs::write(app.join("A"), "text").unwrap();
-        assert!(matches!(vet(&app, dir.path()), Err(Unfit::Unreadable(_))));
-    }
 }

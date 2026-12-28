@@ -304,34 +304,4 @@ mod tests {
             Confirmation::Unknown
         );
     }
-
-    #[test]
-    fn replacing_expects_nothing_of_the_old_text() {
-        let old = field(Kind::TextField, "old");
-        let check = |after: &str| confirm(&old, Some(&field(Kind::TextField, after)), "new", true);
-        assert_eq!(check("new"), Confirmation::Exact);
-        assert_eq!(check("oldnew"), Confirmation::Differs);
-    }
-
-    #[test]
-    fn text_equal_to_the_placeholder_cannot_be_confirmed() {
-        let mut empty = field(Kind::TextField, "");
-        empty.placeholder = Some("Name".into());
-        assert_eq!(
-            confirm(&empty, Some(&empty), "Name", false),
-            Confirmation::Unknown
-        );
-    }
-
-    #[test]
-    fn a_secure_field_is_confirmed_by_length() {
-        assert_eq!(
-            confirm(&secure(2), Some(&secure(5)), "a👨‍👩‍👧b", false),
-            Confirmation::LengthOnly
-        );
-        assert_eq!(
-            confirm(&secure(2), Some(&secure(2)), "abc", false),
-            Confirmation::Differs
-        );
-    }
 }

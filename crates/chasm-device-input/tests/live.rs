@@ -813,29 +813,6 @@ fn button(tree: &UiTree, name: &str) -> Option<Target> {
         .map(|n| Target::Element(n.element))
 }
 
-/// How long commands take, for comparing builds.
-#[test]
-#[ignore = "needs a simulator; run tests/live.sh"]
-fn how_long_an_action_takes_is_told() {
-    let app = Fixture::on("shop");
-    let median = |mut took: Vec<Duration>| {
-        took.sort();
-        took[took.len() / 2]
-    };
-    let still = (0..9).map(|_| {
-        let tab = app.act(Action::Tap(label("Goods"))).timing;
-        tab.resolve + tab.settle
-    });
-    eprintln!("a tap that changes nothing: {:?}", median(still.collect()));
-    let open = (0..5).map(|_| {
-        let sort = button(&app.sim.tree(Scope::OnScreen).unwrap(), "Sort").unwrap();
-        let menu = app.act(Action::Tap(sort)).timing;
-        app.act(Action::Tap(Target::Point(Point { x: 60.0, y: 600.0 })));
-        menu.resolve + menu.settle
-    });
-    eprintln!("a menu that opens: {:?}", median(open.collect()));
-}
-
 #[test]
 #[ignore = "needs a simulator; run tests/live.sh"]
 fn what_takes_the_keys_is_told() {

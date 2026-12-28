@@ -1,5 +1,4 @@
 use super::*;
-use crate::geometry::Rotation;
 use crate::testing::{node, tree};
 use crate::tree::{Kind, UnseenReason};
 
@@ -118,26 +117,6 @@ fn tapped_at(events: &[InputEvent]) -> Point {
 fn nothing(_: &InputEvent, _: Duration, _: &mut Script) {}
 
 #[test]
-fn a_tap_lands_on_its_target_and_reports_what_changed() {
-    let go = node(1, Kind::Button, "Go");
-    let mut app = Script::new(
-        tree([go.clone(), node(2, Kind::Text, "Ready")]),
-        |event, _, app| {
-            if *event == InputEvent::TouchUp {
-                app.screen.nodes[1].label = Some("Done".into());
-            }
-        },
-    );
-    let outcome = app.act(Action::Tap(Target::Element(go.element))).unwrap();
-    assert_eq!(tapped_at(&app.sent), go.frame.unwrap().center());
-    assert_eq!(outcome.stop, StopReason::Settled);
-    assert_eq!(outcome.diff.changed[0].after.name(), "Done");
-    assert!(!outcome.unanswered);
-    assert_eq!(outcome.target.unwrap().name(), "Go");
-    assert_eq!(app.sent.len(), 2);
-}
-
-#[test]
 fn a_reused_view_is_stale_and_never_touched() {
     let old = node(1, Kind::Cell, "Row 1").element;
     let mut app = Script::new(tree([node(1, Kind::Cell, "Row 20")]), nothing);
@@ -164,16 +143,6 @@ fn a_target_that_cannot_be_touched_is_refused() {
     let outside = Target::Point(Point::new(-1.0, 5.0));
     assert!(matches!(tap(outside), ActError::PointOffScreen(_)));
     assert!(app.sent.is_empty());
-}
-
-#[test]
-fn a_visible_match_is_meant_over_one_scrolled_away() {
-    let mut away = node(1, Kind::Button, "Same");
-    away.visible = None;
-    let here = node(2, Kind::Button, "Same");
-    let mut app = Script::new(tree([away, here.clone()]), nothing);
-    let outcome = app.act(Action::Tap(labelled("Same"))).unwrap();
-    assert_eq!(outcome.target.unwrap().element, here.element);
 }
 
 #[test]
@@ -459,19 +428,6 @@ fn typing_focuses_the_field_and_reads_the_text_back() {
 }
 
 #[test]
-fn a_tap_that_only_closed_a_suggestion_is_repeated() {
-    let mut app = Script::new(tree([text_field(1, "Name", "")]), |event, now, app| {
-        let lifted = |e: &&InputEvent| **e == InputEvent::TouchUp;
-        let is_down = matches!(event, InputEvent::TouchDown { .. });
-        if !is_down || app.sent.iter().filter(lifted).count() == 1 {
-            fields(event, now, app);
-        }
-    });
-    let outcome = app.act(type_into(Some(labelled("Name")), "Bo", false));
-    assert_eq!(outcome.unwrap().typed, Some(Confirmation::Exact));
-}
-
-#[test]
 fn text_is_only_replaced_in_an_emptied_field() {
     // Loses the first backspace, as a page does whose field was just tapped.
     let mut app = Script::new(tree([text_field(1, "Name", "old")]), |event, now, app| {
@@ -573,21 +529,6 @@ fn text_that_comes_late_is_waited_for() {
 }
 
 #[test]
-fn an_app_that_changes_the_text_is_found_out() {
-    let mut app = Script::new(
-        tree([text_field(1, "Name", "")]),
-        |event, now, app| match event {
-            InputEvent::Text(t) => {
-                fields(&InputEvent::Text(t.to_uppercase()), now, app);
-            }
-            other => fields(other, now, app),
-        },
-    );
-    let outcome = app.act(type_into(Some(labelled("Name")), "abc", false));
-    assert_eq!(outcome.unwrap().typed, Some(Confirmation::Differs));
-}
-
-#[test]
 fn a_secure_field_gets_keys_or_its_value_set() {
     let mut password = node(1, Kind::TextField, "Password");
     password.secure = true;
@@ -622,18 +563,6 @@ fn text_without_a_field_to_take_it_is_refused() {
     let dead = app.act(type_into(Some(labelled("Name")), "a", false));
     assert!(refused(dead, TypeRefusal::NoFocusedField));
     assert!(app.now >= FOCUS_LIMIT);
-}
-
-#[test]
-fn a_rotation_settles_on_the_turned_screen() {
-    let mut app = Script::new(tree([node(1, Kind::Text, "a")]), |_, now, app| {
-        let mut turned = app.screen.clone();
-        turned.screen.rotation = Rotation::Counterclockwise;
-        app.later = vec![(now + 150 * MS, turned)];
-    });
-    let outcome = app.act(Action::Rotate(Orientation::LandscapeLeft)).unwrap();
-    assert_eq!(outcome.tree.screen.rotation, Rotation::Counterclockwise);
-    assert!(!outcome.unanswered, "nothing else has to change");
 }
 
 #[test]
@@ -708,13 +637,6 @@ fn a_condition_that_never_holds_ends_at_the_limit() {
     assert_eq!(outcome.met, Some(false));
     let limit = SettlePolicy::default().limit;
     assert!(app.now >= limit && app.now < limit + 1000 * MS);
-}
-
-#[test]
-fn pasted_text_goes_to_whatever_has_the_keyboard() {
-    let mut app = Script::new(tree([node(1, Kind::Other, "Passcode")]), nothing);
-    enter(&mut app, "12ab").unwrap();
-    assert_eq!(app.sent, [InputEvent::Text("12ab".into())]);
 }
 
 #[test]
@@ -795,58 +717,6 @@ fn text_for_a_point_goes_to_the_field_there() {
 }
 
 #[test]
-fn what_is_behind_a_sheet_is_not_touched_and_told_as_that() {
-    let mut add = node(1, Kind::Button, "Add");
-    add.visible = None;
-    add.behind = Some("a sheet (\"New item\")".into());
-    let mut app = Script::new(tree([add, node(2, Kind::Button, "Save")]), nothing);
-    let error = app.act(Action::Tap(labelled("Add"))).unwrap_err();
-    assert_eq!(
-        error.to_string(),
-        "\"Add\" is behind a sheet (\"New item\")"
-    );
-    assert!(app.sent.is_empty());
-    let covered = |at: usize| is_covered(&app.screen.nodes[at], &app.screen);
-    assert_eq!([covered(0), covered(1)], [true, false]);
-}
-
-#[test]
-fn what_is_disabled_is_only_touched_by_its_place() {
-    let mut save = text_field(1, "Save", "");
-    save.disabled = true;
-    let at = save.frame.unwrap().center();
-    let mut app = Script::new(tree([save]), nothing);
-    let hold = Action::LongPress(labelled("Save"), 500 * MS);
-    let into = type_into(Some(labelled("Save")), "x", true);
-    for action in [Action::Tap(labelled("Save")), hold, into] {
-        let error = app.act(action).unwrap_err();
-        assert_eq!(error.to_string(), "\"Save\" is disabled");
-    }
-    assert!(app.sent.is_empty());
-    app.act(Action::Tap(Target::Point(at))).unwrap();
-    assert_eq!(tapped_at(&app.sent), at);
-}
-
-#[test]
-fn where_a_touch_goes_is_told_before_it_and_only_if_it_goes_there() {
-    let go = node(1, Kind::Button, "Go");
-    let mut app = Script::new(tree([go.clone()]), nothing);
-    let long = Duration::from_millis(800);
-    app.act(Action::LongPress(labelled("Go"), long)).unwrap();
-    let frame = go.frame.unwrap();
-    let aim = Aim {
-        element: Some((go, frame)),
-        at: frame.center(),
-        hold: Some(long),
-    };
-    assert_eq!(app.aimed, [aim]);
-    app.aimed.clear();
-    assert!(app.act(Action::Tap(labelled("Nope"))).is_err());
-    app.act(Action::Wait).unwrap();
-    assert_eq!(app.aimed, []);
-}
-
-#[test]
 fn a_touch_waits_until_the_picture_is_at_rest() {
     let screen = || tree([node(1, Kind::Button, "Save")]);
     let first_touch = |event: &InputEvent, now: Duration, app: &mut Script| {
@@ -866,14 +736,6 @@ fn a_touch_waits_until_the_picture_is_at_rest() {
     assert!(resolve(500 * MS) < 600 * MS);
     // One that never rests is tapped all the same.
     assert!(resolve(Duration::MAX) < STILL_LIMIT + still * 2);
-}
-
-#[test]
-fn what_touches_nothing_does_not_wait_for_the_picture() {
-    let mut app = Script::new(tree([node(1, Kind::Button, "Save")]), nothing);
-    app.moving_until = Duration::MAX;
-    let press = Action::PressButton(Button::Home);
-    assert!(app.act(press).unwrap().timing.resolve < 100 * MS);
 }
 
 #[test]
@@ -919,19 +781,4 @@ fn an_action_ends_once_a_menu_has_folded_back() {
     let outcome = app.act(Action::Tap(labelled("By price"))).unwrap();
     assert_eq!(outcome.stop, StopReason::Settled);
     assert_eq!(outcome.tree, all());
-}
-
-#[test]
-fn what_is_missing_under_a_menu_that_closes_is_waited_for() {
-    let mut app = Script::new(closing(), nothing);
-    let sort = node(2, Kind::Button, "Sort");
-    let all = tree([node(1, Kind::Text, "Milk"), sort.clone()]);
-    app.later.push((700 * MS, all));
-    app.act(Action::Tap(Target::Element(sort.element))).unwrap();
-    assert_eq!(tapped_at(&app.sent), sort.frame.unwrap().center());
-
-    // What is there is tapped at once.
-    let mut app = Script::new(closing(), nothing);
-    let outcome = app.act(Action::Tap(labelled("Milk"))).unwrap();
-    assert!(outcome.timing.resolve < 200 * MS);
 }

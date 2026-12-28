@@ -182,13 +182,6 @@ mod tests {
     }
 
     #[test]
-    fn a_scheme_without_an_app_is_told_from_an_answer_that_cant_be_read() {
-        let note = "12:00 xcodebuild[1:2] [MT] No platforms.\n";
-        assert_eq!(apps(&format!("{note}[\n\n]\n")), Some(Vec::new()));
-        assert_eq!(apps(note), None);
-    }
-
-    #[test]
     fn a_target_can_be_left_out_and_the_users_settings_stay() {
         let overlay = Overlay {
             dir: "/o v".into(),

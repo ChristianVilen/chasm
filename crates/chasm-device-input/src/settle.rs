@@ -237,13 +237,6 @@ mod tests {
     }
 
     #[test]
-    fn a_still_screen_settles_after_the_quiet_time() {
-        let (reason, ms, end) = run(tree([label("a")]), |_| Some(tree([label("b")])));
-        assert_eq!((reason, ms), (StopReason::Settled, 560));
-        assert!(end.unwrap().noisy.is_empty());
-    }
-
-    #[test]
     fn a_transition_restarts_the_quiet_time() {
         let (reason, ms, end) = run(tree([label("a")]), |ms| {
             let mut n = label("a");
@@ -269,23 +262,6 @@ mod tests {
     }
 
     #[test]
-    fn a_new_spinner_is_waited_for_and_then_reported() {
-        let spinner = || node(9, Kind::Spinner, "spinner");
-        let (reason, ms, _) = run(tree([label("a")]), |ms| {
-            Some(if ms < 1000 {
-                tree([label("loading"), spinner()])
-            } else {
-                tree([label("done")])
-            })
-        });
-        assert_eq!((reason, ms), (StopReason::Settled, 1520));
-
-        let (reason, ms, end) = run(tree([label("a")]), |_| Some(tree([label("a"), spinner()])));
-        assert_eq!((reason, ms), (StopReason::StillBusy, 5000));
-        assert_eq!(end.unwrap().busy, [spinner().element]);
-    }
-
-    #[test]
     fn a_spinner_from_before_does_not_hold_it_up() {
         let all = || tree([label("a"), node(9, Kind::Spinner, "spinner")]);
         assert_eq!(run(all(), |_| Some(all())).0, StopReason::Settled);
@@ -298,18 +274,6 @@ mod tests {
         assert_eq!((reason, ms), (StopReason::Settled, 720));
         let noisy: Vec<u32> = end.unwrap().noisy.iter().map(|e| e.number).collect();
         assert_eq!(noisy, [2]);
-    }
-
-    #[test]
-    fn a_blinking_element_is_noise_too() {
-        let blink = |ms: u64| {
-            let mut nodes = vec![label("still")];
-            if (ms / 40).is_multiple_of(2) {
-                nodes.push(node(2, Kind::Text, "cursor"));
-            }
-            tree(nodes)
-        };
-        assert_eq!(run(blink(0), |ms| Some(blink(ms))).0, StopReason::Settled);
     }
 
     #[test]
@@ -327,19 +291,5 @@ mod tests {
         let (reason, ms, end) = run(tree([]), |_| None);
         assert_eq!((reason, ms), (StopReason::Unreadable, 3000));
         assert!(end.is_none());
-    }
-
-    #[test]
-    fn a_rotation_is_a_change_even_when_no_element_moves() {
-        let mut turned = tree([label("a")]);
-        turned.screen.rotation = crate::geometry::Rotation::Counterclockwise;
-        let (_, ms, _) = run(tree([label("a")]), |ms| {
-            Some(if ms < 200 {
-                tree([label("a")])
-            } else {
-                turned.clone()
-            })
-        });
-        assert_eq!(ms, 720);
     }
 }

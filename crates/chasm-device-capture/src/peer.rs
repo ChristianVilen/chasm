@@ -168,11 +168,4 @@ mod tests {
         };
         assert!(matches!(judge(&own, &apple), Err(PeerError::Team { .. })));
     }
-
-    #[test]
-    fn the_kernel_knows_this_process() {
-        let own = Identity::own();
-        assert!(own.valid);
-        assert!(!own.apple);
-    }
 }

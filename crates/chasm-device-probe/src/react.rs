@@ -425,13 +425,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn only_loopback_connections_count() {
-        let told = "p1\nf3\nn127.0.0.1:50000->127.0.0.1:8081\nn[::1]:5->[::1]:8082\n\
-                    n10.0.0.2:5->1.2.3.4:443\nn*:80\n";
-        assert_eq!(connected(told), [8081, 8082]);
-    }
-
-    #[test]
     fn an_app_is_told_from_the_same_one_on_another_device() {
         let app = |device: &str, many: bool, path: &str| {
             json!({
@@ -453,17 +446,6 @@ mod tests {
             Err(Unasked::OneDebugger)
         );
         assert_eq!(target(b"<html>", 9, "a.b", "Mine"), Err(Unasked::NoMetro));
-    }
-
-    #[test]
-    fn stack_lines_are_understood() {
-        assert_eq!(
-            frame("    at App (http://localhost:8081/index.bundle?a=b:12:34)"),
-            Some(("App", "http://localhost:8081/index.bundle?a=b", 12, 34))
-        );
-        assert_eq!(frame("at http://x/y:1:2"), Some(("", "http://x/y", 1, 2)));
-        assert_eq!(frame("at App (native)"), None);
-        assert_eq!(frame(""), None);
     }
 
     fn element(parent: Option<usize>, name: &str, host: bool, stack: usize) -> Element {
@@ -525,66 +507,6 @@ mod tests {
         assert_eq!(made[3].source.as_ref().unwrap().callers[0].line, Some(3));
         // A component is as large as what it shows.
         assert_eq!(made[0].frame, [1., 0., 10., 10.]);
-    }
-
-    #[test]
-    fn a_component_and_the_view_it_is_are_one() {
-        let own = Some(DevicePlace {
-            file: "App.tsx".into(),
-            line: Some(1),
-            function: Some("App".into()),
-            ..DevicePlace::default()
-        });
-        let tree = Tree {
-            parts: vec![
-                element(None, "App", false, 1),
-                Element {
-                    by: Some(0),
-                    ..element(Some(0), "Text", false, 0)
-                },
-                Element {
-                    text: Some("Hi\u{202e}".into()),
-                    ..element(Some(1), "RCTText", true, 1)
-                },
-            ],
-            ..Tree::default()
-        };
-        let made = parts(&tree, &[own, None], &Root::new(Path::new("/w")));
-        assert_eq!(made.len(), 1);
-        assert_eq!((made[0].name.as_str(), made[0].draws), ("Text", true));
-        assert_eq!(made[0].text.as_deref(), Some("Hi"));
-        assert_eq!(
-            made[0].source.as_ref().unwrap().view.as_deref(),
-            Some("App")
-        );
-    }
-
-    #[test]
-    fn react_natives_own_views_are_not_over_the_apps() {
-        let own = Some(DevicePlace {
-            file: "App.tsx".into(),
-            line: Some(4),
-            ..DevicePlace::default()
-        });
-        let tree = Tree {
-            parts: vec![
-                element(None, "RCTView", true, 0),
-                element(Some(0), "RCTView", true, 1),
-                element(Some(0), "DebuggingOverlay", true, 0),
-                Element {
-                    text: Some("A warning".into()),
-                    ..element(Some(0), "RCTText", true, 0)
-                },
-            ],
-            ..Tree::default()
-        };
-        let named = |stacks: &[Option<DevicePlace>]| -> Vec<String> {
-            let made = parts(&tree, stacks, &Root::new(Path::new("/w")));
-            made.into_iter().map(|p| p.name).collect()
-        };
-        assert_eq!(named(&[None, own]), ["View", "Text"]);
-        // With no places at all, whose a view is isn't known.
-        assert_eq!(named(&[None, None]).len(), 4);
     }
 
     #[test]

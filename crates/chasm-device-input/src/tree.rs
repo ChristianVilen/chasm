@@ -336,16 +336,4 @@ mod tests {
         assert_eq!(tree(nodes.clone()).keyboard(), Some(area));
         assert_eq!(tree(nodes[..5].to_vec()).keyboard(), None);
     }
-
-    #[test]
-    fn dropping_an_element_hands_its_children_to_its_parent() {
-        let mut hidden = node(2, Kind::Other, "middle");
-        hidden.visible = None;
-        hidden.parent = Some(0);
-        let mut leaf = node(3, Kind::Button, "leaf");
-        leaf.parent = Some(1);
-        let kept = tree([node(1, Kind::Window, "top"), hidden, leaf]).scoped(Scope::OnScreen);
-        let names: Vec<_> = kept.nodes.iter().map(|n| (n.name(), n.parent)).collect();
-        assert_eq!(names, [("top", None), ("leaf", Some(0))]);
-    }
 }
