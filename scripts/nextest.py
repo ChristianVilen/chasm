@@ -274,6 +274,15 @@ def cacheable_pkg_config() -> None:
         os.environ["PKG_CONFIG"] = "chasm-pkg-config"
 
 
+def spoil_freed_memory() -> None:
+    """Has glibc overwrite memory as it is freed, so that a test that uses it
+    afterwards fails here too, as it does on macOS."""
+    # Its cache of small blocks for each thread leaves them as they were.
+    os.environ.setdefault(
+        "GLIBC_TUNABLES", "glibc.malloc.perturb=165:glibc.malloc.tcache_count=0"
+    )
+
+
 def leave_channel() -> None:
     """Drops the caller's channel. A terminal of the installed app names the
     user's own there, and tests and what they start would inherit it."""
@@ -321,6 +330,7 @@ def run_tests(args: list[str]) -> int:
     """Runs the tests and, on GitHub Actions, keeps their JUnit report."""
     if on_actions():
         keep_report(before=True)
+    spoil_freed_memory()
     with own_tmp() as tmp:
         status = run(["cargo", "nextest", "run", *args], env={**os.environ, "TMPDIR": tmp})
     if on_actions():
