@@ -65,6 +65,9 @@ pub enum RowKey {
     Pending(ScopeId),
     /// The files a finished turn of the main transcript edited.
     Files(TurnId),
+    /// The agent starting again for a prompt on its way, above it, where
+    /// the notice that it started goes.
+    Restarting,
     /// What the latest turn is doing or did, below everything else.
     Status,
 }
@@ -104,8 +107,8 @@ pub struct Row {
     /// The turn a run row folds the work of, once it is over: its header
     /// sums up its members even when there is only one.
     pub fold: Option<TurnId>,
-    /// How long the latest turn worked, when known: on its fold, or, if
-    /// it ran no tools, on the status row.
+    /// How long a turn worked, when known: on its fold, or, if it ran no
+    /// tools, on the row that offers what its reply does.
     pub worked: Option<i64>,
     /// A reply that ends its turn, once the turn is over: it offers what
     /// can be done with it, unless the status row below offers that.
@@ -151,7 +154,18 @@ pub struct Tail {
     ///
     /// [`ItemId::for_action`]: chasm_model::ItemId::for_action
     pub prompts: Vec<(ItemId, u64)>,
+    /// The agent starts again for the first of them.
+    pub restart: Option<Restart>,
     pub status: Option<Status>,
+}
+
+/// A new run on its way after one that ended.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Restart {
+    /// When the last run ended.
+    pub ended_ms: i64,
+    /// The rules it is given again.
+    pub rules: Vec<chasm_model::PermissionRule>,
 }
 
 /// What the latest turn is doing, or how it ended. It stays one row of
@@ -290,6 +304,9 @@ pub struct ChatModel {
     /// The main transcript's finished turns: the reply that ends each, if
     /// one does, and whether its work folds, as it ran a tool.
     ended: HashMap<TurnId, (Option<ItemId>, bool)>,
+    /// How long the turns this view saw as the latest worked, so that one
+    /// still says so once a later prompt is sent.
+    worked: HashMap<TurnId, i64>,
     /// A call the next projection opens the explored row of, if it is in
     /// one.
     reveal: Option<ItemId>,
@@ -362,9 +379,24 @@ impl ChatModel {
         let working = self.running.is_some();
         self.scope(&ScopeId::Main {}, 0, main, working, &mut out);
         self.reveal = None;
+        if let Some(Status::Ended {
+            turn,
+            outcome: Outcome::Completed,
+            ms: Some(ms),
+        }) = tail.status
+        {
+            self.worked.insert(turn, ms);
+        }
+        self.say_worked(&mut out);
+        let mut restart = (tail.restart.as_ref())
+            .filter(|restart| !main.is_some_and(|view| tells_restart(view, restart)));
         for (id, ver) in &tail.prompts {
             if main.is_some_and(|v| v.get(id).is_some()) {
                 continue;
+            }
+            if let Some(restart) = restart.take() {
+                let ver = rehash(0, restart.rules.len());
+                out.push((row(RowKey::Restarting, 0, ver), Kind::Other));
             }
             let key = RowKey::Item(ScopeId::Main {}, id.clone());
             let mut h = DefaultHasher::new();
@@ -384,8 +416,9 @@ impl ChatModel {
             let mut h = DefaultHasher::new();
             shape.hash(&mut h);
             let mut foot = row(RowKey::Status, 0, h.finish());
-            // After a move the turn before it is over and done with: its
-            // reply offers its own actions, above the note of the move.
+            // After a move or the agent's end, the turn before it is over
+            // and done with: its reply offers its own actions, above the
+            // note.
             let left = matches!(
                 status,
                 Status::Ended {
@@ -394,40 +427,36 @@ impl ChatModel {
                 }
             ) && main.is_some_and(|view| {
                 matches!(out.last(), Some((Row { key: RowKey::Item(_, id), .. }, _))
-                    if view.get(id).is_some_and(is_move))
+                    if view.get(id).is_some_and(ends_stretch))
             });
-            if let Status::Ended { turn, outcome, ms } = status {
+            if matches!(status, Status::Ended { .. }) && !left {
                 // The latest turn's rows, after its prompt.
                 let start = out
                     .iter()
                     .rposition(|(_, k)| *k == Kind::User)
                     .map_or(0, |at| at + 1);
-                let turn_rows = &mut out[start..];
                 // The status row offers what the reply that ends the turn
                 // offers, where it said what the turn was doing, so the
                 // turn's end moves nothing; the reply gains its own room
                 // for them once the next prompt is sent.
-                if !left
-                    && let Some((r, _)) =
-                        (turn_rows.iter_mut()).rfind(|(r, _)| r.depth == 0 && r.ends_turn)
+                if let Some((r, _)) =
+                    (out[start..].iter_mut()).rfind(|(r, _)| r.depth == 0 && r.ends_turn)
                     && let RowKey::Item(_, id) = &r.key
                 {
                     r.ends_turn = false;
                     r.ver = rehash(r.ver, "actions below");
                     foot.members.push(id.clone());
                 }
-                // How long a completed turn worked shows on its fold, or
-                // else on the status row.
-                if let (Outcome::Completed, Some(ms)) = (outcome, ms) {
-                    match (turn_rows.iter_mut())
-                        .rfind(|(r, _)| r.depth == 0 && r.fold == Some(turn))
-                    {
-                        Some((r, _)) => {
-                            r.worked = Some(ms);
-                            r.ver = rehash(r.ver, ms);
-                        }
-                        None => foot.worked = Some(ms),
-                    }
+                // A completed turn without a fold says here how long it
+                // worked.
+                if let Status::Ended {
+                    turn,
+                    outcome: Outcome::Completed,
+                    ms: Some(ms),
+                } = status
+                    && !out[start..].iter().any(|(r, _)| r.fold == Some(turn))
+                {
+                    foot.worked = Some(ms);
                 }
                 foot.ver = rehash(foot.ver, (&foot.members, foot.worked));
             }
@@ -436,6 +465,31 @@ impl ChatModel {
             }
         }
         spaced(out)
+    }
+
+    /// Has each turn whose time is known say how long it worked: on its
+    /// fold, else on the reply that ends it.
+    fn say_worked(&self, out: &mut [(Row, Kind)]) {
+        if self.worked.is_empty() {
+            return;
+        }
+        let mut replies: HashMap<&ItemId, i64> = HashMap::new();
+        for (turn, (reply, folds)) in &self.ended {
+            if let (Some(reply), false, Some(ms)) = (reply, folds, self.worked.get(turn)) {
+                replies.insert(reply, *ms);
+            }
+        }
+        for (row, _) in out.iter_mut().filter(|(r, _)| r.depth == 0) {
+            let ms = match (&row.fold, &row.key) {
+                (Some(turn), _) => self.worked.get(turn).copied(),
+                (None, RowKey::Item(_, id)) if row.ends_turn => replies.get(id).copied(),
+                _ => None,
+            };
+            if let Some(ms) = ms {
+                row.worked = Some(ms);
+                row.ver = rehash(row.ver, ms);
+            }
+        }
     }
 
     /// The rows of `scope` alone, as the transcript of its own view: at
@@ -1003,6 +1057,29 @@ fn is_move(row: &TimelineRow) -> bool {
             notice: Notice::Moved { .. }
         }
     )
+}
+
+/// Whether `row` notes that what came before it is over: the agent went on
+/// elsewhere, ended or started again.
+fn ends_stretch(row: &TimelineRow) -> bool {
+    is_move(row)
+        || matches!(
+            row.item.body,
+            ItemBody::Notice {
+                notice: Notice::RunEnded { .. } | Notice::Restarted { .. }
+            }
+        )
+}
+
+/// Whether `view` says that the agent started again as `restart` has it,
+/// or ends in a note that will say it.
+fn tells_restart(view: &TimelineView, restart: &Restart) -> bool {
+    let started = (view.rows.values().rev())
+        .find(|row| restart_rules(row).is_some())
+        .is_some_and(|row| row.item.at_ms >= restart.ended_ms);
+    started
+        || (view.rows.values().next_back())
+            .is_some_and(|last| is_rewind(last) || (is_move(last) && restart.rules.is_empty()))
 }
 
 pub(super) fn restart_rules(row: &TimelineRow) -> Option<&[chasm_model::PermissionRule]> {
@@ -2396,6 +2473,7 @@ mod tests {
         let key = RowKey::Item(ScopeId::Main {}, id.clone());
         let sent = Tail {
             prompts: vec![(id.clone(), 1)],
+            restart: None,
             status: Some(Status::Working {
                 since_ms: 5,
                 prior_ms: 0,
@@ -2456,6 +2534,7 @@ mod tests {
         // The turn ends: the status row changes in place.
         let ended = Tail {
             prompts: Vec::new(),
+            restart: None,
             status: Some(Status::Ended {
                 turn: TurnId {
                     run: chasm_model::RunSeq(1),
@@ -2469,5 +2548,74 @@ mod tests {
         let patch = diff(&after, &done);
         assert!(patch.splices.is_empty());
         assert_eq!(patch.remeasure, vec![done.len() - 1..done.len()]);
+    }
+
+    /// A prompt sent to an agent that ended moves nothing after its send:
+    /// the line that tells of the restart is above it from the start, and the
+    /// notice takes that line's place. The reply's actions and time stay put.
+    #[test]
+    fn a_restart_moves_neither_the_prompt_it_is_for_nor_the_last_reply() {
+        let mut model = ChatModel::default();
+        let exit = |pos| {
+            let outcome = chasm_model::RunOutcome::Exited {
+                status: Some(0),
+                signal: None,
+            };
+            let mut row = item(
+                pos,
+                ItemBody::Notice {
+                    notice: Notice::RunEnded { outcome },
+                },
+            );
+            row.item.at_ms = 50;
+            row
+        };
+        let mut earlier = restart(0, Vec::new());
+        earlier.item.at_ms = 10;
+        let rows = vec![earlier, in_turn(1, prompt(1)), in_turn(1, text(2)), exit(3)];
+        let mut feed = Feed::new(rows, 4, None);
+        let ended = Tail {
+            status: Some(Status::Ended {
+                turn: turn(1),
+                outcome: Outcome::Completed,
+                ms: Some(8000),
+            }),
+            ..Tail::default()
+        };
+        let before = feed.project_with(&mut model, &ended);
+        let reply = |rows: &[Row]| (rows[2].ends_turn, rows[2].worked, rows[2].ver);
+        assert!(!before.iter().any(|r| r.key == RowKey::Status));
+        assert_eq!((before[2].ends_turn, before[2].worked), (true, Some(8000)));
+
+        let id = ItemId::for_action(chasm_client::new_action_id());
+        let sent = Tail {
+            prompts: vec![(id.clone(), 1)],
+            restart: Some(Restart {
+                ended_ms: 50,
+                rules: Vec::new(),
+            }),
+            status: Some(Status::Working {
+                since_ms: 60,
+                prior_ms: 0,
+            }),
+        };
+        let starting = feed.project_with(&mut model, &sent);
+        let prompt = RowKey::Item(ScopeId::Main {}, id);
+        assert_eq!(
+            keys(&starting[before.len()..]),
+            [RowKey::Restarting, prompt, RowKey::Status]
+        );
+        assert_eq!(reply(&starting), reply(&before));
+
+        let mut started = restart(4, Vec::new());
+        started.item.at_ms = 60;
+        feed.delta(vec![upsert(started)]);
+        let running = feed.project_with(&mut model, &sent);
+        assert_eq!(running.len(), starting.len());
+        assert_eq!(
+            keys(&running[before.len() + 1..]),
+            keys(&starting[before.len() + 1..])
+        );
+        assert_eq!(running[before.len()].gap, starting[before.len()].gap);
     }
 }

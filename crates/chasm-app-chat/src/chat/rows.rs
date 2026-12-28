@@ -184,6 +184,10 @@ impl ChatView {
             }
             RowKey::Watch(id) => self.watch_card(id, cx),
             RowKey::Automation(id) => self.automation_card(*id, ix, cx),
+            RowKey::Restarting => {
+                let rules = self.restart.as_ref().map_or(&[][..], |r| &r.rules);
+                restarting_row(rules, self.select_at(ix, 0))
+            }
             RowKey::Status => match self.status {
                 // The question's card says it waits on the user.
                 Some(super::model::Status::Waiting) if !self.asked_rows(cx).is_empty() => {
@@ -207,7 +211,17 @@ impl ChatView {
                             },
                         text_total,
                         ..
-                    }) => self.text_part(item, text, *text_total, *n, row.ends_turn, ix, &me, cx),
+                    }) => self.text_part(
+                        item,
+                        text,
+                        *text_total,
+                        *n,
+                        row.ends_turn,
+                        row.worked,
+                        ix,
+                        &me,
+                        cx,
+                    ),
                     _ => div().into_any_element(),
                 }
             }
@@ -260,7 +274,17 @@ impl ChatView {
                 {
                     return frame(
                         &row,
-                        self.text_part(item, text, *text_total, 0, row.ends_turn, ix, &me, cx),
+                        self.text_part(
+                            item,
+                            text,
+                            *text_total,
+                            0,
+                            row.ends_turn,
+                            row.worked,
+                            ix,
+                            &me,
+                            cx,
+                        ),
                     );
                 }
                 let members = || -> Vec<TimelineRow> {
@@ -390,7 +414,7 @@ impl ChatView {
             ),
             ItemBody::AssistantText { text, .. } => {
                 let me = cx.entity().downgrade();
-                self.text_part(item, text, row.text_total, 0, false, ix, &me, cx)
+                self.text_part(item, text, row.text_total, 0, false, None, ix, &me, cx)
             }
             ItemBody::AsyncQuestions { context, questions } => {
                 let mut body = div().flex().flex_col().gap(style::space::S10);

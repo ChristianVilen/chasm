@@ -452,6 +452,19 @@ pub(in crate::chat::rows) fn notice_row(
     notice_with_rules(notice, action, select, rules)
 }
 
+/// The [`Notice::Restarted`] to come, while the agent starts.
+pub(in crate::chat) fn restarting_row(rules: &[PermissionRule], select: Select) -> AnyElement {
+    divider(
+        with_kept_rules("Starting the agent again…".to_owned(), rules),
+        style::faint(),
+        None,
+        None,
+        select,
+        kept_rules_tip(rules),
+        false,
+    )
+}
+
 pub(in crate::chat::rows) fn notice_with_rules(
     notice: &Notice,
     action: Option<AnyElement>,

@@ -117,7 +117,7 @@ use std::time::Instant;
 use chasm_client::{TimelineView, View};
 use chasm_editor::Editor;
 use chasm_markup_view::MarkupStyle;
-use chasm_model::{ItemBody, ItemId, ItemStatus, Request, RequestId, ScopeId, SessionId};
+use chasm_model::{ItemBody, ItemId, ItemStatus, Request, RequestId, RunState, ScopeId, SessionId};
 use chasm_protocol::{FetchBody, FetchReq, FindingId, ItemRev, LiveSnapshot, Topic};
 use chasm_ui::bounce::{Bounce, ListBounce};
 use chasm_ui::selectable::{self, Scroller, TextSelection};
@@ -346,6 +346,9 @@ pub struct ChatView {
     /// The effort and mode the `Index` stopped naming once chasmd gave
     /// them to the agent, shown until the agent reports another.
     handed: settings::Handed,
+    /// The run that starts for the prompts in [`Self::sent`], from their
+    /// send on.
+    restart: Option<model::Restart>,
     /// chasmd is looking again at which harnesses can run, for the blank
     /// chat's Recheck.
     rechecking: bool,
@@ -1039,6 +1042,7 @@ impl ChatView {
             start_defaults: HashMap::new(),
             there: settings::There::default(),
             handed: settings::Handed::default(),
+            restart: None,
             rechecking: false,
             awaits_agent: false,
             setup_copied: None,
@@ -2442,6 +2446,20 @@ impl ChatView {
         };
         let sent: Vec<Pending> = sent.into_iter().cloned().collect();
         let mut status = model::status(state, sent.first().map(|p| p.sent_ms));
+        let restart = match (&state.run, sent.first()) {
+            (RunState::Ended { outcome, at_ms, .. }, Some(prompt))
+                if *at_ms < prompt.sent_ms
+                    && !matches!(outcome, chasm_model::RunOutcome::SpawnFailed { .. }) =>
+            {
+                Some(model::Restart {
+                    ended_ms: *at_ms,
+                    rules: state.allow_rules.clone(),
+                })
+            }
+            // `Live` can tell of the run before the transcript does.
+            (RunState::Running { .. }, Some(_)) => self.restart.take(),
+            _ => None,
+        };
         // Context commands and queued goals have notices of their own.
         let harness = self.harness();
         let sent: Vec<Pending> = (sent.into_iter())
@@ -2484,7 +2502,12 @@ impl ChatView {
             .retain(|_, at| at.elapsed().as_millis() < 2 * LANDING_FRESH_MS as u128);
         self.sent = sent;
         self.status = status;
-        Tail { prompts, status }
+        self.restart.clone_from(&restart);
+        Tail {
+            prompts,
+            restart,
+            status,
+        }
     }
 
     /// `rows` with each reply's text cut into a row per part, so a delta

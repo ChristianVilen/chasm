@@ -49,7 +49,8 @@ pub(in crate::chat::rows) fn cut_note(
 impl ChatView {
     /// Part `n` of reply `item`'s `text`, as row `ix`; the last has the
     /// caret, or the note on a reply cut off, under it, or, if the reply
-    /// `ends_turn`, its actions. Where the row carries only the
+    /// `ends_turn`, its actions, then how long the turn `worked`, if given.
+    /// Where the row carries only the
     /// start of the reply, `total` bytes long whole, the last part is
     /// followed by a button that reads the rest, and once read all of it
     /// is drawn.
@@ -61,6 +62,7 @@ impl ChatView {
         total: Option<u64>,
         n: usize,
         ends_turn: bool,
+        worked: Option<i64>,
         ix: usize,
         me: &WeakEntity<ChatView>,
         cx: &App,
@@ -143,9 +145,10 @@ impl ChatView {
                 let active = self.mode == crate::chat::Mode::Active;
                 let shown = active && (latest || self.actions_shown(&item.id));
                 // Finding when it used the device goes through its turn.
+                let after = worked.map(|ms| ended_text(Outcome::Completed, Some(ms)));
                 let actions = shown
                     .then(|| self.device_moment(item, cx))
-                    .and_then(|at| self.reply_actions(item, total, None, at, !latest, me))
+                    .and_then(|at| self.reply_actions(item, total, after, at, !latest, me))
                     .unwrap_or_else(|| div().h(style::r(REPLY_ACTIONS_H)));
                 body = body.child(actions.mt(style::space::S4).ml(style::r(-4.)));
                 if active {
