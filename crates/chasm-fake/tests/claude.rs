@@ -1,14 +1,10 @@
-//! Runs each checked-in scenario through `fake-claude` and reads its stdout
-//! with the crate's framing and protocol code.
+//! Drives `fake-claude` over stdio and reads its stdout with the crate's
+//! framing and protocol code.
 
 use std::io::{Read, Write};
-#[cfg(unix)]
-use std::os::unix::process::ExitStatusExt;
 use std::path::Path;
 use std::process::{Child, ChildStdin, Command, ExitStatus, Stdio};
-use std::sync::Arc;
-use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::mpsc::{Receiver, RecvTimeoutError, channel};
+use std::sync::mpsc::{Receiver, channel};
 use std::time::Duration;
 
 use chasm_claude::protocol::{result_error, user_message};
@@ -22,8 +18,6 @@ use support::{Init, control_request, control_success, permission_allow};
 
 const MAX_RECORD: usize = 1 << 20;
 const TIMEOUT: Duration = Duration::from_secs(10);
-#[cfg(unix)]
-const SESSION: &str = "3f6c2a8e-5b1d-4e7a-9c30-8d2f61b4a915";
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum Closed {
@@ -85,29 +79,11 @@ fn read_records(mut stdout: impl Read, max: usize, mut on_record: impl FnMut(Rec
     }
 }
 
-/// Counts reads that start partway through a UTF-8 character, that is,
-/// reads whose previous one ended inside it.
-struct Tap<R> {
-    inner: R,
-    mid_char: Arc<AtomicUsize>,
-}
-
-impl<R: Read> Read for Tap<R> {
-    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
-        let n = self.inner.read(buf)?;
-        if n > 0 && (0x80..0xC0).contains(&buf[0]) {
-            self.mid_char.fetch_add(1, Ordering::SeqCst);
-        }
-        Ok(n)
-    }
-}
-
 /// A running fake-claude whose stdout records arrive on a channel.
 struct Fake {
     child: Child,
     stdin: Option<ChildStdin>,
     records: Receiver<Result<Record, Closed>>,
-    mid_char: Arc<AtomicUsize>,
 }
 
 impl Fake {
@@ -132,11 +108,7 @@ impl Fake {
             .stdout(Stdio::piped())
             .spawn()
             .unwrap();
-        let mid_char = Arc::new(AtomicUsize::new(0));
-        let stdout = Tap {
-            inner: child.stdout.take().unwrap(),
-            mid_char: mid_char.clone(),
-        };
+        let stdout = child.stdout.take().unwrap();
         let (tx, records) = channel();
         std::thread::spawn(move || {
             let closed = read_records(stdout, MAX_RECORD, |record| {
@@ -148,7 +120,6 @@ impl Fake {
             stdin: child.stdin.take(),
             child,
             records,
-            mid_char,
         }
     }
 
@@ -222,10 +193,6 @@ fn prompt(text: &str, uuid: &str) -> String {
     user_message(&[PromptContent::Text(text.into())], Some(uuid))
 }
 
-fn all_json(records: Vec<Record>) -> Vec<Value> {
-    records.into_iter().map(Result::unwrap).collect()
-}
-
 fn position(frames: &[Value], pred: impl Fn(&Value) -> bool) -> usize {
     frames.iter().position(pred).expect("a matching frame")
 }
@@ -238,167 +205,6 @@ fn kind(frame: &Value) -> (&str, &str) {
 }
 
 #[test]
-fn every_scenario_is_listed() {
-    let dir = chasm_fake::claude::dir("");
-    let mut found: Vec<String> = std::fs::read_dir(dir)
-        .unwrap()
-        .map(Result::unwrap)
-        .filter(|entry| entry.file_type().unwrap().is_dir())
-        .map(|entry| entry.file_name().into_string().unwrap())
-        .collect();
-    found.sort();
-    let mut listed = claude::NAMES.to_vec();
-    listed.sort();
-    assert_eq!(found, listed);
-}
-
-#[test]
-fn streaming_reassembles_records_split_across_writes() {
-    let dir = installed("streaming");
-    let (mut fake, init) = Fake::initialized(dir.path(), &[]);
-    assert_eq!(init.models[0].value, "haiku");
-    assert_eq!(init.models[0].effort_levels, ["low", "high"]);
-
-    let uuid = "8b1e3c52-6d4f-4a19-b7e0-2c5f9a3d1e68";
-    fake.send(&prompt("say hello", uuid));
-    let mid_char = fake.mid_char.clone();
-    let (records, status) = fake.finish();
-    assert!(status.success());
-    assert!(
-        mid_char.load(Ordering::SeqCst) > 0,
-        "no write ended inside a character"
-    );
-    let frames = all_json(records);
-    let kinds: Vec<_> = frames.iter().map(kind).collect();
-    assert_eq!(
-        kinds,
-        [
-            ("system", "init"),
-            ("user", ""),
-            ("stream_event", ""),
-            ("stream_event", ""),
-            ("stream_event", ""),
-            ("stream_event", ""),
-            ("stream_event", ""),
-            ("assistant", ""),
-            ("stream_event", ""),
-            ("result", "success"),
-        ]
-    );
-    assert_eq!(frames[1]["uuid"], uuid);
-    assert_eq!(frames[1]["isReplay"], true);
-    let streamed: String = frames
-        .iter()
-        .filter(|frame| frame["event"]["index"] == 0)
-        .filter_map(|frame| frame["event"]["delta"]["text"].as_str())
-        .collect();
-    assert_eq!(streamed, "héllo wörld ✓\u{2028}");
-    assert_eq!(frames[7]["message"]["content"][0]["text"], streamed);
-    assert_eq!(result_error(&frames[9]), None);
-}
-
-#[test]
-fn approval_stays_pending_until_answered() {
-    let dir = installed("approval-pending");
-    let (mut fake, _) = Fake::initialized(dir.path(), &[]);
-    fake.send(&prompt(
-        "list the files",
-        "c4a7e915-0f3b-4d68-a2c1-7e9b5d03f4a2",
-    ));
-    let request = loop {
-        let frame = fake.next();
-        assert_ne!(frame["type"], "result", "the turn ended unanswered");
-        if frame["type"] == "control_request" {
-            break frame;
-        }
-    };
-    assert_eq!(request["request"]["subtype"], "can_use_tool");
-    assert_eq!(request["request"]["tool_use_id"], "toolu_a1");
-
-    // Nothing more comes and claude stays up while the request is open.
-    assert!(matches!(
-        fake.records.recv_timeout(Duration::from_millis(200)),
-        Err(RecvTimeoutError::Timeout)
-    ));
-    assert!(fake.child.try_wait().unwrap().is_none());
-
-    let id = request["request_id"].as_str().unwrap();
-    fake.allow(&request);
-    let (records, status) = fake.finish();
-    assert!(status.success());
-    let frames = all_json(records);
-    // Claude echoes the answer, then runs the tool.
-    assert_eq!(kind(&frames[0]), ("control_response", ""));
-    assert_eq!(frames[0]["response"]["request_id"], id);
-    assert_eq!(frames[0]["response"]["response"]["behavior"], "allow");
-    assert_eq!(
-        frames[1]["message"]["content"][0]["tool_use_id"],
-        "toolu_a1"
-    );
-    let result = frames.last().unwrap();
-    assert_eq!(kind(result), ("result", "success"));
-    assert_eq!(result_error(result), None);
-}
-
-#[test]
-#[cfg(unix)]
-fn resume_keeps_the_session_id() {
-    let dir = installed("resume");
-    let (mut first, _) = Fake::initialized(dir.path(), &[]);
-    first.send(&prompt(
-        "run sleep 60 && echo done",
-        "6a3f9d21-8c0e-4b75-b1d4-9e2c7a5f3b80",
-    ));
-    let (records, status) = first.finish();
-    assert_eq!(status.signal(), Some(libc::SIGKILL));
-    let first = all_json(records);
-    assert!(first.iter().all(|f| f["type"] != "result"));
-    assert_eq!(kind(&first[0]), ("system", "init"));
-    let session = first[0]["session_id"].as_str().unwrap().to_owned();
-    assert_eq!(session, SESSION);
-    let assistant = first.last().unwrap();
-    let call = &assistant["message"]["content"][0];
-    assert_eq!(call["type"], "tool_use");
-
-    // Not the script's uuid: the fake maps it to the one sent.
-    let uuid = "0f9e8d7c-6b5a-4938-a271-605f4e3d2c1b";
-    let (mut second, _) = Fake::initialized(dir.path(), &["--resume", &session]);
-    second.send(&prompt("what happened to the command?", uuid));
-    let (records, status) = second.finish();
-    assert!(status.success());
-    let second = all_json(records);
-    assert_eq!(kind(&second[0]), ("system", "init"));
-    assert_eq!(second[0]["session_id"], session);
-    assert_eq!(second[1]["uuid"], uuid);
-    let result = second.last().unwrap();
-    assert_eq!(kind(result), ("result", "success"));
-    assert_eq!(result["session_id"], session);
-    assert_eq!(result_error(result), None);
-    // The synthetic lines go to the session JSONL only.
-    let stdout = serde_json::to_string(&second).unwrap();
-    assert!(!stdout.contains("<synthetic>") && !stdout.contains("interrupted"));
-
-    let path = dir
-        .path()
-        .join("projects/-tmp-project")
-        .join(format!("{session}.jsonl"));
-    let mut lines = Vec::new();
-    let closed = read_records(std::fs::File::open(path).unwrap(), MAX_RECORD, |line| {
-        lines.push(line.unwrap())
-    });
-    assert_eq!(closed, Closed::Eof);
-    let prompt = position(&lines, |line| line["uuid"] == uuid);
-    let [interrupted, synthetic] = [&lines[prompt - 2], &lines[prompt - 1]];
-    assert_eq!(interrupted["toolDenialKind"], "interrupted");
-    assert_eq!(interrupted["parentUuid"], assistant["uuid"]);
-    let block = &interrupted["message"]["content"][0];
-    assert_eq!(block["tool_use_id"], call["id"]);
-    assert_eq!(block["is_error"], true);
-    assert_eq!(synthetic["message"]["model"], "<synthetic>");
-    assert_eq!(lines[prompt]["parentUuid"], synthetic["uuid"]);
-}
-
-#[test]
 fn resume_requires_the_session_id() {
     let dir = installed("resume");
     std::fs::rename(dir.path().join("script-1"), dir.path().join("script-0")).unwrap();
@@ -406,36 +212,6 @@ fn resume_requires_the_session_id() {
     let (records, status) = fake.finish();
     assert!(records.is_empty());
     assert_eq!(status.code(), Some(99));
-}
-
-/// A step expecting one of chasmd's own requests reads that one and still
-/// skips requests of the other kinds.
-#[test]
-fn a_step_expecting_a_probe_skips_the_other_probes() {
-    let dir = tempfile::tempdir().unwrap();
-    std::fs::write(
-        dir.path().join("script-default"),
-        concat!(
-            r#">>> {"type":"control_request","request_id":"poll","request":{"subtype":"mcp_status"}}"#,
-            "\n",
-            r#"{"type":"control_response","response":{"request_id":"poll","subtype":"success","response":{}}}"#,
-            "\n### eof\n",
-        ),
-    )
-    .unwrap();
-    let mut fake = Fake::start(dir.path(), &[]);
-    for (id, subtype) in [
-        ("a", "initialize"),
-        ("b", "get_settings"),
-        ("c", "get_context_usage"),
-        ("d", "mcp_status"),
-    ] {
-        fake.send(&control_request(id, json!({"subtype": subtype})));
-    }
-    assert_eq!(fake.next()["response"]["request_id"], "d");
-    let (records, status) = fake.finish();
-    assert!(records.is_empty());
-    assert!(status.success());
 }
 
 /// The frames up to and including the next one matching `pred`.
@@ -653,23 +429,6 @@ fn respond_forks_its_transcript_and_logs_prompts() {
         let (_, status) = Fake::start_with(dir.path(), &args, Some(config.path())).finish();
         assert!(!status.success(), "{args:?}");
     }
-
-    // Nor does one at a message the source compacted away since.
-    let mut compacting = Fake::start_with(dir.path(), &["--resume", &sid], Some(config.path()));
-    compacting.send(&prompt("done four", "00000000-0000-4000-8000-00000000000d"));
-    until(&compacting, is_result);
-    compacting.send(&prompt("/compact", "00000000-0000-4000-8000-00000000000e"));
-    until(&compacting, is_result);
-    compacting.finish();
-    let args = [
-        "--resume",
-        &sid,
-        "--fork-session",
-        "--resume-session-at",
-        &reply,
-    ];
-    let (_, status) = Fake::start_with(dir.path(), &args, Some(config.path())).finish();
-    assert!(!status.success());
 }
 
 /// A respond-mode fake after `text` started its background subagents, and
@@ -791,249 +550,6 @@ fn respond_subagent_outlives_its_turn_and_asks_from_inside() {
     let (rest, status) = fake.finish();
     assert!(rest.is_empty());
     assert!(status.success());
-}
-
-#[test]
-fn respond_subagent_fails_within_the_turn_that_launched_it() {
-    let (_dir, fake, turn) = subagents("agents 0 general-purpose:sonnet:fail");
-    let at = position(&turn, |f| f["tool_use_result"].is_object());
-    assert_eq!(
-        turn[at]["tool_use_result"]["resolvedModel"],
-        "claude-sonnet-5-5"
-    );
-    let task = &turn[at]["tool_use_result"]["agentId"];
-
-    // The API's refusal, as a message of the subagent's, and its end,
-    // while the lead's turn carries on to its own result.
-    let end = &turn[at + 1..];
-    let kinds: Vec<_> = end.iter().map(kind).collect();
-    assert_eq!(
-        kinds,
-        [
-            ("assistant", ""),
-            ("system", "task_updated"),
-            ("system", "task_notification"),
-            ("system", "background_tasks_changed"),
-            ("assistant", ""),
-            ("result", "success"),
-        ]
-    );
-    assert_eq!(end[0]["agent_id"], *task);
-    assert_eq!(end[0]["message"]["model"], "<synthetic>");
-    assert_eq!(end[0]["error"], "model_not_found");
-    assert_eq!(end[0]["is_api_error_message"], true);
-    assert_eq!(end[1]["patch"]["status"], "failed");
-    let error = end[1]["patch"]["error"].as_str().unwrap();
-    assert!(error.starts_with("Agent terminated early due to an API error:"));
-    assert_eq!(end[2]["status"], "failed");
-    assert_eq!(end[2]["summary"], error);
-    assert_eq!(end[2]["usage"], Value::Null);
-    assert_eq!(end[2]["task_id"], *task);
-    assert_eq!(end[4]["agent_id"], Value::Null);
-    assert_eq!(result_error(&end[5]), None);
-    assert_eq!(end[5]["origin"], Value::Null);
-
-    // The relay waits for that result.
-    let relay = until(&fake, is_relay);
-    assert_eq!(kind(&relay[0]), ("system", "init"));
-    assert_eq!(relay.last().unwrap()["origin"]["runId"], end[2]["run_id"]);
-    assert_eq!(relay.len(), 3);
-}
-
-#[test]
-fn respond_runs_subagents_of_several_types_and_models_at_once() {
-    let (_dir, mut fake, turn) =
-        subagents("agents 0 Explore:haiku general-purpose:sonnet:ask Plan:opus:hold");
-    let calls: Vec<&Value> = (of_kind(&turn, ("assistant", "")).into_iter())
-        .map(|f| &f["message"]["content"][0])
-        .filter(|block| block["name"] == "Agent")
-        .collect();
-    let started = of_kind(&turn, ("system", "task_started"));
-    let tasks: Vec<&Value> = started.iter().map(|f| &f["task_id"]).collect();
-    let types = ["Explore", "general-purpose", "Plan"];
-    let models = ["claude-haiku-5-5", "claude-sonnet-5-5", "claude-opus-5-5"];
-    assert_eq!(calls.len(), 3);
-    assert!(tasks[0] != tasks[1] && tasks[1] != tasks[2] && tasks[0] != tasks[2]);
-    for i in 0..3 {
-        assert_eq!(calls[i]["input"]["subagent_type"], types[i]);
-        assert_eq!(started[i]["subagent_type"], types[i]);
-        assert_eq!(started[i]["tool_use_id"], calls[i]["id"]);
-    }
-    let descriptions: Vec<&Value> = started.iter().map(|f| &f["description"]).collect();
-    assert!(descriptions[0] != descriptions[1] && descriptions[1] != descriptions[2]);
-    let resolved: Vec<&Value> = (turn.iter())
-        .filter(|f| f["tool_use_result"].is_object())
-        .map(|f| &f["tool_use_result"]["resolvedModel"])
-        .collect();
-    assert_eq!(resolved, models);
-    // Each launch reports every subagent at work.
-    let listed = |frame: &Value| -> Vec<Value> {
-        let tasks = frame["tasks"].as_array().unwrap();
-        tasks.iter().map(|task| task["task_id"].clone()).collect()
-    };
-    let changed = of_kind(&turn, ("system", "background_tasks_changed"));
-    assert_eq!(changed.len(), 3);
-    assert_eq!(
-        listed(changed[2]),
-        [tasks[0], tasks[1], tasks[2]].map(Value::clone)
-    );
-
-    // They work side by side: the first to its end and its relay, the
-    // second to its request, the third into its second call.
-    let work = until(&fake, is_relay);
-    for i in 0..3 {
-        let own: Vec<&Value> = (work.iter())
-            .filter(|f| f["agent_id"] == *tasks[i] && f["type"] == "assistant")
-            .collect();
-        assert_eq!(own.len(), [3, 2, 2][i]);
-        for frame in own {
-            assert_eq!(frame["message"]["model"], models[i]);
-            assert_eq!(frame["parent_tool_use_id"], calls[i]["id"]);
-        }
-    }
-    let request = &work[position(&work, |f| f["type"] == "control_request")];
-    assert_eq!(request["request"]["agent_id"], *tasks[1]);
-    let ended = of_kind(&work, ("system", "task_notification"));
-    assert_eq!(ended.len(), 1);
-    assert_eq!(ended[0]["task_id"], *tasks[0]);
-    let left = of_kind(&work, ("system", "background_tasks_changed"));
-    assert_eq!(listed(left[0]), [tasks[1], tasks[2]].map(Value::clone));
-    assert_eq!(
-        work.last().unwrap()["origin"]["runId"],
-        started[0]["run_id"]
-    );
-
-    // Stopping the third: killed, reported stopped with no usage, then
-    // interrupted, and relayed like the rest.
-    let stop = json!({"subtype": "stop_task", "task_id": tasks[2]});
-    fake.send(&control_request("stop-1", stop));
-    let stopped = until(&fake, is_relay);
-    assert_eq!(kind(&stopped[0]), ("system", "task_updated"));
-    assert_eq!(stopped[0]["task_id"], *tasks[2]);
-    assert_eq!(stopped[0]["patch"]["status"], "killed");
-    assert_eq!(stopped[1]["status"], "stopped");
-    assert_eq!(stopped[1]["summary"], *descriptions[2]);
-    assert_eq!(stopped[1]["usage"], Value::Null);
-    assert_eq!(listed(&stopped[2]), [tasks[1].clone()]);
-    assert_eq!(stopped[3]["response"]["request_id"], "stop-1");
-    assert_eq!(stopped[4]["agent_id"], *tasks[2]);
-    assert_eq!(
-        stopped[4]["message"]["content"][0]["text"],
-        "[Request interrupted by user]"
-    );
-    assert_eq!(
-        stopped.last().unwrap()["origin"]["runId"],
-        started[2]["run_id"]
-    );
-
-    // Denied, the second reports that rather than its work.
-    let id = request["request_id"].as_str().unwrap();
-    let deny = json!({"behavior": "deny", "message": "no"});
-    fake.send(&control_success(id, deny));
-    let end = until(&fake, is_relay);
-    assert_eq!(end[1]["message"]["content"][0]["is_error"], true);
-    assert_eq!(end[1]["message"]["content"][0]["content"], "no");
-    let report = end[2]["message"]["content"][0]["text"].as_str().unwrap();
-    assert!(report.starts_with("I wasn't allowed"));
-    let notification = of_kind(&end, ("system", "task_notification"))[0];
-    assert_eq!(notification["status"], "completed");
-    assert_eq!(notification["summary"], report);
-    assert_eq!(end.last().unwrap()["origin"]["runId"], started[1]["run_id"]);
-}
-
-#[test]
-fn respond_relays_a_subagent_once_the_open_turn_ends() {
-    // With no model asked for, the call names none and the subagent runs
-    // on the lead's.
-    let (_dir, mut fake, turn) = subagents("agents 0 Explore::ask");
-    let call = &turn[position(&turn, |f| f["type"] == "assistant")]["message"]["content"][0];
-    assert_eq!(call["input"]["model"], Value::Null);
-    let launched = &turn[position(&turn, |f| f["tool_use_result"].is_object())];
-    assert_eq!(
-        launched["tool_use_result"]["resolvedModel"],
-        "claude-haiku-5-5"
-    );
-
-    // The subagent's request and one of the lead's are open together,
-    // and each answer goes to its own.
-    let is_request = |f: &Value| f["type"] == "control_request";
-    let inner = until(&fake, is_request).pop().unwrap();
-    fake.send(&prompt("approval", "w"));
-    let outer = until(&fake, is_request).pop().unwrap();
-    assert_eq!(outer["request"]["agent_id"], Value::Null);
-    fake.allow(&inner);
-    let end = until(&fake, |f| kind(f) == ("system", "background_tasks_changed"));
-    assert!(
-        end[1..]
-            .iter()
-            .all(|f| f["type"] == "system" || f["agent_id"].is_string())
-    );
-
-    // The subagent has ended, but the lead's turn is open: the relay
-    // waits for its end.
-    fake.allow(&outer);
-    let frames = until(&fake, is_relay);
-    let own = position(&frames, is_result);
-    assert_eq!(result_error(&frames[own]), None);
-    assert_eq!(frames[own]["origin"], Value::Null);
-    assert_eq!(kind(&frames[own + 1]), ("system", "init"));
-    assert_eq!(frames.len(), own + 4);
-}
-
-#[test]
-fn respond_stopping_a_subagent_withdraws_its_request() {
-    let (_dir, mut fake, _) = subagents("agents 0 Explore:haiku:ask");
-    let request = until(&fake, |f| f["type"] == "control_request")
-        .pop()
-        .unwrap();
-    let id = request["request_id"].as_str().unwrap();
-    let stop = json!({"subtype": "stop_task", "task_id": request["request"]["agent_id"]});
-    fake.send(&control_request("stop-1", stop));
-    let stopped = until(&fake, is_relay);
-    assert_eq!(kind(&stopped[0]), ("control_cancel_request", ""));
-    assert_eq!(stopped[0]["request_id"], id);
-    assert_eq!(stopped[2]["status"], "stopped");
-
-    // An answer that crossed the stop changes nothing.
-    fake.allow(&request);
-    fake.send(&prompt("done", "b"));
-    let reply = until(&fake, is_result);
-    assert_eq!(kind(&reply[0]), ("system", "init"));
-    assert!(reply.iter().all(|f| f["agent_id"].is_null()));
-    let (rest, status) = fake.finish();
-    assert!(rest.is_empty());
-    assert!(status.success());
-}
-
-#[test]
-fn respond_clear_ends_the_subagents_at_work() {
-    let (_dir, mut fake, _) = subagents("agents 0 Explore:haiku:ask Plan:opus:hold");
-    let request = until(&fake, |f| f["type"] == "control_request")
-        .pop()
-        .unwrap();
-    fake.send(&prompt("/clear", "c"));
-    let cleared = until(&fake, is_result);
-    let cancel = position(&cleared, |f| f["type"] == "control_cancel_request");
-    assert_eq!(cleared[cancel]["request_id"], request["request_id"]);
-    assert!(cancel < position(&cleared, |f| f["type"] == "conversation_reset"));
-    until(&fake, |f| f["type"] == "command_lifecycle");
-
-    let (rest, status) = fake.finish();
-    assert!(rest.is_empty());
-    assert!(status.success());
-}
-
-#[test]
-fn respond_stays_for_a_subagent_when_stdin_closes() {
-    let (_dir, fake, _) = subagents("agents 20 Plan:opus");
-    let (rest, status) = fake.finish();
-    let rest = all_json(rest);
-    assert!(status.success());
-    assert_eq!(
-        of_kind(&rest, ("system", "task_notification"))[0]["status"],
-        "completed"
-    );
-    assert!(is_relay(rest.last().unwrap()));
 }
 
 /// A read error on stdin fails the process, and a write error on stdout

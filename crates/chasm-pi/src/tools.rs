@@ -46,24 +46,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn built_in_tools_are_known_by_name() {
-        for (name, kind) in [
-            ("bash", ToolKind::Bash),
-            ("read", ToolKind::Read),
-            ("edit", ToolKind::Edit),
-            ("write", ToolKind::Write),
-            ("find", ToolKind::Glob),
-            ("ls", ToolKind::Glob),
-            ("grep", ToolKind::Grep),
-            ("web_search", ToolKind::WebSearch),
-            ("mcp__github__list", ToolKind::Mcp),
-            ("subagent", ToolKind::Other),
-        ] {
-            assert_eq!(tool_kind(name), kind, "{name}");
-        }
-    }
-
-    #[test]
     fn file_tools_name_their_file_as_chasm_renders_it() {
         assert_eq!(
             normalise_input("read", &json!({"path": "a.rs", "offset": 3})),

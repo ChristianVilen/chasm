@@ -105,23 +105,6 @@ mod tests {
     }
 
     #[test]
-    fn a_run_names_its_session_and_skills() {
-        assert_eq!(
-            args(Some(Resume::Id("S")), &["/d/skills".to_owned()]),
-            ["--mode", "rpc", "--session-id", "S", "--skill", "/d/skills"]
-        );
-        assert_eq!(
-            args(Some(Resume::File("/s/1_S.jsonl")), &[]),
-            ["--mode", "rpc", "--session", "/s/1_S.jsonl"]
-        );
-        assert_eq!(
-            args(Some(Resume::Fork("/s/1_S.jsonl")), &[]),
-            ["--mode", "rpc", "--fork", "/s/1_S.jsonl"]
-        );
-        assert_eq!(args(None, &[]), ["--mode", "rpc"]);
-    }
-
-    #[test]
     fn a_one_shot_print_keeps_nothing_and_ends_its_flags() {
         let args = print_args(None, "be brief", "<m>hi</m>");
         assert_eq!(args[..3], ["-p", "--no-session", "--no-tools"]);

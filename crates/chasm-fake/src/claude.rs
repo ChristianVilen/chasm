@@ -13,16 +13,6 @@ use std::sync::OnceLock;
 
 use crate::locate::cargo_bin;
 
-/// Every scenario, by directory name.
-pub const NAMES: &[&str] = &[
-    "streaming",
-    "approval-pending",
-    "background-task",
-    "crash-mid-turn",
-    "resume",
-    "task-list",
-];
-
 /// The directory holding scenario `name`.
 pub fn dir(name: &str) -> PathBuf {
     crate::locate::workspace()

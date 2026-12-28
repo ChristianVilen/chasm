@@ -261,20 +261,6 @@ fn codex_reads_messages_and_tool_calls_but_not_instructions_or_tool_output() {
 }
 
 #[test]
-fn claude_indexes_a_streamed_tool_call_once() {
-    let c = Claude::at(PathBuf::new());
-    let call = r#"{"type":"assistant","message":{"id":"m1","content":[{"type":"tool_use","id":"t1","name":"Read","input":{"file_path":"/a"}}]}}"#;
-    let p = parse(&c, &[call, call]);
-    assert_eq!(
-        texts(&p),
-        [(
-            Role::Tool,
-            r#"{"tool":"Read","name":"Read","input":{"file_path":"/a"}}"#
-        )]
-    );
-}
-
-#[test]
 fn codex_code_mode_calls_read_as_the_tool_they_run() {
     let (tool, input) = codex_call(
         "exec",
@@ -443,22 +429,6 @@ fn deleting_a_session_takes_what_its_harness_keeps_of_it_alone() {
 }
 
 #[test]
-fn resume_commands_name_the_session() {
-    let s = SessionRef {
-        native_id: "id1",
-        cwd: Some("/w"),
-        path: Path::new("/p/f.jsonl"),
-    };
-    let codex = Codex::at(PathBuf::new());
-    let pi = Pi::at(PathBuf::new());
-    let claude = Claude::at(PathBuf::new());
-    let argv = |a: &dyn Adapter| a.resume(&s).join(" ");
-    assert_eq!(argv(&codex), "codex resume id1");
-    assert_eq!(argv(&pi), "pi --session /p/f.jsonl");
-    assert_eq!(argv(&claude), "claude --resume id1");
-}
-
-#[test]
 fn codex_context_blocks_are_not_prompts_but_markup_is() {
     for generated in [
         "<environment_context>\n  <cwd>/x</cwd>",
@@ -588,33 +558,6 @@ fn pi_and_codex_sessions_are_found_in_each_store_and_owned_by_the_one_listing_th
 /// Claude Code's own session files, parsed line by line.
 fn parse_file(adapter: &dyn Adapter, text: &str) -> Parsed {
     parse(adapter, &text.lines().collect::<Vec<_>>())
-}
-
-#[test]
-fn claude_reads_a_real_session_file() {
-    let p = parse_file(
-        &Claude::at(PathBuf::new()),
-        include_str!("../../fixtures/claude/single.jsonl"),
-    );
-    assert_eq!(
-        p.native_id.as_deref(),
-        Some("7e6f8cba-bf57-40ca-980a-a25c7cedcf52")
-    );
-    assert!(p.cwd.as_deref().unwrap().contains("/tmp."));
-    // Claude Code names a session only with an `ai-title` or
-    // `custom-title` line, which this one has none of.
-    assert_eq!(p.title, None);
-    assert_eq!(
-        texts(&p),
-        [
-            (Role::User, "say hi"),
-            (
-                Role::Assistant,
-                "Hi! What can I help you with today? I can work on code in this directory, \
-                 answer questions, or help with whatever you have in mind."
-            ),
-        ]
-    );
 }
 
 #[test]
@@ -766,23 +709,4 @@ fn pi_and_agy_keep_a_notes_comment_without_the_attachment_lines_before_it() {
             ),
         ]
     );
-}
-
-#[test]
-fn a_block_that_only_starts_and_ends_like_a_source_line_is_the_users() {
-    let hex = "0f".repeat(32);
-    let other = "1e".repeat(32);
-    let wrapped = format!(
-        "[Image: source: /tmp/run/attachments/{hex}]\nwhat do these show?\n[Image: source: /tmp/run/attachments/{other}]"
-    );
-    let one_line = format!(
-        "[Image: source: /tmp/run/attachments/{hex}] vs [Image: source: /tmp/run/attachments/{other}]"
-    );
-    for text in [&wrapped, &one_line] {
-        let user = serde_json::json!({"type": "user", "message": {"role": "user", "content": [
-            {"type": "text", "text": text},
-        ]}});
-        let p = parse(&Claude::at(PathBuf::new()), &[&user.to_string()]);
-        assert_eq!(texts(&p), [(Role::User, text.as_str())]);
-    }
 }

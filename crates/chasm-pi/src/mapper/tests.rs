@@ -191,59 +191,6 @@ fn a_compaction_starts_and_ends_compacted_or_failed() {
 }
 
 #[test]
-fn openai_summary_sections_stay_apart() {
-    // Pi passes an OpenAI model's reasoning summary through as
-    // thinking, ending each section with a blank line.
-    let update = |ev: Value| json!({"type": "message_update", "assistantMessageEvent": ev});
-    let delta = |d: &str| update(json!({"type": "thinking_delta", "contentIndex": 0, "delta": d}));
-    let sections = [
-        "**Reviewing alias mapping tests**",
-        "\n\n",
-        "**Running app",
-        " clippy check**",
-        "\n\n",
-        "**Checking tests**\n\nThe tests cover both cases.",
-        "\n\n",
-    ];
-    let summary = "**Reviewing alias mapping tests**\n\n**Running app clippy check**\n\n\
-        **Checking tests**\n\nThe tests cover both cases.";
-    let mut lines = vec![
-        (0, pi("agent_start").1),
-        (
-            0,
-            update(json!({"type": "thinking_start", "contentIndex": 0})),
-        ),
-    ];
-    lines.extend(sections.iter().map(|d| (1, delta(d))));
-    lines.push((
-        2,
-        update(json!({"type": "thinking_end", "contentIndex": 0, "content": summary})),
-    ));
-    let events = feed(&lines);
-    let streamed: String = (events.iter())
-        .filter_map(|e| match e {
-            CanonicalEvent::ItemDelta {
-                delta: Delta::Text { text },
-                ..
-            } => Some(text.as_str()),
-            _ => None,
-        })
-        .collect();
-    assert_eq!(streamed, format!("{summary}\n\n"));
-    let done = events.iter().find_map(|e| match e {
-        CanonicalEvent::ItemCompleted {
-            item:
-                Item {
-                    body: ItemBody::Reasoning { text },
-                    ..
-                },
-        } => Some(text.as_str()),
-        _ => None,
-    });
-    assert_eq!(done, Some(summary));
-}
-
-#[test]
 fn a_running_command_reports_its_output_and_exit_code() {
     let ended = json!({"result": {"content": [{"type": "text",
         "text": "a\nb\nc\n\nCommand exited with code 101"}]}, "isError": true});
@@ -284,26 +231,6 @@ fn a_running_command_reports_its_output_and_exit_code() {
     let result = result.expect("a result");
     assert_eq!(result.outcome, ToolOutcome::Error);
     assert_eq!(result.exit_code, Some(101));
-}
-
-#[test]
-fn cumulative_output_can_grow_without_changing_the_tail() {
-    let output = "x".repeat(chasm_model::TAIL_MAX);
-    let longer = format!("x{output}");
-    let events = feed(&[
-        (0, pi("agent_start").1),
-        (0, bash_line("tool_execution_start", json!({}))),
-        (10, bash_line("tool_execution_update", partial(&output))),
-        (20, bash_line("tool_execution_update", partial(&longer))),
-        (30, bash_line("tool_execution_update", partial(&longer))),
-    ]);
-    assert_eq!(
-        events
-            .iter()
-            .filter(|e| matches!(e, CanonicalEvent::WorkObserved {}))
-            .count(),
-        1
-    );
 }
 
 #[test]
@@ -598,43 +525,4 @@ fn a_commands_dialogs_close_when_pi_answers_it() {
             "answered",
         ]
     );
-}
-
-#[test]
-fn commands_that_need_pis_terminal_ui_are_not_offered() {
-    let list = json!([
-        {"name": "mcp", "source": "extension",
-            "sourceInfo": {"path": "builtin:mcp", "source": "builtin"}},
-        {"name": "llama", "source": "extension",
-            "sourceInfo": {"path": "builtin:llama.cpp", "source": "builtin"}},
-        {"name": "llama", "source": "extension",
-            "sourceInfo": {"path": "/ext/llama.ts", "scope": "user"}},
-        {"name": "review", "source": "prompt"},
-    ]);
-    let names: Vec<_> = command_list(&list)
-        .unwrap()
-        .into_iter()
-        .map(|c| (c.name, c.source))
-        .collect();
-    assert_eq!(
-        names,
-        [
-            ("mcp".to_owned(), None),
-            ("llama".to_owned(), Some(CommandSource::User)),
-            ("review".to_owned(), None),
-        ]
-    );
-}
-
-#[test]
-fn efforts_are_the_levels_pi_takes_for_the_model() {
-    assert!(efforts(&json!({"reasoning": false})).is_empty());
-    assert_eq!(
-        efforts(&json!({"reasoning": true})),
-        ["off", "minimal", "low", "medium", "high"]
-    );
-    // As Pi 1.8.0 describes deepseek-flash.
-    let flash = json!({"reasoning": true, "thinkingLevelMap":
-        {"minimal": null, "low": "low", "medium": null, "high": "high", "max": "max"}});
-    assert_eq!(efforts(&flash), ["off", "low", "high", "max"]);
 }

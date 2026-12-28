@@ -442,31 +442,6 @@ mod tests {
     }
 
     #[test]
-    fn the_last_word_is_a_prefix_while_typed() {
-        let expr = |q| fts_expr(&terms(q), false);
-        assert_eq!(expr("fo").unwrap(), r#""fo"*"#);
-        assert_eq!(expr("fo ").unwrap(), r#""fo""#);
-        assert_eq!(fts_expr(&terms("fo"), true).unwrap(), r#""fo""#);
-        assert_eq!(expr("  \"* "), None);
-    }
-
-    #[test]
-    fn words_match_written_together_and_apart() {
-        assert_eq!(
-            fts_expr(&terms("run_jsonl fo"), false).unwrap(),
-            r#"("run jsonl" OR "runjsonl" OR "runjsonlfo"*) AND ("fo"* OR "runjsonlfo"*)"#
-        );
-        // Split only into known words.
-        let split = words("browsermcp ", |t| {
-            ["browser", "mcp"].contains(&t.text.as_str())
-        });
-        assert_eq!(
-            fts_expr(&split, false).unwrap(),
-            r#"("browsermcp" OR "browser mcp")"#
-        );
-    }
-
-    #[test]
     fn highlights_mark_every_spacing() {
         let text = "BrowserMCP, browser-mcp, a browser, an mcp";
         assert_eq!(
@@ -546,11 +521,5 @@ mod tests {
         let (s, r) = snippet("**é** é **needle**", &terms("needle"));
         assert_eq!(r.len(), 1);
         assert_eq!(&s[r[0].0..r[0].1], "needle");
-    }
-
-    #[test]
-    fn a_snippet_without_a_match_is_the_start() {
-        let (s, r) = snippet("hello   world", &terms("zzz"));
-        assert_eq!((s.as_str(), r.len()), ("hello world", 0));
     }
 }

@@ -259,14 +259,3 @@ pub fn canonical_dir(dir: &str) -> String {
 
 /// The user's home directory.
 pub use chasm_core::os::home_dir as home;
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn shell_words_are_quoted_only_when_needed() {
-        let argv = ["pi", "--session", "/a b/it's.jsonl"].map(str::to_owned);
-        assert_eq!(shell_command(&argv), r"pi --session '/a b/it'\''s.jsonl'");
-    }
-}

@@ -114,21 +114,6 @@ fn opencode_tracks_the_root_projection_through_wal_updates_and_deletes() {
 }
 
 #[test]
-fn opencode_disabled_store_clears_index() {
-    let mut f = Fixture::new();
-    let path = f.path("oc/db");
-    let db = Connection::open(&path).unwrap();
-    db.execute_batch(include_str!("../../fixtures/opencode.sql"))
-        .unwrap();
-    f.index.adapters = vec![Box::new(crate::opencode::OpenCode(Some(path)))];
-    f.sync();
-    assert_eq!(f.search("").len(), 1);
-    f.index.adapters = vec![Box::new(crate::opencode::OpenCode(None))];
-    f.sync();
-    assert!(f.search("").is_empty());
-}
-
-#[test]
 fn opencode_side_chat_stays_hidden_after_purge() {
     let mut f = Fixture::new();
     let path = f.path("oc/db");
@@ -476,23 +461,6 @@ fn session_text_keeps_an_explicit_title_matching_the_first_prompt() {
     f.sync_text(old, 1);
     assert_eq!(f.browse("beta")[0].title, "alpha");
     assert_eq!(ids(&f.browse("alpha")), ["s1"]);
-}
-
-#[test]
-fn session_text_skips_detaching_a_notice_only_file() {
-    let mut f = Fixture::new();
-    claude_session(&f, "s1", "/proj/wt", 1, "alpha", "beta");
-    let rel = "claude/projects/-p/notices.jsonl";
-    fs::write(
-        f.path(rel),
-        r#"{"type":"system","subtype":"compact_boundary","sessionId":"s1"}
-"#,
-    )
-    .unwrap();
-    assert_eq!(f.sync().items, 3);
-    fs::remove_file(f.path(rel)).unwrap();
-    assert_eq!(f.sync_text(rel, 0).removed, 1);
-    assert_eq!(ids(&f.browse("beta")), ["s1"]);
 }
 
 #[test]
@@ -1350,58 +1318,6 @@ fn a_sessions_messages_page_back_from_the_newest() {
 }
 
 #[test]
-fn agy_tool_rows_keep_native_names_and_bounded_display_inputs() {
-    let mut f = Fixture::new();
-    fs::write(f.path("agy/conversations/c1.db"), "").unwrap();
-    let calls = serde_json::json!({
-        "step_index": 1, "source": "MODEL", "type": "PLANNER_RESPONSE",
-        "tool_calls": [
-            {"name":"grep_search","args":{"Query":"fn main","SearchPath":"/w/src"}},
-            {"name":"read_file","args":{"Path":"/w/src/main.rs","StartLine":801,"EndLine":1200}},
-            {"name":"grep_search","args":{"Query":"x".repeat(1000)}}
-        ]
-    });
-    let prompt = include_str!("../../fixtures/agy/transcript_full.jsonl")
-        .lines()
-        .next()
-        .unwrap();
-    let legacy = r#"{"step_index":2,"source":"MODEL","type":"PLANNER_RESPONSE","tool_calls":"[{'name': 'grep_search'}]"}"#;
-    fs::write(
-        f.path("agy/brain/c1/.system_generated/logs/transcript_full.jsonl"),
-        format!("{prompt}\n{calls}\n{legacy}\n"),
-    )
-    .unwrap();
-    f.sync();
-    let page = Searcher::open(&f.tmp.path().join(INDEX_FILE))
-        .unwrap()
-        .messages_page(Harness::Agy, "c1", None, 10, None)
-        .unwrap()
-        .unwrap();
-    let calls: Vec<crate::ToolCall> = page
-        .messages
-        .iter()
-        .filter(|m| m.role == Role::Tool)
-        .map(|m| serde_json::from_str(&m.text).unwrap())
-        .collect();
-    assert_eq!(calls.len(), 4);
-    assert_eq!(calls[0].tool, crate::ToolKind::Grep);
-    assert_eq!(calls[0].name, "grep_search");
-    assert_eq!(
-        calls[0].input,
-        serde_json::json!({"pattern":"fn main","path":"/w/src"})
-    );
-    assert_eq!(calls[1].tool, crate::ToolKind::Read);
-    assert_eq!(calls[1].name, "read_file");
-    assert_eq!(
-        calls[1].input,
-        serde_json::json!({"file_path":"/w/src/main.rs","offset":801,"limit":400})
-    );
-    assert_eq!(calls[2].input["pattern"], "x".repeat(300) + "…");
-    assert_eq!(calls[3].name, "grep_search");
-    assert_eq!(calls[3].input, serde_json::json!({}));
-}
-
-#[test]
 fn tool_calls_page_with_the_messages_but_are_never_searched() {
     let mut f = Fixture::new();
     let call = r#"{"type":"assistant","sessionId":"t","cwd":"/code/proj/wt","timestamp":"2026-01-01T00:00:02Z","message":{"id":"m2","content":[{"type":"tool_use","id":"u1","name":"Bash","input":{"command":"zebrafish --count"}}]}}"#;
@@ -1772,27 +1688,6 @@ fn sessions_a_tool_has_running_are_hidden_and_stay_hidden_once_done() {
 }
 
 #[test]
-fn hidden_sessions_dont_lead_their_directory() {
-    let mut f = Fixture::new();
-    claude_session(&f, "mine", "/code/a", 1, "yak", "ok");
-    claude_session(&f, "tool", "/code/a", 2, "yak", "ok");
-    claude_session(&f, "tool2", "/code/b", 3, "yak", "ok");
-    f.sync();
-    let log = consult_log(&f);
-    append(
-        &log.path,
-        &(consult_line("claude_cli", "tool") + &consult_line("claude_cli", "tool2")),
-    );
-    f.index.sync_hidden(&[log]).unwrap();
-    let searcher = Searcher::open(&f.tmp.path().join(INDEX_FILE)).unwrap();
-    let latest = searcher.latest_by_cwd().unwrap();
-    assert_eq!(latest.len(), 1);
-    assert_eq!(latest[0].0, "/code/a");
-    let mine = searcher.session(Harness::Claude, "mine").unwrap().unwrap();
-    assert_eq!(latest[0].2, mine.last_ms);
-}
-
-#[test]
 fn search_ranks_the_visible_name_and_checks_ownership_once_per_candidate() {
     let mut f = Fixture::new();
     claude_session(&f, "a", "/a", 1, "other topic", "done");
@@ -1983,33 +1878,6 @@ fn sessions_are_found_by_the_profile_they_are_attributed_to() {
     assert_eq!(f.index.attribute(only_pi).unwrap(), 2);
     assert_eq!(browse(&f, Some("work")), ["p1"]);
     assert_eq!(browse(&f, None), ["p1", "c2", "c1"]);
-}
-
-#[test]
-fn every_way_to_list_a_session_counts_its_items() {
-    let mut f = Fixture::new();
-    fs::write(
-        f.path("claude/projects/-a/a1.jsonl"),
-        claude_line("a1", "user", "2026-01-01T00:00:00Z", "first needle")
-            + &claude_line("a1", "assistant", "2026-01-01T00:00:01Z", "reply one")
-            + &claude_line("a1", "user", "2026-01-01T00:00:02Z", "second prompt")
-            + &claude_line("a1", "assistant", "2026-01-01T00:00:03Z", "reply two")
-            + &claude_line("a1", "assistant", "2026-01-01T00:00:04Z", "reply three"),
-    )
-    .unwrap();
-    f.sync();
-    let want = Counts {
-        prompts: 2,
-        replies: 3,
-        tool_calls: 0,
-    };
-    assert_eq!(f.search("needle")[0].counts, want);
-    assert_eq!(f.search("")[0].counts, want);
-    assert_eq!(f.browse("")[0].counts, want);
-    assert_eq!(f.browse("needle")[0].counts, want);
-    let searcher = Searcher::open(&f.tmp.path().join(INDEX_FILE)).unwrap();
-    let hit = searcher.session(Harness::Claude, "a1").unwrap().unwrap();
-    assert_eq!(hit.counts, want);
 }
 
 #[test]

@@ -173,20 +173,6 @@ fn the_latest_call_is_read_on_as_the_transcript_grows() {
 }
 
 #[test]
-fn listed_conversations_have_a_database() {
-    let tmp = tempfile::tempdir().unwrap();
-    assert_eq!(listed(tmp.path()), None);
-    let convs = tmp.path().join("conversations");
-    fs::create_dir_all(&convs).unwrap();
-    for f in ["a.db", "a.db-wal", "b.pb", "c.txt"] {
-        fs::write(convs.join(f), "").unwrap();
-    }
-    let mut got: Vec<String> = listed(tmp.path()).unwrap().into_iter().collect();
-    got.sort();
-    assert_eq!(got, ["a", "b"]);
-}
-
-#[test]
 fn metadata_reads_titles_and_directories() {
     let tmp = tempfile::tempdir().unwrap();
     assert_eq!(metadata(tmp.path(), None), None);

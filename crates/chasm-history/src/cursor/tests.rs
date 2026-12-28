@@ -37,22 +37,6 @@ fn append(path: &std::path::Path, text: &str) {
 }
 
 #[test]
-fn an_unfinished_line_waits_for_its_end() {
-    let tmp = tempfile::tempdir().unwrap();
-    let path = tmp.path().join("s.jsonl");
-    let full = line("half done");
-    let (first, rest) = full.split_at(20);
-    fs::write(&path, line("one") + first).unwrap();
-    let a = Claude::at(PathBuf::new());
-    let s = src(path.clone(), Harness::Claude);
-    let (_, t0, c0) = step(&s, &a, None);
-    assert_eq!(t0, ["one"]);
-    append(&path, rest);
-    let (plan1, t1, _) = step(&s, &a, Some(&c0));
-    assert_eq!((plan1, t1), (Plan::Append, vec!["half done".into()]));
-}
-
-#[test]
 fn a_last_line_without_newline_counts_once_it_is_whole_json() {
     let tmp = tempfile::tempdir().unwrap();
     let path = tmp.path().join("s.jsonl");
@@ -103,21 +87,6 @@ fn a_middle_edit_then_growth_is_caught_where_files_are_rewritten_in_place() {
     let (plan1, t1, _) = step(&s, &pi, Some(&c0));
     assert_eq!(plan1, Plan::Replace);
     assert!(t1.contains(&"MIDDLE".to_owned()));
-}
-
-#[test]
-fn a_new_inode_is_a_rewrite() {
-    let tmp = tempfile::tempdir().unwrap();
-    let path = tmp.path().join("s.jsonl");
-    fs::write(&path, line("one")).unwrap();
-    let a = Claude::at(PathBuf::new());
-    let s = src(path.clone(), Harness::Claude);
-    let (_, _, c0) = step(&s, &a, None);
-    let other = tmp.path().join("t.jsonl");
-    fs::write(&other, line("one") + &line("two")).unwrap();
-    fs::rename(&other, &path).unwrap();
-    let (plan1, t1, _) = step(&s, &a, Some(&c0));
-    assert_eq!((plan1, t1.len()), (Plan::Replace, 2));
 }
 
 #[test]

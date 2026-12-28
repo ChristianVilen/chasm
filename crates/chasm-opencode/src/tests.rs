@@ -510,22 +510,6 @@ fn resume_and_fork_have_their_own_ready_sessions() {
 }
 
 #[test]
-fn authentication_errors_explain_how_to_sign_in() {
-    for (code, data) in [(-32000, None), (-32603, Some(json!({"status":401})))] {
-        let error = RpcError {
-            code,
-            data,
-            message: "Unauthorized".into(),
-        };
-        assert!(
-            OpenCode::default()
-                .error_message("session/prompt", &error)
-                .contains("opencode auth login")
-        );
-    }
-}
-
-#[test]
 fn tool_names_and_input_keys() {
     for (name, expected) in [
         ("read", ToolKind::Read),

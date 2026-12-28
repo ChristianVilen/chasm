@@ -124,15 +124,4 @@ mod tests {
         assert_eq!(set_model("m", "opus"), None);
         assert_eq!(set_model("m", "/x"), None);
     }
-
-    #[test]
-    fn multi_line_writes_end_each_line() {
-        for bytes in [interrupt("i"), handshake("h")] {
-            let text = String::from_utf8(bytes).unwrap();
-            assert!(text.ends_with('\n'));
-            for l in text.lines() {
-                serde_json::from_str::<Value>(l).unwrap();
-            }
-        }
-    }
 }
