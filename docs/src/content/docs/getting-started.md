@@ -114,7 +114,7 @@ Project (git repo or folder)
 
 ## Next steps
 
-- Schedule agents to run later with [automations, watches, and wake-ups](/agents/#agents-that-start-later).
+- Schedule agents to run later with [automations, watches, and wake-ups](/agents/#scheduling-agents).
 - Learn the prefix key, direct shortcuts, and numbered sidebar jumps in [Keyboard Shortcuts](/keyboard-shortcuts/).
 - Run agents on a Linux server over SSH with [Servers](/servers/).
 - Customize keybindings, themes, popups, and project defaults in [Configuration](/configuration/).

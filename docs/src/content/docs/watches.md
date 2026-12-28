@@ -12,7 +12,7 @@ Ask your agent for a watch in plain words. Say how often to check, what you want
 - "Check this status page at 9 each weekday morning and tell me if it changes."
 - "Check this CI run every minute. If it fails, tell me and stop watching."
 
-A watch belongs to its chat and stops if you archive it. To compare watches, [automations](/automations/), and [wake-ups](/agents/#wake-ups), see [Agents that start later](/agents/#agents-that-start-later).
+A watch belongs to its chat and stops if you archive it. To compare watches, [automations](/automations/), and [wake-ups](/agents/#wake-ups), see [Scheduling agents](/agents/#scheduling-agents).
 
 ## Starting a watch
 

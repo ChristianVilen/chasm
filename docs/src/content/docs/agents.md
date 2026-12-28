@@ -128,32 +128,28 @@ In **Bypass permissions** mode, agents run commands and edit files without askin
 
 Chasm notifies you in the sidebar and via system notifications when an agent finishes a turn or is waiting for your approval or input. You can [show banners only when an agent needs you](/configuration/#notification-banners) or [mute a project](/worktrees/#mute-a-project). A worker that reports to the agent that started it [doesn't notify you when it finishes](/coordinating-agents/#when-youre-notified). An [automation](/automations/#results-and-notifications) notifies you when a run finds something, leaves changes, needs you or fails.
 
-## Agents that start later
+## Scheduling agents
 
-Chasm has three ways to have an agent act later without leaving a prompt running. Ask in any chat in plain words and the agent picks the right one for what you want, or name the one you prefer.
+Ask in any chat in plain words and the agent picks the right one for you, or name it yourself. Which one fits depends on whether the work belongs to this chat and whether each check needs a full agent turn:
 
-- **[Automation](/automations/):** Runs a saved prompt on a repeating schedule, starting a new agent in its own chat each time.
-- **[Background watch](/watches/):** Runs a read-only command on a schedule and wakes this chat's agent only when it finds something.
-- **Wake-up:** Wakes this chat's agent at a set time, once or on a repeating schedule, whether or not anything changed.
+![Timeline comparing Automation (new agent in its own chat each scheduled time), Background watch (quiet lookup checks inside this chat until a match wakes the agent), and Wake-up (agent schedules itself to wake later in this chat, once or repeatedly)](../../assets/diagrams/scheduling.svg)
+![Timeline comparing Automation (new agent in its own chat each scheduled time), Background watch (quiet lookup checks inside this chat until a match wakes the agent), and Wake-up (agent schedules itself to wake later in this chat, once or repeatedly)](../../assets/diagrams/scheduling-light.svg)
+
+- **[Automation](/automations/):** Starts a fresh agent in its own chat (or a new worktree) on a repeating schedule. Keeps running after you archive the chat you made it in, and costs one full agent run each scheduled time.
+
+  *"Every night at 2, find a flaky test and fix it."*
+
+- **[Background watch](/watches/):** Runs a read-only lookup command on a schedule and wakes this chat's agent only when something matches. Costs no turn in this chat while nothing matches (only the lookup command, plus a small checking model if it uses one), and stops when you archive the chat.
+
+  *"Every 15 minutes, tell me about new issues that mention a startup crash."*
+
+- **[Wake-up](#wake-ups):** Lets an agent schedule itself to come back later in this chat, once or on a repeating schedule, instead of waiting or polling. Costs one agent turn each time it fires, and stops when you archive the chat.
+
+  *"Check the staging deploy in 15 minutes"* or *"Every 10 minutes until the migration finishes, check its status."*
 
 For GitHub Actions checks on a pull request, branch, tag, or run, an agent can also watch CI directly (`chasm agent ci watch`).
 
-| | Automation | Background watch | Wake-up |
-| --- | --- | --- | --- |
-| **Started by** | Repeating schedule (interval or cron) | Schedule running a lookup command; wakes the agent on a match | One time (`--in`, `--at`) or repeating schedule (`--every`, `--cron`) |
-| **What runs** | A new agent in its own chat (or a new worktree) | This chat's agent | This chat's agent |
-| **Created by** | Ask in chat, or `chasm automation add` | Ask in chat, or `chasm agent watch add` | Usually the agent, or ask in chat (`chasm agent wakeup add`) |
-| **Cost when nothing happened** | One full agent run each scheduled time | No turn in this chat (lookup command only, plus a one-shot small model call if it judges matches) | One agent turn each scheduled time |
-| **How long it lives** | Repeats until paused or deleted; keeps running after you archive the chat you made it in | Once or repeating (optional check limit or expiry); stops when its chat is archived | Once or repeating (optional run limit or expiry); stops when its chat is archived |
-| **See, pause and remove** | **Automations** in the sidebar, its page, or **Automations…** in the command palette; pause or delete | Card in the chat, magnifying glass in the chat header, or **Watches…** in the command palette; pause or stop | Clock in the chat header, hover the sidebar clock, or **Wake-ups…** in the command palette; cancel (can't pause) |
-
 All three run in Chasm's background daemon, so closing the window doesn't stop them. While your computer sleeps, nothing runs; about two minutes after waking, any missed times collapse into one run, check, or wake. After a restart, nothing runs until you open Chasm (or until the daemon starts at login on a server), and missed times again run once. On a connected [server](/servers/), they run on the server's clock even while your computer sleeps or is offline.
-
-### Which one to choose
-
-- **"Every night at 2, find a flaky test and fix it."** Use an [automation](/automations/). It needs a fresh agent and its own worktree every time, and should keep running regardless of this chat.
-- **"Every 15 minutes, tell me about new issues that mention a startup crash."** Use a [background watch](/watches/). It checks often, avoids waking an agent when nothing matches, and posts findings in this chat so you can follow up there.
-- **"Check the staging deploy in 15 minutes"** (or **"Every 10 minutes until the migration finishes, check its status"**). Use a wake-up. It needs this chat's context and tools to inspect the result, and ends once the task is done.
 
 ### Wake-ups
 

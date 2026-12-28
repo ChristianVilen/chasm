@@ -1,0 +1,113 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1520" height="704" viewBox="0 0 760 352">
+  <defs>
+    <style>
+      .sans { font-family: "Inter Variable", "Inter", -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif; }
+      .mono { font-family: "JetBrains Mono Variable", "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, monospace; }
+    </style>
+    <marker id="arrow-muted" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+      <path d="M 1 1.5 L 8.5 5 L 1 8.5 z" fill="#8c9ca6"/>
+    </marker>
+    <marker id="arrow-accent" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+      <path d="M 1 1.5 L 8.5 5 L 1 8.5 z" fill="#007451"/>
+    </marker>
+  </defs>
+
+  <rect x="0" y="0" width="760" height="352" fill="#fcfdfe"/>
+
+  <g class="sans" font-size="11.5" fill="#596c7a">
+    <rect x="196" y="18" width="12" height="12" rx="3" fill="#e0f6ee" stroke="#007451" stroke-width="1.2"/>
+    <text x="214" y="28">Agent turn</text>
+
+    <rect x="300" y="18" width="12" height="12" rx="3" fill="#fcfdfe" stroke="#b6c3cc" stroke-width="1.2"/>
+    <text x="318" y="28">Lookup check (no chat turn)</text>
+
+    <text x="736" y="28" text-anchor="end" class="mono" font-size="10.5" fill="#8c9ca6">TIME →</text>
+  </g>
+
+  <line x1="24" y1="44" x2="736" y2="44" stroke="#e5ecef" stroke-width="1"/>
+
+  <g transform="translate(0, 56)">
+    <text x="24" y="26" class="sans" font-size="14" font-weight="600" fill="#14232e">Automation</text>
+    <text x="24" y="45" class="sans" font-size="11.5" fill="#596c7a">Fresh agent each run</text>
+    <text x="24" y="61" class="sans" font-size="11" fill="#8c9ca6">Outlives your chat</text>
+
+    <line x1="196" y1="44" x2="684" y2="44" stroke="#d1dce3" stroke-width="1.5" stroke-dasharray="4 4"/>
+
+    <text x="276" y="12" text-anchor="middle" class="mono" font-size="10" fill="#596c7a">Mon 02:00</text>
+    <rect x="216" y="20" width="120" height="48" rx="7" fill="#e0f6ee" stroke="#007451" stroke-width="1.2"/>
+    <text x="276" y="41" text-anchor="middle" class="sans" font-size="12" font-weight="600" fill="#00563e">New agent</text>
+    <text x="276" y="57" text-anchor="middle" class="sans" font-size="10.5" fill="#374651">Own chat / worktree</text>
+
+    <text x="444" y="12" text-anchor="middle" class="mono" font-size="10" fill="#596c7a">Tue 02:00</text>
+    <rect x="384" y="20" width="120" height="48" rx="7" fill="#e0f6ee" stroke="#007451" stroke-width="1.2"/>
+    <text x="444" y="41" text-anchor="middle" class="sans" font-size="12" font-weight="600" fill="#00563e">New agent</text>
+    <text x="444" y="57" text-anchor="middle" class="sans" font-size="10.5" fill="#374651">Own chat / worktree</text>
+
+    <text x="612" y="12" text-anchor="middle" class="mono" font-size="10" fill="#596c7a">Wed 02:00</text>
+    <rect x="552" y="20" width="120" height="48" rx="7" fill="#e0f6ee" stroke="#007451" stroke-width="1.2"/>
+    <text x="612" y="41" text-anchor="middle" class="sans" font-size="12" font-weight="600" fill="#00563e">New agent</text>
+    <text x="612" y="57" text-anchor="middle" class="sans" font-size="10.5" fill="#374651">Own chat / worktree</text>
+
+    <text x="706" y="48" text-anchor="middle" class="mono" font-size="14" fill="#8c9ca6">···</text>
+  </g>
+
+  <line x1="24" y1="142" x2="736" y2="142" stroke="#e5ecef" stroke-width="1"/>
+
+  <g transform="translate(0, 154)">
+    <text x="24" y="28" class="sans" font-size="14" font-weight="600" fill="#14232e">Background watch</text>
+    <text x="24" y="47" class="sans" font-size="11.5" fill="#596c7a">Same chat, on match</text>
+    <text x="24" y="63" class="sans" font-size="11" fill="#8c9ca6">Stops when archived</text>
+
+    <rect x="196" y="4" width="540" height="76" rx="9" fill="#f3f7f9" stroke="#dce4e9" stroke-width="1"/>
+    <text x="208" y="18" class="mono" font-size="9.5" font-weight="600" letter-spacing="0.06em" fill="#8c9ca6">THIS CHAT</text>
+
+    <line x1="296" y1="45" x2="320" y2="45" stroke="#b6c3cc" stroke-width="1.3" marker-end="url(#arrow-muted)"/>
+    <line x1="406" y1="45" x2="430" y2="45" stroke="#b6c3cc" stroke-width="1.3" marker-end="url(#arrow-muted)"/>
+    <line x1="522" y1="45" x2="554" y2="45" stroke="#007451" stroke-width="1.5" marker-end="url(#arrow-accent)"/>
+
+    <rect x="212" y="27" width="82" height="36" rx="6" fill="#fcfdfe" stroke="#cbd6de" stroke-width="1.1"/>
+    <text x="253" y="44" text-anchor="middle" class="sans" font-size="11.5" font-weight="500" fill="#374651">Check</text>
+    <text x="253" y="57" text-anchor="middle" class="sans" font-size="10" fill="#8c9ca6">no match</text>
+
+    <rect x="322" y="27" width="82" height="36" rx="6" fill="#fcfdfe" stroke="#cbd6de" stroke-width="1.1"/>
+    <text x="363" y="44" text-anchor="middle" class="sans" font-size="11.5" font-weight="500" fill="#374651">Check</text>
+    <text x="363" y="57" text-anchor="middle" class="sans" font-size="10" fill="#8c9ca6">no match</text>
+
+    <rect x="432" y="27" width="88" height="36" rx="6" fill="#fcfdfe" stroke="#007451" stroke-width="1.2"/>
+    <text x="476" y="44" text-anchor="middle" class="sans" font-size="11.5" font-weight="600" fill="#14232e">Check</text>
+    <text x="476" y="57" text-anchor="middle" class="sans" font-size="10" font-weight="600" fill="#007451">match</text>
+
+    <rect x="556" y="21" width="164" height="48" rx="7" fill="#e0f6ee" stroke="#007451" stroke-width="1.2"/>
+    <text x="638" y="42" text-anchor="middle" class="sans" font-size="12" font-weight="600" fill="#00563e">Wakes this agent</text>
+    <text x="638" y="58" text-anchor="middle" class="sans" font-size="10.5" fill="#374651">Reports or acts here</text>
+  </g>
+
+  <line x1="24" y1="246" x2="736" y2="246" stroke="#e5ecef" stroke-width="1"/>
+
+  <g transform="translate(0, 258)">
+    <text x="24" y="28" class="sans" font-size="14" font-weight="600" fill="#14232e">Wake-up</text>
+    <text x="24" y="47" class="sans" font-size="11.5" fill="#596c7a">Same chat, on clock</text>
+    <text x="24" y="63" class="sans" font-size="11" fill="#8c9ca6">Stops when archived</text>
+
+    <rect x="196" y="4" width="540" height="76" rx="9" fill="#f3f7f9" stroke="#dce4e9" stroke-width="1"/>
+    <text x="208" y="18" class="mono" font-size="9.5" font-weight="600" letter-spacing="0.06em" fill="#8c9ca6">THIS CHAT</text>
+
+    <rect x="212" y="21" width="114" height="48" rx="7" fill="#e0f6ee" fill-opacity="0.65" stroke="#007451" stroke-opacity="0.5" stroke-width="1.1"/>
+    <text x="269" y="42" text-anchor="middle" class="sans" font-size="11.5" font-weight="500" fill="#14232e">Agent sets</text>
+    <text x="269" y="57" text-anchor="middle" class="mono" font-size="10" fill="#596c7a">“in 15m”</text>
+
+    <line x1="328" y1="45" x2="380" y2="45" stroke="#007451" stroke-width="1.4" stroke-dasharray="4 3" marker-end="url(#arrow-accent)"/>
+    <text x="353" y="36" text-anchor="middle" class="mono" font-size="10" fill="#596c7a">15m</text>
+
+    <rect x="382" y="21" width="136" height="48" rx="7" fill="#e0f6ee" stroke="#007451" stroke-width="1.2"/>
+    <text x="450" y="42" text-anchor="middle" class="sans" font-size="12" font-weight="600" fill="#00563e">Wakes this agent</text>
+    <text x="450" y="58" text-anchor="middle" class="sans" font-size="10.5" fill="#374651">Continues here</text>
+
+    <line x1="520" y1="45" x2="598" y2="45" stroke="#8c9ca6" stroke-width="1.3" stroke-dasharray="4 3" marker-end="url(#arrow-muted)"/>
+    <text x="559" y="36" text-anchor="middle" class="sans" font-size="10" fill="#596c7a">if repeating</text>
+
+    <rect x="600" y="21" width="120" height="48" rx="7" fill="#e0f6ee" fill-opacity="0.55" stroke="#007451" stroke-opacity="0.55" stroke-width="1.2" stroke-dasharray="4 3"/>
+    <text x="660" y="42" text-anchor="middle" class="sans" font-size="12" font-weight="600" fill="#00563e" fill-opacity="0.85">Next wake</text>
+    <text x="660" y="58" text-anchor="middle" class="sans" font-size="10.5" fill="#596c7a">Until cancelled</text>
+  </g>
+</svg>
