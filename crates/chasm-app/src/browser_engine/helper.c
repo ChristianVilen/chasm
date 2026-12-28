@@ -87,11 +87,16 @@ typedef struct {
         double zoom;
     } size;
     guint buttons;
-    // Counts the scales `show` gave the page and the ends of its own theme:
-    // the look it has now, the one WebKit says it has drawn, and the one the
-    // window's surface shows. The surface's own size can't tell, as 640x400
-    // points at one pixel each and 320x200 at two have the same pixels.
+    // Counts the scales `show` gave the page, the ends of its own theme and
+    // the web processes it started in: the look it has now, the one WebKit
+    // says it has drawn, and the one the window's surface shows. The
+    // surface's own size can't tell, as 640x400 points at one pixel each and
+    // 320x200 at two have the same pixels.
     guint scale_now, scale_rendered, scale_painted;
+    // Whether the web process has had a document of the page's. Until then
+    // the view paints GTK's background or WebKit's empty document, neither in
+    // the page's colours, and no frame goes out.
+    gboolean committed;
     // The freeze still waiting on WebKit, and the one asked for since, which
     // starts once WebKit answers it, as when Annotate is cancelled and tried
     // again, and once GTK has given the page the size it was last shown at. A
@@ -341,7 +346,7 @@ static void size_arrived(GObject *source, GAsyncResult *result, gpointer data) {
 // answered after that size. A new size alone waits for nothing, so the page
 // keeps up as its pane is dragged.
 static void await_drawing(Page *p) {
-    if (p->visible && p->scale_rendered != p->scale_now && laid_out(p))
+    if (p->committed && p->visible && p->scale_rendered != p->scale_now && laid_out(p))
         webkit_web_view_call_async_javascript_function(p->web, "", -1, NULL, "chasm", NULL, NULL,
                                                        size_arrived, GUINT_TO_POINTER(p->scale_now));
 }
@@ -1125,6 +1130,7 @@ static void load_changed(WebKitWebView *view, WebKitLoadEvent event, gpointer da
     Page *p = data;
     const char *uri = webkit_web_view_get_uri(p->web);
     if (event == WEBKIT_LOAD_COMMITTED) {
+        p->committed = TRUE;
         await_drawing(p);
         if (p->watching)
             send_call(p, 0);
@@ -1172,6 +1178,9 @@ static void terminated(WebKitWebView *view, WebKitWebProcessTerminationReason re
                        gpointer data) {
     Page *p = data;
     p->generation++;
+    // The next process starts with an empty document.
+    p->committed = FALSE;
+    p->scale_now++;
     // The theme went with the process. chasm-app gives it again.
     close_inspector(p);
     status(p, "Page stopped. Reload to try again.");
@@ -1753,6 +1762,7 @@ static void open_page(int fd) {
     p->size.width = p->size.pixel_width = 1280;
     p->size.height = p->size.pixel_height = 800;
     p->size.zoom = 1;
+    p->scale_now = 1;
     p->inbox = g_byte_array_new();
     p->dialogs =
         g_hash_table_new_full(NULL, NULL, NULL, (GDestroyNotify)webkit_script_dialog_unref);

@@ -69,6 +69,9 @@ typedef void (^Settle)(NSString *text, NSArray<NSURL *> *urls);
 @property BOOL repaint;
 // Counts the times it was kept clear until it had painted anew.
 @property NSUInteger veils;
+// Whether the web process has had a document of the page's. Until then it
+// paints an empty one, white also where pages are dark, and the view is clear.
+@property BOOL committed;
 // Take the keys back once shown again, as they were before it hid.
 @property BOOL focusWhenShown;
 // Keep the keys, and the page's focus, but pass what is typed to GPUI.
@@ -86,6 +89,31 @@ typedef void (^Settle)(NSString *text, NSArray<NSURL *> *urls);
 // GPUI has the keys and the pointer, for a menu or popover of its own.
 @property BOOL inert;
 @end
+
+// Keeps a page clear until it has painted anew: into the second animation
+// frame, as the first can come before that paint. A page whose scripts spin
+// shows as it is after a while. One without a document waits for that first.
+static void veil(ChasmBrowser *web) {
+    NSUInteger veil = ++web.veils;
+    web.alphaValue = 0;
+    if (!web.committed)
+        return;
+    __weak ChasmBrowser *weak = web;
+    dispatch_block_t lift = ^{
+      if (weak.veils == veil)
+          weak.alphaValue = 1;
+    };
+    [web callAsyncJavaScript:@"await new Promise(done => requestAnimationFrame("
+                              "() => requestAnimationFrame(done)))"
+                   arguments:nil
+                     inFrame:nil
+              inContentWorld:WKContentWorld.defaultClientWorld
+           completionHandler:^(__unused id result, __unused NSError *error) {
+             lift();
+           }];
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 500 * NSEC_PER_MSEC), dispatch_get_main_queue(),
+                   lift);
+}
 
 @implementation ChasmBrowser
 static bool allowed(NSURL *url, BOOL mainFrame) {
@@ -132,6 +160,14 @@ static bool allowed(NSURL *url, BOOL mainFrame) {
 }
 
 - (void)webView:(WKWebView *)web didCommitNavigation:(WKNavigation *)navigation {
+    if (!self.committed) {
+        self.committed = YES;
+        // Out of view it paints nothing, so it waits until it shows.
+        if (self.hidden)
+            self.repaint = YES;
+        else
+            veil(self);
+    }
     if (self.called)
         self.called(0);
 }
@@ -165,6 +201,8 @@ static bool allowed(NSURL *url, BOOL mainFrame) {
 
 - (void)webViewWebContentProcessDidTerminate:(WKWebView *)web {
     self.generation++;
+    self.committed = NO;
+    veil(self);
     self.status("Page stopped. Reload to try again.");
 }
 
@@ -572,6 +610,7 @@ void *chasm_browser_new(void *context, Status status, Focused focused, History h
     [web addObserver:web forKeyPath:@"canGoBack" options:0 context:NULL];
     [web addObserver:web forKeyPath:@"canGoForward" options:0 context:NULL];
     web.hidden = YES;
+    veil(web);
     return (__bridge_retained void *)web;
 }
 
@@ -705,29 +744,6 @@ static void leaveTypingToPages(NSView *view) {
     });
     // Adds an override where the class inherits NSView's.
     class_replaceMethod(class, name, context, method_getTypeEncoding(method));
-}
-
-// Keeps a page that shows again clear until it has painted anew: into the
-// second animation frame, as the first can come before that paint. A page
-// whose scripts spin shows as it is after a while.
-static void veil(ChasmBrowser *web) {
-    NSUInteger veil = ++web.veils;
-    web.alphaValue = 0;
-    __weak ChasmBrowser *weak = web;
-    dispatch_block_t lift = ^{
-      if (weak.veils == veil)
-          weak.alphaValue = 1;
-    };
-    [web callAsyncJavaScript:@"await new Promise(done => requestAnimationFrame("
-                              "() => requestAnimationFrame(done)))"
-                   arguments:nil
-                     inFrame:nil
-              inContentWorld:WKContentWorld.defaultClientWorld
-           completionHandler:^(__unused id result, __unused NSError *error) {
-             lift();
-           }];
-    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 500 * NSEC_PER_MSEC), dispatch_get_main_queue(),
-                   lift);
 }
 
 void chasm_browser_show(ChasmBrowser *web, NSView *view, float x, float y, float w, float h) {

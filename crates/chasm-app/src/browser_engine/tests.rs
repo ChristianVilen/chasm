@@ -496,7 +496,8 @@ div { position: absolute; top: 0; width: 40px; height: 40px; }
 <script>addEventListener("resize", () => heard.style.background = "rgb(0, 255, 0)");</script>
 </body></html>"#;
 
-    /// Serves `wait_page.html` at `/wait`, `SCHEME` at `/scheme`, `STILL` at `/still`, `FADE` at `/fade`, `STORE` at `/store`, `FINE` at `/fine`,
+    /// Serves `wait_page.html` at `/wait`, `SCHEME` at `/scheme` and,
+    /// after a while, at `/late`, `STILL` at `/still`, `FADE` at `/fade`, `STORE` at `/store`, `FINE` at `/fine`,
     /// `LOGIN` at `/login`, whether it signed in at `/private`,
     /// `OPEN` at `/open`, `DIALOG` at `/dialog` and `PAGE` at anything else
     /// on a loopback port.
@@ -521,7 +522,12 @@ div { position: absolute; top: 0; width: 40px; height: 40px; }
             return;
         }
         let request = String::from_utf8_lossy(&request[..n]);
-        let body = if request.starts_with("GET /store ") {
+        if request.starts_with("GET /late ") {
+            std::thread::sleep(Duration::from_millis(300));
+        }
+        let body = if request.starts_with("GET /late ") {
+            SCHEME
+        } else if request.starts_with("GET /store ") {
             STORE
         } else if request.starts_with("GET /login ") {
             LOGIN
@@ -730,19 +736,17 @@ div { position: absolute; top: 0; width: 40px; height: 40px; }
     const MAGENTA: [u8; 3] = [255, 0, 255];
 
     #[test]
-    #[ignore = "flaky"]
     fn browser_engine_turns_an_open_page_light_or_dark() {
         let page = address(&format!("127.0.0.1:{}/scheme", serve())).unwrap();
         let mut h = Harness::new();
         h.engine.show(320, 200, 1.);
         h.engine.set_dark(true);
         h.engine.load(Some(&page));
-        // Dark from its first frame with anything on it, and nothing light
-        // before that.
+        // Dark from its first frame.
         h.wait_frame("a dark page", |b| {
             let at = rgb(b, 100, 100);
-            assert!(at != BLUE && at != WHITE, "{at:?} before the page is dark");
-            near(b, 100, 100, ORANGE)
+            assert!(near(b, 100, 100, ORANGE), "{at:?} before the page is dark");
+            true
         });
         h.wait_status(None);
         let run = |script: &str| {
@@ -765,6 +769,40 @@ div { position: absolute; top: 0; width: 40px; height: 40px; }
             "kept",
             "not loaded again"
         );
+    }
+
+    /// The server answers late, so that WebKit's empty document and GTK's
+    /// background have the time to be painted.
+    #[test]
+    fn browser_engine_shows_nothing_before_a_page_has_painted() {
+        let page = address(&format!("127.0.0.1:{}/late", serve())).unwrap();
+        for scale in [1., 2.] {
+            let mut h = Harness::new();
+            h.engine.show(320, 200, scale);
+            h.engine.set_dark(true);
+            h.engine.load(Some(&page));
+            let painted = |b: &Bitmap| {
+                let at = rgb(b, 100, 100);
+                assert!(near(b, 100, 100, ORANGE), "{at:?} at scale {scale}");
+                true
+            };
+            h.wait_frame("the page", painted);
+            h.wait_status(None);
+
+            // As in a web process that starts again.
+            let web = descendants(h.helper().0)
+                .into_iter()
+                .filter(|(_, name)| name.starts_with("WebKitWebProc"));
+            for (pid, _) in web {
+                // SAFETY: kill takes no pointers.
+                unsafe { libc::kill(pid as i32, libc::SIGKILL) };
+            }
+            h.wait_status(Some("Page stopped. Reload to try again."));
+            // One sent before it stopped may still be there.
+            h.engine.take_frame();
+            h.engine.load(None);
+            h.wait_frame("the page again", painted);
+        }
     }
 
     #[test]

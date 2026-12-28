@@ -633,14 +633,26 @@ static int dark(void) {
     chasm_browser_dark(web, true);
     check(@"under a dark page", under(web), @"0");
     chasm_browser_dark(web, false);
-    [web loadHTMLString:@"<!doctype html><style>:root{color-scheme:light dark}"
-                         "body{background:rgb(0,0,255)}"
-                         "@media(prefers-color-scheme:dark){body{background:rgb(255,0,0)}}"
-                         "</style>"
-                baseURL:[NSURL URLWithString:@"http://localhost/"]];
-    waitUntil(@"the page", ^BOOL {
-      return !web.loading;
+    void (^load)(void) = ^{
+      [web loadHTMLString:@"<!doctype html><style>:root{color-scheme:light dark}"
+                           "body{background:rgb(0,0,255)}"
+                           "@media(prefers-color-scheme:dark){body{background:rgb(255,0,0)}}"
+                           "</style>"
+                  baseURL:[NSURL URLWithString:@"http://localhost/"]];
+      waitUntil(@"the page", ^BOOL {
+        return !web.loading && web.alphaValue == 1;
+      });
+    };
+    // The web process's own empty document, which is white, never shows.
+    check(@"a view before its first page", @(web.alphaValue), @0);
+    spin(0.6);
+    check(@"a view still without a page", @(web.alphaValue), @0);
+    load();
+    kill([[web valueForKey:@"_webProcessIdentifier"] intValue], SIGKILL);
+    waitUntil(@"the page to stop", ^BOOL {
+      return web.alphaValue == 0;
     });
+    load();
     run(web, @"window.kept=1");
     NSString *asked = @"matchMedia('(prefers-color-scheme: dark)').matches?'dark':'light'";
     for (NSAppearanceName app in @[ NSAppearanceNameDarkAqua, NSAppearanceNameAqua ]) {
