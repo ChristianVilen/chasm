@@ -1,0 +1,20 @@
+---
+source: crates/chasm-markup/tests/review.rs
+expression: text
+---
+summary: The upstream implementation re-exported here adds Authorization to every request, including third-party feed downloads through _fetch_to().
+
+paragraph
+  "The "
+  "upstream implementation re-exported here" -> https://github.com/chourmo/urbandata-fr/blob/7a9e9859/src/urbandata_fr/transport.py#L108-L113
+  " adds "
+  "Authorization" code
+  " to every request, including third-party feed downloads through "
+  "_fetch_to()" code
+  "."
+
+=== brief
+The [upstream implementation re-exported here](https://github.com/chourmo/urbandata-fr/blob/7a9e9859/src/urbandata_fr/transport.py#L108-L113) adds `Authorization` to every request, including third-party feed downloads through `_fetch_to()`.
+
+=== whole
+The [upstream implementation re-exported here](https://github.com/chourmo/urbandata-fr/blob/7a9e9859/src/urbandata_fr/transport.py#L108-L113) adds `Authorization` to every request, including third-party feed downloads through `_fetch_to()`.

@@ -11,6 +11,7 @@ pub mod github;
 pub mod highlight;
 mod html;
 pub mod quote;
+pub mod review;
 pub mod terminal;
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Hash)]
@@ -51,6 +52,9 @@ pub enum Block {
         /// be missing.
         closed: bool,
     },
+    /// The lines a review comment suggests in place of those it is on; none
+    /// to remove them.
+    Suggestion(Vec<String>),
     Table(Table),
     Rule,
     /// Raw HTML shown as written; it is never interpreted.

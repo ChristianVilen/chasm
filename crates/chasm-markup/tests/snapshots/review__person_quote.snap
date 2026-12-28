@@ -1,0 +1,38 @@
+---
+source: crates/chasm-markup/tests/review.rs
+expression: text
+---
+summary: Good call. I've added an example and some description to the docs.
+
+paragraph
+  "Good call. I've added an example and some description to the docs."
+quote
+  paragraph
+    "The full markdown docstring of this item. Empty if there is no documentation at all,\n"
+    "vec![Doc { text: \"\" }]" code
+    " if there is some documentation but it is empty (EG "
+    "#[doc = \"\"]" code
+    ")."
+  code lang=Some("rust") "/// Reexport docs\npub use Thing1 as Thing2;"
+
+=== brief
+Good call. I've added an example and some description to the docs.
+
+> The full markdown docstring of this item. Empty if there is no documentation at all,
+> `vec![Doc { text: "" }]` if there is some documentation but it is empty (EG `#[doc = ""]`).
+>
+> ```rust
+> /// Reexport docs
+> pub use Thing1 as Thing2;
+> ```
+
+=== whole
+Good call. I've added an example and some description to the docs.
+
+> The full markdown docstring of this item. Empty if there is no documentation at all,
+> `vec![Doc { text: "" }]` if there is some documentation but it is empty (EG `#[doc = ""]`).
+>
+> ```rust
+> /// Reexport docs
+> pub use Thing1 as Thing2;
+> ```

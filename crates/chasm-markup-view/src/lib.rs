@@ -111,6 +111,8 @@ pub struct MarkupStyle {
     pub code_border: Option<Hsla>,
     /// Wrap long code lines instead of scrolling them sideways.
     pub code_wraps: bool,
+    /// How a suggested change shows.
+    pub suggestion: Suggestion,
     /// Colors of code in a language with a grammar; `None` leaves code
     /// uncolored.
     pub syntax: Option<SyntaxColors>,
@@ -207,6 +209,15 @@ pub type Zoom = Rc<dyn Fn(&mut Window, &mut App)>;
 
 /// A fallback for explicit destinations in the context of the rendered document.
 pub type ExplicitLink = Rc<dyn Fn(&str) -> Option<Link>>;
+
+/// The look of a [`Block::Suggestion`]: the lines it would take out, then
+/// those it would put in.
+#[derive(Clone, Default)]
+pub struct Suggestion {
+    pub removed: Rc<[SharedString]>,
+    pub removed_background: Hsla,
+    pub added_background: Hsla,
+}
 
 /// The strip above a code block that names its language, with a rule
 /// under it in `code_border`'s color.
@@ -563,6 +574,7 @@ impl MarkupStyle {
             quote_copy: false,
             code_border: None,
             code_wraps: false,
+            suggestion: Suggestion::default(),
             syntax: Some(SyntaxColors::github(dark)),
             radius: px(6.),
             quote_bar_width: px(3.5),
@@ -744,9 +756,14 @@ pub fn ends_in_text(block: &Block, part: Part) -> bool {
     }
     match (part, block) {
         (Part::Item(ix), Block::List(list)) => list.items.get(ix).is_some_and(|i| last(&i.blocks)),
-        (_, Block::Paragraph(_) | Block::Heading { .. } | Block::Code { .. } | Block::Html(_)) => {
-            true
-        }
+        (
+            _,
+            Block::Paragraph(_)
+            | Block::Heading { .. }
+            | Block::Code { .. }
+            | Block::Suggestion(_)
+            | Block::Html(_),
+        ) => true,
         (_, Block::Quote { blocks, .. } | Block::Alert { blocks, .. }) => last(blocks),
         (_, Block::List(list)) => list.items.last().is_some_and(|i| last(&i.blocks)),
         (_, Block::Table(table)) => !table.header.is_empty(),
@@ -784,6 +801,8 @@ struct Renderer<'a> {
     list_depth: usize,
     /// Quotes the block being rendered is inside.
     quote_depth: usize,
+    /// The quotes among those of `quote_depth`, whose tables know their room.
+    quotes: usize,
     /// Alerts the block being rendered is inside.
     alert_depth: usize,
     /// The body's id, hashed, which names its tables to
@@ -816,6 +835,7 @@ impl<'a> Renderer<'a> {
             next_id: 0,
             list_depth: 0,
             quote_depth: 0,
+            quotes: 0,
             alert_depth: 0,
             body_key: 0,
             details: 0,
@@ -962,7 +982,9 @@ impl<'a> Renderer<'a> {
             Block::List(list) => self.list(list),
             Block::Quote { blocks, source } => {
                 self.quote_depth += 1;
+                self.quotes += 1;
                 let body = self.blocks(blocks, style.block_gap);
+                self.quotes -= 1;
                 self.quote_depth -= 1;
                 let frame = div()
                     .relative()
@@ -1094,6 +1116,7 @@ impl<'a> Renderer<'a> {
                 }
                 .into_any_element()
             }
+            Block::Suggestion(lines) => self.suggestion(lines),
             Block::Table(table) => self.table(table),
             Block::Rule => div()
                 .py(style.rule_padding)
@@ -1117,6 +1140,78 @@ impl<'a> Renderer<'a> {
                 .child(self.plain(html))
                 .into_any_element(),
         }
+    }
+
+    /// The lines a change takes out and puts in, each after its sign, under
+    /// what they are. Only what it puts in is part of the text.
+    fn suggestion(&mut self, lines: &[String]) -> AnyElement {
+        let style = self.style;
+        let (x, y) = match style.code_inset {
+            Some((top, x, _)) => (x, top / 2.),
+            None => (style.code_padding, style.code_padding / 2.),
+        };
+        let row = |sign: &'static str, background: Hsla, line: AnyElement| {
+            div()
+                .flex()
+                .px(x)
+                .bg(background)
+                .child(div().flex_none().child(sign))
+                .child(div().flex_1().min_w_0().pl(x / 2.).child(line))
+        };
+        let removed = (style.suggestion.removed.iter())
+            .map(|line| {
+                let segment = Segment {
+                    text: line.clone(),
+                    ..Segment::default()
+                };
+                let line = InlineText::new(vec![segment]).into_any_element();
+                row("−", style.suggestion.removed_background, line)
+            })
+            .collect::<Vec<_>>();
+        let added = (lines.iter())
+            .map(|line| {
+                let line = self.plain(line).into_any_element();
+                row("+", style.suggestion.added_background, line)
+            })
+            .collect::<Vec<_>>();
+        let label = match lines.is_empty() {
+            true => "Suggested change: remove these lines",
+            false => "Suggested change",
+        };
+        let empty = removed.is_empty() && added.is_empty();
+        let rows = div()
+            .font_family(style.mono_family.clone())
+            .font_features(style.mono_features.clone())
+            .text_size(style.code_text_size)
+            .line_height(relative(style.code_line_height))
+            .children(removed)
+            .children(added);
+        let copy = (style.code_copy.as_ref()).filter(|_| !lines.is_empty());
+        let buttons = copy.map(|look| SuggestionCopy {
+            id: self.id(),
+            look: look.clone(),
+            text: SharedString::from(lines.join("\n")),
+        });
+        self.code_box()
+            .overflow_hidden()
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .px(x)
+                    .py(y)
+                    .when(!empty, |d| {
+                        d.border_b_1()
+                            .border_color(style.code_border.unwrap_or(style.border_color))
+                    })
+                    .text_color(style.muted_color)
+                    .text_size(style.code_text_size)
+                    .child(div().min_w_0().truncate().child(label))
+                    .children(buttons),
+            )
+            .child(rows)
+            .into_any_element()
     }
 
     /// A summary with a chevron that a click opens, and what it holds
@@ -1365,14 +1460,24 @@ impl<'a> Renderer<'a> {
     }
 
     /// The table laid out for the room [`MarkupStyle::tables`] says it
-    /// has, where the surface says and the table is the body's own: one
-    /// in a list, quote or alert has less room than the body.
+    /// has, less what the quotes around it take, where the surface says.
+    /// How much less a list, an alert or a cell leaves isn't known.
     fn fitted_table(&mut self, table: &Table) -> Option<AnyElement> {
         let tools = self.style.tables.clone()?;
-        let room = tools.tables.room()?;
-        let nested = self.list_depth + self.quote_depth + self.alert_depth > 0;
+        let mut room = tools.tables.room()?;
+        let cells = self.quote_depth - self.quotes;
+        let nested = self.list_depth + self.alert_depth + cells > 0;
         if nested || table.alignments.len() < 2 || table.rows.is_empty() {
             return None;
+        }
+        if self.quotes > 0 {
+            let style = self.style;
+            let frame = style.quote_bar_width + style.quote_padding * 2.;
+            let copy = (style.code_copy.as_ref().filter(|_| style.quote_copy))
+                .map_or(px(0.), |look| look.inset + look.height);
+            room.column = (room.column - frame * self.quotes as f32 - copy).max(px(0.));
+            // Wider, it would leave the quote.
+            room.pane = room.column;
         }
         let key = (self.body_key, self.leaves);
         let rows = || std::iter::once(&table.header).chain(&table.rows);
@@ -2091,6 +2196,26 @@ fn run_button(look: &CodeCopy, run: CodeRun, command: SharedString) -> gpui::Sta
         })
 }
 
+/// The button that copies what a suggested change puts in.
+#[derive(IntoElement)]
+struct SuggestionCopy {
+    id: ElementId,
+    look: CodeCopy,
+    text: SharedString,
+}
+
+impl RenderOnce for SuggestionCopy {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let copied = window.use_keyed_state(self.id, cx, |_, _| CopyState::default());
+        let group = SharedString::from(format!("suggestion-copy-{}", copied.entity_id()));
+        let (shown, since) = {
+            let state = copied.read(cx);
+            (state.at.is_some(), state.edge)
+        };
+        copy_button(&self.look, "code", shown, since, copied, self.text, &group)
+    }
+}
+
 fn wrap_button(
     look: &CodeCopy,
     wrapped: bool,
@@ -2341,6 +2466,18 @@ mod tests {
                 .w(self.1)
                 .child(super::render(&self.0, &style, "body", None))
         }
+    }
+
+    #[gpui::test]
+    fn a_suggestion_copies_its_lines(cx: &mut gpui::TestAppContext) {
+        let comment = markup::review::Comment::parse("Why\n\n```suggestion\n  a\n\n  b\n```");
+        let (_, cx) = cx.add_window_view(|_, _| Body(comment.whole().clone(), gpui::px(200.)));
+        cx.run_until_parked();
+        let copy = cx.debug_bounds("copy-code").unwrap();
+        cx.simulate_click(copy.center(), gpui::Modifiers::none());
+        cx.run_until_parked();
+        let text = cx.read_from_clipboard().and_then(|c| c.text());
+        assert_eq!(text.as_deref(), Some("  a\n\n  b"));
     }
 
     #[gpui::test]

@@ -1,0 +1,1 @@
+The [upstream implementation re-exported here](https://github.com/chourmo/urbandata-fr/blob/7a9e9859/src/urbandata_fr/transport.py#L108-L113) adds `Authorization` to every request, including third-party feed downloads through `_fetch_to()`.

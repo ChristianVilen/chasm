@@ -1,0 +1,82 @@
+---
+source: crates/chasm-markup/tests/review.rs
+expression: text
+---
+summary: Apply the non-host attendee filter before the early return.
+
+paragraph
+  "Major" strong
+  " · "
+  "Security & Privacy" strong
+  " · "
+  "Quick win" strong
+paragraph
+  "Apply the non-host attendee filter before the early return." strong
+paragraph
+  "The early return at line 165 skips the "
+  "seatsShowAttendees" code
+  " check for every booking without seat references."
+paragraph
+  "Proposed fix" strong
+code lang=Some("diff") "-  if (!bookingInfo.seatsReferences?.length) return bookingInfo;\n+  if (!bookingInfo.seatsReferences?.length) {\n+    return bookingInfo;\n+  }"
+paragraph
+  "The fix keeps the title source ("
+  "responses" code
+  ") unchanged."
+paragraph
+  "Committable suggestion" strong
+quote
+  paragraph
+    "IMPORTANT" strong
+    "\nReview the replacement and indentation, then test before committing."
+suggestion ["  if (!bookingInfo.seatsReferences?.length) {", "    return bookingInfo;", "  }"]
+paragraph
+  "✅ Addressed in commit 44fa604"
+
+=== brief
+**Major** · **Security & Privacy** · **Quick win**
+
+**Apply the non-host attendee filter before the early return.**
+
+The early return at line 165 skips the `seatsShowAttendees` check for every booking without seat references.
+
+The fix keeps the title source (`responses`) unchanged.
+
+```suggestion
+  if (!bookingInfo.seatsReferences?.length) {
+    return bookingInfo;
+  }
+```
+
+✅ Addressed in commit 44fa604
+
+=== whole
+**Major** · **Security & Privacy** · **Quick win**
+
+**Apply the non-host attendee filter before the early return.**
+
+The early return at line 165 skips the `seatsShowAttendees` check for every booking without seat references.
+
+**Proposed fix**
+
+```diff
+-  if (!bookingInfo.seatsReferences?.length) return bookingInfo;
++  if (!bookingInfo.seatsReferences?.length) {
++    return bookingInfo;
++  }
+```
+
+The fix keeps the title source (`responses`) unchanged.
+
+**Committable suggestion**
+
+> **IMPORTANT**
+> Review the replacement and indentation, then test before committing.
+
+```suggestion
+  if (!bookingInfo.seatsReferences?.length) {
+    return bookingInfo;
+  }
+```
+
+✅ Addressed in commit 44fa604

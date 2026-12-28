@@ -1,0 +1,30 @@
+---
+source: crates/chasm-markup/tests/review.rs
+expression: text
+---
+summary: P2 Escape the quotation marks inside the reason string
+
+paragraph
+  "P2  Escape the quotation marks inside the reason string" strong
+paragraph
+  "The quotation marks around "
+  "pause posts" code
+  " terminate the "
+  "_why" code
+  " JSON string. Escape these inner quotes or remove them so the pause remains a functioning dry run."
+paragraph
+  "Useful? React with 👍 / 👎."
+
+=== brief
+**P2  Escape the quotation marks inside the reason string**
+
+The quotation marks around `pause posts` terminate the `_why` JSON string. Escape these inner quotes or remove them so the pause remains a functioning dry run.
+
+Useful? React with 👍 / 👎.
+
+=== whole
+**P2  Escape the quotation marks inside the reason string**
+
+The quotation marks around `pause posts` terminate the `_why` JSON string. Escape these inner quotes or remove them so the pause remains a functioning dry run.
+
+Useful? React with 👍 / 👎.

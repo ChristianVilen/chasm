@@ -1,0 +1,64 @@
+---
+source: crates/chasm-markup/tests/review.rs
+expression: text
+---
+summary: Rename unused patched args to satisfy ruff (ARG002).
+
+paragraph
+  "⚠\u{fe0f} Potential issue" emph
+  " | "
+  "🟡 Minor" emph
+paragraph
+  "Rename unused patched args to satisfy ruff (ARG002)." strong
+  "\n"
+  "mock_print_rank_last" code
+  " is never used in these tests; prefix with "
+  "_" code
+  " or remove if not needed."
+paragraph
+  "Also applies to: 206-208, 258-260, 293-295"
+paragraph
+  "🧰 Tools" strong
+paragraph
+  "🪛 Ruff (0.15.1)" strong
+paragraph
+  "[warning] 163-163: Unused method argument: "
+  "mock_print_rank_last" code
+paragraph
+  "(ARG002)"
+paragraph
+  "🤖 Prompt for AI Agents" strong
+code lang=None "Verify each finding against the current code and only fix it if needed.\n\nIn `@tests/unit_tests/training/test_eval.py` around lines 162 - 164, Rename the\nunused patched parameter mock_print_rank_last to _mock_print_rank_last."
+
+=== brief
+_⚠️ Potential issue_ | _🟡 Minor_
+
+**Rename unused patched args to satisfy ruff (ARG002).**
+`mock_print_rank_last` is never used in these tests; prefix with `_` or remove if not needed.
+
+Also applies to: 206-208, 258-260, 293-295
+
+=== whole
+_⚠️ Potential issue_ | _🟡 Minor_
+
+**Rename unused patched args to satisfy ruff (ARG002).**
+`mock_print_rank_last` is never used in these tests; prefix with `_` or remove if not needed.
+
+Also applies to: 206-208, 258-260, 293-295
+
+**🧰 Tools**
+
+**🪛 Ruff (0.15.1)**
+
+[warning] 163-163: Unused method argument: `mock_print_rank_last`
+
+(ARG002)
+
+**🤖 Prompt for AI Agents**
+
+```
+Verify each finding against the current code and only fix it if needed.
+
+In `@tests/unit_tests/training/test_eval.py` around lines 162 - 164, Rename the
+unused patched parameter mock_print_rank_last to _mock_print_rank_last.
+```

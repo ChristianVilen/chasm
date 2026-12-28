@@ -1,0 +1,29 @@
+---
+source: crates/chasm-markup/tests/review.rs
+expression: text
+---
+summary: And same on all rust code blocks.
+
+suggestion ["/// ```"]
+paragraph
+  "And same on all rust code blocks."
+paragraph
+  "View changes since the review" emph -> https://triagebot.infra.rust-lang.org/gh-changes-since/rust-lang/rust/159758/7022271..c9d3bb5
+
+=== brief
+````suggestion
+/// ```
+````
+
+And same on all rust code blocks.
+
+_[View changes since the review](https://triagebot.infra.rust-lang.org/gh-changes-since/rust-lang/rust/159758/7022271..c9d3bb5)_
+
+=== whole
+````suggestion
+/// ```
+````
+
+And same on all rust code blocks.
+
+_[View changes since the review](https://triagebot.infra.rust-lang.org/gh-changes-since/rust-lang/rust/159758/7022271..c9d3bb5)_

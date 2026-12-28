@@ -4,13 +4,15 @@
 //! line breaks, HTML comments are hidden, and other HTML is kept literally.
 //! [`parse_file`] renders a file in a repository, such as README.md, where a
 //! single newline is a space and HTML shows as GitHub shows it.
-//! [`parse_reply`] reads what an agent wrote.
+//! [`parse_reply`] reads what an agent wrote, and
+//! [`review`](crate::review) what a review comment shows.
 
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::ops::Range;
 
-use comrak::nodes::{AstNode, ListType, NodeValue, TableAlignment};
+use comrak::arena_tree::NodeEdge;
+use comrak::nodes::{AstNode, LineColumn, ListType, NodeValue, TableAlignment};
 use comrak::{Arena, Options, parse_document};
 
 use crate::fences::lengthen;
@@ -54,7 +56,7 @@ pub struct ReplyPart {
 ///   character references and HTML comments stay as written, and lines
 ///   that only define link references show as text;
 /// - headings and thematic breaks show as the text they were typed as;
-/// - tables, strikethrough and alerts aren't recognized;
+/// - strikethrough and alerts aren't recognized, and tables only in quotes;
 /// - emphasis needs a space or the text's edge (past any punctuation)
 ///   on its outer sides, so `*` and `_` inside words and paths stay;
 /// - a quote is only `>` lines, each `>` alone or followed by a space,
@@ -67,6 +69,8 @@ pub fn parse_prompt(markdown: &str) -> Document {
     for chunk in prompt_chunks(markdown) {
         let mut walk = Walk::new(chunk, "\n");
         walk.prompt = true;
+        walk.quoted = chunk.starts_with('>');
+        walk.tables = walk.quoted && tables_as_typed(chunk);
         blocks.extend(walk.document().blocks);
     }
     Document { blocks }
@@ -130,14 +134,44 @@ fn visible_prompt_code(text: &str) -> &str {
     }
 }
 
-/// `text` cut before each line that markdown would continue a top-level
-/// quote with though it has no `>`, outside fenced code.
+/// Whether the tables of the quote `chunk` show all that was typed in them:
+/// no row has more cells than the header, whose others are dropped.
+fn tables_as_typed(chunk: &str) -> bool {
+    if !chunk.contains('|') {
+        return false;
+    }
+    let arena = Arena::new();
+    let mut options = options(true);
+    options.extension.table = true;
+    let root = parse_document(&arena, chunk, &options);
+    let lines: Vec<&str> = chunk.split('\n').collect();
+    root.descendants().all(|node| {
+        let NodeValue::Table(table) = &node.data().value else {
+            return true;
+        };
+        let at = node.data().sourcepos;
+        let rows = lines.get(at.start.line - 1..at.end.line).unwrap_or(&[]);
+        rows.iter().all(|row| {
+            // A `\\|` is a pipe in a cell.
+            let row = row.replace("\\|", "");
+            let row = row.trim_start_matches(['>', ' ']).trim_end();
+            let row = row.strip_prefix('|').unwrap_or(row);
+            let row = row.strip_suffix('|').unwrap_or(row);
+            row.split('|').count() <= table.num_columns
+        })
+    })
+}
+
+/// `text` cut before and after each top-level quote, also where markdown
+/// would continue one with a line that has no `>`, outside fenced code.
 fn prompt_chunks(text: &str) -> Vec<&str> {
     let mut chunks = Vec::new();
     let (mut start, mut at) = (0, 0);
     let mut fence: Option<(char, usize)> = None;
     let mut quoted = false;
     for line in text.split_inclusive('\n') {
+        // A quote may be in a list item, which goes on after it.
+        let in_quote = text[start..].starts_with('>');
         let indent = line.len() - line.trim_start_matches(' ').len();
         let body = line[indent..].trim_end_matches(['\n', '\r']);
         let top = indent <= 3;
@@ -149,13 +183,22 @@ fn prompt_chunks(text: &str) -> Vec<&str> {
                 }
             }
             None if top && (run('`') >= 3 || run('~') >= 3) => {
+                if quoted && in_quote {
+                    chunks.push(&text[start..at]);
+                    start = at;
+                }
                 let c = if run('`') >= 3 { '`' } else { '~' };
                 fence = Some((c, run(c)));
                 quoted = false;
             }
             None => {
                 let quote = top && body.starts_with('>');
-                if quoted && !quote && !body.trim().is_empty() {
+                let ends = quoted && !quote && (in_quote || !body.trim().is_empty());
+                // `>out` is no quote.
+                let starts = (line.strip_prefix('>')).is_some_and(|rest| {
+                    rest.starts_with(char::is_whitespace) || rest.starts_with('>')
+                });
+                if ends || (!quoted && (starts || line == ">") && at > start) {
                     chunks.push(&text[start..at]);
                     start = at;
                 }
@@ -188,6 +231,91 @@ pub fn parse_file_lines(markdown: &str) -> Vec<(u32, Block)> {
     Builder::read(&walk, root)
 }
 
+/// How deep the blocks and styles of a review comment nest. The walk is
+/// recursive, and anyone can write `>` 60,000 times.
+const MAX_NESTING: usize = 100;
+
+/// The blocks of a review comment: [`parse`]'s line breaks, [`parse_file`]'s
+/// HTML, no pictures and no HTML comments. What nests too deep is left out.
+/// `<details>` among text, which are no block of their own, are left out too
+/// if `drop_details`.
+pub(crate) fn review_blocks(markdown: &str, drop_details: bool) -> Vec<Block> {
+    let mut walk = Walk::new(markdown, "\n");
+    walk.drop_details = drop_details;
+    walk.file = true;
+    walk.review = true;
+    let arena = Arena::new();
+    let mut options = options(false);
+    options.extension.footnotes = true;
+    options.parse.leave_footnote_definitions = true;
+    let root = parse_document(&arena, markdown, &options);
+    write_footnotes(&arena, root);
+    let (mut depth, mut deep) = (0, Vec::new());
+    for edge in root.traverse() {
+        match edge {
+            NodeEdge::Start(node) => {
+                depth += 1;
+                if depth == MAX_NESTING {
+                    deep.push(node);
+                }
+            }
+            NodeEdge::End(_) => depth -= 1,
+        }
+    }
+    deep.into_iter().for_each(|node| node.detach());
+    walk.blocks(root)
+}
+
+/// Makes the footnotes of `root` text where they are written: `[^1]`, and
+/// `[^1]:` before what the note says.
+fn write_footnotes<'a>(arena: &'a Arena<'a>, root: &'a AstNode<'a>) {
+    let new = |value: NodeValue, at: &AstNode<'_>| {
+        let made = arena.alloc(value.into());
+        made.data_mut().sourcepos = at.data().sourcepos;
+        made
+    };
+    let nodes: Vec<_> = root.descendants().collect();
+    for node in nodes {
+        let note = match &node.data().value {
+            NodeValue::FootnoteReference(note) => Some((note.name.clone(), false)),
+            NodeValue::FootnoteDefinition(note) => Some((note.name.clone(), true)),
+            _ => None,
+        };
+        let Some((name, defines)) = note else {
+            continue;
+        };
+        if !defines {
+            node.insert_before(new(NodeValue::Text(format!("[^{name}]").into()), node));
+            node.detach();
+            continue;
+        }
+        let first =
+            (node.first_child()).filter(|first| matches!(first.data().value, NodeValue::Paragraph));
+        let first = first.unwrap_or_else(|| {
+            let first = new(NodeValue::Paragraph, node);
+            node.prepend(first);
+            first
+        });
+        // As far from the note as it was written.
+        let mut mark = format!("[^{name}]:");
+        let (start, said) = (node.data().sourcepos.start, first.data().sourcepos.start);
+        if said.line == start.line {
+            let spaces = said.column.saturating_sub(start.column + mark.len());
+            mark.push_str(&" ".repeat(spaces));
+        }
+        let len = mark.len();
+        let mark = new(NodeValue::Text(mark.into()), node);
+        mark.data_mut().sourcepos.end = LineColumn {
+            line: start.line,
+            column: start.column + len - 1,
+        };
+        first.prepend(mark);
+        let held: Vec<_> = node.children().collect();
+        held.into_iter().for_each(|held| node.insert_before(held));
+        node.detach();
+    }
+}
+
 pub(crate) fn options(prompt: bool) -> Options<'static> {
     let mut options = Options::default();
     options.extension.table = !prompt;
@@ -206,8 +334,16 @@ pub(crate) struct Walk<'s> {
     soft_break: &'static str,
     /// Parsing as [`parse_prompt`] does.
     prompt: bool,
-    /// Parsing as [`parse_file`] does.
+    /// Reading a quote of a prompt, where footnotes are text.
+    quoted: bool,
+    /// Reading tables in a prompt.
+    tables: bool,
+    /// Reading HTML as [`parse_file`] does.
     file: bool,
+    /// Parsing as [`review_blocks`] does.
+    pub review: bool,
+    /// Leaving out `<details>` among text.
+    pub drop_details: bool,
     /// The HTML elements open around the node being read, outermost first.
     pub open: RefCell<Vec<String>>,
     /// What an HTML tag took out of the node being read.
@@ -226,7 +362,11 @@ impl<'s> Walk<'s> {
             source,
             soft_break,
             prompt: false,
+            quoted: false,
+            tables: false,
             file: false,
+            review: false,
+            drop_details: false,
             open: RefCell::default(),
             rest: RefCell::default(),
             whole: Cell::new(false),
@@ -245,7 +385,14 @@ impl<'s> Walk<'s> {
     /// some fences.
     fn document_of(&self, text: &str) -> Document {
         let arena = Arena::new();
-        let root = parse_document(&arena, text, &options(self.prompt));
+        let mut options = options(self.prompt);
+        options.extension.table |= self.tables;
+        options.extension.footnotes = self.quoted;
+        options.parse.leave_footnote_definitions = self.quoted;
+        let root = parse_document(&arena, text, &options);
+        if self.quoted {
+            write_footnotes(&arena, root);
+        }
         let blocks = if self.prompt {
             self.prompt_blocks(root)
         } else {
@@ -445,7 +592,11 @@ impl<'s> Walk<'s> {
                     // text after it the quote stays a plain quote.
                     Some(title) => {
                         let marker = format!("[!{}] {title}", kind.label().to_uppercase());
-                        let mut quoted = vec![Block::Paragraph(vec![plain(marker)])];
+                        // The title is as written, HTML comments too.
+                        let mut quoted = match self.review {
+                            true => review_blocks(&marker, self.drop_details),
+                            false => vec![Block::Paragraph(vec![plain(marker)])],
+                        };
                         quoted.extend(blocks);
                         Block::Quote {
                             blocks: quoted,
@@ -453,6 +604,11 @@ impl<'s> Walk<'s> {
                         }
                     }
                 }
+            }
+            NodeValue::CodeBlock(code)
+                if self.review && code.info.split_whitespace().next() == Some("suggestion") =>
+            {
+                Block::Suggestion(code.literal.lines().map(str::to_owned).collect())
             }
             NodeValue::CodeBlock(code) => {
                 let text = code.literal.strip_suffix('\n').unwrap_or(&code.literal);
@@ -475,7 +631,7 @@ impl<'s> Walk<'s> {
                 let mut header = None;
                 let mut rows = Vec::new();
                 for row in node.children() {
-                    let cells = row.children().map(|cell| self.spans(cell)).collect();
+                    let cells = row.children().map(|cell| self.cell(cell)).collect();
                     match row.data().value {
                         NodeValue::TableRow(true) => header = Some(cells),
                         _ => rows.push(cells),
@@ -506,6 +662,15 @@ impl<'s> Walk<'s> {
             task,
             blocks: self.blocks(node),
         }
+    }
+
+    /// The text of a table's `cell`. Its positions are off after a `\\|`, so
+    /// one of a prompt is then read as in [`parse`].
+    fn cell<'a>(&self, cell: &'a AstNode<'a>) -> Vec<Span> {
+        if self.prompt && self.source[self.range(cell)].contains("\\|") {
+            return Walk::new(self.source, self.soft_break).spans(cell);
+        }
+        self.spans(cell)
     }
 
     fn spans<'a>(&self, node: &'a AstNode<'a>) -> Vec<Span> {
@@ -593,6 +758,12 @@ impl<'s> Walk<'s> {
                         ..style
                     };
                     self.collect_spans(node, style, link, out)
+                }
+                NodeValue::Image(target) if self.review => {
+                    let mut alt = Inline::default();
+                    self.collect_spans(node, style, None, &mut alt);
+                    let alt: String = alt.into_spans().into_iter().map(|s| s.text).collect();
+                    out.alt(&alt, &target.url, style, link);
                 }
                 NodeValue::Image(target) => {
                     let mut alt = Inline::default();
@@ -864,7 +1035,7 @@ pub(crate) fn heading_blocks(level: u8, spans: Vec<Span>) -> Vec<Block> {
     out
 }
 
-fn plain(text: String) -> Span {
+pub(crate) fn plain(text: String) -> Span {
     Span {
         text,
         style: SpanStyle::default(),

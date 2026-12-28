@@ -1,0 +1,30 @@
+---
+source: crates/chasm-markup/tests/review.rs
+expression: text
+---
+summary: _itemElements holds QuickPickItemElements, whose item is always set and is never a separator, so !element.item || can't be true.
+
+paragraph
+  "_itemElements" code
+  " holds "
+  "QuickPickItemElement" code
+  "s, whose "
+  "item" code
+  " is always set and is never a separator, so "
+  "!element.item ||" code
+  " can't be true."
+suggestion ["\t\t\t\tconst supportIcons = supportsIcons(element.item);"]
+
+=== brief
+`_itemElements` holds `QuickPickItemElement`s, whose `item` is always set and is never a separator, so `!element.item ||` can't be true.
+
+```suggestion
+				const supportIcons = supportsIcons(element.item);
+```
+
+=== whole
+`_itemElements` holds `QuickPickItemElement`s, whose `item` is always set and is never a separator, so `!element.item ||` can't be true.
+
+```suggestion
+				const supportIcons = supportsIcons(element.item);
+```

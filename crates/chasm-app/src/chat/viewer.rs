@@ -292,7 +292,7 @@ fn spans<'a>(blocks: &'a [markup::Block], out: &mut Vec<&'a markup::Span>) {
             Block::Grid(grid) => {
                 (grid.rows.iter().flatten()).for_each(|cell| self::spans(&cell.blocks, out))
             }
-            Block::Code { .. } | Block::Rule | Block::Html(_) => {}
+            Block::Code { .. } | Block::Suggestion(_) | Block::Rule | Block::Html(_) => {}
         }
     }
 }

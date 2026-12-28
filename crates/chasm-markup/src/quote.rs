@@ -8,7 +8,7 @@
 
 use std::ops::Range;
 
-use crate::{Block, List, Span};
+use crate::{Block, List, ListItem, Span};
 
 /// A part of a document: a top-level block, or one item of a top-level
 /// list. A long document can be laid out a part at a time.
@@ -114,6 +114,11 @@ impl Walk {
         match block {
             Block::Paragraph(spans) | Block::Heading { spans, .. } => self.spans(spans),
             Block::Code { text, .. } | Block::Html(text) => self.push(text.clone(), Vec::new()),
+            Block::Suggestion(lines) => {
+                for line in lines {
+                    self.push(line.clone(), Vec::new());
+                }
+            }
             Block::Quote { blocks, .. } | Block::Alert { blocks, .. } => {
                 for block in blocks {
                     self.block(block);
@@ -180,14 +185,7 @@ impl Walk {
             return;
         };
         let indent = self.indent.last().cloned().unwrap_or_default();
-        let marker = match (item.task, list.start) {
-            (Some(true), _) => "- [x] ".to_owned(),
-            (Some(false), _) => "- [ ] ".to_owned(),
-            (None, Some(start)) => format!("{}. ", start + ix as u64),
-            (None, None) => "- ".to_owned(),
-        };
-        // A task's content is nested under its `- `, not its checkbox.
-        let width = if item.task.is_some() { 2 } else { marker.len() };
+        let (marker, width) = marker(list, item, ix);
         self.indent.push(indent.clone() + &" ".repeat(width));
         self.marker = Some(indent + &marker);
         self.sep = Some(match (ix, list.tight) {
@@ -289,8 +287,22 @@ pub fn markdown(pieces: &[(&Leaf, Range<usize>)]) -> String {
     tidy(&out)
 }
 
+/// The marker of `item`, number `ix` of `list`, and how far what is in the
+/// item is indented.
+pub(crate) fn marker(list: &List, item: &ListItem, ix: usize) -> (String, usize) {
+    let marker = match (item.task, list.start) {
+        (Some(true), _) => "- [x] ".to_owned(),
+        (Some(false), _) => "- [ ] ".to_owned(),
+        (None, Some(start)) => format!("{}. ", start + ix as u64),
+        (None, None) => "- ".to_owned(),
+    };
+    // A task's content is nested under its `- `, not its checkbox.
+    let width = if item.task.is_some() { 2 } else { marker.len() };
+    (marker, width)
+}
+
 /// `text` as inline code, fenced by more backticks than it has in a row.
-fn inline_code(text: &str) -> String {
+pub(crate) fn inline_code(text: &str) -> String {
     let mut longest = 0;
     let mut run = 0;
     for c in text.chars() {

@@ -286,6 +286,39 @@ fn prompt(text: &str) -> String {
 }
 
 #[test]
+fn a_prompts_tables_are_in_its_quotes() {
+    let table = "> | a | b |\n> |---|--:|\n> | `x` | 2 |";
+    let blocks = |text: &str| github::parse_prompt(text).blocks;
+    let [
+        Block::Paragraph(_),
+        Block::Quote { blocks: held, .. },
+        Block::Paragraph(_),
+    ] = &blocks(&format!("see\n{table}\nso"))[..]
+    else {
+        panic!("a quote between text")
+    };
+    assert!(matches!(&held[..], [Block::Table(t)] if t.rows.len() == 1));
+    // What a table wouldn't show stays as typed.
+    for text in [
+        table.replace("2 |", "2 | 3 |"),
+        table.replace("> ", ""),
+        format!("> said\n\n{}", table.replace("> ", "")),
+    ] {
+        assert!(
+            !outline(&github::parse_prompt(&text)).contains("table"),
+            "{text}"
+        );
+    }
+}
+
+#[test]
+fn a_prompts_line_that_is_no_quote_stays_in_its_paragraph() {
+    for text in ["run\n>out", "a\n>out\n>more"] {
+        assert_eq!(github::parse_prompt(text).blocks.len(), 1, "{text}");
+    }
+}
+
+#[test]
 fn prompt_fenced_code() {
     assert_eq!(
         prompt("look:\n```sh\nls *.rs\n```\nafter"),

@@ -314,6 +314,9 @@ fn markup(s: &str) -> Markup<'_> {
             if s.starts_with("<!-->") {
                 return Markup::Nothing(5);
             }
+            if s.starts_with("<!--->") {
+                return Markup::Nothing(6);
+            }
             match s[4..].find("-->") {
                 Some(end) => Markup::Nothing(4 + end + 3),
                 None => Markup::OpenComment,
@@ -444,6 +447,8 @@ pub(crate) struct Inline {
     sources: Option<Sources>,
     /// An element whose contents aren't shown, and the spans before it.
     hiding: Option<(String, Vec<Span>)>,
+    /// How many of the same name are open in it.
+    nested: usize,
     /// Block elements opened among the text.
     blocks: Vec<String>,
     /// Closing tags of block elements that opened before this text.
@@ -557,11 +562,28 @@ impl Inline {
         });
     }
 
+    /// The text that stands for the picture at `url` in a review comment,
+    /// if it says something.
+    pub fn alt(&mut self, alt: &str, url: &str, style: SpanStyle, link: Option<&str>) {
+        // The space around a picture goes with it.
+        self.tags = true;
+        if let Some(says) = crate::review::picture_says(alt, url) {
+            let (mut style, link) = self.look(style, link);
+            let link = link.map(str::to_owned);
+            // Those move a picture level with the text, which text is.
+            (style.sub, style.sup) = (false, false);
+            push_span(&mut self.spans, says, style, link.as_deref());
+        }
+    }
+
     /// An `<img>`.
     fn img(&mut self, walk: &Walk, tag: &Tag, style: SpanStyle, link: Option<&str>) {
         let alt = tag.get(walk, "alt").unwrap_or_default();
         let alt = alt.split_ascii_whitespace().collect::<Vec<_>>().join(" ");
         let url = tag.get(walk, "src").unwrap_or_default();
+        if walk.review {
+            return self.alt(&alt, &url, style, link);
+        }
         if url.is_empty() {
             return self.text(&alt, style, link);
         }
@@ -679,14 +701,20 @@ impl Inline {
         self.tags = true;
         match markup(raw) {
             Markup::Close(name, _) => {
-                if let Some((_, before)) = self.hiding.take_if(|(hiding, _)| *hiding == name) {
+                if self.nested > 0 && self.is_hiding(&name) {
+                    self.nested -= 1;
+                } else if let Some((_, before)) = self.hiding.take_if(|(hiding, _)| *hiding == name)
+                {
                     self.spans = before;
+                } else if self.hiding.is_some() {
+                    // What is hidden opens and closes nothing around it.
                 } else if !is_block(&name) {
                     self.close(&name);
                 } else {
                     match self.blocks.iter().rposition(|open| *open == name) {
                         Some(ix) => {
                             self.blocks.truncate(ix);
+                            self.open.retain(|open| open.name != name);
                             self.boundary();
                         }
                         None if self.closed.len() < MAX_DEPTH => self.closed.push(name),
@@ -695,14 +723,31 @@ impl Inline {
                 }
             }
             Markup::Open(tag, _) => {
-                if HIDDEN.contains(&&*tag.name) {
-                    if self.hiding.is_none() {
-                        self.hiding = Some((tag.name, std::mem::take(&mut self.spans)));
+                let dropped = walk.drop_details && tag.name == "details";
+                if self.hiding.is_some() {
+                    if dropped && self.is_hiding(&tag.name) {
+                        self.nested += 1;
                     }
+                } else if HIDDEN.contains(&&*tag.name) || dropped {
+                    if dropped {
+                        self.boundary();
+                    }
+                    self.hiding = Some((tag.name, std::mem::take(&mut self.spans)));
                 } else if !self.open(walk, &tag, style, link) {
                     self.boundary();
                     if tag.name == "li" {
                         self.text("• ", style, None);
+                    }
+                    // Under it is what it sums up.
+                    if tag.name == "summary" && walk.review && self.open.len() < MAX_DEPTH {
+                        self.open.push(Open {
+                            name: tag.name.clone(),
+                            style: SpanStyle {
+                                strong: true,
+                                ..SpanStyle::default()
+                            },
+                            link: None,
+                        });
                     }
                     if tag.name != "hr" && self.blocks.len() < MAX_DEPTH {
                         self.blocks.push(tag.name);
@@ -712,6 +757,10 @@ impl Inline {
             Markup::Nothing(_) => {}
             _ => self.text(raw, style, link),
         }
+    }
+
+    fn is_hiding(&self, name: &str) -> bool {
+        (self.hiding.as_ref()).is_some_and(|(hiding, _)| hiding == name)
     }
 
     /// The spans read. Text around tags loses the space at its edges.
@@ -1157,6 +1206,10 @@ impl<'w, 's> Builder<'w, 's> {
             if let Some(line) = self.end_of(&ending, position.end.line, last) {
                 return Some(line);
             }
+            // As on GitHub, the rest of a review comment is in it.
+            if self.walk.review && ending == "-->" {
+                return Some(last);
+            }
             // It has no end: what follows shows as written.
             self.leave_text();
             self.flush();
@@ -1211,7 +1264,16 @@ impl<'w, 's> Builder<'w, 's> {
         {
             match &*tag.name {
                 "br" => text.push('\n'),
-                "img" => text.push_str(&tag.get(self.walk, "alt").unwrap_or_default()),
+                "img" => {
+                    let alt = tag.get(self.walk, "alt").unwrap_or_default();
+                    let url = tag.get(self.walk, "src").unwrap_or_default();
+                    match self.walk.review {
+                        true => {
+                            text.push_str(crate::review::picture_says(&alt, &url).unwrap_or(""))
+                        }
+                        false => text.push_str(&alt),
+                    }
+                }
                 "code" if lang.is_none() => *lang = language(self.walk, tag),
                 _ => {}
             }

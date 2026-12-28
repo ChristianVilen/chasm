@@ -56,6 +56,7 @@ fn write_block(out: &mut String, block: &Block, depth: usize) {
         Block::Code { lang, text, .. } => {
             writeln!(out, "{pad}code lang={lang:?} {text:?}").unwrap();
         }
+        Block::Suggestion(lines) => writeln!(out, "{pad}suggestion {lines:?}").unwrap(),
         Block::Table(table) => {
             writeln!(out, "{pad}table {:?}", table.alignments).unwrap();
             writeln!(out, "{pad}  header").unwrap();
