@@ -34,7 +34,6 @@ pub(crate) fn spawn(shared: Weak<Shared>) {
     let _ = thread::Builder::new()
         .name("chasmd-disk".into())
         .spawn(move || {
-            let every = crate::test_time::or_env("CHASM_TEST_DISK_TICK_MS", EVERY);
             if let Some(shared) = shared.upgrade() {
                 // What a chasmd killed while it looked left.
                 for dir in dirs(&shared) {
@@ -54,7 +53,7 @@ pub(crate) fn spawn(shared: Weak<Shared>) {
                 drop(shared);
                 // Here for want of a timer of its own.
                 crate::packed::forget_unused();
-                thread::sleep(every);
+                thread::sleep(EVERY);
             }
         });
 }

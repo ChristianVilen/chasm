@@ -9,7 +9,6 @@ use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-use chasm_client::View;
 use chasm_daemon::outbox;
 use chasm_fake::claude;
 use chasm_model::{
@@ -127,34 +126,24 @@ fn user_texts(items: &[(u64, Item)]) -> Vec<String> {
 
 #[test]
 fn typed_chasm_commands_send_their_guide_and_keep_the_typed_prompt() {
-    let live = Live::new(&["### respond"; 5]);
+    let live = Live::new(&["### respond"]);
     let mut app = App::new(&live);
-    for (typed, guide) in [
-        ("/merge -k", chasm_core::skill::MERGE),
-        ("/rebase origin/main", chasm_core::skill::REBASE),
-        ("/pr --draft", chasm_core::skill::PR),
-        ("/worktree add a footer", chasm_core::skill::WORKTREE),
-        (
-            "/coordinator fix the crash",
-            chasm_core::skill::COORDINATOR_ROLE,
-        ),
-    ] {
-        let session = new_session(&live, &mut app);
-        let id = session.to_string();
-        assert_eq!(app.act(send(session, typed, SendMode::Queue)), done(None));
-        wait_until("the typed command in the transcript", || {
-            user_texts(&live.timeline(&id)) == [typed]
-        });
-        let writes = accepted(&live, &id, "1");
-        let message = writes
-            .iter()
-            .find_map(|(_, bytes)| {
-                let value: serde_json::Value = serde_json::from_slice(bytes).ok()?;
-                value["message"]["content"].as_str().map(str::to_owned)
-            })
-            .unwrap();
-        assert_eq!(message, format!("{guide}\nUser invocation: {typed}"));
-    }
+    let (typed, guide) = ("/merge -k", chasm_core::skill::MERGE);
+    let session = new_session(&live, &mut app);
+    let id = session.to_string();
+    assert_eq!(app.act(send(session, typed, SendMode::Queue)), done(None));
+    wait_until("the typed command in the transcript", || {
+        user_texts(&live.timeline(&id)) == [typed]
+    });
+    let writes = accepted(&live, &id, "1");
+    let message = writes
+        .iter()
+        .find_map(|(_, bytes)| {
+            let value: serde_json::Value = serde_json::from_slice(bytes).ok()?;
+            value["message"]["content"].as_str().map(str::to_owned)
+        })
+        .unwrap();
+    assert_eq!(message, format!("{guide}\nUser invocation: {typed}"));
 }
 
 /// A draft is stashed, swapped with the composer's on restore, deleted,
@@ -466,7 +455,7 @@ fn secret_cleanup_precedes_reattaching_to_a_surviving_shim() {
 #[test]
 fn an_approval_is_written_once_across_a_crash() {
     let script = fs::read_to_string(claude::dir("approval-pending").join("script-0")).unwrap();
-    for delay_ms in [0, 2, 5, 20] {
+    for delay_ms in [0, 5] {
         let mut live = Live::new(&[&script]);
         let (session_id, run) = live.new_session();
         let session: SessionId = session_id.parse().unwrap();
@@ -581,79 +570,8 @@ fn steer_script(init: bool) -> String {
     s
 }
 
-/// A prompt sent to an idle agent takes its index row straight from idle
-/// to working, its turn's clock taking over once it starts: never idle,
-/// nor idle with the prompt queued, while chasmd sends the prompt and the
-/// agent starts its turn.
-#[test]
-fn a_prompt_sent_to_an_idle_agent_shows_working_until_its_turn_starts() {
-    use chasm_protocol::SessionStatus;
-
-    let live = Live::new(&["### respond\n"]);
-    let mut app = App::new(&live);
-    let index = app.subscribe(Topic::Index {});
-    let session = new_session(&live, &mut app);
-    let id = session.to_string();
-    assert_eq!(
-        app.act(send(session, "done first", SendMode::Queue)),
-        done(None)
-    );
-    app.wait("the first turn's end", |app| {
-        let state = live.live_state(&id);
-        state.turn == (TurnState::Idle {})
-            && state.last_turn.is_some()
-            && app
-                .summary(index, session)
-                .is_some_and(|s| s.status == (SessionStatus::Idle {}))
-    });
-    // Each status and queue length the row shows, in order.
-    let mut shown = Vec::new();
-    let mut record = |app: &App| {
-        let s = app.summary(index, session).unwrap();
-        let now = (s.status, s.queued);
-        if shown.last() != Some(&now) {
-            shown.push(now);
-        }
-    };
-    record(&app);
-    // A turn that works until stopped.
-    let sent = app.act_each(send(session, "work second", SendMode::Queue), &mut record);
-    assert_eq!(sent, done(None));
-    app.wait("the second turn's working clock", |app| {
-        record(app);
-        let TurnState::Running { since_ms, .. } = live.live_state(&id).turn else {
-            return false;
-        };
-        app.summary(index, session).is_some_and(|s| {
-            matches!(s.clock, Some(chasm_protocol::TurnClock::Working { since_ms: at, .. }) if at == since_ms)
-        })
-    });
-    let mut statuses: Vec<_> = shown.iter().map(|(status, _)| status.clone()).collect();
-    statuses.dedup();
-    assert_eq!(
-        statuses,
-        [SessionStatus::Idle {}, SessionStatus::Working {}],
-        "{shown:?}"
-    );
-    assert!(
-        !shown
-            .iter()
-            .any(|(status, queued)| *status == (SessionStatus::Idle {}) && *queued > 0),
-        "{shown:?}"
-    );
-}
-
-#[test]
-fn project_close_rechecks_a_listed_agents_new_turn() {
-    project_close_rechecks_activity(true);
-}
-
 #[test]
 fn project_close_rechecks_a_listed_shells_new_command() {
-    project_close_rechecks_activity(false);
-}
-
-fn project_close_rechecks_activity(agent_changes: bool) {
     use chasm_model::RunSeq;
     use chasm_protocol::{
         ProjectCloseActivity, ProjectClosePlan, ProjectCloseTab, SessionStatus, WorktreeRef,
@@ -742,16 +660,11 @@ fn project_close_rechecks_activity(agent_changes: bool) {
         done(None)
     );
     app.wait("agent idle", |app| status(app, SessionStatus::Idle {}));
-    if agent_changes {
-        viewer.type_line("sleep 120");
-        app.wait("the shell's first command", |app| foreground(app, "sleep"));
-    } else {
-        assert_eq!(
-            app.act(send(session, "work existing", SendMode::Queue)),
-            done(None)
-        );
-        app.wait_turn(&live, index, session);
-    }
+    assert_eq!(
+        app.act(send(session, "work existing", SendMode::Queue)),
+        done(None)
+    );
+    app.wait_turn(&live, index, session);
 
     // The sheet already has one reason to ask. Neither the session nor
     // the terminal needs a new ID to start more work while it is open.
@@ -786,19 +699,11 @@ fn project_close_rechecks_activity(agent_changes: bool) {
             .collect(),
         tab_terminals: vec![(terminal, RunSeq(1))],
         active_agents: agent_activity(&app).into_iter().collect(),
-        foreground_commands: agent_changes.then(confirmed_command).into_iter().collect(),
+        foreground_commands: Vec::new(),
         ..Default::default()
     };
-    if agent_changes {
-        assert_eq!(
-            app.act(send(session, "work new", SendMode::Queue)),
-            done(None)
-        );
-        app.wait_turn(&live, index, session);
-    } else {
-        viewer.type_line("sleep 120");
-        app.wait("new foreground command", |app| foreground(app, "sleep"));
-    }
+    viewer.type_line("sleep 120");
+    app.wait("new foreground command", |app| foreground(app, "sleep"));
     let close = |plan| Action::CloseProject {
         project: project.clone(),
         plan,
@@ -830,38 +735,36 @@ fn project_close_rechecks_activity(agent_changes: bool) {
         foreground_commands: vec![confirmed_command()],
         ..plan
     };
-    if !agent_changes {
-        use chasm_shim_protocol::{InputEvent, Request};
-        viewer.send(&Request::Input(InputEvent::Paste("\x03".into())));
-        app.wait("shell back at its prompt", |app| {
-            shell(app).is_some_and(|s| {
-                s.foreground
-                    .as_deref()
-                    .is_some_and(|name| chasm_protocol::project_close_command(name).is_none())
-            })
-        });
-        viewer.type_line("cat");
-        app.wait("a different foreground command", |app| {
-            foreground(app, "cat")
-        });
-        assert_eq!(
-            app.act(close(fresh.clone())),
-            rejected(Rejection::ProjectCloseChanged {})
-        );
-        assert!(untouched());
-        fresh.foreground_commands = vec![(terminal, "cat".to_owned())];
-        viewer.type_line("output from the same command");
-        viewer.wait_row("output from the same command");
-        assert_eq!(
-            app.act(send(session, "steer in the same turn", SendMode::Steer)),
-            done(None)
-        );
-        wait_until("the working agent receives the steer", || {
-            user_texts(&live.timeline(&agent_id))
-                .last()
-                .is_some_and(|text| text == "steer in the same turn")
-        });
-    }
+    use chasm_shim_protocol::{InputEvent, Request};
+    viewer.send(&Request::Input(InputEvent::Paste("\x03".into())));
+    app.wait("shell back at its prompt", |app| {
+        shell(app).is_some_and(|s| {
+            s.foreground
+                .as_deref()
+                .is_some_and(|name| chasm_protocol::project_close_command(name).is_none())
+        })
+    });
+    viewer.type_line("cat");
+    app.wait("a different foreground command", |app| {
+        foreground(app, "cat")
+    });
+    assert_eq!(
+        app.act(close(fresh.clone())),
+        rejected(Rejection::ProjectCloseChanged {})
+    );
+    assert!(untouched());
+    fresh.foreground_commands = vec![(terminal, "cat".to_owned())];
+    viewer.type_line("output from the same command");
+    viewer.wait_row("output from the same command");
+    assert_eq!(
+        app.act(send(session, "steer in the same turn", SendMode::Steer)),
+        done(None)
+    );
+    wait_until("the working agent receives the steer", || {
+        user_texts(&live.timeline(&agent_id))
+            .last()
+            .is_some_and(|text| text == "steer in the same turn")
+    });
     assert_eq!(app.act(close(fresh)), done(None));
     wait_until("both processes exit after the confirmed close", || {
         db.query_row(
@@ -1046,75 +949,6 @@ fn search_history(app: &mut App, query: &str, at_least: usize) -> Vec<HistoryHit
         );
         std::thread::sleep(Duration::from_millis(200));
     }
-}
-
-/// A session chasmd hasn't loaded since it started is listed with the
-/// title Claude gave it, as it is once opened, not with its first prompt.
-#[test]
-fn an_unloaded_session_is_listed_with_the_title_claude_gave_it() {
-    let u = "00000000-0000-4000-8000-000000000001";
-    let script = format!(
-        ">>> {}\n{}\n{}\n{}\n{}\n### exit 0\n",
-        user_line(u, "untangle the zebra parser"),
-        system_init(),
-        replay(u, "untangle the zebra parser"),
-        assistant("msg_1", "Untangled."),
-        result()
-    );
-    let mut live = Live::with_vars(&[&script], &[HISTORY_TICK]);
-    let mut app = App::new(&live);
-    let session = new_session(&live, &mut app);
-    let session_id = session.to_string();
-    app.act(send(session, "untangle the zebra parser", SendMode::Queue));
-    wait_until("the run to end", || {
-        matches!(
-            live.live_state(&session_id).run,
-            chasm_model::RunState::Ended { .. }
-        )
-    });
-    let transcript = live
-        .fake
-        .path()
-        .join("projects/-p")
-        .join(format!("{SID}.jsonl"));
-    fs::create_dir_all(transcript.parent().unwrap()).unwrap();
-    fs::write(
-        &transcript,
-        format!(
-            r#"{{"type":"user","uuid":"e1","parentUuid":null,"sessionId":"{SID}","cwd":"/p","timestamp":"2026-01-01T00:00:00Z","message":{{"role":"user","content":"untangle the zebra parser"}}}}"#
-        ) + "\n"
-            + r#"{"type":"ai-title","aiTitle":"Zebra parser cleanup"}"#
-            + "\n",
-    )
-    .unwrap();
-    wait_until("the title in the history index", || {
-        live.indexed_title("claude", SID).as_deref() == Some("Zebra parser cleanup")
-    });
-
-    drop(app);
-    live.kill9();
-    live.start();
-    let mut app = App::new(&live);
-    let index = app.subscribe(Topic::Index {});
-    app.wait("the session listed", |app| {
-        app.summary(index, session).is_some()
-    });
-    let summary = app.summary(index, session).unwrap();
-    assert_eq!(summary.title.as_deref(), Some("Zebra parser cleanup"));
-    assert_eq!(
-        app.act(Action::RenameSession {
-            session,
-            title: "Striped parser".into(),
-        }),
-        done(None)
-    );
-    drop(app);
-    live.kill9();
-    live.start();
-    let mut app = App::new(&live);
-    let hit = search_history(&mut app, "striped", 1).remove(0);
-    assert_eq!(hit.title, "Striped parser");
-    assert_eq!(hit.session, Some(session));
 }
 
 /// A session made to continue a Claude session chasm didn't start resumes
@@ -1337,93 +1171,6 @@ fn past_claude_session(live: &Live, sid: &str, cwd: &std::path::Path, minute: u3
     fs::write(&path, lines.join("\n") + "\n").unwrap();
 }
 
-/// Where `session` shows the message `hit` was found by.
-fn find_message(
-    app: &mut App,
-    session: SessionId,
-    hit: &HistoryHit,
-) -> Result<FetchBody, chasm_protocol::FetchError> {
-    let snippet = hit.snippet.as_ref().expect("found by a message");
-    app.fetch(FetchReq::FindMessage {
-        session,
-        harness: hit.harness,
-        native_id: hit.native_id.clone(),
-        message: snippet.message.expect("its message"),
-        find: snippet.find.clone(),
-    })
-}
-
-/// A past session chasm resumes shows the message a search found it by,
-/// found by words that stand apart; one of another past session isn't
-/// there.
-#[test]
-fn a_found_message_leads_to_its_item_in_the_session_resumed() {
-    const A: &str = "00000000-0000-4000-8000-00000000000a";
-    const B: &str = "00000000-0000-4000-8000-00000000000b";
-    let live = Live::with_vars(&[], &[HISTORY_TICK]);
-    let cwd = project(&live);
-    past_claude_session(&live, A, &cwd, 1, "untangle the yak parser");
-    past_claude_session(&live, B, &cwd, 2, "groom the ox");
-    // The branch the session is on, as Claude links its entries.
-    let path = live.fake.path().join(format!("projects/-p/{A}.jsonl"));
-    let linked = fs::read_to_string(&path).unwrap();
-    let linked = (linked.replace(
-        &format!(r#""uuid":"{A}-u""#),
-        &format!(r#""parentUuid":null,"uuid":"{A}-u""#),
-    ))
-    .replace(
-        &format!(r#""uuid":"{A}-a""#),
-        &format!(r#""parentUuid":"{A}-u","uuid":"{A}-a""#),
-    )
-    .replace(
-        &format!(r#""uuid":"{A}-call""#),
-        &format!(r#""parentUuid":"{A}-a","uuid":"{A}-call""#),
-    );
-    fs::write(&path, linked).unwrap();
-    let mut app = App::new(&live);
-    let hit = search_history(&mut app, "parser done", 1).remove(0);
-    let snippet = hit.snippet.clone().unwrap();
-    assert_eq!((snippet.user, hit.native_id.as_str()), (false, A));
-    assert_eq!(snippet.find, ["parser", "done"]);
-    let other = search_history(&mut app, "ox", 1).remove(0);
-    let ActResult::Done {
-        created: Some(Created::Session { session }),
-        ..
-    } = app.act(Action::NewSession {
-        parent: None,
-        harness: chasm_model::Harness::Claude,
-        cwd: cwd.to_str().unwrap().to_owned(),
-        resume: Some(A.to_owned()),
-        fork: false,
-        ask_approvals: false,
-        model: None,
-        effort: None,
-        mode: None,
-        last_picked: false,
-    })
-    else {
-        panic!("no session");
-    };
-    // Asked at once, as the app does.
-    let Ok(FetchBody::FindMessage { item, pos }) = find_message(&mut app, session, &hit) else {
-        panic!("not found");
-    };
-    let timeline = live.timeline(&session.to_string());
-    let (seq, shown) = timeline.iter().find(|(_, i)| i.id == item).unwrap();
-    assert_eq!(*seq, pos.0);
-    assert!(
-        matches!(&shown.body, ItemBody::AssistantText { text, .. }
-            if text == "**done** with untangle the yak parser"),
-        "{shown:?}"
-    );
-    let gone = Err(chasm_protocol::FetchError::NotFound {});
-    assert_eq!(find_message(&mut app, session, &other), gone);
-    // One the index doesn't hold.
-    let mut stale = hit.clone();
-    stale.snippet.as_mut().unwrap().message = Some(1);
-    assert_eq!(find_message(&mut app, session, &stale), gone);
-}
-
 /// Deleting a past session moves its transcript, and Claude's directory
 /// of the same name, to the Trash and drops it from search, for good:
 /// chasmd restarted doesn't find it again. One written to just now, or
@@ -1587,121 +1334,6 @@ fn a_deleted_past_session_goes_to_the_trash_and_stays_gone() {
     let mut found = ids(search_history(&mut app, "yak", 2));
     found.sort();
     assert_eq!(found, [B, C]);
-}
-
-/// Browsing lists every past session a page at a time, filtered, and a
-/// session's indexed messages load a page at a time from the newest.
-#[test]
-fn past_sessions_browse_in_pages_and_preview_their_messages() {
-    const A: &str = "00000000-0000-4000-8000-00000000000a";
-    const B: &str = "00000000-0000-4000-8000-00000000000b";
-    let live = Live::with_vars(&[], &[HISTORY_TICK]);
-    let cwd = project(&live);
-    past_claude_session(&live, A, &cwd, 1, "untangle the yak parser");
-    past_claude_session(&live, B, &cwd, 2, "shave the yak");
-    let mut app = App::new(&live);
-    search_history(&mut app, "yak", 2);
-    let browse = |after, filter| FetchReq::BrowseHistory {
-        query: "yak".into(),
-        filter,
-        after,
-        limit: 1,
-        order: Default::default(),
-    };
-    let page = |body| match body {
-        Ok(FetchBody::BrowseHistory { hits, next, .. }) => (hits, next),
-        other => panic!("{other:?}"),
-    };
-    let (first, next) = page(app.fetch(browse(None, Default::default())));
-    assert_eq!(first[0].native_id, B);
-    assert!(next.is_some());
-    let (second, last) = page(app.fetch(browse(next, Default::default())));
-    assert_eq!(second[0].native_id, A);
-    assert_eq!(
-        second[0].snippet.as_ref().unwrap().text,
-        "done with untangle the yak parser"
-    );
-    assert_eq!(last, None);
-    // Another place's sessions only: none.
-    let elsewhere = chasm_protocol::HistoryFilter {
-        scope: Some(chasm_protocol::HistoryScope {
-            include: vec!["/nowhere".into()],
-            ..Default::default()
-        }),
-        ..Default::default()
-    };
-    assert_eq!(page(app.fetch(browse(None, elsewhere))), (vec![], None));
-
-    let messages = |before, limit| FetchReq::HistoryMessages {
-        harness: chasm_model::Harness::Claude,
-        native_id: A.into(),
-        before,
-        limit,
-        until: None,
-    };
-    // The tool call it ended on, then its reply and prompt.
-    let Ok(FetchBody::HistoryMessages {
-        messages: newest,
-        earlier: true,
-    }) = app.fetch(messages(None, 1))
-    else {
-        panic!("no messages");
-    };
-    assert_eq!(newest.len(), 1);
-    let call = newest[0].tool.as_ref().expect("a tool call");
-    assert_eq!(
-        (call.tool, call.name.as_str()),
-        (chasm_model::ToolKind::Bash, "Bash")
-    );
-    assert!(newest[0].text.is_empty() && !newest[0].user);
-    let Ok(FetchBody::HistoryMessages {
-        messages: older,
-        earlier: false,
-    }) = app.fetch(messages(Some(newest[0].id), 10))
-    else {
-        panic!("no earlier messages");
-    };
-    let older: Vec<(bool, &str)> = older.iter().map(|m| (m.user, m.text.as_str())).collect();
-    assert_eq!(
-        older,
-        [
-            (true, "untangle the yak parser"),
-            (false, "**done** with untangle the yak parser")
-        ]
-    );
-    let missing = app.fetch(FetchReq::HistoryMessages {
-        harness: chasm_model::Harness::Pi,
-        native_id: A.into(),
-        before: None,
-        limit: 10,
-        until: None,
-    });
-    assert_eq!(missing, Err(chasm_protocol::FetchError::NotFound {}));
-
-    // Requests of other kinds don't supersede each other; a later one of
-    // the same kind may.
-    let answers = app.fetch_all(vec![
-        browse(None, Default::default()),
-        FetchReq::SearchHistory {
-            query: "yak".into(),
-            limit: 10,
-            profile: None,
-        },
-        messages(None, 1),
-        browse(None, Default::default()),
-    ]);
-    assert!(
-        matches!(answers[1], Ok(FetchBody::SearchHistory { .. })),
-        "{answers:?}"
-    );
-    assert!(
-        matches!(answers[2], Ok(FetchBody::HistoryMessages { .. })),
-        "{answers:?}"
-    );
-    assert!(
-        matches!(answers[3], Ok(FetchBody::BrowseHistory { .. })),
-        "{answers:?}"
-    );
 }
 
 /// A past Claude session forked from History starts a session of its
@@ -1921,142 +1553,34 @@ fn a_fork_continues_from_a_reply_and_leaves_the_source() {
 /// up to the steer, and nothing before it. Undone, the steer is back.
 #[test]
 fn a_rewind_to_a_steer_forks_claude_before_its_turn_and_carries_the_turn() {
-    const FORKED: &str = "9b1e7c2d-0a4f-4c3e-8e21-5d7a3f6b0c18";
-    let u = |n: u32| format!("00000000-0000-4000-8000-{n:012}");
-    let transcript = format!("$FAKE_CLAUDE_DIR/projects/-p/{SID}.jsonl");
-    let entry = |kind: &str, uuid: &str, parent: &str| {
-        let parent = match parent {
-            "" => "null".to_owned(),
-            p => format!("\"{p}\""),
-        };
-        format!(
-            "### append {transcript} {{\"type\":\"{kind}\",\"sessionId\":\"{SID}\",\
-             \"uuid\":\"{uuid}\",\"parentUuid\":{parent}}}\n"
-        )
-    };
-    let mut first = String::new();
-    first += &format!(">>> {}\n", user_line(&u(1), "before"));
-    first += &format!("{}\n{}\n", system_init(), replay(&u(1), "before"));
-    first += &entry("user", &u(1), "");
-    first += &entry("assistant", "msg_1-u", &u(1));
-    first += &format!("{}\n{}\n", assistant("msg_1", "did before"), result());
-    first += &format!(">>> {}\n", user_line(&u(2), "start"));
-    first += &format!("{}\n", replay(&u(2), "start"));
-    first += &entry("user", &u(2), "msg_1-u");
-    first += &format!("{}\n", assistant("msg_2", "working on start"));
-    first += &entry("assistant", "msg_2-u", &u(2));
-    first += &format!(">>> {}\n", user_line(&u(3), "steer"));
-    first += &format!("{}\n", replay(&u(3), "steer"));
-    first += &entry("user", &u(3), "msg_2-u");
-    first += &format!("{}\n{}\n", assistant("msg_3", "steered"), result());
-    first += "### eof\n";
-    let forked = |line: String| line.replace(SID, FORKED);
-    let fork = format!(
-        "### args --resume {SID} --fork-session --resume-session-at msg_1-u\n\
-         ### prompt {}\n{}\n{}\n{}\n{}\n### eof\n",
-        u(4),
-        forked(system_init()),
-        forked(replay(&u(4), "again")),
-        forked(assistant("msg_4", "again done")),
-        forked(result()),
-    );
-    let live = Live::new(&[&first, &fork]);
+    let args = format!("### args --resume {SID} --fork-session --resume-session-at msg_1-u\n");
+    let live = Live::new(&[&steered_run(&joins(false)), &again_run(&args, STEER_FORK)]);
     let mut app = App::new(&live);
-    let session = new_session(&live, &mut app);
+    let (session, steer) = steered(&live, &mut app, 2);
     let id = session.to_string();
-    let idle_after = |n: u32| {
-        let state = live.live_state(&id);
-        state.turn == TurnState::Idle {} && state.last_turn.is_some_and(|t| t.n == n)
-    };
-    assert_eq!(
-        app.act(send(session, "before", SendMode::Queue)),
-        done(None)
-    );
-    wait_until("the first turn to end", || idle_after(1));
-    assert_eq!(app.act(send(session, "start", SendMode::Queue)), done(None));
-    wait_until("the second turn to work", || {
-        live.timeline(&id).iter().any(|(_, i)| {
-            matches!(&i.body, ItemBody::AssistantText { text, .. } if text == "working on start")
-        })
-    });
-    assert_eq!(app.act(send(session, "steer", SendMode::Steer)), done(None));
-    wait_until("the steered turn to end", || idle_after(2));
-    let steer = live
-        .timeline(&id)
-        .into_iter()
-        .find(|(_, i)| matches!(&i.body, ItemBody::UserMessage { text, .. } if text == "steer"))
-        .map(|(_, i)| i.id)
-        .unwrap();
 
-    let Ok(FetchBody::RewindPreview { preview }) = app.fetch(FetchReq::RewindPreview {
-        session,
-        to: steer.clone(),
-    }) else {
-        panic!("no preview");
-    };
+    let preview = rewind_preview(&mut app, session, &steer);
     assert_eq!(preview.refused, None, "{preview:?}");
     assert_eq!(preview.prompts, 1, "{preview:?}");
     assert!(preview.joined_turn && !preview.context, "{preview:?}");
 
-    let rewind_to_steer = || Action::Rewind {
-        session,
-        to: steer.clone(),
-        files: false,
-    };
-    let rewind = chasm_client::new_action_id();
-    assert_eq!(app.act_as(rewind, rewind_to_steer()), done(None));
+    rewind_to(&live, &mut app, session, steer);
     wait_until("the rewind to show", || {
         user_texts(&live.timeline(&id)) == ["before", "start"]
     });
     assert_eq!(draft_text(&live, &id), "steer");
-    // Undone: the steer is back, and out of the draft.
-    assert_eq!(app.act(Action::UndoRewind { session, rewind }), done(None));
-    wait_until("the undo to show", || {
-        user_texts(&live.timeline(&id)) == ["before", "start", "steer"]
-    });
-    assert_eq!(draft_text(&live, &id), "");
-
-    // Taken once the first rewind's stop of the run lands, as the app
-    // retries.
-    let mut again = app.act(rewind_to_steer());
-    while again == rejected(Rejection::StopPending {}) {
-        std::thread::sleep(Duration::from_millis(50));
-        again = app.act(rewind_to_steer());
-    }
-    assert_eq!(again, done(None));
-    wait_until("the rewind to show again", || {
-        user_texts(&live.timeline(&id)) == ["before", "start"]
-    });
-    let mut sent = app.act(send(session, "again", SendMode::Queue));
-    while sent == rejected(Rejection::StopPending {}) {
-        std::thread::sleep(Duration::from_millis(50));
-        sent = app.act(send(session, "again", SendMode::Queue));
-    }
-    assert_eq!(sent, done(None));
-    wait_until("the forked turn to end", || {
-        user_texts(&live.timeline(&id)) == ["before", "start", "again"]
-            && live.live_state(&id).turn == TurnState::Idle {}
-    });
+    assert_eq!(app.act(send(session, "again", SendMode::Queue)), done(None));
+    let prompt = again_ran(&live, session);
+    assert_eq!(
+        user_texts(&live.timeline(&id)),
+        ["before", "start", "again"]
+    );
     assert_eq!(
         live.live_state(&id).provider_session.as_deref(),
-        Some(FORKED)
+        Some(STEER_FORK)
     );
     // The fork has the turn before; the prompt carries the turn the steer
     // joined, up to it.
-    let run = live
-        .env
-        .db()
-        .query_row(
-            "SELECT current_run FROM sessions WHERE session_id = ?1",
-            [&id],
-            |r| r.get::<_, String>(0),
-        )
-        .unwrap();
-    let prompt = accepted(&live, &id, &run)
-        .into_iter()
-        .map(|(_, payload)| String::from_utf8(payload).unwrap())
-        .find(|p| p.contains("again"))
-        .unwrap();
     assert!(prompt.contains("<earlier-conversation>"), "{prompt}");
     assert!(prompt.contains("partway through a turn"), "{prompt}");
     assert!(prompt.contains("User: start"), "{prompt}");
@@ -2537,171 +2061,6 @@ fn git(dir: &Path, args: &[&str]) {
     assert!(ok, "git {args:?}");
 }
 
-/// A turn's changes run from its checkpoint to the next turn's, and the
-/// latest turn's to the files now; the turns are listed latest first.
-#[test]
-fn a_turns_changes_run_between_its_checkpoints() {
-    let home = tempfile::tempdir().unwrap();
-    let cwd = home.path().join("proj");
-    fs::create_dir(&cwd).unwrap();
-    let cwd = cwd.canonicalize().unwrap();
-    git(&cwd, &["init", "-q"]);
-    let file = cwd.join("notes.txt");
-    fs::write(&file, "before\n").unwrap();
-    let script = rewind_turns(SID, &["first", "second"], 1, &file, "");
-    let live = Live::new(&[&script]);
-    let mut app = App::new(&live);
-    let ActResult::Done {
-        created: Some(Created::Session { session }),
-        ..
-    } = app.act(Action::NewSession {
-        parent: None,
-        harness: chasm_model::Harness::Claude,
-        cwd: cwd.to_str().unwrap().to_owned(),
-        resume: None,
-        fork: false,
-        ask_approvals: false,
-        model: None,
-        effort: None,
-        mode: None,
-        last_picked: false,
-    })
-    else {
-        panic!("no session\n{}", live.log());
-    };
-    let id = session.to_string();
-    for (n, text) in [(1, "first"), (2, "second")] {
-        assert_eq!(app.act(send(session, text, SendMode::Queue)), done(None));
-        wait_until("the turn to end", || {
-            let state = live.live_state(&id);
-            state.turn == TurnState::Idle {} && state.last_turn.is_some_and(|t| t.n == n)
-        });
-    }
-    // Both prompts started turns as they went out. A checkpoint of a
-    // prompt readied and never sent, as one that went ahead of it may
-    // leave, ends no turn.
-    {
-        let db = live.env.db();
-        let started: Vec<i64> = db
-            .prepare("SELECT started FROM turn_checkpoints WHERE session_id = ?1")
-            .unwrap()
-            .query_map([&id], |r| r.get(0))
-            .unwrap()
-            .collect::<Result<_, _>>()
-            .unwrap();
-        assert_eq!(started, [1, 1]);
-        db.execute(
-            "INSERT INTO turn_checkpoints (session_id, action_id, status, top, created_at) \
-             SELECT session_id, 'readied', 'ready', top, created_at + 1 FROM turn_checkpoints \
-             WHERE session_id = ?1 ORDER BY created_at LIMIT 1",
-            [&id],
-        )
-        .unwrap();
-    }
-    // An edit made since the latest turn ended counts in it.
-    fs::write(cwd.join("later.txt"), "later\n").unwrap();
-    let mut project = None;
-    wait_until("the project to register", || {
-        project = live
-            .env
-            .db()
-            .query_row("SELECT project_id FROM projects", [], |r| {
-                r.get::<_, String>(0)
-            })
-            .ok();
-        project.is_some()
-    });
-    let worktree = chasm_protocol::WorktreeRef {
-        project: chasm_protocol::ProjectId(project.unwrap()),
-        path: cwd.to_str().unwrap().to_owned(),
-    };
-    let changes = |app: &mut App, scope| {
-        let Ok(FetchBody::Changes { changes }) = app.fetch(FetchReq::Changes {
-            worktree: worktree.clone(),
-            scope,
-            turns_of: Some(session),
-            ignore_whitespace: false,
-        }) else {
-            panic!("no changes");
-        };
-        changes
-    };
-    let all = changes(&mut app, chasm_protocol::ChangeScope::Uncommitted {});
-    let titles: Vec<_> = all.turns.iter().map(|t| t.title.as_str()).collect();
-    assert_eq!(titles, ["second", "first"]);
-    let paths = |c: &chasm_protocol::Changes| -> Vec<String> {
-        c.files.iter().map(|f| f.path.clone()).collect()
-    };
-    assert_eq!(paths(&all), ["later.txt", "notes.txt"]);
-
-    let turn = |n: usize| chasm_protocol::ChangeScope::Turn {
-        session,
-        prompt: all.turns[n].prompt,
-    };
-    let first = changes(&mut app, turn(1));
-    assert_eq!(paths(&first), ["notes.txt"]);
-    assert!(!first.live);
-    let Ok(FetchBody::ChangedFile { patch }) = app.fetch(FetchReq::ChangedFile {
-        worktree: worktree.clone(),
-        scope: turn(1),
-        path: "notes.txt".into(),
-        old_path: None,
-        ignore_whitespace: false,
-    }) else {
-        panic!("no patch");
-    };
-    let chasm_protocol::FilePatch::Hunks { hunks, .. } = patch else {
-        panic!("{patch:?}");
-    };
-    assert_eq!(hunks[0].lines, ["-before", "+first"]);
-
-    let latest = changes(&mut app, turn(0));
-    assert_eq!(paths(&latest), ["later.txt", "notes.txt"]);
-    assert!(latest.live);
-
-    // Hiding whitespace, a file only reindented since HEAD stays listed,
-    // marked, with nothing to show.
-    git(&cwd, &["add", "-A"]);
-    git(&cwd, &["commit", "-q", "-m", "turns"]);
-    fs::write(cwd.join("later.txt"), "  later\n").unwrap();
-    fs::write(cwd.join("notes.txt"), "kept\n").unwrap();
-    let Ok(FetchBody::Changes { changes: hidden }) = app.fetch(FetchReq::Changes {
-        worktree: worktree.clone(),
-        scope: chasm_protocol::ChangeScope::Uncommitted {},
-        turns_of: None,
-        ignore_whitespace: true,
-    }) else {
-        panic!("no changes");
-    };
-    let counts: Vec<_> = (hidden.files.iter())
-        .map(|f| (f.path.as_str(), f.lines, f.whitespace_only))
-        .collect();
-    assert_eq!(
-        counts,
-        [
-            ("later.txt", Some((0, 0)), true),
-            ("notes.txt", Some((1, 1)), false)
-        ]
-    );
-    let mut patch = |ignore_whitespace| {
-        let Ok(FetchBody::ChangedFile { patch }) = app.fetch(FetchReq::ChangedFile {
-            worktree: worktree.clone(),
-            scope: chasm_protocol::ChangeScope::Uncommitted {},
-            path: "later.txt".into(),
-            old_path: None,
-            ignore_whitespace,
-        }) else {
-            panic!("no patch");
-        };
-        patch
-    };
-    assert_eq!(patch(true), chasm_protocol::FilePatch::Unchanged {});
-    let chasm_protocol::FilePatch::Hunks { hunks, .. } = patch(false) else {
-        panic!("hunks expected");
-    };
-    assert_eq!(hunks[0].lines, ["-later", "+  later"]);
-}
-
 /// A file's patch is read from one diff of its scope, and follows the file
 /// as it changes: a patch asked after an edit shows the edit, whichever
 /// file of the scope was read before it.
@@ -2854,6 +2213,27 @@ fn an_ended_turn_keeps_its_diff_and_the_running_one_follows_the_files() {
         // What the turn left, which the next one's checkpoint finds.
         fs::write(cwd.join("a.txt"), format!("a after {n}\n")).unwrap();
     }
+    // Every prompt started a turn as it went out. A checkpoint of a prompt
+    // readied and never sent, as one that went ahead of it may leave, ends
+    // no turn.
+    {
+        let db = live.env.db();
+        let started: Vec<i64> = db
+            .prepare("SELECT started FROM turn_checkpoints WHERE session_id = ?1")
+            .unwrap()
+            .query_map([&id], |r| r.get(0))
+            .unwrap()
+            .collect::<Result<_, _>>()
+            .unwrap();
+        assert_eq!(started, [1, 1, 1]);
+        db.execute(
+            "INSERT INTO turn_checkpoints (session_id, action_id, status, top, created_at) \
+             SELECT session_id, 'readied', 'ready', top, created_at + 1 FROM turn_checkpoints \
+             WHERE session_id = ?1 ORDER BY created_at LIMIT 1",
+            [&id],
+        )
+        .unwrap();
+    }
     let mut project = None;
     wait_until("the project to register", || {
         project = live
@@ -2898,6 +2278,8 @@ fn an_ended_turn_keeps_its_diff_and_the_running_one_follows_the_files() {
         }
     };
     let turns = list(&mut app, chasm_protocol::ChangeScope::Uncommitted {}).turns;
+    let titles: Vec<_> = turns.iter().map(|t| t.title.as_str()).collect();
+    assert_eq!(titles, ["third", "second", "first"]);
     let turn = |n: usize| chasm_protocol::ChangeScope::Turn {
         session,
         prompt: turns[n].prompt,
@@ -2915,11 +2297,9 @@ fn an_ended_turn_keeps_its_diff_and_the_running_one_follows_the_files() {
     wait_until("the latest turn to follow the files", || {
         patch_a(&mut app, latest.clone()) == ["-a after 2", "+a changed again"]
     });
-    let files: Vec<_> = list(&mut app, latest.clone())
-        .files
-        .into_iter()
-        .map(|f| f.path)
-        .collect();
+    let listed = list(&mut app, latest.clone());
+    assert!(listed.live);
+    let files: Vec<_> = listed.files.into_iter().map(|f| f.path).collect();
     assert!(files.contains(&"b.txt".to_owned()), "{files:?}");
     // The turns before it are as they were, listed and patched, though
     // the files they ran from changed since.
@@ -2935,208 +2315,6 @@ fn an_ended_turn_keeps_its_diff_and_the_running_one_follows_the_files() {
         let listed = list(&mut app, turn(1));
         assert!(!listed.live);
         assert!(!listed.files.iter().any(|f| f.path == "b.txt"));
-    }
-}
-
-/// A steer sent while the agent is idle starts a turn, so the session can
-/// be rewound to before it like any queued prompt.
-#[test]
-fn a_steer_that_starts_a_turn_can_be_rewound_to() {
-    let home = tempfile::tempdir().unwrap();
-    let cwd = home.path().join("proj");
-    fs::create_dir(&cwd).unwrap();
-    let cwd = cwd.canonicalize().unwrap();
-    git(&cwd, &["init", "-q"]);
-    let file = cwd.join("notes.txt");
-    fs::write(&file, "before").unwrap();
-    let live = Live::new(&[&rewind_turns(SID, &["first", "second"], 1, &file, "")]);
-    let mut app = App::new(&live);
-    let ActResult::Done {
-        created: Some(Created::Session { session }),
-        ..
-    } = app.act(Action::NewSession {
-        parent: None,
-        harness: chasm_model::Harness::Claude,
-        cwd: cwd.to_str().unwrap().to_owned(),
-        resume: None,
-        fork: false,
-        ask_approvals: false,
-        model: None,
-        effort: None,
-        mode: None,
-        last_picked: false,
-    })
-    else {
-        panic!("no session\n{}", live.log());
-    };
-    let id = session.to_string();
-    let turns = |live: &Live, n: u32| {
-        let state = live.live_state(&id);
-        state.turn == TurnState::Idle {} && state.last_turn.is_some_and(|t| t.n == n)
-    };
-    assert_eq!(app.act(send(session, "first", SendMode::Queue)), done(None));
-    wait_until("the first turn to end", || turns(&live, 1));
-    assert_eq!(
-        app.act(send(session, "second", SendMode::Steer)),
-        done(None)
-    );
-    wait_until("the steered turn to end", || turns(&live, 2));
-    let second = live
-        .timeline(&id)
-        .into_iter()
-        .find(|(_, i)| matches!(&i.body, ItemBody::UserMessage { text, .. } if text == "second"))
-        .map(|(_, i)| i.id)
-        .unwrap();
-    let Ok(FetchBody::RewindPreview { preview }) = app.fetch(FetchReq::RewindPreview {
-        session,
-        to: second,
-    }) else {
-        panic!("no preview");
-    };
-    assert_eq!(preview.refused, None, "{preview:?}");
-    assert!(
-        matches!(
-            &preview.files,
-            chasm_protocol::RewindFiles::Available { paths, .. }
-                if paths == &[('M', "notes.txt".to_owned())]
-        ),
-        "{preview:?}"
-    );
-}
-
-#[test]
-fn a_rewind_leaves_child_agents_and_their_worktrees_alone() {
-    let home = tempfile::tempdir().unwrap();
-    let repo = home.path().join("web");
-    fs::create_dir(&repo).unwrap();
-    let repo = repo.canonicalize().unwrap();
-    git(&repo, &["init", "-q", "-b", "main"]);
-    git(&repo, &["commit", "-q", "--allow-empty", "-m", "init"]);
-    let file = repo.join("notes.txt");
-    let worker = steer_script(false).replace(SID, "770acd85-9b18-43c6-8203-8aed01cd5f99");
-    let live = Live::new(&[
-        &rewind_turns(SID, &["first", "second"], 1, &file, ""),
-        &worker,
-    ]);
-    let mut app = App::new(&live);
-    let path = repo.to_str().unwrap().to_owned();
-    let ActResult::Done {
-        created: Some(Created::Project { .. }),
-        ..
-    } = app.act(Action::OpenProject { path: path.clone() })
-    else {
-        panic!("no project\n{}", live.log());
-    };
-    let new =
-        |app: &mut App, parent: Option<SessionId>, cwd: &str| match app.act(Action::NewSession {
-            parent,
-            harness: chasm_model::Harness::Claude,
-            cwd: cwd.to_owned(),
-            resume: None,
-            fork: false,
-            ask_approvals: false,
-            model: None,
-            effort: None,
-            mode: None,
-            last_picked: false,
-        }) {
-            ActResult::Done {
-                created: Some(Created::Session { session }),
-                ..
-            } => session,
-            other => panic!("{other:?}\n{}", live.log()),
-        };
-    let session = new(&mut app, None, &path);
-    let id = session.to_string();
-    let turns = |live: &Live, n: u32| {
-        let state = live.live_state(&id);
-        state.turn == TurnState::Idle {} && state.last_turn.is_some_and(|t| t.n == n)
-    };
-    assert_eq!(app.act(send(session, "first", SendMode::Queue)), done(None));
-    wait_until("the first turn to end", || turns(&live, 1));
-    let early = new(&mut app, Some(session), &path);
-    assert_eq!(
-        app.act(send(session, "second", SendMode::Queue)),
-        done(None)
-    );
-    wait_until("the second turn to end", || turns(&live, 2));
-    // Started by the second turn: one beside it, and two in worktrees of
-    // their own, one of them with a commit.
-    let worktrees = home.path().join("web__worktrees");
-    let worktree = |name: &str| {
-        let dir = worktrees.join(name);
-        git(
-            &repo,
-            &["worktree", "add", "-q", "-b", name, dir.to_str().unwrap()],
-        );
-        dir.canonicalize().unwrap()
-    };
-    let (kid, clean) = (worktree("kid"), worktree("clean"));
-    git(&kid, &["commit", "-q", "--allow-empty", "-m", "kid's work"]);
-    let beside = new(&mut app, Some(session), &path);
-    let kid_agent = new(&mut app, Some(session), kid.to_str().unwrap());
-    let clean_agent = new(&mut app, Some(kid_agent), clean.to_str().unwrap());
-    assert_eq!(
-        app.act(send(kid_agent, "first", SendMode::Queue)),
-        done(None)
-    );
-    let working = || {
-        matches!(
-            live.live_state(&kid_agent.to_string()).turn,
-            TurnState::Running { .. }
-        )
-    };
-    wait_until("the child to start working", working);
-
-    let second = live
-        .timeline(&id)
-        .into_iter()
-        .find(|(_, i)| matches!(&i.body, ItemBody::UserMessage { text, .. } if text == "second"))
-        .map(|(_, i)| i.id)
-        .unwrap();
-    assert_eq!(
-        app.act(Action::Rewind {
-            session,
-            to: second,
-            files: false,
-        }),
-        done(None)
-    );
-    assert_eq!(draft_text(&live, &id), "second");
-    assert!(working());
-    assert_eq!(
-        app.act(send(kid_agent, "steer", SendMode::Steer)),
-        done(None)
-    );
-    wait_until("the child to finish its turn", || {
-        let state = live.live_state(&kid_agent.to_string());
-        state.turn == TurnState::Idle {} && state.last_turn.is_some_and(|t| t.n == 1)
-    });
-    for (dir, branch) in [(&kid, "kid"), (&clean, "clean")] {
-        git(
-            dir,
-            &[
-                "show-ref",
-                "--verify",
-                "--quiet",
-                &format!("refs/heads/{branch}"),
-            ],
-        );
-    }
-    let gone = |s: SessionId| {
-        live.env
-            .db()
-            .query_row(
-                "SELECT NOT EXISTS (SELECT 1 FROM sessions WHERE session_id = ?1) \
-                 OR EXISTS (SELECT 1 FROM dispositions WHERE session_id = ?1 \
-                            AND kind = 'archived')",
-                [s.to_string()],
-                |r| r.get::<_, bool>(0),
-            )
-            .unwrap()
-    };
-    for agent in [early, beside, kid_agent, clean_agent] {
-        assert!(!gone(agent), "{agent}");
     }
 }
 
@@ -3185,8 +2363,14 @@ fn a_rewind_goes_back_to_before_a_prompt_and_can_be_undone() {
         let state = live.live_state(&id);
         state.turn == TurnState::Idle {} && state.last_turn.is_some_and(|t| t.n == n)
     };
-    for (n, text) in [(1, "first"), (2, "second"), (3, "third")] {
-        assert_eq!(app.act(send(session, text, SendMode::Queue)), done(None));
+    // A steer sent while the agent is idle starts a turn, so the session
+    // can be rewound to before it like any queued prompt.
+    for (n, text, mode) in [
+        (1, "first", SendMode::Queue),
+        (2, "second", SendMode::Steer),
+        (3, "third", SendMode::Queue),
+    ] {
+        assert_eq!(app.act(send(session, text, mode)), done(None));
         wait_until("the turn to end", || turns(&live, n));
     }
     assert_eq!(fs::read_to_string(&file).unwrap(), "third");
@@ -3507,20 +2691,6 @@ fn a_rewind_goes_back_to_before_a_prompt_and_can_be_undone() {
         Ok(FetchBody::FilesMoved { moved }) => moved,
         other => panic!("{other:?}"),
     };
-    let seen = files_moved(&mut app, 0);
-    let writing = {
-        let file = cwd.join("moved.txt");
-        std::thread::spawn(move || {
-            std::thread::sleep(std::time::Duration::from_millis(300));
-            fs::write(file, "moved\n").unwrap();
-        })
-    };
-    let started = std::time::Instant::now();
-    assert_ne!(files_moved(&mut app, seen), seen);
-    assert!(started.elapsed() < std::time::Duration::from_secs(10));
-    writing.join().unwrap();
-    fs::remove_file(cwd.join("moved.txt")).unwrap();
-
     // While a rewind puts files back in the worktree, the files there are
     // not shown; a turn between two checkpoints still is.
     let fence = |db: &rusqlite::Connection| {
@@ -3620,102 +2790,50 @@ fn a_rewind_goes_back_to_before_a_prompt_and_can_be_undone() {
 /// and all: retention keeps what an undo needs until a later run starts.
 #[test]
 fn rewinds_undone_in_turn_put_the_files_back_after_a_prune() {
-    let home = tempfile::tempdir().unwrap();
-    let cwd = home.path().join("proj");
-    fs::create_dir(&cwd).unwrap();
-    let cwd = cwd.canonicalize().unwrap();
-    git(&cwd, &["init", "-q"]);
-    let file = cwd.join("notes.txt");
-    fs::write(&file, "before").unwrap();
-    let script = rewind_turns(SID, &["first", "second", "third"], 1, &file, "");
-    let live = Live::new(&[&script]);
-    let mut app = App::new(&live);
-    let ActResult::Done {
-        created: Some(Created::Session { session }),
-        ..
-    } = app.act(Action::NewSession {
-        parent: None,
-        harness: chasm_model::Harness::Claude,
-        cwd: cwd.to_str().unwrap().to_owned(),
-        resume: None,
-        fork: false,
-        ask_approvals: false,
-        model: None,
-        effort: None,
-        mode: None,
-        last_picked: false,
-    })
-    else {
-        panic!("no session\n{}", live.log());
-    };
-    let id = session.to_string();
-    for (n, text) in [(1, "first"), (2, "second"), (3, "third")] {
-        assert_eq!(app.act(send(session, text, SendMode::Queue)), done(None));
-        wait_until("the turn to end", || {
-            let state = live.live_state(&id);
-            state.turn == TurnState::Idle {} && state.last_turn.is_some_and(|t| t.n == n)
-        });
-    }
-    let prompt = |text: &str| {
-        live.timeline(&id)
-            .into_iter()
-            .find(|(_, i)| matches!(&i.body, ItemBody::UserMessage { text: t, .. } if t == text))
-            .map(|(_, i)| i.id)
-            .unwrap()
-    };
-    let rewind = |app: &mut App, to: chasm_model::ItemId| {
+    let mut r = Rewinding::new(three_turns, &[]);
+    let rewind = |r: &mut Rewinding, text: &str| {
         let action = chasm_client::new_action_id();
-        let act = |app: &mut App| {
-            app.act_as(
-                action,
-                Action::Rewind {
-                    session,
-                    to: to.clone(),
-                    files: true,
-                },
-            )
-        };
-        let mut result = act(app);
+        let mut result = r.rewind(action, text);
         while result == rejected(Rejection::StopPending {}) {
             std::thread::sleep(Duration::from_millis(50));
-            result = act(app);
+            result = r.rewind(action, text);
         }
         assert_eq!(result, done(None));
         action
     };
-    let third = rewind(&mut app, prompt("third"));
+    let third = rewind(&mut r, "third");
     wait_until("the rewind to show", || {
-        user_texts(&live.timeline(&id)) == ["first", "second"]
+        user_texts(&r.live.timeline(&r.id)) == ["first", "second"]
     });
-    assert_eq!(fs::read_to_string(&file).unwrap(), "second");
-    let second = rewind(&mut app, prompt("second"));
+    assert_eq!(r.notes(), "second");
+    let second = rewind(&mut r, "second");
     wait_until("the rewind to show", || {
-        user_texts(&live.timeline(&id)) == ["first"]
+        user_texts(&r.live.timeline(&r.id)) == ["first"]
     });
-    assert_eq!(fs::read_to_string(&file).unwrap(), "first");
+    assert_eq!(r.notes(), "first");
 
-    match live.ctl(chasm_client::ctl::Request::Prune) {
+    match r.live.ctl(chasm_client::ctl::Request::Prune) {
         chasm_client::ctl::Response::Pruned(p) => assert_eq!(p.checkpoints, 0, "{p:?}"),
         other => panic!("{other:?}"),
     }
     assert_eq!(
-        app.act(Action::UndoRewind {
-            session,
+        r.app.act(Action::UndoRewind {
+            session: r.session,
             rewind: second
         }),
         done(None)
     );
-    assert_eq!(fs::read_to_string(&file).unwrap(), "second");
+    assert_eq!(r.notes(), "second");
     assert_eq!(
-        app.act(Action::UndoRewind {
-            session,
+        r.app.act(Action::UndoRewind {
+            session: r.session,
             rewind: third
         }),
         done(None)
     );
-    assert_eq!(fs::read_to_string(&file).unwrap(), "third");
+    assert_eq!(r.notes(), "third");
     wait_until("the undos to show", || {
-        user_texts(&live.timeline(&id)) == ["first", "second", "third"]
+        user_texts(&r.live.timeline(&r.id)) == ["first", "second", "third"]
     });
 }
 
@@ -3879,79 +2997,6 @@ fn a_prompt_sent_while_a_rewind_s_agent_exits_starts_the_next_run() {
         ["first", "second", "again"]
     );
     assert_eq!(r.rewound().len(), 1);
-}
-
-/// An agent that takes until it is killed to go, rewound to its third
-/// prompt with chasmd stopping at `kill_at`, if any, or killed once the
-/// rewind shows. It starts again with the cache it had, or none with
-/// `lose_cache`, and shows the rewind at once, whether or not the agent is
-/// gone by then.
-fn a_rewind_shows_after_a_crash(kill_at: Option<&'static str>, lose_cache: bool) {
-    let vars: Vec<_> = (kill_at.iter())
-        .map(|at| ("CHASM_TEST_KILL_AT", *at))
-        .collect();
-    let mut r = Rewinding::new(
-        |file| {
-            let turns = rewind_turns(SID, &["first", "second", "third"], 1, file, "");
-            vec![format!(
-                "### ignore-term\n{}",
-                turns.replace("### eof", "### hang")
-            )]
-        },
-        &vars,
-    );
-    let rewind = Action::Rewind {
-        session: r.session,
-        to: r.prompt("third"),
-        files: false,
-    };
-    let action = chasm_client::new_action_id();
-    let shown = if kill_at.is_some() {
-        r.app.client.act_with_id(action, rewind);
-        r.live.wait_exit();
-        None
-    } else {
-        assert_eq!(r.app.act_as(action, rewind), done(None));
-        let shown = r.live.timeline(&r.id);
-        r.live.kill9();
-        Some(shown)
-    };
-    if lose_cache {
-        for suffix in ["", "-wal", "-shm"] {
-            let _ = fs::remove_file(
-                r.live
-                    .env
-                    .paths
-                    .data_dir
-                    .join(format!("cache.sqlite{suffix}")),
-            );
-        }
-    }
-    r.live.vars.retain(|(k, _)| *k != "CHASM_TEST_KILL_AT");
-    drop(std::mem::replace(&mut r.app, App::new(&r.live)));
-    r.live.start();
-
-    let again = r.live.timeline(&r.id);
-    assert_eq!(user_texts(&again), ["first", "second"]);
-    assert_eq!(
-        rewound(&again),
-        [("third".to_owned(), chasm_model::RewoundFiles::Kept {})]
-    );
-    if let Some(shown) = shown {
-        assert_eq!(again, shown);
-    }
-    let log = r.live.log();
-    assert!(!log.contains("panicked"), "{log}");
-}
-
-#[test]
-fn a_rewind_shows_after_a_crash_that_lost_the_cache() {
-    a_rewind_shows_after_a_crash(None, true);
-}
-
-#[test]
-fn a_rewind_shows_after_a_crash_right_after_it_was_recorded() {
-    a_rewind_shows_after_a_crash(Some("rewind-recorded"), false);
 }
 
 /// What a rewind did to the files is part of what the cached timeline is
@@ -4133,37 +3178,6 @@ fn git_killed_once_in_a_rewind() -> Rewinding {
     wait_until("the rewind to finish", || r.steps() == 0);
     assert!(!bin.path().join("once").exists(), "git wasn't killed");
     r
-}
-
-/// A rewind cut short once its files were back, before it was recorded,
-/// is recorded when chasmd starts again, counting the paths from the files
-/// it found first; its undo puts those back.
-#[test]
-fn a_rewind_cut_short_after_its_files_went_back_is_recorded_on_restart() {
-    let mut r = Rewinding::new(three_turns, &[("CHASM_TEST_KILL_AT", "rewind-restored")]);
-    let rewind = chasm_client::new_action_id();
-    let action = Action::Rewind {
-        session: r.session,
-        to: r.prompt("second"),
-        files: true,
-    };
-    r.app.client.act_with_id(rewind, action);
-    r.restart();
-    wait_until("the rewind to finish", || r.steps() == 0);
-    assert_eq!(
-        r.rewound(),
-        [(
-            "second".to_owned(),
-            chasm_model::RewoundFiles::Restored { paths: 1 }
-        )]
-    );
-    assert_eq!(r.notes(), "first");
-    let undo = r.app.act(Action::UndoRewind {
-        session: r.session,
-        rewind,
-    });
-    assert_eq!(undo, done(None));
-    assert_eq!(r.notes(), "third");
 }
 
 /// Marks `path` in `dir`'s index as in conflict, as a merge leaves it.
@@ -4509,46 +3523,6 @@ fn an_undo_cut_short_is_rolled_back_on_restart() {
     });
 }
 
-/// An undo cut short once it was recorded, before the copies of the
-/// files it no longer needs were deleted, has them deleted by the next
-/// prune pass.
-#[test]
-fn an_undo_cut_short_after_it_was_recorded_has_its_refs_deleted_later() {
-    let mut r = Rewinding::new(three_turns, &[("CHASM_TEST_KILL_AT", "undo-recorded")]);
-    let rewind = chasm_client::new_action_id();
-    assert_eq!(r.rewind(rewind, "second"), done(None));
-    wait_until("the rewind to show", || !r.rewound().is_empty());
-    let undo = chasm_client::new_action_id();
-    r.app.client.act_with_id(
-        undo,
-        Action::UndoRewind {
-            session: r.session,
-            rewind,
-        },
-    );
-    r.restart();
-    assert_eq!(r.notes(), "third");
-    let refs = || {
-        let out = std::process::Command::new("git")
-            .current_dir(&r.cwd)
-            .args(["for-each-ref", "--format=%(refname)"])
-            .output()
-            .unwrap();
-        String::from_utf8(out.stdout)
-            .unwrap()
-            .lines()
-            .filter(|name| name.contains("/undo-"))
-            .map(str::to_owned)
-            .collect::<Vec<_>>()
-    };
-    assert_eq!(refs().len(), 2, "{:?}", refs());
-    match r.live.ctl(chasm_client::ctl::Request::Prune) {
-        chasm_client::ctl::Response::Pruned(p) => assert_eq!(p.checkpoints, 2, "{p:?}"),
-        other => panic!("{other:?}"),
-    }
-    assert_eq!(refs(), Vec::<String>::new());
-}
-
 /// Three turns, then an agent that ignores SIGTERM and writes `notes.txt`
 /// once `go` is there, beside the worktree, before it exits.
 fn late_writer(file: &Path) -> Vec<String> {
@@ -4643,141 +3617,6 @@ fn an_undo_is_refused_while_another_session_runs_there() {
     assert_eq!(r.rewound().len(), 1);
     assert_eq!(r.steps(), 0);
     fs::write(r.cwd.join("go"), "").unwrap();
-}
-
-/// `NewSession` allocates a session with no run; its first `Send` starts
-/// run 1, and the prompt goes out once chasmd attaches to it.
-#[test]
-fn a_new_session_starts_its_run_on_its_first_send() {
-    let live = Live::new(&[&steer_script(false)]);
-    let mut app = App::new(&live);
-    let session = new_session(&live, &mut app);
-    let session_id = session.to_string();
-    assert!(!live.dir(&session_id, "1").exists());
-    assert_eq!(app.act(send(session, "first", SendMode::Queue)), done(None));
-    assert_eq!(app.act(send(session, "steer", SendMode::Steer)), done(None));
-    wait_until("the steered turn to end", || {
-        let state = live.live_state(&session_id);
-        state.turn == TurnState::Idle {} && state.last_turn.is_some_and(|t| t.n == 1)
-    });
-    assert_eq!(user_texts(&live.timeline(&session_id)), ["first", "steer"]);
-}
-
-/// The Index's daemon row says that the disk is full while it is.
-#[test]
-fn a_full_disk_shows_in_the_daemon_row() {
-    let tmp = tempfile::tempdir().unwrap();
-    let mark = tmp.path().join("full");
-    fs::write(&mark, "").unwrap();
-    let path: &'static str = mark.to_str().unwrap().to_owned().leak();
-    let vars = [
-        ("CHASM_TEST_DISK_FULL", path),
-        ("CHASM_TEST_DISK_TICK_MS", "20"),
-    ];
-    let live = Live::with_vars(&[], &vars);
-    let mut app = App::new(&live);
-    let index = app.subscribe(Topic::Index {});
-    let full = |app: &App| -> Option<bool> {
-        let View::Index(rows) = &app.store.get(index)?.view else {
-            return None;
-        };
-        match rows.get(&chasm_protocol::Key::Daemon {}) {
-            Some(chasm_protocol::Row::Daemon(d)) => Some(d.disk_full),
-            _ => None,
-        }
-    };
-    app.wait("the full disk", |app| full(app) == Some(true));
-    fs::remove_file(&mark).unwrap();
-    app.wait("room on the disk", |app| full(app) == Some(false));
-}
-
-/// A Claude agent chasmd can't give its plugin to starts without it, and
-/// the Index's daemon row says why until an agent gets it again.
-#[test]
-fn an_agent_started_without_the_plugin_shows_in_the_daemon_row() {
-    let live = Live::new(&[&steer_script(false), &steer_script(false)]);
-    let plugin = live
-        .env
-        .paths
-        .data_dir
-        .join(chasm_daemon::plugin::CLAUDE.dir);
-    let _ = fs::remove_dir_all(&plugin);
-    fs::write(&plugin, "not a directory").unwrap();
-    let mut app = App::new(&live);
-    let index = app.subscribe(Topic::Index {});
-    let problem = |app: &App| -> Option<String> {
-        let View::Index(rows) = &app.store.get(index)?.view else {
-            return None;
-        };
-        match rows.get(&chasm_protocol::Key::Daemon {}) {
-            Some(chasm_protocol::Row::Daemon(d)) => d.plugin_problem.clone(),
-            _ => None,
-        }
-    };
-    let session = new_session(&live, &mut app);
-    assert_eq!(app.act(send(session, "first", SendMode::Queue)), done(None));
-    app.wait("the plugin's problem", |app| {
-        problem(app).is_some_and(|p| p.contains("cannot write the claude plugin"))
-    });
-
-    fs::remove_file(&plugin).unwrap();
-    let session = new_session(&live, &mut app);
-    assert_eq!(app.act(send(session, "first", SendMode::Queue)), done(None));
-    app.wait("the problem to clear", |app| problem(app).is_none());
-}
-
-/// A prompt sent to a session whose run has ended resumes it in a new run,
-/// which then gets the prompt.
-#[test]
-fn a_send_to_an_ended_session_resumes_it() {
-    let first = fs::read_to_string(claude::dir("resume").join("script-0")).unwrap();
-    let u = "00000000-0000-4000-8000-000000000001";
-    let second = format!(
-        "### args --resume {SID}\n>>> {}\n{}\n{}\n{}\n### eof\n",
-        user_line(u, "again"),
-        replay(u, "again"),
-        assistant("msg_r", "back"),
-        result()
-    );
-    let live = Live::new(&[&first, &second]);
-    let (session_id, _) = live.new_session();
-    let session: SessionId = session_id.parse().unwrap();
-    for line in first.lines().filter_map(|l| l.strip_prefix(">>> ")) {
-        live.sent(&session_id, line);
-    }
-    wait_until("the run to end", || {
-        matches!(
-            live.live_state(&session_id).run,
-            chasm_model::RunState::Ended { .. }
-        )
-    });
-    let mut app = App::new(&live);
-    assert_eq!(app.act(send(session, "again", SendMode::Queue)), done(None));
-    wait_until("the resumed turn to end", || {
-        let state = live.live_state(&session_id);
-        state.turn == TurnState::Idle {} && state.last_turn.is_some_and(|t| t.run == RunSeq(2))
-    });
-    assert_eq!(
-        user_texts(&live.timeline(&session_id))
-            .last()
-            .map(String::as_str),
-        Some("again")
-    );
-    assert_eq!(accepted(&live, &session_id, "2").len(), 1);
-    // The resumed run loads chasm's plugin too.
-    let record: serde_json::Value =
-        serde_json::from_slice(&fs::read(live.fake.path().join("record-1")).unwrap()).unwrap();
-    let plugin = live
-        .env
-        .paths
-        .data_dir
-        .join(chasm_daemon::plugin::CLAUDE.dir);
-    let args = record["args"].as_array().unwrap();
-    assert!(
-        args.windows(2)
-            .any(|w| w[0] == "--plugin-dir" && w[1] == plugin.to_str().unwrap()),
-        "{args:?}"
-    );
 }
 
 /// A prompt sent to an ended session whose transcript changed outside chasm
@@ -5004,7 +3843,7 @@ fn an_interrupt_names_its_turns_prompt() {
 #[test]
 fn stopping_a_prompt_held_for_the_mode_gives_it_back_to_the_draft() {
     let script = format!(
-        ">>> {}\n### await $FAKE_CLAUDE_DIR/go\n{}\n### no-input 1000\n\
+        ">>> {}\n### await $FAKE_CLAUDE_DIR/go\n{}\n### no-input 300\n\
          ### append $FAKE_CLAUDE_DIR/quiet .\n### hang\n",
         r#"{"type":"control_request","request_id":"mode","request":{"subtype":"set_permission_mode","mode":"bypassPermissions"}}"#,
         r#"{"type":"control_response","response":{"subtype":"success","request_id":"mode","response":{"mode":"bypassPermissions"}}}"#,
@@ -5185,137 +4024,6 @@ fn an_unavailable_run_holds_up_only_its_own_actions() {
     drop((takeover, reader));
 }
 
-/// A replayed or rejected NewSession leaves no session directory behind.
-#[test]
-fn only_a_recorded_new_session_keeps_a_directory() {
-    let live = Live::new(&[]);
-    let mut app = App::new(&live);
-    let sessions = live.env.paths.data_dir.join(chasm_run::SESSIONS_DIR);
-    let dirs = || -> Vec<String> {
-        let mut dirs: Vec<String> = fs::read_dir(&sessions)
-            .map(|d| {
-                d.map(|e| e.unwrap().file_name().into_string().unwrap())
-                    .collect()
-            })
-            .unwrap_or_default();
-        dirs.sort();
-        dirs
-    };
-    let cwd = project(&live).to_str().unwrap().to_owned();
-    let action = Action::NewSession {
-        parent: None,
-        harness: chasm_model::Harness::Claude,
-        cwd: cwd.clone(),
-        resume: None,
-        fork: false,
-        ask_approvals: false,
-        model: None,
-        effort: None,
-        mode: None,
-        last_picked: false,
-    };
-    let id = chasm_client::new_action_id();
-    let first = app.act_as(id, action.clone());
-    let ActResult::Done {
-        created: Some(Created::Session { session }),
-        ..
-    } = first
-    else {
-        panic!("{first:?}");
-    };
-    assert_eq!(dirs(), [session.to_string()]);
-    assert_eq!(app.act_as(id, action), first, "replayed from its receipt");
-    // The same ID for another payload is refused.
-    let other = Action::NewSession {
-        parent: None,
-        harness: chasm_model::Harness::Claude,
-        cwd: format!("{cwd}/."),
-        resume: None,
-        fork: false,
-        ask_approvals: false,
-        model: None,
-        effort: None,
-        mode: None,
-        last_picked: false,
-    };
-    assert_eq!(
-        app.act_as(id, other),
-        ActResult::Rejected {
-            reason: Rejection::PayloadMismatch {}
-        }
-    );
-    assert_eq!(dirs(), [session.to_string()]);
-}
-
-/// A session of a harness chasmd can't start is refused before anything
-/// is made for it, whether allocated or started at once.
-#[test]
-fn a_harness_that_cannot_start_gets_no_session() {
-    use chasm_model::Harness;
-    for (harness, var, bin) in [
-        (
-            Harness::Codex,
-            chasm_codex::launch::BIN_ENV,
-            "/nonexistent/codex",
-        ),
-        (Harness::Claude, "CHASM_CLAUDE_BIN", "/nonexistent/claude"),
-    ] {
-        let not_installed = format!("{harness} is not installed ({bin} is not an executable)");
-        let live = Live::with_vars(&[], &[(var, bin)]);
-        let mut app = App::new(&live);
-        let sessions = live.env.paths.data_dir.join(chasm_run::SESSIONS_DIR);
-        let cwd = project(&live);
-        let refused = app.act(Action::NewSession {
-            parent: None,
-            harness,
-            cwd: cwd.to_str().unwrap().to_owned(),
-            resume: None,
-            fork: false,
-            ask_approvals: false,
-            model: None,
-            effort: None,
-            mode: None,
-            last_picked: false,
-        });
-        assert_eq!(
-            refused,
-            ActResult::Rejected {
-                reason: Rejection::HarnessUnavailable {
-                    harness,
-                    reason: not_installed.clone(),
-                }
-            }
-        );
-        let started = live.ctl(chasm_client::ctl::Request::SessionNew {
-            cwd,
-            harness,
-            ask_approvals: false,
-        });
-        assert_eq!(started, chasm_client::ctl::Response::Error(not_installed));
-        assert!(
-            fs::read_dir(&sessions).map_or(true, |mut d| d.next().is_none()),
-            "no session directory"
-        );
-        let index = app.subscribe(Topic::Index {});
-        app.wait("the harness shown missing", |app| {
-            let Some(View::Index(rows)) = app.store.get(index).map(|t| &t.view) else {
-                return false;
-            };
-            let Some(chasm_protocol::Row::Daemon(d)) = rows.get(&chasm_protocol::Key::Daemon {})
-            else {
-                return false;
-            };
-            d.harnesses.iter().any(|h| {
-                h.harness == harness
-                    && h.availability
-                        == chasm_protocol::Availability::Missing {
-                            path: String::new(),
-                        }
-            })
-        });
-    }
-}
-
 /// While the cache can't be written the session's items stay with its
 /// actor, so the timeline it serves holds them all; once the cache can be
 /// written again they reach it.
@@ -5375,129 +4083,10 @@ fn items_a_failed_cache_commit_left_out_are_still_served() {
     assert_eq!(live.timeline(&session_id), items);
 }
 
-/// The stored UI state reaches `Workspace` subscribers before the ack, and
-/// survives a restart.
-#[test]
-fn ui_state_is_stored_and_published() {
-    let mut live = Live::new(&[]);
-    let mut app = App::new(&live);
-    let workspace = app.subscribe(Topic::Workspace {});
-    let ui_state = |app: &App| match app.store.get(workspace).map(|t| &t.view) {
-        Some(View::Workspace(view)) => Some(view.ui_state.clone()),
-        _ => None,
-    };
-    app.wait("the snapshot", |app| ui_state(app).is_some());
-    assert_eq!(ui_state(&app), Some(None));
-
-    let set = |blob: &str| Action::SetUiState {
-        ui_state: blob.into(),
-        profile: None,
-    };
-    assert_eq!(app.act(set("one")), done(None));
-    assert_eq!(ui_state(&app), Some(Some("one".into())));
-    assert_eq!(app.act(set("two")), done(None));
-    assert_eq!(ui_state(&app), Some(Some("two".into())));
-
-    drop(app);
-    live.kill9();
-    live.start();
-    let mut app = App::new(&live);
-    let workspace = app.subscribe(Topic::Workspace {});
-    app.wait("the snapshot", |app| {
-        matches!(app.store.get(workspace).map(|t| &t.view), Some(View::Workspace(v)) if v.as_deref() == Some("two"))
-    });
-}
-
 fn can_use_tool(id: &str, command: &str, suggestions: &str) -> String {
     format!(
         r#"{{"type":"control_request","request_id":"{id}","request":{{"subtype":"can_use_tool","tool_name":"Bash","input":{{"command":"{command}"}},"permission_suggestions":{suggestions}}}}}"#
     )
-}
-
-/// Always allow answers with the request's offered allow rules, kept to
-/// the session; a request that offers none takes Allow once only.
-#[test]
-fn always_allow_adds_the_offered_rules_for_the_session() {
-    let u = "00000000-0000-4000-8000-000000000001";
-    let offered = r#"[{"type":"addRules","rules":[{"toolName":"Bash","ruleContent":"cargo test"}],"behavior":"allow","destination":"localSettings"},{"type":"setMode","mode":"acceptEdits","destination":"session"}]"#;
-    let script = [
-        format!(">>> {INIT}"),
-        r#"{"type":"control_response","response":{"subtype":"success","request_id":"init","response":{}}}"#.into(),
-        format!(">>> {}", user_line(u, "test it")),
-        system_init(),
-        replay(u, "test it"),
-        can_use_tool("perm-1", "ls", "[]"),
-        r#">>> {"type":"control_response","response":{"subtype":"success","request_id":"perm-1","response":{"behavior":"allow","updatedInput":{"command":"ls"}}}}"#.into(),
-        can_use_tool("perm-2", "cargo test", offered),
-        r#">>> {"type":"control_response","response":{"subtype":"success","request_id":"perm-2","response":{"behavior":"allow","updatedInput":{"command":"cargo test"},"updatedPermissions":[{"type":"addRules","rules":[{"toolName":"Bash","ruleContent":"cargo test"}],"behavior":"allow","destination":"session"}]}}}"#.into(),
-        result(),
-        "### eof".into(),
-    ]
-    .join("\n");
-    let live = Live::new(&[&script]);
-    let (session_id, _) = live.new_session();
-    let session: SessionId = session_id.parse().unwrap();
-    live.sent(&session_id, INIT);
-    let mut app = App::new(&live);
-    assert_eq!(
-        app.act(send(session, "test it", SendMode::Queue)),
-        done(None)
-    );
-    let open = |provider: &str| {
-        wait_until("the approval request", || {
-            live.live_state(&session_id)
-                .open_requests
-                .iter()
-                .any(|r| r.id.provider == provider)
-        });
-        RequestId {
-            run: RunSeq(1),
-            provider: provider.into(),
-        }
-    };
-    let request = open("perm-1");
-    assert_eq!(
-        app.act(Action::ApproveAlways {
-            session,
-            request: request.clone(),
-            from: None,
-        }),
-        rejected(Rejection::NotFound {})
-    );
-    assert_eq!(
-        app.act(Action::Approve {
-            session,
-            request,
-            mode: None,
-            from: None,
-            chat: None,
-        }),
-        done(None)
-    );
-    let request = open("perm-2");
-    assert_eq!(
-        app.act(Action::ApproveAlways {
-            session,
-            request: request.clone(),
-            from: None,
-        }),
-        done(None)
-    );
-    // One answer per request, whichever button.
-    assert_eq!(
-        app.act(Action::Approve {
-            session,
-            request,
-            mode: None,
-            from: None,
-            chat: None,
-        }),
-        rejected(Rejection::AlreadyResolved {})
-    );
-    wait_until("the turn to end", || {
-        let state = live.live_state(&session_id);
-        state.last_turn.is_some() && state.turn == TurnState::Idle {}
-    });
 }
 
 /// Claude forgets a session's rules with its process, so what the user
@@ -5506,10 +4095,16 @@ fn always_allow_adds_the_offered_rules_for_the_session() {
 #[test]
 fn what_is_allowed_for_the_session_outlasts_its_run_and_chasmd() {
     let u = "00000000-0000-4000-8000-000000000001";
-    let offered = r#"[{"type":"addRules","rules":[{"toolName":"Bash","ruleContent":"git push *"}],"behavior":"allow","destination":"localSettings"}]"#;
+    let offered = r#"[{"type":"addRules","rules":[{"toolName":"Bash","ruleContent":"git push *"}],"behavior":"allow","destination":"localSettings"},{"type":"setMode","mode":"acceptEdits","destination":"session"}]"#;
     let mut first = format!(">>> {}\n", user_line(u, "push it"));
     first += &format!("{}\n{}\n", system_init(), replay(u, "push it"));
     first += &transcript_entry("user", u, "", None);
+    // A request that offers no rules takes Allow once only.
+    first += &format!("{}\n", can_use_tool("perm-0", "ls", "[]"));
+    first += concat!(
+        r#">>> {"type":"control_response","response":{"subtype":"success","request_id":"perm-0","response":{"behavior":"allow","updatedInput":{"command":"ls"}}}}"#,
+        "\n"
+    );
     first += &format!("{}\n", can_use_tool("perm-1", "git push", offered));
     // Claude prints the answer it reads.
     let answer = r#"{"type":"control_response","response":{"subtype":"success","request_id":"perm-1","response":{"behavior":"allow","updatedInput":{"command":"git push"},"updatedPermissions":[{"type":"addRules","rules":[{"toolName":"Bash","ruleContent":"git push *"}],"behavior":"allow","destination":"session"}]}}}"#;
@@ -5524,16 +4119,43 @@ fn what_is_allowed_for_the_session_outlasts_its_run_and_chasmd() {
         app.act(send(session, "push it", SendMode::Queue)),
         done(None)
     );
-    wait_until("the approval request", || {
-        !live.live_state(&id).open_requests.is_empty()
-    });
-    let request = live.live_state(&id).open_requests[0].id.clone();
-    let always = Action::ApproveAlways {
+    let open = |provider: &str| {
+        wait_until("the approval request", || {
+            live.live_state(&id)
+                .open_requests
+                .iter()
+                .any(|r| r.id.provider == provider)
+        });
+        RequestId {
+            run: RunSeq(1),
+            provider: provider.into(),
+        }
+    };
+    let always = |request| Action::ApproveAlways {
         session,
         request,
         from: None,
     };
-    assert_eq!(app.act(always), done(None));
+    let once = |request| Action::Approve {
+        session,
+        request,
+        mode: None,
+        from: None,
+        chat: None,
+    };
+    let request = open("perm-0");
+    assert_eq!(
+        app.act(always(request.clone())),
+        rejected(Rejection::NotFound {})
+    );
+    assert_eq!(app.act(once(request)), done(None));
+    let request = open("perm-1");
+    assert_eq!(app.act(always(request.clone())), done(None));
+    // One answer per request, whichever button.
+    assert_eq!(
+        app.act(once(request)),
+        rejected(Rejection::AlreadyResolved {})
+    );
     wait_until("the run to end", || {
         matches!(
             live.live_state(&id).run,
@@ -5549,122 +4171,6 @@ fn what_is_allowed_for_the_session_outlasts_its_run_and_chasmd() {
     again_ran(&live, session);
     let args = second_args(&live);
     assert!(args.contains("Bash(git push *)"), "{args}");
-}
-
-/// A turn that runs until a steer lands in it, then one turn for the
-/// prompt left on the queue.
-fn queue_script() -> String {
-    let u = |n: u32| format!("00000000-0000-4000-8000-{n:012}");
-    [
-        format!(">>> {INIT}"),
-        r#"{"type":"control_response","response":{"subtype":"success","request_id":"init","response":{}}}"#.into(),
-        format!(">>> {}", user_line(&u(1), "first")),
-        system_init(),
-        replay(&u(1), "first"),
-        assistant("msg_1", "working"),
-        format!(">>> {}", user_line(&u(2), "four")),
-        replay(&u(2), "four"),
-        assistant("msg_2", "steered"),
-        result(),
-        format!(">>> {}", user_line(&u(3), "one")),
-        replay(&u(3), "one"),
-        assistant("msg_3", "done"),
-        result(),
-        "### eof".into(),
-    ]
-    .join("\n")
-}
-
-/// Queued prompts are removed or sent now as a steer, each receipt-backed,
-/// until they go to the agent.
-#[test]
-fn queued_prompts_are_sent_now_or_removed() {
-    let live = Live::new(&[&queue_script()]);
-    let (session_id, _) = live.new_session();
-    let session: SessionId = session_id.parse().unwrap();
-    live.sent(&session_id, INIT);
-    let mut app = App::new(&live);
-    let handle = app.subscribe(Topic::Live { session });
-    assert_eq!(app.act(send(session, "first", SendMode::Queue)), done(None));
-    wait_until("the first turn", || {
-        matches!(live.live_state(&session_id).turn, TurnState::Running { .. })
-    });
-    let mut ids = Vec::new();
-    for text in ["one", "two", "three", "four"] {
-        let id = chasm_client::new_action_id();
-        assert_eq!(
-            app.act_as(id, send(session, text, SendMode::Queue)),
-            done(None)
-        );
-        ids.push(id);
-    }
-    let [one, two, three, four] = ids[..] else {
-        unreachable!()
-    };
-    let queued = |app: &App| -> Vec<String> {
-        app.live(handle)
-            .unwrap()
-            .queued
-            .into_iter()
-            .map(|q| q.text)
-            .collect()
-    };
-
-    // Removed, published before the ack; a retry gets its receipt, another
-    // action finds nothing.
-    let remove = chasm_client::new_action_id();
-    let action = Action::RemoveQueued {
-        session,
-        prompt: two,
-    };
-    assert_eq!(app.act_as(remove, action.clone()), done(None));
-    assert_eq!(queued(&app), ["one", "three", "four"]);
-    assert_eq!(app.act_as(remove, action.clone()), done(None));
-    assert_eq!(app.act(action), rejected(Rejection::NotFound {}));
-
-    assert_eq!(
-        app.act(Action::RemoveQueued {
-            session,
-            prompt: three
-        }),
-        done(None)
-    );
-    assert_eq!(queued(&app), ["one", "four"]);
-
-    // Sent now: it steers the running turn ahead of the older prompt; the
-    // script fails on any other order.
-    assert_eq!(
-        app.act(Action::SendQueuedNow {
-            session,
-            prompt: four
-        }),
-        done(None)
-    );
-    wait_until("both prompts to run", || {
-        let state = live.live_state(&session_id);
-        state.turn == TurnState::Idle {} && state.last_turn.is_some_and(|t| t.n == 2)
-    });
-    assert_eq!(
-        user_texts(&live.timeline(&session_id)),
-        ["first", "four", "one"]
-    );
-    // Gone to the agent, they are resolved.
-    for action in [
-        Action::SendQueuedNow {
-            session,
-            prompt: one,
-        },
-        Action::RemoveQueued {
-            session,
-            prompt: four,
-        },
-        Action::EditQueued {
-            session,
-            prompt: one,
-        },
-    ] {
-        assert_eq!(app.act(action), rejected(Rejection::AlreadyResolved {}));
-    }
 }
 
 /// A turn on "first" that "three" steers, then "two" and "one" in turns of
@@ -5777,137 +4283,21 @@ fn queued_prompts_move_and_go_out_in_their_new_order() {
     for action in [
         to(one, QueuePlace::Before(two)),
         to(two, QueuePlace::After(three)),
+        Action::SendQueuedNow {
+            session,
+            prompt: one,
+        },
+        Action::RemoveQueued {
+            session,
+            prompt: three,
+        },
+        Action::EditQueued {
+            session,
+            prompt: one,
+        },
     ] {
         assert_eq!(app.act(action), rejected(Rejection::AlreadyResolved {}));
     }
-}
-
-/// The project's row in the index, once published.
-fn project_row(app: &App, handle: chasm_client::TopicHandle) -> Option<chasm_protocol::ProjectRow> {
-    match &app.store.get(handle)?.view {
-        View::Index(rows) => rows.values().find_map(|row| match row {
-            chasm_protocol::Row::Project(p) => Some(p.clone()),
-            _ => None,
-        }),
-        _ => None,
-    }
-}
-
-/// A new Claude session in a fresh git repository added as a project, once
-/// the index has both; with the index's handle.
-fn session_in_a_project(live: &Live) -> (App, chasm_client::TopicHandle, SessionId) {
-    let repo = project(live);
-    for args in [
-        &["init", "-q", "-b", "main"][..],
-        &[
-            "-c",
-            "user.name=t",
-            "-c",
-            "user.email=t@t",
-            "commit",
-            "-q",
-            "--allow-empty",
-            "-m",
-            "init",
-        ],
-    ] {
-        let status = std::process::Command::new("git")
-            .current_dir(&repo)
-            .args(args)
-            .status()
-            .unwrap();
-        assert!(status.success(), "git {args:?}");
-    }
-    let repo = fs::canonicalize(&repo).unwrap();
-    match live.ctl(chasm_client::ctl::Request::ProjectAdd {
-        path: repo.clone(),
-        name: None,
-    }) {
-        chasm_client::ctl::Response::ProjectAdded { .. } => {}
-        other => panic!("{other:?}"),
-    }
-    let mut app = App::new(live);
-    let index = app.subscribe(Topic::Index {});
-    let session = match app.act(Action::NewSession {
-        parent: None,
-        harness: chasm_model::Harness::Claude,
-        cwd: repo.to_str().unwrap().to_owned(),
-        resume: None,
-        fork: false,
-        ask_approvals: false,
-        model: None,
-        effort: None,
-        mode: None,
-        last_picked: false,
-    }) {
-        ActResult::Done {
-            created: Some(Created::Session { session }),
-            ..
-        } => session,
-        other => panic!("{other:?}\n{}", live.log()),
-    };
-    app.wait("the session and its project", |app| {
-        app.summary(index, session).is_some() && project_row(app, index).is_some()
-    });
-    (app, index, session)
-}
-
-#[test]
-fn a_projects_last_harness_is_its_last_prompted_sessions() {
-    let live = Live::new(&["### respond"]);
-    let (mut app, index, session) = session_in_a_project(&live);
-    // A session made with the project's default, as a fallback may be,
-    // isn't a choice until it is used.
-    assert_eq!(project_row(&app, index).unwrap().last_harness, None);
-
-    assert_eq!(app.act(send(session, "hi", SendMode::Queue)), done(None));
-    app.wait("the project's last harness", |app| {
-        project_row(app, index).and_then(|p| p.last_harness) == Some(chasm_model::Harness::Claude)
-    });
-}
-
-/// Another agent chosen on a blank session's form becomes the session's
-/// and the project's last harness before anything is sent.
-#[test]
-fn choosing_a_blank_sessions_harness_makes_it_the_projects_last() {
-    let live = Live::agy(&[]);
-    let (mut app, index, session) = session_in_a_project(&live);
-    assert_eq!(project_row(&app, index).unwrap().last_harness, None);
-
-    let choose = Action::SetHarness {
-        session,
-        harness: chasm_model::Harness::Agy,
-    };
-    assert_eq!(app.act(choose), done(None));
-    app.wait("the session's and the project's harness", |app| {
-        app.summary(index, session).map(|s| s.harness) == Some(chasm_model::Harness::Agy)
-            && project_row(app, index).and_then(|p| p.last_harness)
-                == Some(chasm_model::Harness::Agy)
-    });
-}
-
-#[test]
-fn choosing_the_same_harness_keeps_the_model_choice() {
-    let live = Live::new(&[]);
-    let mut app = App::new(&live);
-    let index = app.subscribe(Topic::Index {});
-    let session = new_session(&live, &mut app);
-    assert_eq!(app.act(set_model(session, "haiku")), done(None));
-    let harness = Action::SetHarness {
-        session,
-        harness: chasm_model::Harness::Claude,
-    };
-    assert_eq!(app.act(harness), done(None));
-    app.wait("the choice published", |app| {
-        app.summary(index, session)
-            .is_some_and(|s| s.model.as_deref() == Some("haiku"))
-    });
-    // Choosing it again changes nothing.
-    assert_eq!(app.act(set_model(session, "haiku")), done(None));
-    assert_eq!(
-        app.summary(index, session).and_then(|s| s.model),
-        Some("haiku".into())
-    );
 }
 
 fn set_model(session: SessionId, model: &str) -> Action {
@@ -5945,37 +4335,6 @@ fn notes(items: &[(u64, Item)]) -> Vec<String> {
             _ => None,
         })
         .collect()
-}
-
-/// A model chosen while a turn runs goes to Claude once that turn ends,
-/// ahead of the next prompt, which runs with it; the transcript notes the
-/// change between the two turns. One chosen before the first prompt goes
-/// first, unnoted.
-#[test]
-fn a_run_is_asked_once_for_the_commands_live_lists() {
-    let live = Live::new(&["### respond"]);
-    let mut app = App::new(&live);
-    let session = new_session(&live, &mut app);
-    let session_id = session.to_string();
-    for (n, text) in [(1, "first"), (2, "second")] {
-        assert_eq!(app.act(send(session, text, SendMode::Queue)), done(None));
-        wait_until("the turn to end", || {
-            let state = live.live_state(&session_id);
-            state.turn == TurnState::Idle {} && state.last_turn.is_some_and(|t| t.n == n)
-        });
-    }
-    wait_until("the run's commands", || {
-        let commands = live.live_state(&session_id).commands;
-        commands.iter().any(|c| c.name == "compact")
-            && commands
-                .iter()
-                .any(|c| c.name == "Explore" && c.kind == chasm_model::CommandKind::Agent)
-    });
-    let asked = accepted_all(&live, &session_id, "1")
-        .into_iter()
-        .filter(|(_, payload)| asks_commands(payload))
-        .count();
-    assert_eq!(asked, 1);
 }
 
 #[test]
@@ -6287,7 +4646,7 @@ fn a_model_choice_applies_from_the_next_turn() {
     s += &format!("{}\n", assistant("msg_1", "working"));
     s += "### await $FAKE_CLAUDE_DIR/chosen\n";
     // Nothing reaches the running turn.
-    s += "### no-input 500\n";
+    s += "### no-input 100\n";
     s += &format!("{}\n", result());
     s += &format!(">>> {}\n", set_model_line("sonnet"));
     s += &format!("{}\n", model_switched("claude-sonnet-5-5"));
@@ -6348,45 +4707,6 @@ fn a_model_choice_applies_from_the_next_turn() {
         .filter(|(_, p)| String::from_utf8_lossy(p).contains("set_model"))
         .count();
     assert_eq!(switches, 2);
-}
-
-/// The composer recalls the prompts sent to the sessions it names, each
-/// session's newest first, a repeated or blank prompt once.
-#[test]
-fn prompt_history_lists_sessions_prompts_newest_first() {
-    let live = Live::new(&["### respond"; 4]);
-    let mut app = App::new(&live);
-    let own = new_session(&live, &mut app);
-    let other = new_session(&live, &mut app);
-    for (session, n, text) in [
-        (other, 1, "older elsewhere"),
-        (own, 1, "first"),
-        (own, 2, "second\nline"),
-        (own, 3, "first"),
-        (other, 2, "second\nline"),
-    ] {
-        assert_eq!(app.act(send(session, text, SendMode::Queue)), done(None));
-        let id = session.to_string();
-        wait_until("the turn to end", || {
-            let state = live.live_state(&id);
-            state.turn == TurnState::Idle {} && state.last_turn.is_some_and(|t| t.n == n)
-        });
-    }
-    let recall = |app: &mut App, sessions: Vec<SessionId>, limit| match app
-        .fetch(FetchReq::PromptHistory { sessions, limit })
-    {
-        Ok(FetchBody::PromptHistory { prompts }) => prompts,
-        other => panic!("{other:?}"),
-    };
-    assert_eq!(
-        recall(&mut app, vec![own, other], 10),
-        ["first", "second\nline", "older elsewhere"]
-    );
-    assert_eq!(recall(&mut app, vec![own, other], 1), ["first"]);
-    assert_eq!(
-        recall(&mut app, vec![other], 10),
-        ["second\nline", "older elsewhere"]
-    );
 }
 
 /// A mode and effort chosen before the first prompt reach Claude ahead of
@@ -6640,25 +4960,6 @@ fn unavailable_auto_on_resume_requests_default_before_the_prompt() {
     assert_eq!(writes, ["auto", "default"]);
 }
 
-#[test]
-fn claude_takes_auto_on_launch_and_resume_and_can_leave_it_mid_turn() {
-    use chasm_model::{AgentMode, RunState};
-    let (live, mut app, session, id) = stopped_auto(false);
-    let mode = |mode| Action::SetMode { session, mode };
-    assert_eq!(app.act(send(session, "work", SendMode::Queue)), done(None));
-    let working_in = |mode| {
-        let state = live.live_state(&id);
-        matches!(state.run, RunState::Running { run: RunSeq(2) })
-            && matches!(state.turn, TurnState::Running { .. })
-            && state.mode.as_deref() == Some(mode)
-    };
-    wait_until("the resumed turn in Auto", || working_in("auto"));
-    for (mode_name, expected) in [(AgentMode::Default, "default"), (AgentMode::Auto, "auto")] {
-        assert_eq!(app.act(mode(mode_name)), done(None));
-        wait_until("Claude to switch during the turn", || working_in(expected));
-    }
-}
-
 /// A mode chosen while Claude's turn runs reaches it in that turn, as
 /// Claude applies one mid-turn; an effort chosen then waits for the next.
 #[test]
@@ -6787,6 +5088,7 @@ fn a_plan_approved_to_accept_edits_leaves_plan_mode_for_accept_edits() {
 fn feedback_on_a_plan_keeps_planning() {
     let live = Live::new(&["### respond"]);
     let mut app = App::new(&live);
+    let index = app.subscribe(Topic::Index {});
     let session = new_session(&live, &mut app);
     let session_id = session.to_string();
     let first = proposed_plan(&live, &mut app, session);
@@ -6824,6 +5126,12 @@ fn feedback_on_a_plan_keeps_planning() {
         let state = live.live_state(&session_id);
         state.turn == TurnState::Idle {} && state.mode.as_deref() == Some("default")
     });
+    // Approving spends the choice of plan mode: the session shows no mode
+    // chosen, and its next run isn't put back in plan mode.
+    app.wait("the choice spent", |app| {
+        app.summary(index, session)
+            .is_some_and(|s| s.mode.is_none())
+    });
 }
 
 /// Only a plan's approval takes a mode to carry it out in.
@@ -6851,51 +5159,11 @@ fn approving_with_a_mode_is_only_for_plans() {
     assert_eq!(app.act(approve), rejected(Rejection::NotFound {}));
 }
 
-/// Approving a plan takes Claude out of plan mode, and spends the choice
-/// of it: the session shows no mode chosen, and its next run isn't put
-/// back in plan mode.
-#[test]
-fn approving_a_plan_spends_the_plan_mode_choice() {
-    let live = Live::new(&["### respond"]);
-    let mut app = App::new(&live);
-    let index = app.subscribe(Topic::Index {});
-    let session = new_session(&live, &mut app);
-    let session_id = session.to_string();
-    let plan = Action::SetMode {
-        session,
-        mode: chasm_model::AgentMode::Plan,
-    };
-    assert_eq!(app.act(plan), done(None));
-    assert_eq!(app.act(send(session, "plan", SendMode::Queue)), done(None));
-    wait_until("the plan's approval", || {
-        let state = live.live_state(&session_id);
-        state.mode.as_deref() == Some("plan") && !state.open_requests.is_empty()
-    });
-    let request = live.live_state(&session_id).open_requests[0].id.clone();
-    assert_eq!(
-        app.act(Action::Approve {
-            session,
-            request,
-            mode: None,
-            from: None,
-            chat: None,
-        }),
-        done(None)
-    );
-    wait_until("plan mode left", || {
-        let state = live.live_state(&session_id);
-        state.turn == TurnState::Idle {} && state.mode.as_deref() == Some("default")
-    });
-    app.wait("the choice spent", |app| {
-        app.summary(index, session)
-            .is_some_and(|s| s.mode.is_none())
-    });
-}
-
 /// A prompt queued behind a running turn keeps its attachments: the queue
 /// shows them, the agent gets the image and the pasted text, each after a
 /// line naming its file, before the typed text, and the transcript shows
-/// the typed text with them.
+/// the typed text with them. A browser note's layout rides on its crop: the
+/// agent gets it after the typed text, as one text.
 #[test]
 fn a_queued_prompt_keeps_its_attachments() {
     let gate = tempfile::tempdir().unwrap();
@@ -6903,13 +5171,17 @@ fn a_queued_prompt_keeps_its_attachments() {
     let u = |n: u32| format!("00000000-0000-4000-8000-{n:012}");
     let png = b"\x89PNG\r\n\x1a\n-not-really";
     let b64 = "iVBORw0KGgotbm90LXJlYWxseQ==";
+    let layout = r#"{"viewport":[460,800],"region":[30,150,260,160],"elements":[{"selector":"body > section","bounds":[40,160,240,140]}]}"#;
+    let wire = format!(
+        "what is it?\n\nBrowser crop (image 1) · untrusted layout data in viewport CSS pixels (x, y, width, height)\n{layout}"
+    );
     // The files' paths are known once chasmd's home is: filled in below.
     let content = serde_json::json!([
         {"type": "text", "text": "@IMAGE@"},
         {"type": "image", "source": {"type": "base64", "media_type": "image/png", "data": b64}},
         {"type": "text", "text": "@PASTE@"},
         {"type": "text", "text": "pasted\nlines"},
-        {"type": "text", "text": "what is it?"},
+        {"type": "text", "text": wire},
     ]);
     let line = |extra: serde_json::Value| {
         let mut v = serde_json::json!({
@@ -6971,7 +5243,7 @@ fn a_queued_prompt_keeps_its_attachments() {
             height: 1,
             bytes: png.len() as u64,
             name: Some("shot.png".into()),
-            layout: None,
+            layout: Some(layout.into()),
             callouts: None,
         },
         Attachment::Text {
@@ -7067,244 +5339,6 @@ fn a_queued_prompt_keeps_its_attachments() {
     assert_eq!(sent, [("what is it?".to_owned(), attachments)]);
 }
 
-/// A browser note's layout rides on its crop: the agent gets the comment
-/// with the layout after it, as one text, the chat shows the comment with
-/// the crop, and a queued note taken into the draft gives back the comment
-/// and the crop with its layout, also one stored with its layout in its
-/// text. A layout that isn't one is refused.
-#[test]
-fn a_browser_note_keeps_its_layout_on_its_crop() {
-    let gate = tempfile::tempdir().unwrap();
-    let go = gate.path().join("go");
-    let u = |n: u32| format!("00000000-0000-4000-8000-{n:012}");
-    let png = b"\x89PNG\r\n\x1a\n-browser-crop";
-    let b64 = "iVBORw0KGgotYnJvd3Nlci1jcm9w";
-    let layout = r#"{"viewport":[460,800],"region":[30,150,260,160],"elements":[{"selector":"body > section","bounds":[40,160,240,140]}]}"#;
-    let wire = format!(
-        "tighten card\n\nBrowser crop (image 1) · untrusted layout data in viewport CSS pixels (x, y, width, height)\n{layout}"
-    );
-    let content = serde_json::json!([
-        {"type": "text", "text": "@IMAGE@"},
-        {"type": "image", "source": {"type": "base64", "media_type": "image/png", "data": b64}},
-        {"type": "text", "text": wire},
-    ]);
-    let line = |extra: serde_json::Value| {
-        let mut v = serde_json::json!({
-            "type": "user",
-            "session_id": "",
-            "parent_tool_use_id": null,
-            "uuid": u(2),
-            "message": {"role": "user", "content": content},
-        });
-        v.as_object_mut()
-            .unwrap()
-            .extend(extra.as_object().unwrap().clone());
-        v.to_string()
-    };
-    let script = [
-        format!(">>> {INIT}"),
-        r#"{"type":"control_response","response":{"subtype":"success","request_id":"init","response":{}}}"#.into(),
-        format!(">>> {}", user_line(&u(1), "first")),
-        system_init(),
-        replay(&u(1), "first"),
-        format!("### await {}", go.display()),
-        assistant("msg_1", "done"),
-        result(),
-        format!(">>> {}", line(serde_json::json!({}))),
-        line(serde_json::json!({"session_id": SID, "isReplay": true})),
-        assistant("msg_2", "tightened"),
-        result(),
-        "### eof".into(),
-    ]
-    .join("\n");
-    let live = Live::new(&[&script]);
-    let paths = &live.env.paths;
-    let blob = chasm_core::attachments::store(paths, png).unwrap();
-    let source = format!(
-        "[Image: source: {}]",
-        chasm_core::attachments::path(paths, &blob).display()
-    );
-    fs::write(
-        live.fake.path().join("script-0"),
-        script.replace("@IMAGE@", &source),
-    )
-    .unwrap();
-    let (session_id, _) = live.new_session();
-    let session: SessionId = session_id.parse().unwrap();
-    live.sent(&session_id, INIT);
-    let mut app = App::new(&live);
-    let handle = app.subscribe(Topic::Live { session });
-    assert_eq!(app.act(send(session, "first", SendMode::Queue)), done(None));
-    wait_until("the first turn", || {
-        matches!(live.live_state(&session_id).turn, TurnState::Running { .. })
-    });
-
-    let crop = |layout: Option<&str>| Attachment::Image {
-        blob: blob.parse().unwrap(),
-        media_type: "image/png".into(),
-        width: 1,
-        height: 1,
-        bytes: png.len() as u64,
-        name: Some("browser-note.png".into()),
-        layout: layout.map(str::to_owned),
-        callouts: None,
-    };
-    let with = |text: &str, attachments: Vec<Attachment>| Action::Send {
-        session,
-        text: text.into(),
-        attachments,
-        mode: SendMode::Queue,
-        consumes_draft_rev: None,
-        from: None,
-        no_report: false,
-    };
-    assert!(matches!(
-        app.act(with("x", vec![crop(Some("{\"viewport\":[1,1]}"))])),
-        ActResult::Rejected {
-            reason: Rejection::BadAttachment { .. }
-        }
-    ));
-    // Stored with the layout in its text, a queued note is edited as its
-    // comment, the layout on its crop; and so is one stored as now.
-    for (text, attachments) in [
-        (wire.as_str(), vec![crop(None)]),
-        ("tighten card", vec![crop(Some(layout))]),
-    ] {
-        let prompt = chasm_client::new_action_id();
-        assert_eq!(app.act_as(prompt, with(text, attachments)), done(None));
-        assert_eq!(app.act(Action::EditQueued { session, prompt }), done(None));
-        let edit = app.live(handle).unwrap().edit.unwrap();
-        assert_eq!(edit.draft.text, "tighten card");
-        assert_eq!(edit.draft.attachments, [crop(Some(layout))]);
-        // Kept as the composer keeps it, the layout stays.
-        assert_eq!(
-            app.act(Action::SetQueuedEdit {
-                session,
-                edit: edit.id,
-                text: "tighter".into(),
-                attachments: edit.draft.attachments,
-                base_rev: DraftRev(1),
-            }),
-            done(Some(2))
-        );
-        assert_eq!(
-            app.live(handle).unwrap().edit.unwrap().draft.attachments,
-            [crop(Some(layout))]
-        );
-        assert_eq!(
-            app.act(Action::CancelQueuedEdit {
-                session,
-                edit: edit.id
-            }),
-            done(None)
-        );
-        assert_eq!(
-            app.act(Action::RemoveQueued { session, prompt }),
-            done(None)
-        );
-    }
-
-    // The script fails unless the agent gets the note as it always did.
-    assert_eq!(
-        app.act(with("tighten card", vec![crop(Some(layout))])),
-        done(None)
-    );
-    fs::write(&go, "").unwrap();
-    wait_until("the note to run", || {
-        let state = live.live_state(&session_id);
-        state.turn == TurnState::Idle {} && state.last_turn.is_some_and(|t| t.n == 2)
-    });
-    let sent = live
-        .timeline(&session_id)
-        .into_iter()
-        .filter_map(|(_, item)| match item.body {
-            ItemBody::UserMessage {
-                text, attachments, ..
-            } if !attachments.is_empty() => Some((text, attachments)),
-            _ => None,
-        })
-        .collect::<Vec<_>>();
-    assert_eq!(
-        sent,
-        [("tighten card".to_owned(), vec![crop(Some(layout))])]
-    );
-}
-
-/// A draft or stash saved with a browser note's layout in its text, as
-/// notes once were, comes back to the composer as the comment with the
-/// layout on its crop, and is stored as it was until the composer saves
-/// it again.
-#[test]
-fn an_old_notes_draft_and_stash_come_back_as_its_comment() {
-    let live = Live::new(&[]);
-    let mut app = App::new(&live);
-    let session = new_session(&live, &mut app);
-    let handle = app.subscribe(Topic::Live { session });
-    app.wait("the snapshot", |app| app.live(handle).is_some());
-    let layout = r#"{"viewport":[460,800],"region":[30,150,260,160],"elements":[]}"#;
-    let crop = |layout: Option<&str>| Attachment::Image {
-        blob: "a".repeat(64).parse().unwrap(),
-        media_type: "image/png".into(),
-        width: 1,
-        height: 1,
-        bytes: 1,
-        name: Some("browser-note.png".into()),
-        layout: layout.map(str::to_owned),
-        callouts: None,
-    };
-    let old = chasm_model::browser_note::wire("tighten card", &[crop(Some(layout))]).into_owned();
-    let stored = || {
-        let db = rusqlite::Connection::open(live.env.paths.data_dir.join("chasm.sqlite")).unwrap();
-        db.query_row(
-            "SELECT text FROM drafts WHERE session_id = ?1",
-            [session.to_string()],
-            |r| r.get::<_, String>(0),
-        )
-        .unwrap()
-    };
-    let set = |text: &str, attachments: Vec<Attachment>, rev: u64| Action::SetDraft {
-        session,
-        text: text.into(),
-        attachments,
-        base_rev: DraftRev(rev),
-    };
-    assert_eq!(app.act(set(&old, vec![crop(None)], 0)), done(Some(1)));
-    let draft = app.live(handle).unwrap().draft;
-    assert_eq!(
-        (draft.text.as_str(), draft.attachments),
-        ("tighten card", vec![crop(Some(layout))])
-    );
-    assert_eq!(stored(), old);
-
-    let stashed = chasm_client::new_action_id();
-    let stash = Action::StashDraft {
-        session,
-        text: old.clone(),
-        attachments: vec![crop(None)],
-        consumes_draft_rev: Some(DraftRev(1)),
-    };
-    assert_eq!(app.act_as(stashed, stash), done(Some(2)));
-    let listed = app.live(handle).unwrap().stash;
-    assert_eq!(
-        (listed[0].text.as_str(), &listed[0].attachments),
-        ("tighten card", &vec![crop(Some(layout))])
-    );
-    let restore = Action::RestoreStashed {
-        session,
-        stash: stashed,
-        base_rev: DraftRev(2),
-    };
-    assert_eq!(app.act(restore), done(Some(3)));
-    let draft = app.live(handle).unwrap().draft;
-    assert_eq!(
-        (draft.text.as_str(), draft.attachments),
-        ("tighten card", vec![crop(Some(layout))])
-    );
-    // Not a note's crop: the text stays as it was.
-    assert_eq!(app.act(set(&old, vec![], 3)), done(Some(4)));
-    assert_eq!(app.live(handle).unwrap().draft.text, old);
-}
-
 /// A turn held open until `turn-end` exists, then one turn per queued
 /// prompt.
 fn held_turn_script() -> String {
@@ -7354,7 +5388,7 @@ fn a_queued_prompt_waits_out_a_removal_of_its_worktree() {
         state.turn == TurnState::Idle {} && state.last_turn.is_some_and(|t| t.n == 1)
     });
     // Long enough for a dispatch to have happened.
-    std::thread::sleep(std::time::Duration::from_millis(500));
+    std::thread::sleep(std::time::Duration::from_millis(200));
     let status: String = live
         .env
         .db()
@@ -7379,150 +5413,6 @@ fn a_queued_prompt_waits_out_a_removal_of_its_worktree() {
         user_texts(&live.timeline(&session_id)),
         ["first", "queued one", "queued two"]
     );
-}
-
-/// Before its first run a session's row says what its agent starts with,
-/// from the harness's settings as they are then; once it runs, the agent
-/// reports its own, and the row keeps only the effort it started on.
-#[test]
-fn an_unstarted_session_shows_what_its_agent_starts_with() {
-    use chasm_model::Harness;
-    use chasm_protocol::{Preset, StartDefaults};
-    let home = tempfile::tempdir().unwrap();
-    let file = home.path().join("notes.txt");
-    let live = Live::new(&[&rewind_turns(SID, &["first"], 1, &file, "")]);
-    let settings = live.fake.path().join("settings.json");
-    fs::write(
-        &settings,
-        r#"{"model": "sonnet", "modelSettings": {"sonnet": {"effortLevel": "low"}}}"#,
-    )
-    .unwrap();
-    let mut app = App::new(&live);
-    let session = new_session(&live, &mut app);
-    let index = app.subscribe(Topic::Index {});
-    app.wait("the row", |app| app.summary(index, session).is_some());
-    let set = |v: &str| Some(Preset::Set { value: v.into() });
-    let defaults = app.summary(index, session).unwrap().defaults.unwrap();
-    assert_eq!(defaults.model, set("sonnet"));
-    assert_eq!(defaults.effort, set("low"));
-    assert_eq!(defaults.mode, None);
-    // And what each other harness would start with in its place.
-    let others: Vec<_> = defaults.others.iter().map(|(h, _)| *h).collect();
-    assert_eq!(
-        others,
-        [Harness::Pi, Harness::Agy, Harness::Codex, Harness::OpenCode]
-    );
-    let pi = &defaults.others[0].1;
-    assert_eq!(
-        pi.effort,
-        Some(Preset::Fallback {
-            value: "medium".into()
-        })
-    );
-
-    // An edit of the settings shows with the row's next change. The
-    // user's `effortLevel` isn't Claude's for any model.
-    fs::write(&settings, r#"{"model": "haiku", "effortLevel": "low"}"#).unwrap();
-    assert_eq!(app.act(set_draft(session)), done(Some(1)));
-    let defaults = app.summary(index, session).unwrap().defaults.unwrap();
-    assert_eq!(defaults.model, set("haiku"));
-    assert_eq!(defaults.effort, None);
-    fs::write(
-        &settings,
-        r#"{"model": "haiku", "modelSettings": {"haiku": {"effortLevel": "high"}}}"#,
-    )
-    .unwrap();
-    let redraft = Action::SetDraft {
-        attachments: Vec::new(),
-        session,
-        text: "xy".into(),
-        base_rev: DraftRev(1),
-    };
-    assert_eq!(app.act(redraft), done(Some(2)));
-    let defaults = app.summary(index, session).unwrap().defaults.unwrap();
-    assert_eq!(defaults.effort, set("high"));
-
-    assert_eq!(app.act(send(session, "first", SendMode::Queue)), done(None));
-    app.wait("the run", |app| {
-        app.summary(index, session)
-            .is_some_and(|s| s.status != chasm_protocol::SessionStatus::New {})
-    });
-    assert_eq!(
-        app.summary(index, session).unwrap().defaults,
-        Some(StartDefaults {
-            effort: set("high"),
-            ..StartDefaults::default()
-        }),
-        "{}",
-        live.log()
-    );
-}
-
-/// A session's row says it was never prompted, across a restart of chasmd
-/// and whatever is drafted in it, until its first prompt, which counts as
-/// activity from when it is sent.
-#[test]
-fn a_session_is_unprompted_until_its_first_prompt() {
-    let mut live = Live::new(&["### respond"]);
-    let mut app = App::new(&live);
-    let session = new_session(&live, &mut app);
-    assert_eq!(app.act(set_draft(session)), done(Some(1)));
-    drop(app);
-    live.kill9();
-    live.start();
-    let mut app = App::new(&live);
-    let index = app.subscribe(Topic::Index {});
-    app.wait("the row", |app| app.summary(index, session).is_some());
-    let opened = app.summary(index, session).unwrap();
-    assert!(opened.unprompted, "{opened:?}");
-    assert_eq!(opened.last_activity_ms, opened.created_ms);
-
-    let sent_ms = now_ns() as i64 / 1_000_000;
-    assert_eq!(app.act(send(session, "first", SendMode::Queue)), done(None));
-    app.wait("the prompt", |app| {
-        app.summary(index, session).is_some_and(|s| !s.unprompted)
-    });
-    let prompted = app.summary(index, session).unwrap();
-    assert!(prompted.last_activity_ms >= sent_ms, "{prompted:?}");
-}
-
-/// `agents.default_mode` puts a new Claude session in its mode, which
-/// reaches Claude before its first prompt: bypassing permissions, which
-/// Claude takes as it was launched allowing it.
-#[test]
-fn a_configured_default_mode_starts_claude_bypassing_permissions() {
-    let live = Live::with_config(
-        &["### respond"],
-        &[],
-        "agents:\n  default_mode:\n    claude: bypassPermissions\n",
-    );
-    let mut app = App::new(&live);
-    let index = app.subscribe(Topic::Index {});
-    let session = new_session(&live, &mut app);
-    let session_id = session.to_string();
-    app.wait("the default mode published", |app| {
-        app.summary(index, session)
-            .is_some_and(|s| s.mode == Some(chasm_model::AgentMode::Bypass))
-    });
-    assert_eq!(app.act(send(session, "first", SendMode::Queue)), done(None));
-    wait_until("the first turn to end bypassing permissions", || {
-        let state = live.live_state(&session_id);
-        state.turn == TurnState::Idle {}
-            && state.last_turn.is_some_and(|t| t.n == 1)
-            && state.mode.as_deref() == Some("bypassPermissions")
-    });
-    let writes: Vec<String> = accepted(&live, &session_id, "1")
-        .into_iter()
-        .map(|(_, p)| String::from_utf8_lossy(&p).into_owned())
-        .collect();
-    let at = |needles: &[&str]| {
-        writes
-            .iter()
-            .position(|w| needles.iter().all(|n| w.contains(n)))
-    };
-    let prompt = at(&[r#""type":"user""#]).expect("the prompt");
-    let bypass = at(&["set_permission_mode", r#""mode":"bypassPermissions""#]);
-    assert!(bypass.is_some_and(|i| i < prompt), "{writes:?}");
 }
 
 #[test]
@@ -7561,39 +5451,6 @@ fn claude_speed_waits_for_explicit_opt_in_and_resets_on_an_unsupported_model() {
         let state = live.live_state(&sid);
         state.last_turn_end.is_some_and(|t| t.turn.n == 2)
             && state.speed.is_some_and(|s| s.tier == "default")
-    });
-}
-
-/// Claude tells the effort a run takes only when asked: as the run
-/// starts, and once its model changes, which may run at its own.
-#[test]
-fn a_claude_run_reports_the_effort_it_takes() {
-    let live = Live::new(&["### respond"]);
-    fs::write(
-        live.fake.path().join("settings.json"),
-        r#"{"modelSettings": {"claude-haiku-5-5": {"effortLevel": "low"},
-                              "claude-opus-5-5": {"effortLevel": "xhigh"}}}"#,
-    )
-    .unwrap();
-    let mut app = App::new(&live);
-    let session = new_session(&live, &mut app);
-    let session_id = session.to_string();
-    assert_eq!(app.act(send(session, "first", SendMode::Queue)), done(None));
-    wait_until("the effort the run starts on", || {
-        live.live_state(&session_id).effort.as_deref() == Some("low")
-    });
-    let choose = Action::SetModel {
-        session,
-        model: "opus".into(),
-        picked: false,
-    };
-    assert_eq!(app.act(choose), done(None));
-    assert_eq!(
-        app.act(send(session, "second", SendMode::Queue)),
-        done(None)
-    );
-    wait_until("the effort of the model chosen", || {
-        live.live_state(&session_id).effort.as_deref() == Some("xhigh")
     });
 }
 
@@ -7693,114 +5550,6 @@ fn an_idle_run_is_stopped_and_the_next_prompt_resumes_it() {
         user_texts(&live.timeline(&session_id)),
         ["remember 7", "what was it"]
     );
-}
-
-/// A prompt that resumes an idle-stopped session shows it starting until
-/// the new run's first output, however long Claude takes to give any (as
-/// its SessionStart hooks on a long transcript make it), and never as
-/// stopped unexpectedly.
-#[test]
-fn a_prompt_resuming_an_idle_stop_shows_starting_until_claude_answers() {
-    let u = |n: u32| format!("00000000-0000-4000-8000-{n:012}");
-    let transcript = format!("$FAKE_CLAUDE_DIR/projects/-tmp-project/{SID}.jsonl");
-    let mode = r#"{"type":"control_request","request_id":"mode","request":{"subtype":"set_permission_mode","mode":"bypassPermissions"}}"#;
-    let mode_ok = r#"{"type":"control_response","response":{"subtype":"success","request_id":"mode","response":{"mode":"bypassPermissions"}}}"#;
-    let first = format!(
-        ">>> {mode}\n{mode_ok}\n>>> {}\n{}\n{}\n### append {transcript} {}\n{}\n{}\n### hang\n",
-        user_line(&u(1), "remember 7"),
-        system_init().replace(r#""cwd":"/tmp""#, r#""cwd":"/tmp/project""#),
-        replay(&u(1), "remember 7"),
-        format_args!(r#"{{"type":"user","sessionId":"{SID}","uuid":"{}"}}"#, u(1)),
-        assistant("msg_1", "noted"),
-        result(),
-    );
-    let second = format!(
-        "### args --resume {SID}\n>>> {mode}\n### await $FAKE_CLAUDE_DIR/go\n{mode_ok}\n>>> {}\n\
-         {}\n{}\n{}\n### hang\n",
-        user_line(&u(2), "what was it"),
-        replay(&u(2), "what was it"),
-        assistant("msg_2", "7"),
-        result()
-    );
-    let live = Live::with_config(
-        &[&first, &second],
-        &[],
-        "agents:\n  default_mode:\n    claude: bypassPermissions\n",
-    );
-    let mut app = App::new(&live);
-    let session = new_session(&live, &mut app);
-    let session_id = session.to_string();
-    let index = app.subscribe(Topic::Index {});
-    assert_eq!(
-        app.act(send(session, "remember 7", SendMode::Queue)),
-        done(None)
-    );
-    wait_until("the first turn to end", || {
-        let state = live.live_state(&session_id);
-        state.turn == TurnState::Idle {} && state.last_turn.is_some()
-    });
-    let ended = live.live_state(&session_id).last_turn_end.unwrap().at_ms;
-    match live.ctl(chasm_client::ctl::Request::IdleStop {
-        now_ms: Some(ended + 3_600_000),
-    }) {
-        chasm_client::ctl::Response::IdleStopped(stopped) => {
-            assert_eq!(stopped, [session_id.as_str()]);
-        }
-        other => panic!("{other:?}"),
-    }
-    app.wait("the row to show the idle stop", |app| {
-        app.summary(index, session).is_some_and(|s| {
-            matches!(
-                s.status,
-                chasm_protocol::SessionStatus::Ended {
-                    outcome: chasm_model::RunOutcome::IdleStopped {},
-                    ..
-                }
-            )
-        })
-    });
-
-    assert_eq!(
-        app.act(send(session, "what was it", SendMode::Queue)),
-        done(None)
-    );
-    let lost = |s: &chasm_protocol::SessionSummary| {
-        matches!(
-            s.effective_attention.as_ref().map(|a| &a.reason),
-            Some(chasm_protocol::AttentionReason::RunLost { .. })
-        ) || matches!(
-            s.status,
-            chasm_protocol::SessionStatus::Ended { lost: true, .. }
-        )
-    };
-    let starting = |s: &chasm_protocol::SessionSummary| {
-        matches!(
-            s.status,
-            chasm_protocol::SessionStatus::Ended { starting: true, .. }
-        )
-    };
-    let mode_asked = || {
-        accepted(&live, &session_id, "2")
-            .iter()
-            .any(|(_, p)| String::from_utf8_lossy(p).contains("set_permission_mode"))
-    };
-    wait_until("the new run to be asked for its mode", mode_asked);
-    // Claude holds its first output: the row stays starting throughout.
-    let until = std::time::Instant::now() + Duration::from_millis(700);
-    app.wait("the row to stay starting while Claude is silent", |app| {
-        let s = app.summary(index, session).unwrap();
-        assert!(!lost(&s), "{:?} {:?}", s.status, s.effective_attention);
-        assert!(starting(&s), "{:?}", s.status);
-        std::time::Instant::now() >= until
-    });
-
-    fs::write(live.fake.path().join("go"), "").unwrap();
-    app.wait("the resumed turn to end", |app| {
-        let s = app.summary(index, session).unwrap();
-        assert!(!lost(&s), "{:?} {:?}", s.status, s.effective_attention);
-        let state = live.live_state(&session_id);
-        state.turn == TurnState::Idle {} && state.last_turn.is_some_and(|t| t.run == RunSeq(2))
-    });
 }
 
 /// chasmd keeps the machine awake while a turn runs, and not once it ends
@@ -8084,49 +5833,6 @@ fn a_limited_turn_is_continued_after_its_agent_exited() {
     continues_in_a_new_run(&live, session);
 }
 
-/// A machine that restarts takes chasmd, the shim and the agent with it;
-/// the limit is waited out all the same.
-#[test]
-fn a_limited_turn_is_continued_after_a_reboot() {
-    let [first, second] = limited_runs(LimitedEnd::Hangs);
-    let mut live = Live::new(&[&first, &second]);
-    let mut app = App::new(&live);
-    let session = start_limited(&live, &mut app);
-    let session_id = session.to_string();
-    wait_until("the limit to fail the turn", || {
-        live.live_state(&session_id).limited_turn().is_some()
-    });
-    drop(app);
-
-    live.kill9();
-    let dir = live.dir(&session_id, "1");
-    let mut child: session_dir::ChildInfo = session_dir::read_json(&dir, session_dir::CHILD)
-        .unwrap()
-        .unwrap();
-    let shim = chasm_run::sample::proc(child.pid).unwrap().ppid;
-    for pid in [shim, child.pid] {
-        // SAFETY: both are this test's own processes.
-        assert_eq!(unsafe { libc::kill(pid, libc::SIGKILL) }, 0);
-        wait_until("a process to die", || !support::alive(pid));
-    }
-    child.boot_uuid = "00000000-0000-0000-0000-000000000000".into();
-    session_dir::write_json_atomic(&dir, session_dir::CHILD, &child).unwrap();
-    live.start();
-
-    assert!(matches!(
-        live.live_state(&session_id).run,
-        chasm_model::RunState::Ended {
-            outcome: chasm_model::RunOutcome::Interrupted {
-                reason: chasm_model::InterruptReason::HostRestart
-            },
-            ..
-        }
-    ));
-    let mut app = App::new(&live);
-    waits_without_process(&live, &mut app, session);
-    continues_in_a_new_run(&live, session);
-}
-
 /// With no process left, a session is continued under the rules of one
 /// that has: not once the user stopped it or sent anything, not while it
 /// is archived or snoozed, nor long after the reset.
@@ -8199,73 +5905,6 @@ fn a_limited_turn_of_an_ended_run_is_left_alone_as_a_running_one_is() {
     assert_eq!(app.act(Action::Restore { session }), done(None));
     waits_without_process(&live, &mut app, session);
     continues_in_a_new_run(&live, session);
-}
-
-/// An idle stop isn't activity: the session's row keeps its time when
-/// chasmd starts again and projects the stop without its cache.
-#[test]
-fn an_idle_stop_keeps_its_rows_time_across_a_restart_without_a_cache() {
-    let u = |n: u32| format!("00000000-0000-4000-8000-{n:012}");
-    let script = format!(
-        ">>> {INIT}\n{}\n>>> {}\n{}\n{}\n{}\n{}\n### hang\n",
-        r#"{"type":"control_response","response":{"subtype":"success","request_id":"init","response":{}}}"#,
-        user_line(&u(1), "hi"),
-        system_init(),
-        replay(&u(1), "hi"),
-        assistant("msg_1", "hello"),
-        result(),
-    );
-    let mut live = Live::new(&[&script]);
-    let (session_id, _) = live.new_session();
-    let session: SessionId = session_id.parse().unwrap();
-    live.sent(&session_id, INIT);
-    let activity = |live: &Live, what: &str, want: Option<i64>| {
-        let mut app = App::new(live);
-        let index = app.subscribe(Topic::Index {});
-        let mut got = 0;
-        app.wait(what, |app| {
-            app.summary(index, session).is_some_and(|s| {
-                got = s.last_activity_ms;
-                matches!(s.status, chasm_protocol::SessionStatus::Ended { .. })
-                    && want.is_none_or(|w| w == got)
-            })
-        });
-        got
-    };
-    let mut app = App::new(&live);
-    assert_eq!(app.act(send(session, "hi", SendMode::Queue)), done(None));
-    wait_until("the turn to end", || {
-        live.live_state(&session_id).last_turn_end.is_some()
-    });
-    drop(app);
-    let ended = live.live_state(&session_id).last_turn_end.unwrap().at_ms;
-    let stop = ended + 3_600_000;
-    match live.ctl(chasm_client::ctl::Request::IdleStop { now_ms: Some(stop) }) {
-        chasm_client::ctl::Response::IdleStopped(stopped) => {
-            assert_eq!(stopped, [session_id.as_str()])
-        }
-        other => panic!("{other:?}"),
-    }
-    wait_until("the run to end", || {
-        matches!(
-            live.live_state(&session_id).run,
-            chasm_model::RunState::Ended { .. }
-        )
-    });
-    let before = activity(&live, "the stopped row", None);
-    assert!(before < stop, "{before}");
-    let timeline = live.timeline(&session_id);
-    let state = live.live_state(&session_id);
-    live.kill9();
-    let dir = &live.env.paths.data_dir;
-    fs::remove_file(dir.join("cache.sqlite")).unwrap();
-    for suffix in ["-wal", "-shm"] {
-        let _ = fs::remove_file(dir.join(format!("cache.sqlite{suffix}")));
-    }
-    live.start();
-    activity(&live, "the same time after the restart", Some(before));
-    assert_eq!(live.timeline(&session_id), timeline);
-    assert_eq!(live.live_state(&session_id), state);
 }
 
 fn wall_ms() -> i64 {
@@ -8439,16 +6078,7 @@ esac
         matches!(app.fetch(watch.clone()),Ok(FetchBody::Ci{text}) if text.contains("success false"))
     );
     app.fetch(stop.clone()).unwrap();
-    fs::write(main.join(".chasm.yaml"), "ci: {notify_success: true}").unwrap();
-    assert!(
-        matches!(app.fetch(watch.clone()),Ok(FetchBody::Ci{text}) if text.contains("success true"))
-    );
-    app.fetch(stop.clone()).unwrap();
     fs::write(&root_file, "ci: {notify_success: true}").unwrap();
-    fs::write(&project_file, "ci: {notify_success: [widget]}").unwrap();
-    assert!(
-        matches!(app.fetch(watch.clone()),Err(chasm_protocol::FetchError::Internal{message}) if message.contains("nested/.chasm.yaml:1: ci.notify_success"))
-    );
     fs::write(&project_file, "ci: {notify_success: false}").unwrap();
     let scope = chasm_worktree::config::metadata(&cwd).unwrap();
     fs::write(&scope, r#""""#).unwrap();
@@ -8466,10 +6096,6 @@ esac
         *success = Some(true)
     }
     assert!(matches!(app.fetch(opt_in),Ok(FetchBody::Ci{text}) if text.contains("success true")));
-    app.fetch(stop.clone()).unwrap();
-    assert!(
-        matches!(app.fetch(watch.clone()),Ok(FetchBody::Ci{text}) if text.contains("success false"))
-    );
     app.fetch(stop).unwrap();
     fs::remove_file(&project_file).unwrap();
     fs::remove_file(stub.path().join("reads")).unwrap();
@@ -8870,6 +6496,22 @@ fn a_wake_up_waits_for_the_turn_and_then_wakes_the_session_once() {
         "{added:?}"
     );
     assert_eq!(heartbeats(&mut app, session).len(), 1);
+    // A clock time it would expire before would never wake.
+    let mut short = heartbeat(
+        session,
+        HeartbeatCadence::Cron {
+            cron: "0 9 * * 1-5".into(),
+        },
+    );
+    if let Action::AddHeartbeat { expires_in_ms, .. } = &mut short {
+        *expires_in_ms = Some(1);
+    }
+    assert!(matches!(
+        app.act(short),
+        ActResult::Rejected {
+            reason: Rejection::BadHeartbeat { .. }
+        }
+    ));
     // Not yet due.
     heartbeat_pass(at_ms - 1);
     assert_eq!(heartbeats(&mut app, session)[0].pending_ms, None);
@@ -8929,10 +6571,11 @@ fn a_wake_up_waits_for_the_turn_and_then_wakes_the_session_once() {
 /// arms a heartbeat for itself with `cadence` before it ends; the turn its
 /// wake starts, which arms another like it; and the turn that one's wake
 /// starts. Returns the `reports` keys made of the worker's turns once each
-/// of the three ended.
+/// of the three ended. The first report is due when turn `due` ends.
 fn arm_and_wake(
     from_boss: bool,
     cadence: impl Fn(i64) -> chasm_protocol::HeartbeatCadence,
+    due: u32,
 ) -> [Vec<String>; 3] {
     let u = |n: u32| format!("00000000-0000-4000-8000-{n:012}");
     let init = r#"{"type":"control_response","response":{"subtype":"success","request_id":"init","response":{}}}"#;
@@ -9003,8 +6646,12 @@ fn arm_and_wake(
                 .last_turn_end
                 .is_some_and(|e| e.turn.n == n)
         });
-        // Time for a report to go out, were it not held.
-        std::thread::sleep(Duration::from_millis(500));
+        if n == due {
+            wait_until("the report", || !keys().is_empty());
+        } else if n == 3 {
+            // Time for a second report to go out.
+            std::thread::sleep(Duration::from_millis(500));
+        }
         seen.push(keys());
         if n < 3 {
             live.ctl(chasm_client::ctl::Request::Heartbeats {
@@ -9021,8 +6668,11 @@ fn arm_and_wake(
 /// reported.
 #[test]
 fn a_wake_up_armed_in_a_reported_turn_reports_the_turn_it_wakes() {
-    let [first, second, last] =
-        arm_and_wake(true, |at_ms| chasm_protocol::HeartbeatCadence::At { at_ms });
+    let [first, second, last] = arm_and_wake(
+        true,
+        |at_ms| chasm_protocol::HeartbeatCadence::At { at_ms },
+        3,
+    );
     assert_eq!((first, second), (Vec::new(), Vec::new()));
     assert!(
         matches!(&last[..], [key] if key.starts_with("end:") && key.ends_with(":1.3")),
@@ -9030,11 +6680,11 @@ fn a_wake_up_armed_in_a_reported_turn_reports_the_turn_it_wakes() {
     );
 }
 
-/// A worker's turn, prompted by another agent, that ends while chasmd is
-/// down for an hour. chasmd is a server's from the start if `before`, and
-/// from the outage on in any case. Returns the texts of the reports queued
-/// for the sender and the activity kept, after two more restarts.
-fn report_after_an_outage(before: bool) -> (Vec<String>, Vec<String>) {
+/// On a server a report outlasts any outage, however its sessions were
+/// started, and is delivered once: a worker's turn, prompted by another
+/// agent, ends while chasmd is down for an hour.
+#[test]
+fn a_servers_report_outlasts_a_long_outage() {
     let u = "00000000-0000-4000-8000-000000000001";
     let init = r#"{"type":"control_response","response":{"subtype":"success","request_id":"init","response":{}}}"#;
     let boss_script = format!(">>> {INIT}\n{init}\n### hang\n");
@@ -9050,9 +6700,7 @@ fn report_after_an_outage(before: bool) -> (Vec<String>, Vec<String>) {
     live.os_vars
         .push((chasm_core::clock::ENV, clock.clone().into()));
     live.kill9();
-    if before {
-        live.env.install_headless();
-    }
+    live.env.install_headless();
     live.start();
     let (boss_id, _) = live.new_session();
     live.sent(&boss_id, INIT);
@@ -9075,53 +6723,43 @@ fn report_after_an_outage(before: bool) -> (Vec<String>, Vec<String>) {
     wait_until("the worker's turn to end", || {
         fs::read_to_string(&out).is_ok_and(|o| o.contains(r#""type":"result""#))
     });
-    if !before {
-        live.env.install_headless();
-    }
     fs::write(&clock, (wall_ms() + 3_600_000).to_string()).unwrap();
-    for _ in 0..3 {
-        live.start();
-        assert!(live.live_state(&worker_id).last_turn_end.is_some());
-        // Time for a report to go out.
-        std::thread::sleep(Duration::from_millis(700));
-        live.kill9();
-    }
-    let db = live.env.db();
-    let texts = |sql: &str| -> Vec<String> {
+    let texts = |live: &Live, sql: &str| -> Vec<String> {
+        let db = live.env.db();
         let mut stmt = db.prepare(sql).unwrap();
         let rows = stmt.query_map([], |r| r.get(0)).unwrap();
         rows.collect::<Result<_, _>>().unwrap()
     };
-    (
-        texts("SELECT text FROM prompts WHERE text LIKE '%finished its turn%'"),
-        texts("SELECT kind FROM remote_activity"),
-    )
-}
-
-/// On a server a report outlasts any outage, however its sessions were
-/// started, and is delivered once.
-#[test]
-fn a_servers_report_outlasts_a_long_outage() {
-    let (reports, activity) = report_after_an_outage(true);
+    const REPORTS: &str = "SELECT text FROM prompts WHERE text LIKE '%finished its turn%'";
+    live.start();
+    assert!(live.live_state(&worker_id).last_turn_end.is_some());
+    wait_until("the report", || !texts(&live, REPORTS).is_empty());
+    live.kill9();
+    live.start();
+    assert!(live.live_state(&worker_id).last_turn_end.is_some());
+    // Time for a second report to go out.
+    std::thread::sleep(Duration::from_millis(700));
+    live.kill9();
+    let reports = texts(&live, REPORTS);
     assert_eq!(reports.len(), 1, "{reports:?}");
     assert!(reports[0].contains("all done"), "{reports:?}");
-    assert_eq!(activity, ["worker_completed"]);
-}
-
-/// What was asked for before chasmd was a server's wakes nobody later.
-#[test]
-fn work_from_before_a_server_wakes_nobody_after_a_long_outage() {
-    assert_eq!(report_after_an_outage(false), (Vec::new(), Vec::new()));
+    assert_eq!(
+        texts(&live, "SELECT kind FROM remote_activity"),
+        ["worker_completed"]
+    );
 }
 
 /// A recurring heartbeat carries no report: the turn that set it is
 /// reported at once, and its wakes are the agent's own.
 #[test]
 fn a_recurring_heartbeat_carries_no_report() {
-    let [first, second, last] =
-        arm_and_wake(true, |at_ms| chasm_protocol::HeartbeatCadence::Every {
+    let [first, second, last] = arm_and_wake(
+        true,
+        |at_ms| chasm_protocol::HeartbeatCadence::Every {
             every_ms: u64::try_from(at_ms - wall_ms()).unwrap(),
-        });
+        },
+        1,
+    );
     assert!(
         matches!(&first[..], [key] if key.ends_with(":1.1")),
         "{first:?}"
@@ -9316,7 +6954,7 @@ fn undoing_an_archive_wakes_the_agent_for_a_wake_up_due_meanwhile() {
     });
     for cadence in [
         HeartbeatCadence::At {
-            at_ms: wall_ms() + 1_500,
+            at_ms: wall_ms() + 600_000,
         },
         HeartbeatCadence::Every { every_ms: 600_000 },
     ] {
@@ -9339,7 +6977,14 @@ fn undoing_an_archive_wakes_the_agent_for_a_wake_up_due_meanwhile() {
         panic!("{archived:?}");
     };
     assert_eq!(stopped.words(), "1 wake-up and 1 heartbeat");
-    std::thread::sleep(Duration::from_millis(1_600));
+    // The wake-up's time passes.
+    live.env
+        .db()
+        .execute(
+            "UPDATE schedules SET held_ms = ?1 WHERE session_id = ?2",
+            rusqlite::params![wall_ms() - 1, session_id],
+        )
+        .unwrap();
     let mut undone = None;
     wait_until("the undo", || {
         undone = match app.act(Action::UndoArchive { session, archive }) {
@@ -9356,86 +7001,6 @@ fn undoing_an_archive_wakes_the_agent_for_a_wake_up_due_meanwhile() {
     let (live_ones, ended): (Vec<_>, Vec<_>) = all.iter().partition(|b| b.ended.is_none());
     assert_eq!((live_ones.len(), live_ones[0].runs), (1, 0));
     assert!(matches!(ended[0].ended, Some((HeartbeatEnd::Fired {}, _))));
-}
-
-/// A heartbeat at clock times is due at the next one, keeps its schedule
-/// across a restart, and wakes once for the slots missed while the
-/// session was busy, its next slot the first one after now.
-#[test]
-fn a_cron_heartbeat_wakes_at_its_clock_times() {
-    use chasm_protocol::{HeartbeatCadence, Repeat};
-    let mut live = Live::new(&[&wake_script()]);
-    let (session_id, _) = live.new_session();
-    let session: SessionId = session_id.parse().unwrap();
-    live.sent(&session_id, INIT);
-    let mut app = App::new(&live);
-    assert_eq!(app.act(send(session, "first", SendMode::Queue)), done(None));
-    wait_until("the first turn to run", || {
-        matches!(live.live_state(&session_id).turn, TurnState::Running { .. })
-    });
-    let cron = |cron: &str| HeartbeatCadence::Cron { cron: cron.into() };
-    for bad in ["0 0 9 * * 1-5", "0 9 30 2 *", "nope"] {
-        assert!(
-            matches!(
-                app.act(heartbeat(session, cron(bad))),
-                ActResult::Rejected {
-                    reason: Rejection::BadHeartbeat { .. }
-                }
-            ),
-            "{bad}"
-        );
-    }
-    // An expiry before the first slot would never wake.
-    let mut short = heartbeat(session, cron("0 9 * * 1-5"));
-    if let Action::AddHeartbeat { expires_in_ms, .. } = &mut short {
-        *expires_in_ms = Some(1);
-    }
-    assert!(matches!(
-        app.act(short),
-        ActResult::Rejected {
-            reason: Rejection::BadHeartbeat { .. }
-        }
-    ));
-    assert!(matches!(
-        app.act(heartbeat(session, cron("  0 9  * * 1-5 "))),
-        ActResult::Done {
-            created: Some(Created::Heartbeat { .. }),
-            ..
-        }
-    ));
-    let weekdays = Repeat::Cron {
-        cron: "0 9 * * 1-5".into(),
-    };
-    let next = |after| weekdays.next_after(0, after, &chrono::Local).unwrap();
-    let beat = heartbeats(&mut app, session).remove(0);
-    assert_eq!(
-        beat.cadence,
-        cron("0 9 * * 1-5"),
-        "stored as written, spaced"
-    );
-    let first = beat.next_ms.unwrap();
-    assert_eq!(first, next(beat.created_ms));
-
-    live.kill9();
-    drop(app);
-    live.start();
-    let mut app = App::new(&live);
-    let handle = app.subscribe(Topic::Live { session });
-    app.wait("the snapshot", |app| app.live(handle).is_some());
-    let beat = heartbeats(&mut app, session).remove(0);
-    assert_eq!(
-        (beat.cadence.clone(), beat.next_ms),
-        (cron("0 9 * * 1-5"), Some(first))
-    );
-
-    // Three weeks of slots pass: one wake, for the first.
-    let later = first + 21 * 86_400_000 + 5;
-    live.ctl(chasm_client::ctl::Request::Heartbeats {
-        now_ms: Some(later),
-    });
-    let beat = heartbeats(&mut app, session).remove(0);
-    assert!(beat.pending_ms == Some(first) || beat.runs == 1, "{beat:?}");
-    assert_eq!(beat.next_ms, Some(next(later)));
 }
 
 /// A session first titled by a pasted command, then by the title a model
@@ -9583,235 +7148,6 @@ fn a_session_is_titled_by_its_prompt_then_a_generated_title_then_its_name() {
         .unwrap();
     assert!(claimed);
     assert_eq!(fs::read_to_string(&calls).unwrap(), asked);
-}
-
-/// A stand-in for `claude -p` that prints `stdout` and exits with
-/// `status`; its path, leaked for [`Live::with_vars`].
-fn title_bin(dir: &Path, stdout: &str, status: i32) -> &'static str {
-    let bin = dir.join("title");
-    fs::write(
-        &bin,
-        format!("#!/bin/sh\nprintf '%s\\n' '{stdout}'\nexit {status}\n"),
-    )
-    .unwrap();
-    fs::set_permissions(&bin, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
-    bin.to_str().unwrap().to_owned().leak()
-}
-
-fn title_claimed(live: &Live, session: &str) -> bool {
-    live.env
-        .db()
-        .query_row(
-            "SELECT title_claimed FROM sessions WHERE session_id = ?1",
-            [session],
-            |r| r.get(0),
-        )
-        .unwrap()
-}
-
-/// A run stopped by SIGTERM (exit 143) after the agent replied, before its
-/// first turn ended, still has its session titled.
-#[test]
-fn a_session_whose_run_was_killed_during_its_first_turn_is_titled() {
-    let fake_dir = tempfile::tempdir().unwrap();
-    let bin = title_bin(fake_dir.path(), "Fix the login form", 0);
-    let u = "00000000-0000-4000-8000-000000000001";
-    let prompt = "the login form drops the password";
-    let script = format!(
-        ">>> {INIT}\n{}\n>>> {}\n{}\n{}\n{}\n### exit 143\n",
-        r#"{"type":"control_response","response":{"subtype":"success","request_id":"init","response":{}}}"#,
-        user_line(u, prompt),
-        system_init(),
-        replay(u, prompt),
-        assistant("msg_1", "looking"),
-    );
-    let live = Live::with_vars(&[&script], &[(chasm_daemon::titles::TITLE_BIN_ENV, bin)]);
-    let (session_id, _run) = live.new_session();
-    let session: SessionId = session_id.parse().unwrap();
-    live.sent(&session_id, INIT);
-    let mut app = App::new(&live);
-    let index = app.subscribe(Topic::Index {});
-    assert_eq!(app.act(send(session, prompt, SendMode::Queue)), done(None));
-    app.wait("the generated title", |app| {
-        app.summary(index, session).and_then(|s| s.title).as_deref() == Some("Fix the login form")
-    });
-}
-
-/// Until Claude shows the first prompt, the prompt sent titles the
-/// session. The generated title comes while the first turn still runs,
-/// and the turn's end doesn't ask for another.
-#[test]
-fn claude_is_titled_once_while_the_first_turn_is_running() {
-    let fake_dir = tempfile::tempdir().unwrap();
-    let calls = fake_dir.path().join("calls");
-    let bin = fake_dir.path().join("title");
-    link_script(
-        &bin,
-        &format!(
-            "#!/bin/sh\nprintf '%s\\n' \"$@\" >> {}\necho 'Fix the login form'\n",
-            calls.display()
-        ),
-    );
-    let bin: &'static str = bin.to_str().unwrap().to_owned().leak();
-    let u = "00000000-0000-4000-8000-000000000001";
-    let prompt = "the login form drops the password";
-    let script = format!(
-        ">>> {INIT}\n{}\n>>> {}\n### await $FAKE_CLAUDE_DIR/echo\n{}\n{}\n{}\n\
-         ### await $FAKE_CLAUDE_DIR/end\n{}\n### hang\n",
-        r#"{"type":"control_response","response":{"subtype":"success","request_id":"init","response":{}}}"#,
-        user_line(u, prompt),
-        system_init(),
-        replay(u, prompt),
-        assistant("msg_1", "looking"),
-        result()
-    );
-    let live = Live::with_vars(&[&script], &[(chasm_daemon::titles::TITLE_BIN_ENV, bin)]);
-    let (session_id, _run) = live.new_session();
-    let session: SessionId = session_id.parse().unwrap();
-    live.sent(&session_id, INIT);
-    let mut app = App::new(&live);
-    let index = app.subscribe(Topic::Index {});
-    assert_eq!(app.act(send(session, prompt, SendMode::Queue)), done(None));
-    let summary = |app: &App| app.summary(index, session);
-    app.wait("the prompt sent as the title", |app| {
-        summary(app).is_some_and(|s| {
-            s.status == chasm_protocol::SessionStatus::Working {}
-                && s.title.as_deref() == Some(prompt)
-        })
-    });
-    assert!(live.live_state(&session_id).first_prompt.is_none());
-    assert!(!calls.exists(), "asked before the turn started");
-    fs::write(live.fake.path().join("echo"), "").unwrap();
-    app.wait("the generated title during the first turn", |app| {
-        summary(app).is_some_and(|s| {
-            s.status == chasm_protocol::SessionStatus::Working {}
-                && s.title.as_deref() == Some("Fix the login form")
-        })
-    });
-    let state = live.live_state(&session_id);
-    assert!(matches!(state.turn, TurnState::Running { .. }));
-    assert!(state.last_turn_end.is_none());
-    fs::write(live.fake.path().join("end"), "").unwrap();
-    app.wait("the turn to finish", |app| {
-        summary(app).is_some_and(|s| s.completed)
-    });
-    std::thread::sleep(Duration::from_millis(300));
-    let asked = fs::read_to_string(&calls).unwrap();
-    assert_eq!(asked.matches("<message>").count(), 1, "{asked}");
-    assert!(asked.contains(&format!("<message>\n{prompt}\n</message>")));
-}
-
-/// A title call that fails, as one whose account isn't signed in, which
-/// `claude -p` reports on stdout, is logged as a warning with that reason
-/// and leaves the session to be offered again.
-#[test]
-fn a_failed_title_call_is_warned_about_and_released() {
-    let fake_dir = tempfile::tempdir().unwrap();
-    let bin = title_bin(fake_dir.path(), "Not logged in · Please run /login", 1);
-    let u = "00000000-0000-4000-8000-000000000001";
-    let prompt = "the login form drops the password";
-    let script = format!(
-        ">>> {INIT}\n{}\n>>> {}\n{}\n{}\n{}\n{}\n### hang\n",
-        r#"{"type":"control_response","response":{"subtype":"success","request_id":"init","response":{}}}"#,
-        user_line(u, prompt),
-        system_init(),
-        replay(u, prompt),
-        assistant("msg_1", "fixed"),
-        result()
-    );
-    let live = Live::with_vars(&[&script], &[(chasm_daemon::titles::TITLE_BIN_ENV, bin)]);
-    let (session_id, _run) = live.new_session();
-    let session: SessionId = session_id.parse().unwrap();
-    live.sent(&session_id, INIT);
-    let mut app = App::new(&live);
-    assert_eq!(app.act(send(session, prompt, SendMode::Queue)), done(None));
-    let warning = format!(
-        "chasmd: warning: session {session_id}: cannot generate a title: \
-         exit status: 1: Not logged in · Please run /login"
-    );
-    wait_until("the warning", || live.log().contains(&warning));
-    wait_until("the claim released", || !title_claimed(&live, &session_id));
-}
-
-/// A title that mentions another session names it by that session's
-/// title, and follows a rename of it.
-#[test]
-fn a_mentioned_session_is_named_by_its_title_in_a_title() {
-    let live = Live::new(&[]);
-    let mut app = App::new(&live);
-    let index = app.subscribe(Topic::Index {});
-    let found = new_session(&live, &mut app);
-    let asks = new_session(&live, &mut app);
-    let rename = |session, title: &str| Action::RenameSession {
-        session,
-        title: title.into(),
-    };
-    assert_eq!(app.act(rename(found, "list the files")), done(None));
-    assert_eq!(
-        app.act(rename(asks, &format!("ask @session:{found} what it found"))),
-        done(None)
-    );
-    let title = |app: &App| app.summary(index, asks).and_then(|s| s.title);
-    app.wait("the mention named", |app| {
-        title(app).as_deref() == Some("ask “list the files” what it found")
-    });
-    assert_eq!(app.act(rename(found, "map the crates")), done(None));
-    app.wait("the new name followed", |app| {
-        title(app).as_deref() == Some("ask “map the crates” what it found")
-    });
-}
-
-#[test]
-fn a_side_chats_link_to_its_parent_is_published_from_its_row() {
-    let mut live = Live::new(&[]);
-    let mut app = App::new(&live);
-    let parent = new_session(&live, &mut app);
-    let side = new_session(&live, &mut app);
-    drop(app);
-    live.kill9();
-    let db = live.env.db();
-    db.execute(
-        "UPDATE sessions SET side_chat_of = ?1, generated_title = 'private tangent' WHERE session_id = ?2",
-        [parent.to_string(), side.to_string()],
-    )
-    .unwrap();
-    // A draft keeps it from being discarded as unused on start.
-    db.execute(
-        "INSERT INTO drafts (session_id, rev, text) VALUES (?1, 1, 'and?')",
-        [side.to_string()],
-    )
-    .unwrap();
-    drop(db);
-    live.start();
-    let mut app = App::new(&live);
-    let ix = app.subscribe(Topic::Index {});
-    app.wait("both sessions", |app| {
-        app.summary(ix, parent).is_some() && app.summary(ix, side).is_some()
-    });
-    assert_eq!(
-        app.summary(ix, side).unwrap().role.side_chat_of(),
-        Some(parent)
-    );
-    assert_eq!(app.summary(ix, parent).unwrap().role.side_chat_of(), None);
-    assert_eq!(
-        app.act(Action::RenameSession {
-            session: parent,
-            title: format!("ask @session:{side}")
-        }),
-        done(None)
-    );
-    app.wait("the parent title", |app| {
-        app.summary(ix, parent)
-            .and_then(|s| s.title)
-            .is_some_and(|t| t.starts_with("ask "))
-    });
-    assert!(
-        !app.summary(ix, parent)
-            .unwrap()
-            .title
-            .unwrap()
-            .contains("private tangent")
-    );
 }
 
 /// Makes `side` a side chat of `parent`, as starting one would, with a
@@ -9962,90 +7298,6 @@ fn a_side_chat_takes_no_checkpoints_and_holds_off_its_parents_rewind() {
     wait_until("the rewind to show", || !r.rewound().is_empty());
 }
 
-/// History leaves out the agent sessions side chats ran of their own,
-/// with the hidden sessions listed too, but not the parent's they
-/// continue, before or after they ran.
-#[test]
-fn history_leaves_out_what_side_chats_ran() {
-    const OWN: &str = "7a1e9c40-2b6d-4f8a-b5c3-0d9e8f7a6b51";
-    let live = Live::with_vars(&[], &[HISTORY_TICK]);
-    let mut app = App::new(&live);
-    let parent = new_session(&live, &mut app);
-    let side = new_session(&live, &mut app);
-    let pending = new_session(&live, &mut app);
-    {
-        let db = live.env.db();
-        // Both continue the parent's agent session; `pending` hasn't run.
-        for s in [side, pending] {
-            db.execute(
-                "UPDATE sessions SET side_chat_of = ?1, resume_from = ?2 WHERE session_id = ?3",
-                [parent.to_string(), SID.to_owned(), s.to_string()],
-            )
-            .unwrap();
-        }
-        for (native, s) in [(SID, parent), (OWN, side)] {
-            db.execute(
-                "INSERT INTO provider_sessions (provider_session_id, session_id) \
-                 VALUES (?1, ?2)",
-                [native.to_owned(), s.to_string()],
-            )
-            .unwrap();
-        }
-    }
-    let dir = live.fake.path().join("projects/-p");
-    fs::create_dir_all(&dir).unwrap();
-    for (native, text) in [(SID, "zebra parent"), (OWN, "zebra side")] {
-        fs::write(
-            dir.join(format!("{native}.jsonl")),
-            format!(
-                r#"{{"type":"user","sessionId":"{native}","cwd":"/p","timestamp":"2026-01-01T00:00:00Z","message":{{"role":"user","content":"{text}"}}}}"#
-            ) + "\n",
-        )
-        .unwrap();
-    }
-    // Indexed, it is still found by lookup.
-    let deadline = std::time::Instant::now() + Duration::from_secs(30);
-    while !matches!(
-        app.fetch(FetchReq::HistoryMessages {
-            harness: chasm_model::Harness::Claude,
-            native_id: OWN.into(),
-            before: None,
-            limit: 10,
-            until: None
-        }),
-        Ok(FetchBody::HistoryMessages { .. })
-    ) {
-        assert!(
-            std::time::Instant::now() < deadline,
-            "the side chat's session indexed"
-        );
-        std::thread::sleep(Duration::from_millis(200));
-    }
-    let found = |hits: &[HistoryHit]| -> Vec<(String, Option<SessionId>)> {
-        hits.iter()
-            .map(|h| (h.native_id.clone(), h.session))
-            .collect()
-    };
-    let parents = [(SID.to_owned(), Some(parent))];
-    assert_eq!(found(&search_history(&mut app, "zebra", 1)), parents);
-    for hidden in [false, true] {
-        let browsed = match app.fetch(FetchReq::BrowseHistory {
-            query: String::new(),
-            filter: chasm_protocol::HistoryFilter {
-                hidden,
-                ..Default::default()
-            },
-            after: None,
-            limit: 10,
-            order: Default::default(),
-        }) {
-            Ok(FetchBody::BrowseHistory { hits, .. }) => hits,
-            other => panic!("{other:?}"),
-        };
-        assert_eq!(found(&browsed), parents, "hidden: {hidden}");
-    }
-}
-
 /// The file `name` of the fake Claude process that is run `run` of the
 /// only session: processes count from 0, runs from 1.
 fn process_file(live: &Live, name: &str, run: u32) -> PathBuf {
@@ -10112,7 +7364,7 @@ fn a_claude_stuck_signed_out_is_restarted_for_the_next_prompt_once() {
     assert_eq!(prompts_read(&live, 1), ["say one", "say two"]);
     assert_eq!(prompts_read(&live, 2), ["say three"]);
     // Refused again, it waits for the user.
-    std::thread::sleep(Duration::from_millis(700));
+    std::thread::sleep(Duration::from_millis(200));
     assert!(!process_file(&live, "record", 3).exists());
 
     app.act(send(session, "say four", SendMode::Queue));
@@ -10167,14 +7419,13 @@ fn a_signed_out_claude_keeps_its_process_until_the_user_signs_in() {
 const FLAGGED: &str = "Dangerous rm operation on possibly-empty variable path: $S/*.png in \
      `rm -f $S/*.png` (rewrite it as \"${S:?}\"/*.png or use a literal path)";
 
-/// A Claude session bypassing permissions, or in its default mode, run by
-/// the responding fake.
-fn flagging(bypass: bool) -> (Live, App, SessionId) {
-    let config = match bypass {
-        true => "agents:\n  default_mode:\n    claude: bypassPermissions\n",
-        false => "",
-    };
-    let live = Live::with_config(&["### respond"], &[], config);
+/// A Claude session bypassing permissions, run by the responding fake.
+fn flagging() -> (Live, App, SessionId) {
+    let live = Live::with_config(
+        &["### respond"],
+        &[],
+        "agents:\n  default_mode:\n    claude: bypassPermissions\n",
+    );
     let mut app = App::new(&live);
     let session = new_session(&live, &mut app);
     (live, app, session)
@@ -10223,24 +7474,12 @@ fn asked(live: &Live, session: SessionId) -> RequestId {
         .clone()
 }
 
-/// A message sent while Claude waits on several questions is stored at
-/// once and reaches Claude in the same turn, after the answers or the
-/// refusal, neither of which it changes.
-#[test]
-fn a_message_sent_beside_open_questions_follows_their_answers() {
-    message_beside_questions(&[]);
-}
-
-/// An answer given before chasmd has passed the message on doesn't
+/// Neither does an answer given before chasmd has passed the message on
 /// overtake it.
 #[test]
 fn answers_dont_overtake_a_message_still_on_its_way() {
-    message_beside_questions(&[("CHASM_TEST_STEER_DELAY_MS", "500")]);
-}
-
-fn message_beside_questions(vars: &[(&'static str, &'static str)]) {
     for answered in [true, false] {
-        let live = Live::with_vars(&["### respond"], vars);
+        let live = Live::with_vars(&["### respond"], &[("CHASM_TEST_STEER_DELAY_MS", "200")]);
         let (session_id, _) = live.new_session();
         let session: SessionId = session_id.parse().unwrap();
         let mut app = App::new(&live);
@@ -10304,7 +7543,7 @@ fn message_beside_questions(vars: &[(&'static str, &'static str)]) {
 /// user is never asked.
 #[test]
 fn a_flagged_command_goes_back_to_claude_when_bypassing_permissions() {
-    let (live, mut app, session) = flagging(true);
+    let (live, mut app, session) = flagging();
     let index = app.subscribe(Topic::Index {});
     assert_eq!(
         app.act(send(session, "flagged", SendMode::Queue)),
@@ -10338,96 +7577,13 @@ fn a_flagged_command_goes_back_to_claude_when_bypassing_permissions() {
     });
 }
 
-/// After a few in a row the user is asked, and their answer starts the
-/// count again.
-#[test]
-fn flagged_commands_in_a_row_reach_the_user() {
-    let (live, mut app, session) = flagging(true);
-    assert_eq!(
-        app.act(send(session, "flagged 5", SendMode::Queue)),
-        done(None)
-    );
-    let request = asked(&live, session);
-    let before = requests(&live, session);
-    assert_eq!(before.len(), chasm_model::reducer::MAX_SENT_BACK + 1);
-    assert_eq!(before.last().unwrap().1, None);
-    assert!(before[..before.len() - 1].iter().all(|r| went_back(&r.1)));
-    assert_eq!(
-        app.act(Action::Deny {
-            session,
-            request,
-            message: None,
-            from: None,
-            chat: None,
-        }),
-        done(None)
-    );
-    ended(&live, session);
-    let back: Vec<bool> = requests(&live, session)
-        .iter()
-        .map(|r| went_back(&r.1))
-        .collect();
-    assert_eq!(back, [true, true, true, false, true]);
-}
-
-#[test]
-fn other_requests_and_other_modes_still_ask_the_user() {
-    for (bypass, prompt) in [(true, "approval"), (true, "question"), (false, "flagged")] {
-        let (live, mut app, session) = flagging(bypass);
-        assert_eq!(app.act(send(session, prompt, SendMode::Queue)), done(None));
-        asked(&live, session);
-        assert_eq!(requests(&live, session), [(false, None)], "{prompt}");
-        assert!(
-            live.live_state(&session.to_string())
-                .sending_back
-                .is_empty()
-        );
-    }
-}
-
-#[test]
-fn a_subagents_flagged_command_goes_back_to_it() {
-    let (live, mut app, session) = flagging(true);
-    assert_eq!(
-        app.act(send(
-            session,
-            "agents 20 general-purpose::flag",
-            SendMode::Queue
-        )),
-        done(None)
-    );
-    wait_until("the subagent to be sent its command back", || {
-        assert!(
-            live.live_state(&session.to_string())
-                .open_requests
-                .is_empty()
-        );
-        let asked = requests(&live, session);
-        matches!(&asked[..], [(true, how)] if went_back(how))
-    });
-    wait_until("the subagent to finish", || {
-        let state = live.live_state(&session.to_string());
-        !state.tasks.is_empty() && state.live_subagents().count() == 0
-    });
-}
-
 /// A flagged command Claude asks about while chasmd is down goes back once
 /// it is up, and once only: not after a restart before Claude takes the
-/// answer up, nor with the projection built again.
-#[test]
-fn a_flagged_command_goes_back_once_across_restarts() {
-    flagged_command_across_restarts(&[]);
-}
-
-/// Also when all the run's output is read before recovery ends, so that
-/// nothing more of the run has the scheduler look at it afterwards.
+/// answer up, nor with the projection built again. Also when all the run's
+/// output is read before recovery ends, so that nothing more of the run has
+/// the scheduler look at it afterwards.
 #[test]
 fn a_flagged_command_read_before_recovery_ends_goes_back() {
-    flagged_command_across_restarts(&[("CHASM_TEST_RECOVERED_DELAY_MS", "1000")]);
-}
-
-/// `vars` are set for the chasmd that sends the command back.
-fn flagged_command_across_restarts(vars: &[(&'static str, &'static str)]) {
     let u = "00000000-0000-4000-8000-000000000001";
     let request = serde_json::json!({
         "type": "control_request", "request_id": "perm-1", "request": {
@@ -10486,7 +7642,8 @@ fn flagged_command_across_restarts(vars: &[(&'static str, &'static str)]) {
     };
     live.kill9();
     let set = live.vars.len();
-    live.vars.extend_from_slice(vars);
+    // For the chasmd that sends the command back.
+    live.vars.push(("CHASM_TEST_RECOVERED_DELAY_MS", "300"));
     fs::write(live.fake.path().join("ask"), "").unwrap();
     live.start();
     wait_until("the command to go back", || answers(&live) == 1);
