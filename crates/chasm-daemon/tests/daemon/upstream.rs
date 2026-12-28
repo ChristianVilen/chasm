@@ -607,14 +607,14 @@ fn an_update_cut_short_leaves_no_rebase_behind() {
             },
         };
         let id = chasm_client::new_action_id();
-        let app = App::new(&fx.live);
-        app.client.act_with_id(id, action.clone());
+        // The fixture's client all along: it reconnects by itself, and
+        // chasmd refuses a second `App` beside it.
+        fx.app.client.act_with_id(id, action);
         fx.live.wait_exit();
-        drop(app);
         fx.live.vars.retain(|(k, _)| *k != "CHASM_TEST_KILL_AT");
         fx.live.start();
-        let mut app = App::new(&fx.live);
-        let again = app.act_as(id, action);
+        // Unanswered, it is sent again once the client is back.
+        let again = fx.app.ack(id);
         no_rebase(&project);
         assert_eq!(git(root, &["status", "--porcelain"]), "M README", "{point}");
         match (conflicts, point) {
