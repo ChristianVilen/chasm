@@ -55,7 +55,7 @@ impl<'a> Skill<'a> {
         };
         let field = |key| input.get(key).and_then(|v| v.as_str());
         let state = match state {
-            ToolState::Waiting => State::Waiting,
+            ToolState::Waiting | ToolState::Queued => State::Waiting,
             ToolState::Running => State::Loading,
             ToolState::Done => State::Used,
             ToolState::Interrupted => State::Interrupted,

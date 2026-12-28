@@ -531,8 +531,8 @@ pub enum ItemBody {
         /// and for a call closed by a later run's start.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         ended_ms: Option<i64>,
-        /// How long it waited for the user's approval, which is no part of
-        /// how long it ran. The reducer sets it once a request is answered.
+        /// How long it waited for the user's approval, or behind a call
+        /// that did, which is no part of how long it ran. The reducer sets it once a request is answered.
         #[serde(default, skip_serializing_if = "is_zero")]
         waited_ms: i64,
     },

@@ -1619,6 +1619,43 @@ fn the_wait_for_approval_is_no_part_of_how_long_a_call_ran() {
 }
 
 #[test]
+fn a_call_queued_behind_an_approval_waited_since_it_began() {
+    let mut f = Fold::new();
+    f.ev(run_started(1));
+    f.ev(turn_started(1, 1, prompt()));
+    let calls = ["toolu_1", "toolu_2"].map(|id| ItemId::tool(RunSeq(1), id));
+    let began = calls.clone().map(|call| {
+        let kind = ItemKind::ToolCall {
+            tool: ToolKind::Bash,
+            name: "Bash".to_owned(),
+        };
+        f.ev(started(&call, kind, main(), None));
+        f.at_ms_of_last()
+    });
+    for (ask, call) in ["perm-1", "perm-2"].into_iter().zip(&calls) {
+        let asked = request(1, ask);
+        let mut req = approval();
+        if let Request::Approval { item, .. } = &mut req {
+            *item = Some(call.clone());
+        }
+        f.ev(CanonicalEvent::RequestOpened {
+            id: asked.clone(),
+            req,
+        });
+        let how = Resolution::Approved {
+            action: None,
+            always: false,
+            rules: Vec::new(),
+            mode: None,
+        };
+        f.ev(CanonicalEvent::RequestResolved { id: asked, how });
+    }
+    let second = f.view.get(&calls[1]);
+    assert_eq!(second.at_ms, began[1]);
+    assert_eq!(second.ran_from_ms(), f.at_ms_of_last());
+}
+
+#[test]
 fn a_run_without_a_recorded_end_closes_when_the_next_starts() {
     let mut f = Fold::new();
     f.ev(run_started(1));

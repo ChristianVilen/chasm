@@ -55,13 +55,19 @@ impl ChatView {
                 .map(|(m, _)| &m.item)
                 .collect()
         };
-        let (running, waiting) = (of(ToolState::Running), of(ToolState::Waiting));
+        let running = of(ToolState::Running);
+        // What the user is asked about and what comes after it.
+        let waiting: Vec<&Item> = (members.iter().zip(&states))
+            .filter(|(_, s)| matches!(s, ToolState::Waiting | ToolState::Queued))
+            .map(|(m, _)| &m.item)
+            .collect();
         // What the header is about.
         let (state, at_work) = match running.is_empty() {
+            true if count(ToolState::Waiting) == 0 => (ToolState::Queued, &waiting),
             true => (ToolState::Waiting, &waiting),
             false => (ToolState::Running, &running),
         };
-        let waits = state == ToolState::Waiting;
+        let waits = state != ToolState::Running;
         let aside = if waits { 0 } else { waiting.len() };
         let counts =
             |line: Div| {
@@ -185,7 +191,12 @@ impl ChatView {
         // One line under the header: what the call printed last, or the
         // commands when several run or wait.
         let open_calls: Vec<(&Item, ToolState)> = (members.iter().zip(&states))
-            .filter(|(_, s)| matches!(s, ToolState::Running | ToolState::Waiting))
+            .filter(|(_, s)| {
+                matches!(
+                    s,
+                    ToolState::Running | ToolState::Waiting | ToolState::Queued
+                )
+            })
             .map(|(m, s)| (&m.item, *s))
             .collect();
         let lines: Vec<String> = match open_calls.as_slice() {
@@ -217,7 +228,7 @@ impl ChatView {
                     } => Some(format!(
                         "{} {}",
                         match state {
-                            ToolState::Waiting => waiting_verb(*tool),
+                            ToolState::Waiting | ToolState::Queued => waiting_verb(*tool),
                             _ => tool_verb(*tool),
                         },
                         match tool {

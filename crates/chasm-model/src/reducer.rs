@@ -222,6 +222,10 @@ pub struct State {
     /// ([`CanonicalEvent::AnsweredLocally`]): it ends with no work time.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     answered_locally: Option<TurnId>,
+    /// When a call was last let run: one that began before then was queued
+    /// behind it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    let_ms: Option<i64>,
     /// Who asked each call sent back this turn, a subagent or the agent
     /// itself (`None`), since the user last answered one of its flagged
     /// calls: [`MAX_SENT_BACK`] each.
@@ -1547,7 +1551,9 @@ impl State {
     }
 
     /// Counts as waiting the time since `opened_ms`, when the user was asked
-    /// to let `call` run, until its last request is answered.
+    /// to let `call` run, until its last request is answered. One queued
+    /// behind another's request, having printed nothing, waited since it
+    /// began.
     fn call_waited(
         &mut self,
         call: &ItemId,
@@ -1555,15 +1561,23 @@ impl State {
         at_ms: i64,
         out: &mut Vec<ItemChange>,
     ) {
+        let let_ms = self.let_ms;
         if !self.live.asks_to_run(call)
             && let Some(open) = self.open.iter_mut().find(|o| &o.item.id == call)
+            && let began_ms = open.item.at_ms
             && let ItemBody::ToolCall {
                 result: None,
+                live_tail,
                 waited_ms,
                 ..
             } = &mut open.item.body
         {
-            *waited_ms += (at_ms - opened_ms).max(0);
+            let since_ms = match (*waited_ms, live_tail) {
+                (0, None) if let_ms.is_some_and(|ms| began_ms < ms) => began_ms,
+                _ => opened_ms,
+            };
+            *waited_ms += (at_ms - since_ms).max(0);
+            self.let_ms = Some(at_ms);
             out.push(open.upsert());
         }
     }

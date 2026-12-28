@@ -363,3 +363,46 @@ fn a_chat_on_a_server_leads_to_no_device_here(cx: &mut TestAppContext) {
     assert_eq!(moment, None);
     assert!(cx.debug_bounds("device-result").is_none());
 }
+
+/// A call behind one that waits for approval isn't taken to run unless
+/// something shows that it started.
+#[gpui::test]
+fn a_call_behind_an_approval_is_not_running(cx: &mut TestAppContext) {
+    use crate::chat::rows::ToolState;
+
+    let calls: Vec<_> = (["ls", "touch a", "touch b", "make", "pwd"].iter())
+        .enumerate()
+        .map(|(n, c)| {
+            let mut row = find::tests::command(n as u64, c, "", true);
+            if let ItemBody::ToolCall {
+                result,
+                ended_ms,
+                live_tail,
+                ..
+            } = &mut row.item.body
+            {
+                (*result, *ended_ms) = (None, None);
+                *live_tail = (*c == "make").then(|| "building".to_owned());
+            }
+            row.item.status = ItemStatus::Complete;
+            row
+        })
+        .collect();
+    let mut asks = approval("perm-1", "touch a");
+    if let chasm_model::Request::Approval { item, .. } = &mut asks.req {
+        *item = Some(calls[1].item.id.clone());
+    }
+    let mut live = live(1, "");
+    live.state.open_requests = vec![asks];
+    let (chats, cx) = mount_split(cx);
+    serve_live(cx, vec![(1, live)], 0);
+    serve_timeline(cx, 1, calls.clone());
+    let states = chats[0].update(cx, |chat, cx| {
+        calls
+            .iter()
+            .map(|row| chat.row_state(row, cx))
+            .collect::<Vec<_>>()
+    });
+    use ToolState::{Queued, Running, Waiting};
+    assert_eq!(states, [Running, Waiting, Queued, Running, Queued]);
+}

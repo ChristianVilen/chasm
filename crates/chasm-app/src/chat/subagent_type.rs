@@ -80,7 +80,7 @@ impl<'a> SubagentType<'a> {
         .collect::<Vec<_>>()
         .join(DOT);
         let state = match state {
-            ToolState::Waiting => State::Waiting,
+            ToolState::Waiting | ToolState::Queued => State::Waiting,
             ToolState::Running => State::Defining,
             ToolState::Done => State::Defined,
             ToolState::Interrupted => State::Interrupted,

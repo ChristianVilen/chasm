@@ -208,7 +208,7 @@ fn status(
     took: Option<String>,
 ) -> String {
     let outcome = match state {
-        ToolState::Waiting | ToolState::Running | ToolState::Done => None,
+        ToolState::Waiting | ToolState::Queued | ToolState::Running | ToolState::Done => None,
         ToolState::Interrupted => Some("Interrupted".to_owned()),
         ToolState::Failed => Some(match exit_code {
             Some(code) if code != 0 => format!("Exit {code}"),
@@ -394,7 +394,7 @@ impl ChatView {
         let cut = !matches!(view.scope, ScopeId::Main {}) && self.agent_ended();
         let state = match rows::tool_state(item.status, result.as_ref()) {
             ToolState::Running if cut => ToolState::Interrupted,
-            ToolState::Running if self.awaits_approval(&item.id, cx) => ToolState::Waiting,
+            ToolState::Running => self.item_state(item, result.as_ref(), cx),
             state => state,
         };
         let patch = Patch::of(&item.body);
@@ -508,7 +508,11 @@ impl ChatView {
         {
             match start {
                 // A running call's output is followed wherever its well was.
-                _ if matches!(shown.state, ToolState::Running | ToolState::Waiting) => {
+                _ if matches!(
+                    shown.state,
+                    ToolState::Running | ToolState::Waiting | ToolState::Queued
+                ) =>
+                {
                     view.list.set_follow_mode(FollowMode::Tail)
                 }
                 Start::End => view.list.set_follow_mode(FollowMode::Tail),
@@ -658,6 +662,10 @@ impl ChatView {
             ToolState::Waiting => div()
                 .text_color(style::wait())
                 .child("Waiting for approval")
+                .into_any_element(),
+            ToolState::Queued => div()
+                .text_color(style::faint())
+                .child("Not started")
                 .into_any_element(),
             ToolState::Running if shown.pending => div()
                 .text_color(style::faint())

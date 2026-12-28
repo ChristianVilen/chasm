@@ -123,6 +123,7 @@ impl ChatView {
                 running_for(format!("tool-time-{}", item.id), since)
             }
             ToolState::Waiting => text("Waiting for approval".to_owned(), style::wait()),
+            ToolState::Queued => text("Not started".to_owned(), style::faint()),
             ToolState::Running if pending => text("Preparing".to_owned(), style::faint()),
             ToolState::Running => running_for(format!("tool-time-{}", item.id), item.ran_from_ms()),
             ToolState::Interrupted => text(took("Interrupted".to_owned()), style::faint()),
@@ -304,8 +305,41 @@ impl ChatView {
     ) -> ToolState {
         match self.call_state(item.status, result) {
             ToolState::Running if self.awaits_approval(&item.id, cx) => ToolState::Waiting,
+            ToolState::Running if self.held_back(item, cx) => ToolState::Queued,
             state => state,
         }
+    }
+
+    /// Whether `item`, a call with no result, comes after one that waits for
+    /// the user's approval and nothing shows that it started: it printed
+    /// nothing, wasn't let run and has no task. Agents run most calls one at
+    /// a time, so it isn't taken to run.
+    fn held_back(&self, item: &Item, cx: &App) -> bool {
+        if let ItemBody::ToolCall {
+            live_tail,
+            waited_ms,
+            ..
+        } = &item.body
+            && (live_tail.is_some() || *waited_ms > 0)
+        {
+            return false;
+        }
+        let Some(live) = self.live_ref(cx) else {
+            return false;
+        };
+        let runs = (live.state.tasks.iter())
+            .any(|t| t.status == TaskStatus::Running && t.item.as_ref() == Some(&item.id));
+        let Some(view) = self.view(self.hub.read(cx), &item.scope) else {
+            return false;
+        };
+        let Some(pos) = view.get(&item.id).map(|r| r.pos) else {
+            return false;
+        };
+        !runs
+            && (live.state.open_requests.iter()).any(|open| {
+                matches!(&open.req, Request::Approval { item: Some(call), .. }
+                    if view.get(call).is_some_and(|r| r.pos < pos))
+            })
     }
 
     /// How the call in `row` shows.
@@ -523,6 +557,8 @@ pub(in crate::chat::rows) fn live_tail_well(lines: Vec<String>) -> Div {
 pub(in crate::chat) enum ToolState {
     /// The user is asked whether it may run.
     Waiting,
+    /// Not started: it comes after a call that waits for the user.
+    Queued,
     Running,
     Done,
     Failed,
@@ -536,6 +572,7 @@ impl ToolState {
         let (glyph, size, tone) = match self {
             Self::Running | Self::Done => return None,
             Self::Waiting => (Icon::StatusApproval, style::icon::I12, style::wait()),
+            Self::Queued => (Icon::StepPending, style::icon::I12, style::faint()),
             Self::Failed => (Icon::X, style::icon::I11, style::fail()),
             Self::Interrupted => (Icon::Square, style::icon::I12, style::wait()),
         };
