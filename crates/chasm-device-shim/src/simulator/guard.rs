@@ -80,6 +80,8 @@ pub enum Verdict {
 pub struct Guard {
     /// Fields that are or were secure, the latest last.
     fields: Vec<Field>,
+    /// The process and number of each plain field in the last whole tree.
+    plain: Vec<(i32, u32)>,
     focus: Option<(u64, Focus)>,
     /// When the last look at the tree began, and the keyboard's area in it.
     tree: Option<(u64, Option<Rect>)>,
@@ -289,10 +291,11 @@ impl Guard {
             self.telling.push(process);
         }
         for node in &tree.nodes {
-            // Where either isn't known to be, it may be the same place.
+            // Where either isn't known to be, it may be the same place, unless
+            // it was there beside the other.
             let replaces = |old: &Option<Rect>| match (node.frame, old) {
                 (Some(now), Some(old)) => now.is_near(old, SAME_PLACE),
-                _ => true,
+                _ => !self.plain.contains(&(process, node.element.number)),
             };
             let revealed = !node.secure
                 && node.kind.is_text_input()
@@ -309,6 +312,12 @@ impl Guard {
                 });
                 self.note_secretive(process);
             }
+        }
+        if whole {
+            let is_plain = |n: &&Node| !n.secure && n.kind.is_text_input();
+            let plain = tree.nodes.iter().filter(is_plain);
+            self.plain.retain(|(p, _)| *p != process);
+            (self.plain).extend(plain.map(|n| (process, n.element.number)));
         }
         while self.fields.len() > MAX_FIELDS
             && let Some(old) = self.fields.iter().position(|f| !f.holds)

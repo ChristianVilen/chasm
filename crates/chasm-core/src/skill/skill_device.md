@@ -140,10 +140,10 @@ chasm device type e8 --from /path/it/printed
 ## When the user takes over
 
 The user's touch ends your action and gives them control. Don't fight for it.
-Until they let go, `look`, `screenshot`, `source`, `logs` and `data` work. All
-else is refused, also `wait`, `launch`, `install`, `reset` and `close`. If you
-still need the device, ask once, in a few words, and end your turn. The answer
-comes as a prompt, so don't poll:
+Until they let go, `look`, `screenshot`, `source`, `logs`, `data` and asking
+what is set work. All else is refused, also `wait`, `launch`, `install`,
+`reset` and `close`. If you still need the device, ask once, in a few words,
+and end your turn. The answer comes as a prompt, so don't poll:
 
 ```sh
 chasm device ask "I still have to check the logout"
@@ -165,8 +165,8 @@ when the device is free.
 
 To save memory it runs without services few apps need, such as push, StoreKit
 and universal links. `chasm device list` names the iOS features left out.
-Failures there aren't the app's fault. If the app needs one, turn it on in `.chasm.yaml`, then
-close and open the device:
+Failures there aren't the app's fault. If the app needs one, turn it on in
+`.chasm.yaml`, then close and open the device:
 
 ```yaml
 devices:

@@ -162,9 +162,10 @@ fn points(line: &str) -> bool {
 }
 
 /// Whether a line begins with what is of a kind, as in `A.swift:1:2: note: `.
+/// What an error says may have the words of another kind in it.
 fn says(line: &str, kind: &str) -> bool {
     let mut before = line.match_indices(kind).map(|(at, _)| &line[..at]);
-    before.any(|b| b.trim().is_empty() || b.ends_with(": "))
+    before.any(|b| b.trim().is_empty() || b.ends_with(": ") && !b.contains("error: "))
 }
 
 /// Whether a line leads to the file that the next error or note is about.
@@ -492,6 +493,9 @@ mod tests {
         let errors = errors(log);
         assert_eq!(errors.len(), 1);
         assert_eq!(told(&errors), log.trim_end());
+
+        let log = "error: the package says: warning: no such product\n";
+        assert_eq!(told(&self::errors(log)), log.trim_end());
     }
 
     #[test]

@@ -13,7 +13,7 @@
 use std::collections::{HashMap, VecDeque};
 use std::io;
 use std::path::Path;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
@@ -112,6 +112,8 @@ pub(super) struct Shown {
     /// Held through an action, so that agents of one worktree and parallel
     /// calls of one agent take turns.
     acting: Mutex<()>,
+    /// How many of the user's commands in the pane wait for that turn.
+    by_hand: AtomicUsize,
     /// What was typed as a secret on the device.
     secrets: Mutex<VecDeque<String>>,
     settings: settings::Changing,
@@ -589,6 +591,9 @@ impl Driver<'_> {
                     }
                     _ => last = Some((screen, Instant::now())),
                 }
+            }
+            if self.run.shown.by_hand.load(Ordering::SeqCst) > 0 {
+                return Err("the user went on with something else");
             }
             if Instant::now() >= until || self.gone.load(Ordering::SeqCst) {
                 return Err(match failed {
@@ -1343,10 +1348,8 @@ impl Driver<'_> {
             sure
         } else {
             let scheme = url.split(':').next().unwrap_or_default();
-            let sims = &self.core.sims;
-            let app = sims.app(self.udid, before);
-            let app = app.or_else(|| sims.system_app(self.udid, before).ok()?);
-            if (app.as_ref()).is_some_and(|app| sims.opens(app, scheme)) {
+            let app = self.core.app_at(self.udid, before).ok().flatten();
+            if (app.as_ref()).is_some_and(|app| self.core.sims.opens(app, scheme)) {
                 return None;
             }
             app.is_some()
@@ -1862,8 +1865,11 @@ impl Driver<'_> {
                 break;
             }
             hidden.clear();
-            // It may be away for a moment.
+            let known = self.seen(|s| (s.tree.clone(), s.screen.clone(), s.refs.clone()));
+            // It may be away for a moment. What is said of that isn't told, so
+            // the session doesn't know that screen.
             let Ok(again) = self.aimed(input, &mut hidden) else {
+                self.seen(|s| (s.tree, s.screen, s.refs) = known);
                 continue;
             };
             // What says the text was made anew as well.

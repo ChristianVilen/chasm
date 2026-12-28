@@ -1644,11 +1644,25 @@ enum After {
     /// What was lifted takes a moment to find its place.
     Drops,
     KeepsChanging,
+    /// It keeps changing, and the user opens a link in the pane.
+    OpensLink,
+}
+
+fn is_down(journal: &Path) -> bool {
+    let mut reader = JournalReader::open(journal, Cursor::Start).unwrap();
+    std::iter::from_fn(|| reader.read_next().unwrap())
+        .any(|item| format!("{item:?}").contains("finger is down"))
 }
 
 #[test]
 fn a_drag_the_user_cuts_off_is_told_by_where_the_screen_comes_to_rest() {
-    for after in [After::Nothing, After::Drops, After::KeepsChanging] {
+    let all = [
+        After::Nothing,
+        After::Drops,
+        After::KeepsChanging,
+        After::OpensLink,
+    ];
+    for after in all {
         let holds = tempfile::NamedTempFile::new().unwrap();
         let held = json!({"what": {"Log": {
             "level": "Error", "process": "App", "message": "finger is down",
@@ -1668,11 +1682,7 @@ fn a_drag_the_user_cuts_off_is_told_by_where_the_screen_comes_to_rest() {
         let answered = Arc::new(AtomicBool::new(false));
         let done = answered.clone();
         let takes_over = std::thread::spawn(move || {
-            wait_until("the finger to be down", || {
-                let mut reader = JournalReader::open(&journal, Cursor::Start).unwrap();
-                std::iter::from_fn(|| reader.read_next().unwrap())
-                    .any(|item| format!("{item:?}").contains("finger is down"))
-            });
+            wait_until("the finger to be down", || is_down(&journal));
             let mut touch_at = |y| {
                 for phase in [TouchPhase::Down, TouchPhase::Up] {
                     let event = InputEvent::Touch {
@@ -1695,7 +1705,7 @@ fn a_drag_the_user_cuts_off_is_told_by_where_the_screen_comes_to_rest() {
                     pause();
                     touch_at(41.0);
                 }
-                After::KeepsChanging => {
+                After::KeepsChanging | After::OpensLink => {
                     for y in [41.0, 81.0].into_iter().cycle() {
                         if done.load(Ordering::SeqCst) {
                             break;
@@ -1707,26 +1717,38 @@ fn a_drag_the_user_cuts_off_is_told_by_where_the_screen_comes_to_rest() {
             }
             user
         });
-        let cut = w.act(
-            DeviceInput::Drag {
-                from: "Ada".into(),
-                to: "Ben".into(),
-                hold_ms: Some(700),
-            },
-            None,
-        );
+        let drag = DeviceInput::Drag {
+            from: "Ada".into(),
+            to: "Ben".into(),
+            hold_ms: Some(700),
+        };
+        let cut = std::thread::scope(|scope| {
+            if after == After::OpensLink {
+                scope.spawn(|| {
+                    let journal = w.run_dir().join(run::JOURNAL_DIR);
+                    wait_until("the finger to be down", || is_down(&journal));
+                    let url = "myapp://login".to_owned();
+                    w.by_hand(by_hand(DeviceInput::OpenUrl { url }))
+                });
+            }
+            w.act(drag, None)
+        });
         answered.store(true, Ordering::SeqCst);
         takes_over.join().unwrap();
         assert_eq!(cut.outcome, DeviceOutcome::NotInControl, "{cut:?}");
         assert!(cut.message.contains("Part of it was done"), "{cut:?}");
         let unknown = cut.message.contains("Where it ended isn't known");
-        assert_eq!(unknown, after == After::KeepsChanging, "{cut:?}");
+        let changes = matches!(after, After::KeepsChanging | After::OpensLink);
+        assert_eq!(unknown, changes, "{cut:?}");
+        // The user's own command doesn't wait for the screen to rest.
+        let gave_way = cut.message.contains("went on with something else");
+        assert_eq!(gave_way, after == After::OpensLink, "{cut:?}");
         let moved: Option<Vec<_>> = (cut.changes.as_ref())
             .map(|c| c.moved.iter().map(|m| m.element.text.as_str()).collect());
         let expected = match after {
             After::Nothing => Some(vec![]),
             After::Drops => Some(vec!["Ada"]),
-            After::KeepsChanging => None,
+            After::KeepsChanging | After::OpensLink => None,
         };
         assert_eq!(moved, expected, "{after:?}: {cut:?}");
     }

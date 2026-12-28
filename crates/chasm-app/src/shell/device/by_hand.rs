@@ -117,7 +117,7 @@ pub(super) struct ByHand {
     pub link: Link,
     /// What goes on, each with its number.
     doing: Vec<(u64, SharedString)>,
-    relaunching: Option<u64>,
+    relaunching: bool,
     /// How many lots of photos are being added. chasmd takes one at a time.
     adding: u32,
     told: Option<Told>,
@@ -156,7 +156,7 @@ impl ByHand {
                 from: None,
             },
             doing: Vec::new(),
-            relaunching: None,
+            relaunching: false,
             adding: 0,
             told: None,
             clears: None,
@@ -644,6 +644,9 @@ impl DevicePane {
 
     /// Goes back to the device as it is now, for what is done to be seen.
     pub(super) fn show_live(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.by_hand.link.open {
+            self.close_link(window, cx);
+        }
         if self.looking_back() {
             self.go_live(cx);
         }
@@ -668,21 +671,21 @@ impl DevicePane {
         else {
             return;
         };
-        if self.by_hand.relaunching.is_some() {
+        if self.by_hand.relaunching {
             return;
         }
         self.show_live(window, cx);
         // It takes control, which the keys hand back.
         window.focus(&self.focus, cx);
         let id = self.begin_doing(format!("Relaunching {app}…"), cx);
-        self.by_hand.relaunching = Some(id);
+        self.by_hand.relaunching = true;
         let verb = DeviceVerb::Act {
             input: DeviceInput::Relaunch {},
             expect: None,
             limit_ms: None,
         };
         self.do_by_hand(verb, ACTS, cx, move |this, answer, cx| {
-            this.by_hand.relaunching = None;
+            this.by_hand.relaunching = false;
             this.end_doing(id, cx);
             if let Some(why) = this.why_not(&answer, &format!("{app} couldn't be launched")) {
                 this.say_failed(why, cx);
@@ -1016,13 +1019,9 @@ impl DevicePane {
     fn claim(&mut self, mut batches: Vec<Batch>, cx: &mut Context<Self>) -> (Vec<Batch>, Dropped) {
         batches.retain(Batch::claim);
         self.read_waiting(cx);
-        let mut seen = Vec::new();
-        for (from, _) in batches.iter().flat_map(|batch| &batch.files) {
-            if !seen.contains(from) {
-                seen.push(from.clone());
-            }
-        }
-        (batches, Dropped::of(&seen))
+        let files = batches.iter().flat_map(|batch| &batch.files);
+        let from: Vec<_> = files.map(|(from, _)| from.clone()).collect();
+        (batches, Dropped::of(&from))
     }
 
     /// Adds what waited for the device.
@@ -1032,20 +1031,9 @@ impl DevicePane {
             return;
         }
         self.add_photos(dropped, cx, move || {
-            let mut seen = Vec::new();
-            let mut files = Vec::new();
-            let mut videos = Vec::new();
-            for (from, copy) in batches.iter().flat_map(|batch| &batch.files) {
-                if !seen.contains(&from) {
-                    seen.push(from);
-                    let copy = copy.to_string_lossy().into_owned();
-                    match DeviceMedia::of(&copy) {
-                        Some(DeviceMedia::Video) => videos.push(copy),
-                        _ => files.push(copy),
-                    }
-                }
-            }
-            files.append(&mut videos);
+            let files = batches.iter().flat_map(|batch| &batch.files);
+            let files = files.map(|(_, copy)| copy.to_string_lossy().into_owned());
+            let files = files.collect();
             let keep: Box<dyn FnOnce(bool)> = Box::new(move |read_still| {
                 if !read_still {
                     batches.iter().for_each(Batch::remove);

@@ -42,12 +42,16 @@ impl Core {
 impl Driver<'_> {
     /// Opens a link or launches an app for the user in the device's pane.
     pub(super) fn act_by_hand(&self, input: &DeviceInput) -> DeviceReport {
-        let begun = (self.permit()).and_then(|_| self.begin(self.doing(input)));
-        if let Err(early) = begun {
-            return *early;
-        }
+        let waiting = &self.run.shown.by_hand;
+        waiting.fetch_add(1, Ordering::SeqCst);
+        let begun = self.begin(self.doing(input));
+        let turn = begun.map(|()| lock(&self.run.shown.acting));
+        waiting.fetch_sub(1, Ordering::SeqCst);
         let done = {
-            let _turn = lock(&self.run.shown.acting);
+            let _turn = match turn {
+                Ok(turn) => turn,
+                Err(early) => return *early,
+            };
             match input {
                 _ if self.gone.load(Ordering::SeqCst) => {
                     Err(not_done("Nobody waits for it anymore.", ""))

@@ -29,7 +29,7 @@ The notification permission can't be set ahead: the agent answers iOS's question
 
 When an agent finishes, it leaves the app open for you to try. The phone button under its reply replays how it left the app. The commands agents use work in your terminal too: see `chasm device --help`.
 
-Click, drag, scroll, pinch (`Option`-drag), type, paste (`⌘V`), and copy text (`⌘C` / `⌘X`) directly on the screen. Drop photos and videos on it to add them to the device's Photos library. The toolbar and **⋯** menu hold **Add screenshot to chat** and **Copy screenshot**. In the menu, **Buttons** has the hardware buttons (**Home**, **Side button**, volume) and **Show or hide keyboard**, and **Rotate** turns the device. The menu also has:
+Click, drag, scroll, pinch (`Option`-drag), type, paste (`⌘V`), and copy text (`⌘C` / `⌘X`) directly on the screen. Drop photos and videos on it to add them to the device's Photos library; while the device starts, they wait until it is ready. The toolbar and **⋯** menu hold **Add screenshot to chat** and **Copy screenshot**. In the menu, **Buttons** has the hardware buttons (**Home**, **Side button**, volume) and **Show or hide keyboard**, and **Rotate** turns the device. The menu also has:
 
 - **Relaunch app**: starts the app last launched through Chasm again, with the same arguments.
 - **Open link…**: opens a web address or a link of your app's own scheme. A link on your clipboard is filled in.

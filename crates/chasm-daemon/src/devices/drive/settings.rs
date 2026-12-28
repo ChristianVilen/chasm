@@ -114,6 +114,14 @@ fn usage_keys(service: &str) -> &'static [&'static str] {
 }
 
 impl Core {
+    /// Where the bundle of an app is, also of one of the system's.
+    pub(super) fn app_at(&self, udid: &str, bundle: &str) -> Result<Option<PathBuf>, SimError> {
+        match self.sims.app(udid, bundle) {
+            None if of_system(bundle) => self.sims.system_app(udid, bundle),
+            app => Ok(app),
+        }
+    }
+
     /// The ID of the running device whose simulator is `udid`.
     pub(super) fn device_of(&self, udid: &str) -> Option<String> {
         let st = self.state();
@@ -204,12 +212,13 @@ impl Driver<'_> {
     /// read meanwhile.
     pub(super) fn with_settings(&self, work: impl FnOnce() -> DeviceReport) -> DeviceReport {
         let (core, run, udid) = (self.core, self.run, self.udid);
-        thread::scope(|scope| {
-            let set = scope.spawn(move || core.read_settings(run, udid));
-            let mut answer = work();
-            answer.settings = set.join().ok();
-            answer
-        })
+        let mut answer = thread::scope(|scope| {
+            scope.spawn(move || core.read_settings(run, udid));
+            work()
+        });
+        // They may have been changed during the work.
+        answer.settings = Some(core.settings_of(udid));
+        answer
     }
 
     /// Tells an agent what others changed of the settings since its last
@@ -512,14 +521,8 @@ impl Driver<'_> {
     /// Where the bundle of an app is. Refuses one that isn't on the device.
     fn check_app(&self, bundle: &str) -> Early<PathBuf> {
         check_bundle(bundle).map_err(|p| self.failed(&p))?;
-        let sims = &self.core.sims;
-        let app = match sims.app(self.udid, bundle) {
-            None if of_system(bundle) => {
-                let app = sims.system_app(self.udid, bundle);
-                app.map_err(|e| self.failed(&e.problem()))?
-            }
-            app => app,
-        };
+        let app = self.core.app_at(self.udid, bundle);
+        let app = app.map_err(|e| self.failed(&e.problem()))?;
         app.ok_or_else(|| {
             let none = format!("Nothing was done: {bundle} isn't installed on the device.");
             Box::new(not_done(none, self.installed()))
