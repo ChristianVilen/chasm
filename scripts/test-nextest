@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Tests that runs of scripts/nextest leave no temporary directories, with a
-stand-in for cargo."""
+stand-in for cargo, and that tests don't find this machine's agents."""
 
 import os
 import signal
@@ -83,6 +83,14 @@ def main() -> None:
         os.killpg(live.pid, signal.SIGTERM)
         live.wait(20)
         assert not left()
+
+        (tools / "claude").symlink_to(tools / "cargo")
+        plain = Path(work, "plain")
+        plain.mkdir()
+        path = f"{plain}:{tools}:{work}/none"
+        first, links, last = nextest.without_agents(path, Path(work, "path")).split(":")
+        assert (first, last) == (str(plain), f"{work}/none")
+        assert os.listdir(links) == ["cargo"] and Path(links, "cargo").samefile(tools / "cargo")
 
 
 if __name__ == "__main__":

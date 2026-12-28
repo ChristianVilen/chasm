@@ -57,6 +57,8 @@ FIXTURE_SCRIPT = "scripts/build-test-fixture"
 TMP_ROOT = Path("/tmp")
 TMP_PREFIX = "chasm-test-"
 FEATURES_PACKAGE = "chasm-check-features"
+# The programs of the agents Chasm runs. Tests bring their own.
+AGENTS = {"claude", "codex", "agy", "pi", "opencode"}
 
 # The options of `nextest run` that choose what is built, which the build
 # step passes on; the second set takes a value. The build step only saves
@@ -283,6 +285,26 @@ def spoil_freed_memory() -> None:
     )
 
 
+def without_agents(path: str, dir: Path) -> str:
+    """`path` without the agents installed on this machine, which tests would
+    find here but not on another. A directory with one is replaced by one of
+    links in `dir` to everything else in it."""
+    kept = []
+    for at, entry in enumerate(path.split(os.pathsep)):
+        try:
+            names = set(os.listdir(entry)) if entry else set()
+        except OSError:
+            names = set()
+        if names & AGENTS:
+            links = dir / str(at)
+            links.mkdir(parents=True)
+            for name in names - AGENTS:
+                (links / name).symlink_to(Path(entry, name).absolute())
+            entry = str(links)
+        kept.append(entry)
+    return os.pathsep.join(kept)
+
+
 def leave_channel() -> None:
     """Drops the caller's channel. A terminal of the installed app names the
     user's own there, and tests and what they start would inherit it."""
@@ -332,7 +354,9 @@ def run_tests(args: list[str]) -> int:
         keep_report(before=True)
     spoil_freed_memory()
     with own_tmp() as tmp:
-        status = run(["cargo", "nextest", "run", *args], env={**os.environ, "TMPDIR": tmp})
+        path = without_agents(os.environ.get("PATH", os.defpath), Path(tmp, "path"))
+        env = {**os.environ, "TMPDIR": tmp, "PATH": path}
+        status = run(["cargo", "nextest", "run", *args], env=env)
     if on_actions():
         keep_report()
     return status
