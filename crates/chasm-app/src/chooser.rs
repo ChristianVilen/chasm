@@ -9,9 +9,12 @@
 //! finds under its project roots, the recently used first: by Chasm's own
 //! use, else by the latest harness session in them. A registered
 //! project's other worktrees are listed once something is typed. A typed
-//! path to a directory is offered too, and ⇥ completes one.
+//! path to a directory is offered too, and ⇥ completes one. So are the
+//! folders whose names start with what is typed: beside a typed path, and
+//! for a name, in the roots.
 //!
-//! After the matches, typing offers to make a new project: a name no
+//! After the matches, and highlighted only without any, typing offers to
+//! make a new project: a name no
 //! listed project has, in each root of the profile shown, or a typed path.
 //! An existing folder outside every repository is offered git, as chasmd
 //! would set it up. A name or path that can't be one says why on its row.
@@ -152,6 +155,15 @@ impl Row {
             _ => None,
         }
     }
+
+    /// The folder the picker opens for it.
+    fn folder(&self) -> Option<&str> {
+        match &self.target {
+            Target::OpenRepo(path) => Some(path),
+            Target::NewShell(worktree) => Some(&worktree.path),
+            _ => None,
+        }
+    }
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -185,6 +197,9 @@ pub struct Row {
     pub pr: Option<PullRequest>,
     /// Listed only once something is typed.
     pub typed_only: bool,
+    /// A folder found where the query looks: a match, however the path to
+    /// it was written.
+    pub found: bool,
     /// Said before its title, which is then a name: what picking it
     /// makes.
     pub verb: Option<&'static str>,
@@ -707,9 +722,62 @@ pub fn project_rows_for_host(
     let query = query.trim();
     let named = !path_query(query) && names.contains(&query.to_lowercase());
     if !named {
-        rows.extend(offers.iter().cloned());
+        add_found(&mut rows, offers.to_vec(), remote || path_query(query));
     }
     rows
+}
+
+/// Adds `more` to `rows`. A folder found that a row opens already isn't
+/// listed twice: with `by_path`, that row is a match in its place.
+fn add_found(rows: &mut Vec<Row>, more: Vec<Row>, by_path: bool) {
+    for row in more {
+        let known = (row.found)
+            .then(|| rows.iter_mut().find(|r| r.folder() == row.folder()))
+            .flatten();
+        match known {
+            Some(known) => known.found |= by_path,
+            None => rows.push(row),
+        }
+    }
+}
+
+/// Whether the folder `name` is one that typing `typed` may be the start
+/// of, in any case.
+fn starts(name: &str, typed: &str) -> bool {
+    name.to_lowercase().starts_with(&typed.to_lowercase())
+        && (typed.starts_with('.') || !name.starts_with('.'))
+}
+
+/// The folders in `dir` that `typed` may be the start of, by name.
+fn folders_in(dir: &Path, typed: &str) -> Vec<Row> {
+    // As the repositories listed are: symlinks resolved.
+    let dir = chasm_core::os::canonicalize(dir).unwrap_or_else(|_| dir.to_owned());
+    let mut names: Vec<String> = (std::fs::read_dir(&dir).into_iter().flatten())
+        .filter_map(Result::ok)
+        .filter_map(|e| e.file_name().into_string().ok())
+        .filter(|name| starts(name, typed) && dir.join(name).is_dir())
+        .collect();
+    names.sort_by_key(|name| name.to_lowercase());
+    (names.into_iter())
+        .map(|name| {
+            let path = dir.join(&name);
+            let icon = match path.join(".git").exists() {
+                true => Icon::Repo,
+                false => Icon::Folder,
+            };
+            let path = path.to_string_lossy().into_owned();
+            Row {
+                project: "Folders".into(),
+                glyph: Some((icon, style::GlyphTone::Faint)),
+                title: name.clone(),
+                detail: name,
+                path: crate::paths::tilde(&path),
+                target: Target::OpenRepo(path),
+                found: true,
+                ..Row::default()
+            }
+        })
+        .collect()
 }
 
 /// Where the picker makes a new project by its name: the shown profile's
@@ -721,8 +789,11 @@ fn offer_roots(roots: &[RepoRoot], profile: Option<&str>) -> Vec<PathBuf> {
         .collect()
 }
 
-/// What typing `query` offers to make, after every match: for a path,
-/// what can be made there; for a name, each of `roots` with an existing
+/// The folders that typing `query` may mean, then what it offers to make,
+/// which come together so that nothing is offered before its matches: for
+/// a path, the folders beside it that it may be the start of, then
+/// what can be made there; for a name, such folders in each of `roots`,
+/// then each root with an existing
 /// folder of that name that git can be set up in, then each it can be
 /// created in, then each that says why it can't, as one that isn't there.
 /// Several words, or a name with a `/`, are a search; so is `~name`,
@@ -783,7 +854,19 @@ fn offers(query: &str, roots: &[PathBuf], home: Option<&Path>) -> Vec<Row> {
             return Vec::new();
         };
         let path = chasm_core::new_project::normalize(&path);
-        return row(&path, check(&path, home)).into_iter().collect();
+        // A separator after a folder that is there ends its name.
+        let ended = query == "~" || (query.ends_with(std::path::is_separator) && path.is_dir());
+        let mut rows = match (path.parent(), path.file_name().and_then(|n| n.to_str())) {
+            (Some(dir), Some(name)) if !ended => {
+                let mut beside = folders_in(dir, name);
+                // The folder typed has a row of its own.
+                beside.retain(|r| r.title != name);
+                beside
+            }
+            _ => Vec::new(),
+        };
+        rows.extend(row(&path, check(&path, home)));
+        return rows;
     }
     if query.contains(char::is_whitespace) || query.contains(std::path::is_separator) {
         return Vec::new();
@@ -813,9 +896,13 @@ fn offers(query: &str, roots: &[PathBuf], home: Option<&Path>) -> Vec<Row> {
         Check::Unusable(_) => 2,
         _ => 1,
     });
-    (checks.into_iter())
-        .filter_map(|(path, check)| row(&path, check))
-        .collect()
+    let mut rows: Vec<Row> = (roots.iter())
+        .flat_map(|root| folders_in(root, query))
+        // Those hold a project's worktrees.
+        .filter(|r| !r.title.ends_with("__worktrees"))
+        .collect();
+    rows.extend((checks.into_iter()).filter_map(|(path, check)| row(&path, check)));
+    rows
 }
 
 /// Whether `rows`, the picker's for no query, list nothing but Home.
@@ -1118,9 +1205,11 @@ pub(crate) fn remote_path_rows(
                         style::GlyphTone::Accent,
                     )),
                     title,
-                    detail: path.clone(),
+                    // Matches what was typed, however it was written.
+                    detail: query.to_owned(),
                     path: path.clone(),
                     tag: Some(tag),
+                    found: true,
                     ..Row::default()
                 });
             }
@@ -1161,7 +1250,7 @@ pub(crate) fn remote_path_rows(
         if dir.trim_end_matches('/') == target_dir.trim_end_matches('/') {
             let prefix = query.rsplit_once('/').map_or("", |(_, tail)| tail);
             for entry in entries {
-                if !prefix.is_empty() && !query.ends_with('/') && !entry.name.starts_with(prefix) {
+                if !prefix.is_empty() && !query.ends_with('/') && !starts(&entry.name, prefix) {
                     continue;
                 }
                 if validated_valid_path
@@ -1190,6 +1279,7 @@ fn remote_folder_row(host_name: &str, dir: &str, entry: &chasm_protocol::Directo
         detail: entry.path.clone(),
         path: entry.path.clone(),
         tag: Some(format!("on {host_name}")),
+        found: true,
         ..Row::default()
     }
 }
@@ -1570,7 +1660,8 @@ pub fn group(rows: &[Row], query: &str) -> (Vec<Hit>, usize) {
 /// match first: a name the query is, separators aside, then one it starts,
 /// shorter first, then other matches by name, before a worktree found by
 /// its project's name, before a match in the path alone. Matches about as
-/// good keep the rows' order: the most recently used first.
+/// good keep the rows' order: the most recently used first. A folder
+/// found for a name comes after the projects with such a name.
 pub fn rank(rows: &[Row], query: &str) -> Vec<usize> {
     use chasm_core::fuzzy::{EXACT, STEP, score};
     /// A worktree found by its project's name, a tier below one found by
@@ -1582,6 +1673,7 @@ pub fn rank(rows: &[Row], query: &str) -> Vec<usize> {
     if words.is_empty() {
         return filter(rows, query);
     }
+    let by_path = query.trim().starts_with('/') || path_query(query.trim());
     let mut ranked: Vec<(i32, usize)> = rows
         .iter()
         .enumerate()
@@ -1600,8 +1692,11 @@ pub fn rank(rows: &[Row], query: &str) -> Vec<usize> {
                 // A path typed whole finds its row as its name would.
                 let in_path = match path == typed {
                     true => Some(EXACT),
-                    false => path.contains(typed).then_some(PATH),
+                    false => (row.found || path.contains(typed)).then_some(PATH),
                 };
+                if row.found && !by_path {
+                    return Some(total.saturating_add(PATH));
+                }
                 let by_project = project
                     .as_ref()
                     .and_then(|(name, both)| score(w, name).max(score(w, both)))
@@ -1708,7 +1803,9 @@ struct RemoteBrowse {
     /// with one was typed and the server told.
     home: Option<String>,
     home_req: Option<FetchId>,
-    browse_req: Option<(FetchId, String)>,
+    /// The listing asked for: its directory, and the entries of the pages
+    /// that came.
+    browse_req: Option<(FetchId, String, Vec<chasm_protocol::DirectoryEntry>)>,
     browsed: Option<RemoteBrowseCache>,
     /// The listing `browsed` took the place of, which has the folder the
     /// path went into.
@@ -1801,6 +1898,9 @@ struct Picker {
     /// Why the last project asked for wasn't made.
     unmade: Option<String>,
     req: FetchId,
+    /// chasmd answered `req`. Until then `repos` may lack a match, so a
+    /// name typed offers to make nothing.
+    answered: bool,
     /// Why chasmd couldn't list them.
     error: Option<String>,
     now_ms: i64,
@@ -1873,6 +1973,15 @@ impl Picker {
     /// Whether what `query` offers to make is checked.
     fn checked(&self, query: &str) -> bool {
         (self.offers.as_ref()).is_some_and(|(checked, _)| checked == query)
+    }
+
+    /// Whether every match of `query`, and what it offers to make, is
+    /// known.
+    fn settled(&self, query: &str) -> bool {
+        match &self.remote {
+            Some(remote) => remote.browse_req.is_none() && remote.validate_req.is_none(),
+            None => self.checked(query) && (self.answered || path_query(query.trim())),
+        }
     }
 }
 
@@ -2136,6 +2245,7 @@ impl Chooser {
             profile,
             repos,
             req,
+            answered: false,
             error: None,
             now_ms,
         });
@@ -2288,6 +2398,7 @@ impl Chooser {
         picker.req = (picker.hub).update(cx, |hub, _| {
             hub.fetch_to(FetchReq::Repos {}, me, Self::fetched)
         });
+        picker.answered = false;
     }
 
     fn fetched(&mut self, fetched: &Fetched, cx: &mut Context<Self>) {
@@ -2310,16 +2421,44 @@ impl Chooser {
             if remote
                 .browse_req
                 .as_ref()
-                .is_some_and(|(id, _)| *id == fetched.req)
+                .is_some_and(|(id, ..)| *id == fetched.req)
             {
-                let requested = remote.browse_req.take().map(|(_, d)| d).unwrap_or_default();
+                let (requested, mut listed) = (remote.browse_req.take())
+                    .map(|(_, dir, listed)| (dir, listed))
+                    .unwrap_or_default();
+                // Shown once whole: what a page lacks isn't missing.
+                if let Ok(FetchBody::BrowseDirectory {
+                    entries,
+                    next: Some(next),
+                    ..
+                }) = &fetched.body
+                {
+                    listed.extend(entries.iter().cloned());
+                    let me = cx.weak_entity();
+                    let req = picker.hub.update(cx, |hub, _| {
+                        hub.fetch_to(
+                            FetchReq::BrowseDirectory {
+                                path: requested.clone(),
+                                after: Some(next.clone()),
+                                limit: chasm_protocol::MAX_DIRECTORY_ENTRIES,
+                            },
+                            me,
+                            Self::fetched,
+                        )
+                    });
+                    remote.browse_req = Some((req, requested, listed));
+                    return;
+                }
                 let result = match &fetched.body {
                     Ok(FetchBody::BrowseDirectory {
                         path,
                         parent,
                         entries,
                         ..
-                    }) => Ok((path.clone(), parent.clone(), entries.clone())),
+                    }) => {
+                        listed.extend(entries.iter().cloned());
+                        Ok((path.clone(), parent.clone(), listed))
+                    }
                     Ok(other) => Err(format!("unexpected response: {other:?}")),
                     Err(FetchError::Internal { message }) => Err(message.clone()),
                     Err(err) => Err(format!("{err:?}")),
@@ -2359,6 +2498,7 @@ impl Chooser {
         if picker.req != fetched.req {
             return;
         }
+        picker.answered = true;
         let error = match &fetched.body {
             Ok(FetchBody::Repos {
                 repos,
@@ -2394,8 +2534,9 @@ impl Chooser {
             .and_then(|ix| self.rows.get(*ix))
             .map(|r| r.target.clone())
             // An action highlighted while nothing else was listed gives
-            // way to the list.
-            .filter(|t| !t.is_action());
+            // way to the list, as does one that makes a project, unless the
+            // user moved to it past a match.
+            .filter(|t| !t.is_action() && !(t.makes() && self.selected == 0));
         self.rebuild(cx);
         self.selected = kept
             .and_then(|t| self.shown.iter().position(|ix| self.rows[*ix].target == t))
@@ -2418,19 +2559,23 @@ impl Chooser {
                 let is_remote = picker.remote.is_some();
                 let remote_rows =
                     (picker.remote.as_ref()).map_or_else(Vec::new, |r| r.rows(&query));
-                let offers = if is_remote {
-                    remote_rows.as_slice()
+                let settled = picker.settled(&query);
+                let offers: Vec<Row> = if is_remote {
+                    remote_rows
                 } else {
-                    (picker.offers.as_ref())
+                    (picker.offers.iter())
                         .filter(|(checked, _)| *checked == query)
-                        .map_or(&[][..], |(_, rows)| rows.as_slice())
+                        .flat_map(|(_, rows)| rows)
+                        .filter(|row| settled || !row.target.makes())
+                        .cloned()
+                        .collect()
                 };
                 let listed = project_rows_for_host(
                     &picker.model,
                     picker.repos.as_deref(),
                     picker.profile.as_deref(),
                     &query,
-                    offers,
+                    &offers,
                     picker.now_ms,
                     is_remote,
                 );
@@ -2443,7 +2588,7 @@ impl Chooser {
                     ),
                     false => Vec::new(),
                 };
-                rows.extend(listed);
+                add_found(&mut rows, listed, path_query(query.trim()));
                 let (top_actions, mut more_actions) =
                     action_rows_split(is_remote, home_only, &picker.remote_servers);
                 if let Some(remote) = &picker.remote
@@ -2509,7 +2654,7 @@ impl Chooser {
                 .browsed
                 .as_ref()
                 .is_none_or(|cache| cache.requested != dir)
-                && remote.browse_req.as_ref().is_none_or(|(_, d)| d != dir);
+                && remote.browse_req.as_ref().is_none_or(|(_, d, _)| d != dir);
             let need_validate = remote.validated.as_ref().is_none_or(|(p, _)| p != trimmed)
                 && remote
                     .validate_req
@@ -2527,7 +2672,7 @@ impl Chooser {
                         Self::fetched,
                     )
                 });
-                remote.browse_req = Some((req, dir.to_owned()));
+                remote.browse_req = Some((req, dir.to_owned(), Vec::new()));
             }
             if need_validate {
                 let req = picker.hub.update(cx, |hub, _| {
@@ -2548,7 +2693,7 @@ impl Chooser {
         }
         let roots = offer_roots(&picker.roots, picker.profile.as_deref());
         // Until chasmd lists them, no roots isn't none.
-        let unknown = picker.repos.is_none() && roots.is_empty();
+        let unknown = picker.repos.is_none() && roots.is_empty() && !path_query(query.trim());
         let home = crate::paths::home_dir();
         let asked = query.to_owned();
         let task = cx.background_spawn({
@@ -2704,6 +2849,16 @@ impl Chooser {
         let Some(row) = self.shown.get(at).and_then(|ix| self.rows.get(*ix)) else {
             return;
         };
+        // An action is first only until what is typed has its rows.
+        let query = self.query.read(cx).text();
+        if key.is_some()
+            && at == 0
+            && row.target.is_action()
+            && !query.trim().is_empty()
+            && (self.picker.as_ref()).is_some_and(|p| !p.settled(query))
+        {
+            return;
+        }
         match &row.target {
             Target::Unusable(_) => {}
             Target::OpenFolder => self.open_folder(opens, window, cx),
@@ -3193,7 +3348,8 @@ impl Render for Chooser {
             (self.picker.as_ref()).is_some_and(|p| p.repos.is_none() && p.error.is_none());
         // Nor while what the query offers to make is being checked.
         let query = self.query.read(cx).text();
-        let checking = (self.picker.as_ref()).is_some_and(|p| !p.checked(query));
+        let checking =
+            (self.picker.as_ref()).is_some_and(|p| !p.checked(query) || !p.settled(query));
         let rows: Vec<_> = self
             .shown
             .iter()
@@ -4380,6 +4536,20 @@ mod tests {
                 ]
             );
         });
+        // While chasmd lists the repositories again, which may have a
+        // match, Enter has nothing to make; the match then comes first.
+        chooser.update_in(cx, |c, window, cx| {
+            c.refetch(cx);
+            c.rebuild_keeping(cx);
+            assert!(c.shown.iter().all(|ix| !c.rows[*ix].target.makes()));
+            c.choose(0, false, Some("enter"), window, cx);
+            assert!(!c.making());
+        });
+        answer(vec![repo("/far/acme-web", None, None)], cx);
+        chooser.read_with(cx, |c, _| {
+            let first = &c.rows[c.shown[c.selected]].target;
+            assert_eq!(*first, Target::OpenRepo("/far/acme-web".into()));
+        });
     }
 
     #[gpui::test]
@@ -4520,6 +4690,64 @@ mod offer_tests {
                 at(&base.join("gone"))
             )]
         );
+    }
+
+    /// Enter picks the first row, so what makes a project is never above a
+    /// folder that is there.
+    #[test]
+    fn a_folder_that_matches_comes_before_making_a_project() {
+        let tmp = tempfile::tempdir().unwrap();
+        let base = chasm_core::os::canonicalize(tmp.path()).unwrap();
+        let code = base.join("code");
+        for dir in ["notes-cli/.git", "Notes-old", "sketch", "sketch__worktrees"] {
+            std::fs::create_dir_all(code.join(dir)).unwrap();
+        }
+        let open = |name: &str| Target::OpenRepo(code.join(name).to_string_lossy().into_owned());
+        let make = |name: &str, init| Target::Create {
+            path: code.join(name).to_string_lossy().into_owned(),
+            init,
+        };
+        let repos = [Repo {
+            path: code.join("notes-cli").to_string_lossy().into_owned(),
+            name: "notes-cli".into(),
+            kind: ProjectKind::Git,
+            project: None,
+            root: None,
+            last: None,
+            profile: None,
+        }];
+        let listed = |repos: &[Repo], query: &str| -> Vec<Target> {
+            let model = SidebarModel::default();
+            let rows = checked_rows(&model, Some(repos), &[root(&code, None)], None, query);
+            (rank(&rows, query).into_iter())
+                .map(|ix| rows[ix].target.clone())
+                .collect()
+        };
+        let at = |path: &str| format!("{}/{path}", base.display());
+        let matches = [open("notes-cli"), open("Notes-old"), make("notes", false)];
+        // By path, however it is written, and by name; a repository listed
+        // already is listed once.
+        for query in ["code/notes", "code/notes/", "code/../code/NOTES"] {
+            let name = if query.ends_with("NOTES") {
+                "NOTES"
+            } else {
+                "notes"
+            };
+            let mut expected = matches.to_vec();
+            expected[2] = make(name, false);
+            assert_eq!(listed(&[], &at(query)), expected, "{query}");
+            assert_eq!(listed(&repos, &at(query)), expected, "{query}, listed");
+        }
+        assert_eq!(listed(&[], "notes"), matches);
+        assert_eq!(listed(&repos, "notes"), matches);
+        // A plain folder of that very name is opened, not given git.
+        assert_eq!(
+            listed(&[], "sketch"),
+            [open("sketch"), make("sketch", true)]
+        );
+        // Without a match, making one is first.
+        assert_eq!(listed(&repos, &at("code/fresh")), [make("fresh", false)]);
+        assert_eq!(listed(&repos, "fresh"), [make("fresh", false)]);
     }
 
     #[test]
@@ -4736,6 +4964,29 @@ mod offer_tests {
             [
                 Target::OpenRepo("/home/dev/projects".into()),
                 create("/home/dev/pro"),
+            ]
+        );
+
+        // Nor does the case matter, or that the server resolved a symlink
+        // in the path typed.
+        let linked = (
+            "/home/dev".to_owned(),
+            None,
+            vec![DirectoryEntry {
+                name: "projects".into(),
+                path: "/data/dev/projects".into(),
+            }],
+        );
+        let offers = rows("/home/dev/PRO", Some(&linked));
+        let model = SidebarModel::default();
+        let all = project_rows_for_host(&model, None, None, "/home/dev/PRO", &offers, 0, true);
+        assert_eq!(
+            (rank(&all, "/home/dev/PRO").into_iter())
+                .map(|ix| all[ix].target.clone())
+                .collect::<Vec<_>>(),
+            [
+                Target::OpenRepo("/data/dev/projects".into()),
+                create("/home/dev/PRO"),
             ]
         );
 

@@ -71,7 +71,7 @@ Sign-in runs in a terminal on the server. For Codex, open the link in any browse
 
 Right-click the server's heading in the sidebar and choose **Open project…**, or point at the heading and click the folder button.
 
-Type a path to browse folders on the server. `~` is your home directory there. If the path doesn't exist, you can create a Git repository there.
+Type a path to browse folders on the server. `~` is your home directory there. Folders whose names start with what you typed come first. To make a new Git repository at a path that doesn't exist, choose **Create**, below them.
 
 ### Copy a project from your computer
 
