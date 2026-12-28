@@ -3204,28 +3204,3 @@ impl Render for ChatView {
 
 #[cfg(test)]
 pub(crate) mod tests;
-
-#[cfg(test)]
-mod shown_tests {
-    use chasm_model::ItemId;
-    use gpui::{Bounds, point, px, size};
-
-    use super::Shown;
-
-    #[test]
-    fn a_command_is_off_until_its_row_shows() {
-        let at = |top, height| Bounds::new(point(px(0.), px(top)), size(px(100.), px(height)));
-        let shown = Shown::default();
-        // Above the view, cut at its top, whole in it, and never painted.
-        *shown.painted.borrow_mut() =
-            vec![(0, at(-60., 50.)), (1, at(-10., 50.)), (2, at(50., 50.))];
-        let calls = ["above", "cut", "in", "unpainted"].map(ItemId::user);
-        let rows: Vec<_> = (calls.iter().cloned())
-            .zip([Some(0), Some(1), Some(2), Some(3)])
-            .collect();
-        assert!(shown.settle_off(&rows, at(0., 200.)));
-        let off = calls.map(|id| shown.is_off(&id));
-        assert_eq!(off, [true, true, false, true]);
-        assert!(!shown.settle_off(&rows, at(0., 200.)));
-    }
-}

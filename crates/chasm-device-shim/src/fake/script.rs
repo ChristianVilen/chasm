@@ -70,8 +70,6 @@ pub enum When {
     /// The app was launched. Without a rule for it, every screen that isn't of
     /// another app is its.
     Launched(String),
-    /// The link was opened, as it is recorded.
-    Opened(String),
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]

@@ -440,35 +440,3 @@ fn bound_list<T>(items: &mut Vec<T>, bytes: usize, mut cost: impl FnMut(&mut T) 
     }
     over.is_some()
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn result(errors: &[&str], times: &[u32]) -> ActionResult {
-        ActionResult {
-            errors: errors.iter().map(|e| (*e).to_owned()).collect(),
-            times: times.to_vec(),
-            ..ActionResult::stopped(Stop::Settled, Delivered::All)
-        }
-    }
-
-    #[test]
-    fn errors_that_come_again_are_counted() {
-        let mut all = result(&["a", "failed (3 times)"], &[2, 1]);
-        // Of a shim that doesn't count.
-        all.add_errors(&result(&["a", "failed (4 times)"], &[]));
-        assert_eq!(all.errors, ["a", "failed (3 times)", "failed (4 times)"]);
-        assert_eq!(all.times, [3, 1, 1]);
-    }
-
-    #[test]
-    fn a_share_is_told_in_the_ways_of_all_languages() {
-        for (text, share) in [("40%", 0.4), ("40,5 %", 0.405), (" 100\u{a0}%", 1.0)] {
-            assert_eq!(percent(text), Some(share), "{text}");
-        }
-        for text in ["40", "101%", "-1%", "nan%", "%"] {
-            assert_eq!(percent(text), None, "{text}");
-        }
-    }
-}

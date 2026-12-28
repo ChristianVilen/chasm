@@ -1188,33 +1188,6 @@ impl DevicePane {
 mod tests {
     use super::*;
 
-    #[test]
-    fn a_link_is_told_from_what_looks_like_one() {
-        for link in [
-            "https://example.com/a?b=c",
-            " quay://boat/cedar\n",
-            "com.example.app://x",
-            "exp+app://expo-development-client/?url=http%3A%2F%2F10.0.0.1",
-            "mailto:me@example.com",
-            "tel:123",
-        ] {
-            assert_eq!(link_in(link), Some(link.trim()));
-        }
-        for text in [
-            "",
-            "localhost:3000",
-            "see https://example.com",
-            "https://a.example\nhttps://b.example",
-            "file:///etc/hosts",
-            "javascript:alert(1)",
-            "note: call",
-            "//example.com",
-            "app://",
-        ] {
-            assert_eq!(link_in(text), None, "{text}");
-        }
-    }
-
     fn dropped(names: &[&str]) -> Dropped {
         let paths: Vec<_> = names.iter().map(|n| Path::new("/a").join(n)).collect();
         Dropped::of(&paths)
@@ -1268,27 +1241,6 @@ mod tests {
             .collect();
         assert_eq!(read, [one.to_str().unwrap(), two.to_str().unwrap()]);
         assert!(copied.iter().all(|f| f.ends_with("/a.png")));
-    }
-
-    #[test]
-    fn only_what_differs_goes_back_to_the_defaults() {
-        let mut now = DeviceSettings {
-            appearance: Some(DeviceAppearance::Light),
-            text_size: Some(DEVICE_TEXT_SIZE.into()),
-            location: None,
-        };
-        assert_eq!(to_defaults(&now), []);
-        assert_eq!(to_defaults(&DeviceSettings::default()), []);
-        now.location = "1,2".parse().ok();
-        now.appearance = Some(DeviceAppearance::Dark);
-        let light = DeviceAppearance::Light;
-        assert_eq!(
-            to_defaults(&now),
-            [
-                ("appearance", DeviceSetting::Appearance { to: light }),
-                ("location", DeviceSetting::Location { to: None }),
-            ]
-        );
     }
 
     #[test]

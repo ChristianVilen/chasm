@@ -20,7 +20,7 @@ mod plan;
 mod playback;
 mod reader;
 mod runs;
-#[cfg(any(target_os = "macos", test))]
+#[cfg(target_os = "macos")]
 mod save;
 mod stills;
 mod story;

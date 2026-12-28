@@ -350,7 +350,7 @@ fn logs(out: &mut String, l: &DeviceLogs) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use chasm_protocol::{DeviceAppearance, DeviceMoved, DeviceSettings};
+    use chasm_protocol::DeviceMoved;
 
     fn button(id: &str, text: &str) -> DeviceElement {
         DeviceElement {
@@ -441,32 +441,6 @@ mod tests {
         assert_eq!(first("iOS asks \"Open?\"."), "iOS asks \"Open?\".");
         assert_eq!(first("com.example.App quit."), "com.example.App quit.");
         assert_eq!(first("waited."), "Waited.");
-    }
-
-    #[test]
-    fn how_the_device_is_set_up_is_told_only_if_unusual() {
-        let told = |settings| {
-            set_up(&DeviceReport {
-                settings: Some(settings),
-                ..report()
-            })
-        };
-        let usual = DeviceSettings {
-            appearance: Some(DeviceAppearance::Light),
-            text_size: Some("large".into()),
-            location: None,
-        };
-        assert_eq!(told(usual.clone()), "");
-        assert_eq!(told(DeviceSettings::default()), "");
-        let set = DeviceSettings {
-            appearance: Some(DeviceAppearance::Dark),
-            text_size: Some("accessibility-large".into()),
-            location: Some("60.17,24.94".parse().unwrap()),
-        };
-        assert_eq!(
-            told(set),
-            "Device: dark, text accessibility-large, location 60.17,24.94\n"
-        );
     }
 
     #[test]

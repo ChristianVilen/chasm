@@ -44,7 +44,7 @@ pub(super) enum Piece {
     /// A part of the film of this number, in the run's clock.
     Film { film: usize, from: u64, until: u64 },
     /// A card for the gap of this number.
-    #[cfg_attr(not(any(target_os = "macos", test)), allow(dead_code))]
+    #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
     Card { gap: usize, long: u64 },
 }
 
@@ -66,7 +66,7 @@ pub(super) struct Caption {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
-#[cfg_attr(not(any(target_os = "macos", test)), allow(dead_code))]
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 pub(super) struct Plan {
     pub pieces: Vec<Piece>,
     /// The size that the films have for the most time.
@@ -335,13 +335,11 @@ mod tests {
     use std::sync::Arc;
 
     use chasm_device_capture::Index;
-    use chasm_device_protocol::journal::{ActionNote, Entry, GapCause, MediaEntry};
-    use chasm_device_protocol::{
-        Aim, Doing, Expected, InputEvent, Orientation, Point, Step, StepPart, TouchPhase,
-    };
+    use chasm_device_protocol::Orientation;
+    use chasm_device_protocol::journal::{Entry, GapCause, MediaEntry};
 
     use super::super::story::Film;
-    use super::super::story::tests::{agent, story_of};
+    use super::super::story::tests::story_of;
     use super::*;
 
     const ALL: Wishes = Wishes {
@@ -353,74 +351,6 @@ mod tests {
         (s * SECOND as f64).round() as u64
     }
 
-    fn touch(actor: Actor, action: Option<u128>, phase: TouchPhase) -> Entry {
-        Entry::Input {
-            actor,
-            event: InputEvent::Touch {
-                finger: 0,
-                phase,
-                at: Point::new(30., 40.),
-                edge: None,
-            },
-            action,
-            error: None,
-        }
-    }
-
-    fn step(id: u128, actor: Actor, part: StepPart) -> Entry {
-        Entry::Step(Step { id, actor, part })
-    }
-
-    /// A tap of `actor` on “Add”, found after a third of a second.
-    fn tap(at: f64, id: u128, actor: Actor) -> Vec<(f64, Entry)> {
-        let doing = Doing::Tap {
-            on: Some("Add".into()),
-            hold: false,
-            twice: false,
-        };
-        let started = Entry::ActionStarted {
-            id: id + 1,
-            actor: actor.clone(),
-            action: ActionNote::Tap {
-                target: None,
-                twice: false,
-            },
-            step: Some(id),
-        };
-        let aim = Aim {
-            element: None,
-            frame: None,
-            at: Point::new(30., 40.),
-            second: None,
-            hold_ms: None,
-        };
-        let action = id + 1;
-        let ended = StepPart::Ended {
-            met: None,
-            not_done: None,
-            unsure: None,
-        };
-        vec![
-            (at, step(id, actor.clone(), StepPart::Began { doing })),
-            (at, started),
-            (at + 0.3, Entry::Aimed { action, aim }),
-            (
-                at + 0.4,
-                touch(actor.clone(), Some(action), TouchPhase::Down),
-            ),
-            (at + 0.5, touch(actor.clone(), Some(action), TouchPhase::Up)),
-            (at + 1., step(id, actor, ended)),
-        ]
-    }
-
-    fn turn(turn: &str) -> Actor {
-        let Actor::Agent { session, .. } = agent() else {
-            unreachable!()
-        };
-        let turn = Some(turn.into());
-        Actor::Agent { session, turn }
-    }
-
     /// The parts of films, in seconds.
     fn films(plan: &Plan) -> Vec<(f64, f64)> {
         let secs = |t: u64| (t as f64 / SECOND as f64 * 100.).round() / 100.;
@@ -430,261 +360,6 @@ mod tests {
                 Piece::Card { .. } => None,
             })
             .collect()
-    }
-
-    #[test]
-    fn waiting_is_cut_where_nothing_moves_and_nothing_is_done() {
-        // A spinner from the fourth second to the eighth, and the clock.
-        let mut pictures: Vec<f64> = (0..40).map(|n| 4. + f64::from(n) * 0.1).collect();
-        pictures.insert(0, 0.);
-        pictures.push(20.);
-        let story = story_of(&pictures, tap(30., 1, turn("1")), 40.);
-        let plan = |wishes| Plan::of(&story, ns(1.), ns(39.), wishes).unwrap();
-        let cut = plan(ALL);
-        assert_eq!(
-            films(&cut),
-            // The fade of the finger's mark stays whole.
-            [
-                (1., 1.25),
-                (3.75, 8.15),
-                (19.75, 20.25),
-                (29.75, 31.75),
-                (38.75, 39.)
-            ]
-        );
-        let sum: f64 = films(&cut).iter().map(|(a, b)| b - a).sum();
-        assert!((cut.long() as f64 / SECOND as f64 - sum).abs() < 0.01);
-        // Nothing appears and no mark moves in what is cut.
-        for pair in films(&cut).windows(2) {
-            let (from, until) = (ns(pair[0].1), ns(pair[1].0));
-            let film = &story.films[0].index;
-            assert_eq!(film.at(from), film.at(until - 1));
-            let shapes = |t| {
-                let look = super::super::super::follow::Look {
-                    t,
-                    back: true,
-                    still: false,
-                };
-                story.deeds.shapes(look).0
-            };
-            assert_eq!(shapes(from), shapes(until));
-        }
-        let whole = plan(Wishes { skip: false, ..ALL });
-        assert_eq!(films(&whole), [(1., 39.)]);
-        assert_eq!(whole.long(), ns(38.));
-    }
-
-    #[test]
-    fn an_action_that_only_waits_is_waiting_and_a_long_press_is_not() {
-        let did = |part| step(1, turn("1"), part);
-        let expected = Expected {
-            text: "Done".into(),
-            gone: false,
-        };
-        let waits = vec![
-            (
-                2.,
-                did(StepPart::Began {
-                    doing: Doing::Wait {},
-                }),
-            ),
-            (2., did(StepPart::Awaits { expected })),
-            (
-                12.,
-                did(StepPart::Ended {
-                    met: Some(false),
-                    not_done: None,
-                    unsure: None,
-                }),
-            ),
-        ];
-        let story = story_of(&[0.], waits, 20.);
-        let plan = Plan::of(&story, 0, ns(20.), ALL).unwrap();
-        assert_eq!(
-            films(&plan),
-            [(0., 0.25), (1.75, 2.25), (11.75, 13.75), (19.75, 20.)]
-        );
-        // How it came out is told once it is so.
-        let told: Vec<_> = (plan.captions.iter())
-            .map(|c| (c.from / SECOND, c.until / SECOND))
-            .collect();
-        assert_eq!(told, [(2, 12), (12, 15)]);
-
-        let held = vec![
-            (2., touch(Actor::User, None, TouchPhase::Down)),
-            (9., touch(Actor::User, None, TouchPhase::Up)),
-        ];
-        let story = story_of(&[0.], held, 10.);
-        let plan = Plan::of(&story, ns(1.5), ns(10.), ALL).unwrap();
-        assert_eq!(films(&plan), [(1.5, 10.)]);
-    }
-
-    /// How long each caption shows in the video, in seconds.
-    fn shown(plan: &Plan) -> Vec<f64> {
-        let within = |c: &Caption| -> u64 {
-            (plan.pieces.iter())
-                .map(|p| match p {
-                    Piece::Film { from, until, .. } => {
-                        (*until.min(&c.until)).saturating_sub(*from.max(&c.from))
-                    }
-                    Piece::Card { .. } => 0,
-                })
-                .sum()
-        };
-        (plan.captions.iter())
-            .map(|c| within(c) as f64 / SECOND as f64)
-            .collect()
-    }
-
-    #[test]
-    fn what_came_of_an_action_stays_to_be_read_where_waiting_is_cut() {
-        let did = |part| step(1, turn("1"), part);
-        let doing = Doing::Wait {};
-        let expected = Expected {
-            text: "Done".into(),
-            gone: false,
-        };
-        let ended = StepPart::Ended {
-            met: Some(false),
-            not_done: None,
-            unsure: None,
-        };
-        let mut entries = vec![
-            (2., did(StepPart::Began { doing })),
-            (2., did(StepPart::Awaits { expected })),
-            (12., did(ended)),
-        ];
-        entries.extend(tap(30., 5, turn("1")));
-        let story = story_of(&[0.], entries, 40.);
-        let plan = Plan::of(&story, 0, ns(40.), ALL).unwrap();
-        let shown = shown(&plan);
-        // What it did, how that came out, and the tap.
-        assert!(shown.len() == 3 && shown[1] >= 1.5, "{shown:?}");
-    }
-
-    /// The user sets something, for a tenth of a second.
-    fn sets(at: f64, id: u128) -> Vec<(f64, Entry)> {
-        let doing = Doing::Location { to: None };
-        let ended = StepPart::Ended {
-            met: None,
-            not_done: None,
-            unsure: None,
-        };
-        vec![
-            (at, step(id, Actor::User, StepPart::Began { doing })),
-            (at + 0.1, step(id, Actor::User, ended)),
-        ]
-    }
-
-    #[test]
-    fn what_changes_nothing_on_the_screen_stays_to_be_read() {
-        let story = story_of(&[0.], sets(10., 1), 40.);
-        let shown_in = |story: &Story| shown(&Plan::of(story, 0, ns(40.), ALL).unwrap());
-        let shown = shown_in(&story);
-        assert!(shown.len() == 1 && shown[0] >= 1.5, "{shown:?}");
-
-        let volume = |phase| Entry::Input {
-            actor: Actor::User,
-            event: InputEvent::Button {
-                button: chasm_device_protocol::Button::VolumeUp,
-                phase,
-            },
-            action: None,
-            error: None,
-        };
-        use chasm_device_protocol::Press;
-        let pressed = vec![(10., volume(Press::Down)), (10.1, volume(Press::Up))];
-        let story = story_of(&[0.], pressed, 40.);
-        let shown = shown_in(&story);
-        assert!(shown.len() == 1 && shown[0] >= 1.5, "{shown:?}");
-    }
-
-    #[test]
-    fn what_was_done_is_told_once_it_shows() {
-        let did = |part| step(1, turn("1"), part);
-        let app = "Quay".into();
-        let ended = StepPart::Ended {
-            met: None,
-            not_done: None,
-            unsure: None,
-        };
-        let entries = vec![
-            (
-                2.,
-                did(StepPart::Began {
-                    doing: Doing::Quit { app },
-                }),
-            ),
-            (3., did(ended)),
-        ];
-        let story = story_of(&[0., 3.3, 3.5], entries, 20.);
-        let plan = Plan::of(&story, 0, ns(20.), ALL).unwrap();
-        let told: Vec<_> = (plan.captions.iter()).map(|c| (c.from, c.until)).collect();
-        assert_eq!(told, [(ns(2.), ns(3.5)), (ns(3.5), ns(6.5))]);
-        assert_ne!(plan.captions[0].says, plan.captions[1].says);
-        assert!(shown(&plan)[1] >= 1.5);
-    }
-
-    #[test]
-    fn a_setting_of_the_users_leaves_a_clip_the_agents_turn() {
-        let mut entries = tap(10., 1, turn("1"));
-        entries.extend(tap(20., 3, turn("1")));
-        entries.extend(sets(22., 7));
-        let story = story_of(&[0.], entries, 100.);
-        assert_eq!(stretch_at(&story, ns(23.)), (ns(9.5), ns(22.5)));
-    }
-
-    #[test]
-    fn a_caption_gives_way_to_the_next() {
-        // The user touches while the agent waits for something in vain.
-        let did = |part| step(1, turn("1"), part);
-        let expected = Expected {
-            text: "Done".into(),
-            gone: false,
-        };
-        let ended = StepPart::Ended {
-            met: Some(false),
-            not_done: None,
-            unsure: None,
-        };
-        let doing = Doing::Wait {};
-        let entries = vec![
-            (2., did(StepPart::Began { doing })),
-            (2., did(StepPart::Awaits { expected })),
-            (4., touch(Actor::User, None, TouchPhase::Down)),
-            (4.1, touch(Actor::User, None, TouchPhase::Up)),
-            (9., did(ended)),
-        ];
-        let story = story_of(&[0.], entries, 20.);
-        let plan = Plan::of(&story, 0, ns(20.), ALL).unwrap();
-        let told: Vec<_> = (plan.captions.iter()).map(|c| (c.from, c.until)).collect();
-        // The wait, the touch, and how the wait came out.
-        assert_eq!(told.len(), 3);
-        assert_eq!(told[0], (ns(2.), ns(4.)));
-        assert!(told[1].0 == ns(4.) && told[1].1 <= ns(9.));
-        assert_eq!(told[2], (ns(9.), ns(12.)));
-    }
-
-    #[test]
-    fn a_finger_whose_lift_nobody_told_goes_away() {
-        let mut lost = touch(Actor::User, None, TouchPhase::Up);
-        if let Entry::Input { error, .. } = &mut lost {
-            *error = Some("the touch was lost".into());
-        }
-        let down = || touch(Actor::User, None, TouchPhase::Down);
-        for rest in [vec![], vec![(3., lost)]] {
-            let mut entries = vec![(2., down())];
-            entries.extend(rest);
-            let story = story_of(&[0.], entries, 20.);
-            assert_eq!(story.deeds.own_shapes(ns(2.1)).len(), 1);
-            assert_eq!(story.deeds.own_shapes(ns(6.)), []);
-        }
-    }
-
-    #[test]
-    fn a_command_of_the_users_own_leaves_its_mark() {
-        let story = story_of(&[0.], tap(2., 1, Actor::User), 20.);
-        assert_eq!(story.deeds.own_shapes(ns(2.45)).len(), 1);
     }
 
     #[test]
@@ -723,53 +398,5 @@ mod tests {
         assert_eq!(cards(&after), 0);
         // Nothing but the card is no video.
         assert_eq!(Plan::of(&story, ns(6.), ns(8.), ALL), None);
-    }
-
-    #[test]
-    fn a_clip_begins_as_the_turn_at_the_playhead() {
-        let mut entries = tap(10., 1, turn("1"));
-        entries.extend(tap(20., 3, turn("1")));
-        entries.extend(tap(40., 5, turn("2")));
-        entries.extend([
-            (60., touch(Actor::User, None, TouchPhase::Down)),
-            (60.1, touch(Actor::User, None, TouchPhase::Up)),
-        ]);
-        let story = story_of(&[0.], entries, 100.);
-        let at = |t: f64| {
-            let (from, until) = stretch_at(&story, ns(t));
-            (from as f64 / SECOND as f64, until as f64 / SECOND as f64)
-        };
-        assert_eq!(at(10.), (9.5, 22.5));
-        assert_eq!(at(15.), (9.5, 22.5));
-        // Waiting after it doesn't make it another's.
-        assert_eq!(at(39.), (9.5, 22.5));
-        assert_eq!(at(40.5), (39.5, 42.5));
-        // Before anybody did anything, with something done close by.
-        assert_eq!(at(9.), (4., 14.));
-        // Nothing done close by: the last before, or else the first after.
-        assert_eq!(at(70.), (59.5, 61.6));
-        assert_eq!(at(100.), (59.5, 61.6));
-        assert_eq!(at(0.), (9.5, 22.5));
-        // Nothing was ever done.
-        let story = story_of(&[0.], Vec::new(), 100.);
-        assert_eq!(stretch_at(&story, ns(100.)), (ns(90.), ns(100.)));
-        assert_eq!(deeds(&story).count(), 0);
-    }
-
-    #[test]
-    fn captions_tell_only_what_was_done_in_the_stretch() {
-        let mut entries = tap(2., 1, turn("1"));
-        entries.extend(tap(4., 3, turn("1")));
-        let story = story_of(&[0.], entries, 20.);
-        let plan = Plan::of(&story, ns(3.5), ns(20.), ALL).unwrap();
-        let told = |c: &Caption| (c.from, c.until);
-        // Not what was over before.
-        assert_eq!(
-            plan.captions.iter().map(told).collect::<Vec<_>>(),
-            [(ns(4.), ns(8.))]
-        );
-        let plain = Wishes { taps: false, ..ALL };
-        let plain = Plan::of(&story, ns(1.), ns(20.), plain).unwrap();
-        assert_eq!(plain.captions, []);
     }
 }

@@ -478,40 +478,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn a_turn_is_over_once_the_picture_has_been_still_for_a_while() {
-        let start = Instant::now();
-        let ms = Duration::from_millis;
-        let turned = |ago, still| {
-            let mut turned = Turned::default();
-            turned.see(Rotation::Upright, start);
-            assert!(!turned.goes_on(start, ms(0)), "the first look is no turn");
-            turned.see(Rotation::UpsideDown, start);
-            turned.goes_on(start + ms(ago), still)
-        };
-        assert!(turned(1400, ms(100)));
-        assert!(!turned(2300, TURN_ENDS));
-        // It may not have begun to show.
-        assert!(turned(1400, Duration::MAX));
-        assert!(turned(1200, ms(1100)), "what moved was from before");
-        assert!(!turned(2500, Duration::MAX));
-        assert!(turned(3500, ms(0)));
-        // Before a touch that came with it gives up.
-        assert!(!turned(4500, ms(700)));
-    }
-
-    #[test]
-    fn what_moves_after_a_turn_is_not_part_of_it() {
-        let start = Instant::now();
-        let at = |ms| start + Duration::from_millis(ms);
-        let mut turned = Turned {
-            at: Some(start),
-            ..Turned::default()
-        };
-        assert!(!turned.goes_on(at(2500), Duration::from_millis(1300)));
-        assert!(!turned.goes_on(at(3000), Duration::ZERO));
-    }
-
-    #[test]
     fn a_device_that_did_not_answer_is_not_turned_the_old_way() {
         let slow = SimulatorError::Unresponsive("the device");
         let choose = |has_motion, motion: Result<&'static str>| {

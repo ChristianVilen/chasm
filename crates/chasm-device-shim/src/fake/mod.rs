@@ -364,18 +364,12 @@ impl FakeDevice {
             }
             Action::Rotate { to } => Ok(steps.input(InputEvent::Rotate { to: *to })?),
             Action::Wait { after } => {
-                match after {
-                    Some(Outside::Launched { bundle }) => {
-                        let when = When::Launched(bundle.clone());
-                        if !self.world.script.rules.iter().any(|r| r.when == when) {
-                            lock(&self.world.state).launched = Some(bundle.clone());
-                        }
-                        self.world.follow(&[when]);
+                if let Some(Outside::Launched { bundle }) = after {
+                    let when = When::Launched(bundle.clone());
+                    if !self.world.script.rules.iter().any(|r| r.when == when) {
+                        lock(&self.world.state).launched = Some(bundle.clone());
                     }
-                    Some(Outside::OpenedUrl { url }) => {
-                        self.world.follow(&[When::Opened(url.clone())]);
-                    }
-                    None => {}
+                    self.world.follow(&[when]);
                 }
                 Ok(())
             }

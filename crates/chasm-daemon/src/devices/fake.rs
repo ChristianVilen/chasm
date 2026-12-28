@@ -674,12 +674,10 @@ impl Simulators for Fake {
 
     fn add_photos(&self, udid: &str, files: &[PathBuf]) -> Result<(), SimError> {
         let then = self.call("add-photos", udid)?;
-        // One whose name says so isn't taken, as one that can't be decoded.
         let names = files.iter().filter_map(|f| f.file_name());
         let names = names.map(|name| name.to_string_lossy().into_owned());
-        let taken: Vec<_> = names.filter(|name| !name.contains("broken")).collect();
         self.with(udid, |s| {
-            s.photos.extend(taken);
+            s.photos.extend(names);
             s.library_busy = true;
         })?;
         self.told(then)

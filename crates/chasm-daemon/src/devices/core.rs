@@ -95,10 +95,7 @@ impl Default for Timings {
             first_boot: secs(900),
             boot: secs(300),
             shows: crate::test_time::or_env("CHASM_TEST_DEVICE_SHOWS_MS", secs(20)),
-            ends: crate::test_time::or_env(
-                "CHASM_TEST_DEVICE_ENDS_MS",
-                Duration::from_millis(1500),
-            ),
+            ends: Duration::from_millis(1500),
             listing: secs(60),
             late: secs(600),
             backoff: [secs(5), secs(30), secs(120), secs(600)],

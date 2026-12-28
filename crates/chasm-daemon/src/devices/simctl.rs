@@ -1716,71 +1716,6 @@ mod tests {
         made
     }
 
-    /// Run it with the system's version in `CHASM_LIVE_IOS`.
-    #[cfg(target_os = "macos")]
-    #[test]
-    #[ignore = "boots real simulators"]
-    fn live_an_app_of_the_system_is_told_apart_on_two_simulators() {
-        let dir = tempfile::tempdir_in("/private/var/tmp").unwrap();
-        let sims = Simctl::new(dir.path().join("set"));
-        let (one, other) = std::thread::scope(|scope| {
-            let other = scope.spawn(|| live_booted(&sims));
-            (live_booted(&sims), other.join().unwrap())
-        });
-        let safari = "com.apple.mobilesafari";
-        let app = sims.system_app(&one.1, safari).unwrap().unwrap();
-        let ran = [&one, &other].map(|on| {
-            let none = BTreeMap::new();
-            sims.launch(&on.1, safari, &[], &none, None).unwrap()
-        });
-        let runs = || [&one, &other].map(|on| sims.pid_at(&on.1, safari, &app));
-        assert_eq!(runs(), ran.map(Some));
-        sims.quit(&one.1, safari).unwrap();
-        let end = Instant::now() + Duration::from_secs(5);
-        while runs()[0].is_some() && Instant::now() < end {
-            std::thread::sleep(Duration::from_millis(50));
-        }
-        assert_eq!(runs(), [None, Some(ran[1])]);
-    }
-
-    /// Run it with the system's version in `CHASM_LIVE_IOS` and a photo in
-    /// `CHASM_LIVE_PHOTO`.
-    #[cfg(target_os = "macos")]
-    #[test]
-    #[ignore = "boots real simulators"]
-    fn live_a_library_made_ready_lists_each_photo_once() {
-        let dir = tempfile::tempdir_in("/private/var/tmp").unwrap();
-        let sims = Simctl::new(dir.path().join("set"));
-        let photo = PathBuf::from(std::env::var("CHASM_LIVE_PHOTO").expect("a photo"));
-        let on = live_booted(&sims);
-        let begun = Instant::now();
-        sims.renew_photos(&on.1, &Quiet).unwrap();
-        eprintln!("renewed in {:?}", begun.elapsed());
-        sims.shutdown(&on.1).unwrap();
-        sims.settle_photos(&on.1).unwrap();
-        // Some that come with the system. A system that looks through its
-        // files as it first boots has them twice by now.
-        let samples: Vec<_> = (1..6).map(|n| format!("IMG_000{n}.JPG")).collect();
-        let had = sims.photos(&on.1, &samples);
-        assert!(had.is_some());
-        let limit = Duration::from_secs(900);
-        let mut names = Vec::new();
-        for round in 0..2 {
-            sims.boot(&on.1, limit, &Quiet).unwrap();
-            for at in 0..3 {
-                let name = format!("photo{round}{at}.{}", ext(&photo));
-                fs::copy(&photo, dir.path().join(&name)).unwrap();
-                sims.add_photos(&on.1, &[dir.path().join(&name)]).unwrap();
-                names.push(name);
-                // iOS looks through the files some seconds later.
-                std::thread::sleep(Duration::from_secs(4));
-            }
-            sims.shutdown(&on.1).unwrap();
-        }
-        assert_eq!(sims.photos(&on.1, &samples), had);
-        assert_eq!(sims.photos(&on.1, &names), Some(vec![1; names.len()]));
-    }
-
     /// On one that is shut down as soon as it has booted, with its library as
     /// it came, half renewed or about to be scanned. Run it with
     /// the system's version in `CHASM_LIVE_IOS` and a photo in
@@ -1819,37 +1754,5 @@ mod tests {
     #[cfg(target_os = "macos")]
     fn ext(file: &Path) -> &str {
         file.extension().and_then(|e| e.to_str()).unwrap()
-    }
-
-    /// Run it with the system's version in `CHASM_LIVE_IOS` and a photo in
-    /// `CHASM_LIVE_PHOTO`.
-    #[cfg(target_os = "macos")]
-    #[test]
-    #[ignore = "boots real simulators"]
-    fn live_a_photo_beside_one_that_is_broken_is_soon_in_the_library() {
-        let dir = tempfile::tempdir_in("/private/var/tmp").unwrap();
-        let sims = Simctl::new(dir.path().join("set"));
-        let photo = PathBuf::from(std::env::var("CHASM_LIVE_PHOTO").expect("a photo"));
-        let on = live_booted(&sims);
-        for round in 0..3 {
-            let good = dir.path().join(format!("good{round}.jpg"));
-            let broken = dir.path().join(format!("broken{round}.jpg"));
-            fs::copy(&photo, &good).unwrap();
-            fs::write(&broken, "no photo").unwrap();
-            let names = [&good, &broken].map(|f| f.file_name().unwrap().to_string_lossy().into());
-            let added = sims.add_photos(&on.1, &[good, broken]);
-            let begun = Instant::now();
-            eprintln!("round {round}: {added:?}");
-            assert!(added.is_err());
-            let came = || {
-                sims.photos(&on.1, &names)
-                    .is_some_and(|came| came == [1, 0])
-            };
-            while !came() && begun.elapsed() < Duration::from_secs(2) {
-                std::thread::sleep(Duration::from_millis(20));
-            }
-            eprintln!("in the library after {:?}", begun.elapsed());
-            assert!(came());
-        }
     }
 }

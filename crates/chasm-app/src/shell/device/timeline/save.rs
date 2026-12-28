@@ -22,7 +22,6 @@ const LETTER: f32 = 0.52;
 
 /// Writes the video of `plan` to the user's downloads and returns the file:
 /// `None` if it was called off.
-#[cfg(target_os = "macos")]
 pub(super) fn save(
     story: &Story,
     plan: &Plan,
@@ -378,7 +377,6 @@ fn caption(says: &str, (across, top, down): (u32, u32, u32), text: f32) -> Optio
 }
 
 /// A still of `size` that says `says`, a grey level for each pixel.
-#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 fn card((width, height): (u32, u32), says: &str, lasted: &str) -> Arc<[u8]> {
     const GROUND: u8 = 28;
     let text = width.min(height) as f32 / 22.;
@@ -411,90 +409,4 @@ fn svg_of((width, height): (u32, u32), ground: &str, labels: &str, text: f32) ->
         "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"{width}\" height=\"{height}\">{ground}\
          <g font-family=\"Helvetica\" font-size=\"{text}\" text-anchor=\"middle\">{labels}</g></svg>"
     )
-}
-
-#[cfg(test)]
-mod tests {
-    use chasm_device_protocol::journal::Entry;
-    use chasm_device_protocol::{Actor, InputEvent, Point, TouchPhase};
-
-    use super::super::plan::Wishes;
-    use super::super::story::tests::story_of;
-    use super::*;
-
-    /// The part of the movie that a patch covers: left, top, right, bottom.
-    fn covers(patch: &Patch) -> [u32; 4] {
-        let inked = |n: &usize| patch.rgba[n * 4 + 3] > 0;
-        let wide = patch.width as usize;
-        let all: Vec<_> = (0..wide * patch.height as usize).filter(inked).collect();
-        let x = |n: &usize| patch.left + (n % wide) as u32;
-        let y = |n: &usize| patch.top + (n / wide) as u32;
-        [
-            all.iter().map(x).min().unwrap(),
-            all.iter().map(y).min().unwrap(),
-            all.iter().map(x).max().unwrap(),
-            all.iter().map(y).max().unwrap(),
-        ]
-    }
-
-    #[test]
-    fn a_turned_device_s_marks_are_on_its_picture() {
-        let story = story_of(&[0.], Vec::new(), 10.);
-        let film = &story.films[0];
-        let finger = |x, y| {
-            [Shape::Finger {
-                at: Point::new(x, y),
-                strength: 1.,
-                held: None,
-            }]
-        };
-        // The film is as large as the movie, with three pixels to a point.
-        let patch = drawn(&finger(100., 200.), &story, film, (1206, 2622)).unwrap();
-        let [left, top, right, bottom] = covers(&patch);
-        assert!((left + right).abs_diff(600) <= 3 && (top + bottom).abs_diff(1200) <= 3);
-
-        // In a movie of the device on its side it is upright in the middle.
-        let area = (2622, 1206);
-        let [at, _, wide, tall] = fitted(film.index.size(), area);
-        assert!((tall - 1206.).abs() < 0.1 && (at + wide / 2. - 1311.).abs() < 0.1);
-        let patch = drawn(&finger(201., 437.), &story, film, area).unwrap();
-        let [left, top, right, bottom] = covers(&patch);
-        assert!((left + right).abs_diff(2622) <= 3 && (top + bottom).abs_diff(1206) <= 3);
-        // Nothing is drawn beside it.
-        let patch = drawn(&finger(1., 437.), &story, film, area).unwrap();
-        assert!(covers(&patch)[0] as f32 >= at.floor());
-        assert!(drawn(&finger(900., 437.), &story, film, area).is_none());
-    }
-
-    #[test]
-    fn a_finger_is_drawn_anew_only_while_it_changes() {
-        let touch = |phase| Entry::Input {
-            actor: Actor::User,
-            event: InputEvent::Touch {
-                finger: 0,
-                phase,
-                at: Point::new(100., 200.),
-                edge: None,
-            },
-            action: None,
-            error: None,
-        };
-        let entries = vec![(2., touch(TouchPhase::Down)), (3., touch(TouchPhase::Up))];
-        let story = story_of(&[0.], entries, 10.);
-        let wishes = Wishes {
-            taps: true,
-            skip: false,
-        };
-        let plan = Plan::of(&story, 0, story.end, wishes).unwrap();
-        let mut drawing = Drawing::new(&story, &plan);
-        assert!(drawing.room > 0);
-        let mut at = |ms: u64| drawing.at(0, ms * SECOND / 1000);
-        assert!(at(1000).is_empty());
-        let [down, still, going, gone, after] = [2200, 2700, 3300, 3900, 9000].map(&mut at);
-        // The mark and what is said.
-        assert_eq!(down.len(), 2);
-        assert!(Arc::ptr_eq(&down[0], &still[0]) && Arc::ptr_eq(&down[1], &still[1]));
-        assert!(!Arc::ptr_eq(&still[0], &going[0]) && Arc::ptr_eq(&still[1], &going[1]));
-        assert_eq!((gone.len(), after.len()), (1, 0));
-    }
 }

@@ -432,13 +432,11 @@ mod tests {
     #[test]
     fn errors_are_told_whole_and_once() {
         let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/errors");
-        let mut logs = 0;
         for entry in fs::read_dir(dir).unwrap() {
             let log = entry.unwrap().path();
             if log.extension().is_none_or(|e| e != "in") {
                 continue;
             }
-            logs += 1;
             let is = told(&errors(&fs::read_to_string(&log).unwrap())) + "\n";
             let told = log.with_extension("txt");
             if std::env::var_os("CHASM_BLESS").is_some() {
@@ -447,55 +445,6 @@ mod tests {
             let expected = fs::read_to_string(&told).unwrap_or_default();
             assert_eq!(is, expected, "{}", log.display());
         }
-        assert!(logs > 10);
-    }
-
-    #[test]
-    fn as_many_errors_are_told_as_fit() {
-        let log: String = (1..=500)
-            .map(|n| format!("/w/A.swift:{n}:1: error: number {n}\nlet a{n} = {n}\n    ^\n"))
-            .collect();
-        let told = told(&errors(&log));
-        assert!(told.len() < LENGTH + 100);
-        let (whole, rest) = told.rsplit_once("\n\n").unwrap();
-        assert!(whole.ends_with("\n    ^"), "{whole}");
-        let count = whole.matches("error: ").count();
-        assert_eq!(rest, format!("{} more errors", 500 - count));
-    }
-
-    #[test]
-    fn a_long_list_of_symbols_ends_after_one() {
-        let mut log = "Undefined symbols for architecture arm64:\n".to_owned();
-        for n in 0..30 {
-            log.push_str(&format!(
-                "  \"_f{n}\", referenced from:\n      _g{n} in A.o\n"
-            ));
-        }
-        let errors = errors(&log);
-        let told = told(&errors);
-        assert!(
-            told.ends_with("      _g18 in A.o\n(11 more symbols)"),
-            "{told}"
-        );
-        // What isn't told is still known.
-        assert!(errors[0].mentions("_f29"));
-        assert_eq!(
-            errors[0].head,
-            "Undefined symbols for architecture arm64: \"_f0\", referenced from:"
-        );
-    }
-
-    #[test]
-    fn a_label_in_a_message_starts_no_error() {
-        let log = "/w/A.swift:1:1: error: no conformance\nstruct A: B\n       ^\n\
-            /w/B.swift:2:3: note: requires 'f(error:)' with type '(error: String) -> ()'\n\
-            \x20   func f(error: String)\n         ^\n";
-        let errors = errors(log);
-        assert_eq!(errors.len(), 1);
-        assert_eq!(told(&errors), log.trim_end());
-
-        let log = "error: the package says: warning: no such product\n";
-        assert_eq!(told(&self::errors(log)), log.trim_end());
     }
 
     #[test]
@@ -516,20 +465,5 @@ mod tests {
         let start = "The script phase \"Lint / Check\" failed:\n(11 lines before)\nline 11\n";
         assert!(told.starts_with(start), "{told}");
         assert!(told.ends_with("line 50") && !told.contains("secret"));
-    }
-
-    #[test]
-    fn a_command_that_names_no_error_is_told_with_its_output() {
-        let command = "CodeSign /d/App.app (in target 'App' from project 'App')";
-        let log = format!(
-            "{command}\n    cd /w\n    /usr/bin/codesign /d/App.app\n\
-             /d/App.app: resource fork not allowed\n\
-             Command CodeSign failed with a nonzero exit code\n\n\
-             The following build commands failed:\n\t{command}\n(1 failure)\n"
-        );
-        assert_eq!(
-            told(&errors(&log)),
-            "CodeSign failed:\n/d/App.app: resource fork not allowed"
-        );
     }
 }

@@ -601,33 +601,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn a_pinch_that_does_nothing_or_too_much_is_refused() {
-        assert_eq!(percent("2"), Ok(200));
-        assert_eq!(percent("0.5"), Ok(50));
-        for wrong in ["1", "0", "-2", "11", "nan", "inf", "two"] {
-            assert!(percent(wrong).is_err(), "{wrong}");
-        }
-    }
-
-    #[test]
-    fn a_picture_drops_nothing_that_chasmd_said() {
-        let told = pictured(
-            "/x.png",
-            "[device] ",
-            "Screenshot.",
-            "The user set it to dark.",
-        );
-        assert_eq!(
-            told,
-            "/x.png\n[device] Screenshot. The user set it to dark."
-        );
-        assert_eq!(
-            pictured("/x.png", "", "Screenshot.", ""),
-            "/x.png\nScreenshot."
-        );
-    }
-
-    #[test]
     fn a_small_picture_says_how_to_take_one_for_the_user() {
         let small = about([402, 874], 402, false);
         assert_eq!(

@@ -55,11 +55,6 @@ impl Clip {
         (self.from, self.until)
     }
 
-    #[cfg(test)]
-    pub fn plan(&self) -> Option<&Plan> {
-        self.plan.as_ref()
-    }
-
     /// Where one looks to see the picture at the end moved last. The clip is
     /// over before its second end.
     fn seen(&self) -> u64 {
@@ -410,7 +405,7 @@ impl DevicePane {
 
     pub(super) fn clip_button(&self, cx: &Context<Self>) -> Stateful<Div> {
         let films = !self.timeline.story.films.is_empty();
-        let can = films && cfg!(any(target_os = "macos", test));
+        let can = films && cfg!(target_os = "macos");
         ui::icon_button("device-clip", Icon::Scissors, can)
             .tooltip_beside(|_, cx| crate::tooltip::text("Clip. Save a part as a video", cx))
             .when(can, |button| {

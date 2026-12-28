@@ -1,5 +1,0 @@
-/w/App/N.swift:1:8: error: Unable to resolve module dependency: 'Alamofire' (in target 'App' from project 'App')
-    note: A dependency of main module 'App'
-/w/App/N.swift:1:8: note: A dependency of main module 'App'
-import Alamofire
-       ^ (in target 'App' from project 'App')

@@ -1439,36 +1439,6 @@ fn a_setting_the_device_didnt_take_is_not_told_as_done() {
 }
 
 #[test]
-fn a_setting_that_may_be_done_is_told_so() {
-    let w = World::new();
-    w.opened("a");
-    let me = Some(agent());
-    let why = || SimError::Failed("the simulator couldn't".into());
-    assert_eq!(w.uses(me, &DeviceVerb::Settings {}).message, "");
-    // Its place can't be read back.
-    let place = "60.17,24.94".parse().ok();
-    w.fake.fault("set-location", Fault::Hang);
-    let told = w.sets(me, DeviceSetting::Location { to: place });
-    assert_eq!(told.outcome, DeviceOutcome::Unsure, "{told:?}");
-    assert!(!told.message.contains("your last command"), "{told:?}");
-    // It was set, and can't be read back.
-    w.fake.fault("appearance", Fault::Fail(why()));
-    let told = w.sets(me, dark());
-    assert_eq!(told.outcome, DeviceOutcome::Unsure, "{told:?}");
-}
-
-#[test]
-fn what_was_known_of_the_settings_outlasts_a_reading_that_fails() {
-    let w = World::new();
-    w.opened("a");
-    assert_eq!(w.sets(None, dark()).outcome, DeviceOutcome::Done);
-    let why = SimError::Failed("the simulator couldn't".into());
-    w.fake.fault("appearance", Fault::Fail(why));
-    let told = w.uses(None, &DeviceVerb::Settings {}).settings.unwrap();
-    assert_eq!(told.appearance, Some(DeviceAppearance::Dark));
-}
-
-#[test]
 fn what_changed_is_told_with_who_changed_it() {
     let w = World::new();
     w.opened("a");
@@ -1500,40 +1470,6 @@ fn what_changed_is_told_with_who_changed_it() {
     look(other);
     w.sets(me, dark());
     assert!(!look(other).contains("The user"));
-}
-
-#[test]
-fn a_permission_that_is_half_done_is_told_so() {
-    let w = World::new();
-    w.opened("a");
-    w.install("a").unwrap();
-    let permit = |service: &str, bundle: &str, to| {
-        let (service, bundle) = (service.into(), bundle.into());
-        w.sets(
-            None,
-            DeviceSetting::Permission {
-                service,
-                bundle,
-                to,
-            },
-        )
-    };
-    let silent = permit("all", APP, DevicePermission::Allow);
-    assert_eq!(silent.outcome, DeviceOutcome::Done, "{silent:?}");
-    assert!(silent.message.contains("NSMotionUsage"), "{silent:?}");
-    let fine = || Fault::After(Arc::new(|_: &Fake| Ok(())));
-    let why = SimError::Failed("the simulator couldn't".into());
-    for fault in [fine(), fine(), Fault::Fail(why)] {
-        w.fake.fault("set-permission", fault);
-    }
-    let half = permit("all", APP, DevicePermission::Deny);
-    assert_eq!(half.outcome, DeviceOutcome::Unsure, "{half:?}");
-    assert!(half.message.contains("iOS ended the app"), "{half:?}");
-    let nowhere = permit("photos", "com.apple.Nope", DevicePermission::Allow);
-    assert_eq!(nowhere.outcome, DeviceOutcome::NotDone, "{nowhere:?}");
-    let bundle = "com.apple.Nope".to_owned();
-    let nowhere = w.sets(None, DeviceSetting::Quit { bundle });
-    assert_eq!(nowhere.outcome, DeviceOutcome::NotDone, "{nowhere:?}");
 }
 
 /// Waits until `op` was called on the simulators.
@@ -1568,28 +1504,6 @@ fn opens(url: &str) -> DeviceVerb {
         expect: None,
         limit_ms: Some(10),
     }
-}
-
-#[test]
-fn photos_that_take_long_hold_up_no_other_command() {
-    let w = World::new();
-    w.opened("a");
-    let go = held_back(&w, "add-photos");
-    let me = Some(agent());
-    thread::scope(|s| {
-        let adds = s.spawn(|| w.sets(me, photos(&w, &["long.mov"])));
-        called(&w, "add-photos");
-        s.spawn(|| w.uses(me, &opens("app://x")));
-        let opened = || w.fake.calls().iter().any(|c| c.starts_with("openurl"));
-        let end = Instant::now() + Duration::from_secs(5);
-        while !opened() && Instant::now() < end {
-            thread::sleep(Duration::from_millis(5));
-        }
-        let in_time = opened();
-        go.send(()).unwrap();
-        assert!(in_time, "it waited for the video");
-        assert_eq!(adds.join().unwrap().outcome, DeviceOutcome::Done);
-    });
 }
 
 #[test]
@@ -1833,28 +1747,6 @@ fn photos_cut_off_by_a_close_are_told_with_those_that_came() {
 }
 
 #[test]
-fn a_link_or_a_launch_that_took_too_long_may_be_done() {
-    let w = World::new();
-    w.opened("a");
-    w.install("a").unwrap();
-    let launch = DeviceVerb::Act {
-        input: DeviceInput::Launch {
-            bundle: APP.into(),
-            args: Vec::new(),
-            env: Default::default(),
-        },
-        expect: None,
-        limit_ms: Some(10),
-    };
-    for (op, verb) in [("openurl", opens("app://x")), ("launch", launch)] {
-        w.fake.fault(op, Fault::Hang);
-        let told = w.uses(Some(agent()), &verb);
-        assert_eq!(told.outcome, DeviceOutcome::Unsure, "{told:?}");
-        assert!(!told.message.contains("Nothing was done"), "{told:?}");
-    }
-}
-
-#[test]
 fn a_link_is_told_without_its_secrets_and_opened_with_them() {
     let w = World::new();
     w.opened("a");
@@ -1866,38 +1758,6 @@ fn a_link_is_told_without_its_secrets_and_opened_with_them() {
     for secret in ["hunter2", "pw", "frag"] {
         assert!(!told.message.contains(secret), "{told:?}");
     }
-}
-
-#[test]
-fn a_location_that_could_not_be_set_again_is_forgotten_only_if_it_is_gone() {
-    let mut w = World::new();
-    w.opened("a");
-    let place = "60.17,24.94".parse().ok();
-    w.sets(None, DeviceSetting::Location { to: place });
-    let failed = || SimError::Failed("the simulator couldn't".into());
-    let told = |w: &World| w.row("a").unwrap().settings.location;
-
-    // It ran all the while, and is still there.
-    w.fake.fails("set-location", failed());
-    w.restart();
-    w.ready("a");
-    assert_eq!(told(&w), place);
-
-    // It may be there.
-    w.fake
-        .fails("set-location", SimError::TimedOut("change its location"));
-    w.close("a");
-    w.off("a");
-    w.opened("a");
-    assert_eq!(told(&w), place);
-
-    w.fake.fails("set-location", failed());
-    w.close("a");
-    w.off("a");
-    w.opened("a");
-    assert_eq!(told(&w), None);
-    let problem = w.row("a").unwrap().problem.expect("it is told");
-    assert!(problem.message.contains("location"), "{problem:?}");
 }
 
 /// Whether `who`, or the user, gets to do it.

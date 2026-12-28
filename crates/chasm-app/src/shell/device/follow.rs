@@ -534,7 +534,7 @@ impl Deeds {
     /// What shows at `t` of the user's own fingers, also of those that
     /// commands of theirs moved. The pane leaves them out: whose they are
     /// sees them.
-    #[cfg_attr(not(any(target_os = "macos", test)), allow(dead_code))]
+    #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
     pub fn own_shapes(&self, t: u64) -> Vec<Shape> {
         let upto = self.own.partition_point(|trace| trace.down <= t);
         let own = self.own[upto.saturating_sub(TOGETHER)..upto].iter();
@@ -1489,120 +1489,6 @@ mod tests {
     }
 
     #[test]
-    fn stopped_where_a_deed_begins_all_of_its_way_shows() {
-        let touch = |phase, x| {
-            let at = Point::new(x, 100.);
-            input(
-                2,
-                InputEvent::Touch {
-                    finger: 0,
-                    phase,
-                    at,
-                    edge: None,
-                },
-            )
-        };
-        use TouchPhase::{Down, Move, Up};
-        let aimed = |second| Entry::Aimed {
-            action: 2,
-            aim: Aim {
-                element: None,
-                frame: None,
-                at: Point::new(10., 100.),
-                hold_ms: None,
-                second,
-            },
-        };
-        let note = || ActionNote::Tap {
-            target: None,
-            twice: false,
-        };
-        let drag = Doing::Drag {
-            from: Some("Fir".into()),
-            to: Some("Alder".into()),
-        };
-        let deeds = of(vec![
-            (0, began(1, drag)),
-            (5, started(2, Some(1), note())),
-            (100, aimed(None)),
-            (200, touch(Down, 10.)),
-            (300, touch(Move, 200.)),
-            (400, touch(Up, 200.)),
-            (500, ended(1, None)),
-        ]);
-        let shapes = |deeds: &Deeds, still, back| deeds.shapes(Look { t: 0, back, still }).0;
-        let way = |shapes: Vec<Shape>| {
-            shapes.into_iter().find_map(|shape| match shape {
-                Shape::Trail { path, .. } => path.last().copied(),
-                _ => None,
-            })
-        };
-        assert_eq!(
-            way(shapes(&deeds, true, true)),
-            Some(Point::new(200., 100.))
-        );
-        // It comes by itself as it plays, and live nobody knows of it.
-        assert_eq!(way(shapes(&deeds, false, true)), None);
-        assert_eq!(way(shapes(&deeds, true, false)), None);
-
-        let twice = Doing::Tap {
-            on: Some("Elm".into()),
-            hold: false,
-            twice: true,
-        };
-        let deeds = of(vec![
-            (0, began(1, twice)),
-            (5, started(2, Some(1), note())),
-            (100, aimed(None)),
-            (200, touch(Down, 10.)),
-            (240, touch(Up, 10.)),
-            (330, touch(Down, 10.)),
-            (370, touch(Up, 10.)),
-            (500, ended(1, None)),
-        ]);
-        let again = |shape: &Shape| matches!(shape, Shape::Again { .. });
-        assert!(shapes(&deeds, true, true).iter().any(again));
-        assert!(!shapes(&deeds, false, true).iter().any(again));
-    }
-
-    #[test]
-    fn what_the_user_sets_leaves_an_agent_at_what_it_does() {
-        let tap = Doing::Tap {
-            on: Some("Add".into()),
-            hold: false,
-            twice: false,
-        };
-        let note = ActionNote::Tap {
-            target: None,
-            twice: false,
-        };
-        let by_user = |part| {
-            let actor = Actor::User;
-            Entry::Step(Step { id: 7, actor, part })
-        };
-        let dark = Doing::Appearance {
-            to: Appearance::Dark,
-        };
-        let (met, not_done) = (None, None);
-        let deeds = of(vec![
-            (0, began(1, tap)),
-            (10, started(2, Some(1), note)),
-            (200, by_user(StepPart::Began { doing: dark })),
-            (
-                300,
-                by_user(StepPart::Ended {
-                    met,
-                    not_done,
-                    unsure: None,
-                }),
-            ),
-        ]);
-        let last = deeds.last_of(&agent("1")).unwrap();
-        assert_eq!(last.says().whole(), "Tapping Add");
-        assert!(last.ended.is_none());
-    }
-
-    #[test]
     fn a_link_is_told_without_its_secrets() {
         let url = || "quay://ada:pw@login/in?token=1#at".to_owned();
         let note = ActionNote::Wait {
@@ -1617,79 +1503,5 @@ mod tests {
             assert_eq!(deed.did(), "opened quay://login/in");
             assert_eq!(deed.says().whole(), "Opening quay://login/in");
         }
-    }
-
-    #[test]
-    fn what_is_unsure_is_told_after_what_was_done() {
-        let adding = Doing::AddPhotos {
-            photos: 2,
-            videos: 0,
-        };
-        let part = StepPart::Ended {
-            met: None,
-            not_done: None,
-            unsure: Some("Only 1 of 2 came into the library".into()),
-        };
-        let deeds = of(vec![(0, began(1, adding)), (9, step(1, part))]);
-        let deed = &deeds.all[0];
-        assert!(deed.failed() && !deed.unmet());
-        assert_eq!(deed.did(), "added 2 photos");
-        assert_eq!(deed.how().unwrap(), "only 1 of 2 came into the library");
-        assert_eq!(deed.says().tone, Tone::Bad);
-
-        let unknown = StepPart::Ended {
-            met: None,
-            not_done: Some(String::new()),
-            unsure: None,
-        };
-        let quit = Doing::Quit { app: "Quay".into() };
-        let deeds = of(vec![(0, began(1, quit)), (9, step(1, unknown))]);
-        assert!(deeds.all[0].failed());
-        assert_eq!(deeds.all[0].how(), None);
-    }
-
-    #[test]
-    fn settings_of_the_users_leave_an_agents_finger_where_it_is() {
-        let hold = Doing::Tap {
-            on: Some("Add".into()),
-            hold: true,
-            twice: false,
-        };
-        let note = ActionNote::Tap {
-            target: None,
-            twice: false,
-        };
-        let down = InputEvent::Touch {
-            finger: 0,
-            phase: TouchPhase::Down,
-            at: Point::new(30., 40.),
-            edge: None,
-        };
-        let mut entries = vec![
-            (0, began(1, hold)),
-            (1, started(2, Some(1), note)),
-            (2, input(2, down)),
-        ];
-        for n in 0..6 {
-            let doing = Doing::Location { to: None };
-            let part = StepPart::Began { doing };
-            let (id, actor) = (10 + u128::from(n), Actor::User);
-            entries.push((10 + n, Entry::Step(Step { id, actor, part })));
-        }
-        let control = Entry::Control {
-            from: Some(agent("1")),
-            to: Some(Actor::User),
-            cause: chasm_device_protocol::journal::ControlCause::Input,
-        };
-        let mut deeds = of(entries);
-        let look = Look {
-            t: 20 * MS,
-            back: false,
-            still: false,
-        };
-        let is_finger = |shape: &Shape| matches!(shape, Shape::Finger { .. });
-        assert!(deeds.shapes(look).0.iter().any(is_finger));
-        deeds.note(30 * MS, &control);
-        assert_eq!(deeds.all[0].ended, Some(30 * MS));
     }
 }

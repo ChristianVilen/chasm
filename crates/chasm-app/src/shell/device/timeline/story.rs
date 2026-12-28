@@ -1153,9 +1153,7 @@ pub(super) mod tests {
     use std::path::Path;
 
     use chasm_device_protocol::journal::{ActionNote, Crash, DeviceEntry, LogLine};
-    use chasm_device_protocol::{
-        ActionResult, Capabilities, Delivered, Doing, Selector, Step, StepPart, Stop, Target,
-    };
+    use chasm_device_protocol::{ActionResult, Capabilities, Delivered, Selector, Stop, Target};
 
     use super::*;
 
@@ -1262,75 +1260,6 @@ pub(super) mod tests {
         (story.gaps.iter())
             .map(|g| (tenth(g.from), tenth(g.to), g.why.clone()))
             .collect()
-    }
-
-    fn does(id: u128, doing: Doing) -> Entry {
-        let (actor, part) = (agent(), StepPart::Began { doing });
-        Entry::Step(Step { id, actor, part })
-    }
-
-    fn quits() -> Doing {
-        Doing::Quit { app: "Quay".into() }
-    }
-
-    #[test]
-    fn a_screen_has_settled_once_it_is_still_or_something_else_is_done() {
-        let settled = |pictures: &[f64], next: Vec<(f64, Entry)>, now: f64| {
-            let entries = [(1., does(1, quits()))].into_iter().chain(next).collect();
-            let at = |s: f64| (s * SECOND as f64) as u64;
-            let settled = story_of(pictures, entries, 20.).settled(at(2.), at(now));
-            settled.map(|t| t / (SECOND / 10))
-        };
-        // The app leaves only after the command is done, and later the clock
-        // changes.
-        let leaves = [0., 2.4, 2.6, 2.8, 9.];
-        assert_eq!(settled(&leaves, vec![], 20.), Some(28));
-        assert_eq!(settled(&leaves, vec![], 3.), None);
-        assert_eq!(settled(&[0., 9.], vec![], 20.), Some(20));
-        let next = || vec![(2.7, does(2, quits()))];
-        assert_eq!(settled(&leaves, next(), 20.), Some(26));
-        let waits = vec![(2.7, does(2, Doing::Wait {}))];
-        assert_eq!(settled(&leaves, waits, 20.), Some(28));
-        let spins: Vec<f64> = (0..200).map(|n| f64::from(n) / 10.).collect();
-        assert_eq!(settled(&spins, vec![], 20.), Some(49));
-    }
-
-    #[test]
-    fn a_screen_settles_in_the_film_after_the_one_it_began_in() {
-        let at = |s: f64| (s * SECOND as f64) as u64;
-        let entries = vec![
-            (0., header()),
-            (0., started("a", 0.)),
-            (1., does(1, Doing::Rotate {})),
-            (2.2, ended("a")),
-            (2.2, started("b", 2.2)),
-            (2.6, ended("b")),
-        ];
-        let settled = told(entries, 2.6).story.settled(at(2.), at(9.));
-        assert_eq!(settled.map(|t| t / (SECOND / 10)), Some(25));
-    }
-
-    #[test]
-    fn control_comes_before_what_it_was_taken_for() {
-        let takes = |to| Entry::Control {
-            from: None,
-            to: Some(to),
-            cause: ControlCause::Input,
-        };
-        let kinds = |entries| {
-            let story = story_of(&[0.], entries, 9.);
-            let is_note = |m: &Moment| matches!(m.what, What::Note(_));
-            story.moments.iter().map(is_note).collect::<Vec<_>>()
-        };
-        let does = || does(1, quits());
-        assert_eq!(
-            kinds(vec![(1., does()), (1.2, takes(agent()))]),
-            [true, false]
-        );
-        assert_eq!(
-            kinds(vec![(1., does()), (1.2, takes(Actor::User))]),
-            [false, true]
-        );
     }
 
     #[test]

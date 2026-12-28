@@ -44,6 +44,7 @@ impl<D: Digitizer> Fingers<D> {
     }
 
     /// Forgets those of a device that went off.
+    #[cfg(target_os = "macos")]
     pub fn forget(&mut self) {
         self.down.clear();
     }
@@ -204,20 +205,6 @@ mod tests {
     }
 
     #[test]
-    fn two_fingers_leave_at_once_from_where_they_are() {
-        for (first, second) in [((0, 40.0), (1, 60.0)), ((1, 60.0), (0, 40.0))] {
-            let heard = told(&[
-                (0, Down, 40.0),
-                (1, Down, 60.0),
-                (first.0, Up, first.1),
-                (second.0, Up, second.1),
-            ]);
-            let [down, joined] = both_down();
-            assert_eq!(heard, [down, joined, Told::Up]);
-        }
-    }
-
-    #[test]
     fn one_that_stays_goes_on_without_a_jump() {
         let begun = [(0, Down, 40.0), (1, Down, 60.0)];
         let [down, joined] = both_down();
@@ -232,18 +219,5 @@ mod tests {
         let [down, joined] = both_down();
         let heard = told(&[&begun[..], &[(1, Up, 60.0), (1, Down, 70.0)]].concat());
         assert_eq!(heard, [down, joined, Told::Move(Two(p(40.0), p(70.0)))]);
-    }
-
-    #[test]
-    fn a_finger_that_is_not_down_is_refused() {
-        let mut fingers = Fingers::new(Heard::default());
-        assert!(fingers.touch(0, Move, p(1.0), None).is_err());
-        fingers.touch(0, Down, p(1.0), None).unwrap();
-        fingers.touch(1, Down, p(2.0), None).unwrap();
-        assert!(fingers.touch(2, Down, p(3.0), None).is_err());
-        fingers.touch(0, Up, p(1.0), None).unwrap();
-        assert!(fingers.touch(0, Move, p(1.0), None).is_err());
-        fingers.forget();
-        assert!(fingers.touch(1, Up, p(2.0), None).is_err());
     }
 }

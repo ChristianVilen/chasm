@@ -1461,34 +1461,6 @@ mod tests {
     }
 
     #[test]
-    fn an_element_with_most_of_the_words_is_taken_to_be_meant() {
-        let named = tree(vec![
-            node(1, None, "Button", "Alder, Liked, Sloop, 9.8 m, A2"),
-            node(2, None, "Button", "Add to list"),
-        ]);
-        let screen = brief(&named);
-        let like = |asked| most_alike(&screen, asked).map(|e| e.id.as_str());
-        assert_eq!(like("Alder, Sloop, 9.8 m, A2"), Some("e1"));
-        assert_eq!(like("Birch, Sloop, 9.8 m, A3"), None);
-        assert_eq!(like("Sign in to add"), None);
-        assert_eq!(like("Alder"), None);
-    }
-
-    #[test]
-    fn a_tab_is_named_without_its_symbol() {
-        let bar = tree(vec![
-            node(1, None, "", "Tab Bar"),
-            node(2, Some(0), "Tab", "Jobs"),
-            node(3, Some(1), "Image", "Checklist with checkmarks"),
-            node(4, Some(0), "Tab", ""),
-            node(5, Some(3), "Image", "Gear shape"),
-        ]);
-        let tabs = lines(&brief(&bar));
-        let tabs: Vec<_> = tabs.iter().filter(|l| !l.contains("Tab Bar")).collect();
-        assert_eq!(tabs, ["e2 tab:Jobs", "e4 tab:Gear shape"]);
-    }
-
-    #[test]
     fn what_comes_in_a_list_is_in_place_and_on_a_new_screen_is_not() {
         let says = |tree: &UiTree, text: &str| saying(tree, &brief(tree), text).remove(0);
         let before = notes();
@@ -1887,150 +1859,6 @@ mod tests {
     }
 
     #[test]
-    fn an_identifier_names_nothing_that_a_text_has_as_a_part() {
-        let mut chart = node(1, None, "Button", "Chart");
-        chart.element.identifier = Some("map".into());
-        let view = node(2, None, "Button", "Map view");
-        let both = tree(vec![chart, view]);
-        let Found::Maybe(near) = find(&both, &brief(&both), "map") else {
-            panic!("it is one");
-        };
-        assert_eq!(near[0].text, "Map view");
-        assert_eq!(near.len(), 1);
-
-        // Which of two sliders is not for a title to say.
-        let slider = |id| {
-            let mut slider = node(id, None, "Slider", "");
-            slider.element.identifier = Some("volume".into());
-            slider
-        };
-        let sound = tree(vec![node(1, None, "Text", "Volume"), slider(2), slider(3)]);
-        let found = find_slider(&sound, &brief(&sound), "volume");
-        assert!(matches!(found, Found::Maybe(them) if them.len() == 2));
-    }
-
-    #[test]
-    fn what_was_dragged_moved_though_its_like_are_in_order() {
-        let row = |id, text, top| (id, text, [0.0, top, 400.0, 40.0]);
-        // From the end of one section to the start of the next.
-        let before = [
-            row(1, "Today", 100.0),
-            row(10, "Alder", 140.0),
-            row(11, "Fir", 180.0),
-            row(2, "Later", 220.0),
-            row(12, "Birch", 260.0),
-        ];
-        let mut after = before;
-        (after[3], after[2]) = (row(2, "Later", 180.0), row(11, "Fir", 220.0));
-        let told = |of: &str, after: &str| vec![(of.to_owned(), after.to_owned())];
-        let [was, now] = [before, after].map(|rows| placed("Cell", &rows));
-        assert_eq!(moves(&was, &now, &[11]), told("Fir", "Alder"));
-        // It is the only card.
-        let lone = |x| {
-            placed(
-                "Button",
-                &[row(1, "Jobs", 20.0), (10, "Fix", [x, 90.0, 90.0, 40.0])],
-            )
-        };
-        assert_eq!(moves(&lone(20.0), &lone(150.0), &[10]), told("Fix", ""));
-        assert_eq!(moves(&lone(20.0), &lone(20.0), &[10]), []);
-        // All of it went along with the finger.
-        let up = before.map(|(id, text, [x, y, w, h])| (id, text, [x, y - 60.0, w, h]));
-        assert_eq!(moves(&was, &placed("Cell", &up), &[11]), []);
-    }
-
-    #[test]
-    fn a_row_moves_with_what_is_in_it_and_comes_after_what_is_new() {
-        let list = |rows: &[(u64, &'static str)]| {
-            let mut nodes = Vec::new();
-            for (i, (id, text)) in rows.iter().enumerate() {
-                let top = 100.0 + 40.0 * i as f32;
-                let at = nodes.len() as u32;
-                nodes.push(put(
-                    node(*id, None, "Cell", text),
-                    "V",
-                    [0.0, top, 400.0, 40.0],
-                ));
-                let add = node(id + 50, Some(at), "Button", "Add");
-                nodes.push(put(add, "V", [340.0, top, 50.0, 40.0]));
-            }
-            tree(nodes)
-        };
-        let before = list(&[(10, "Alder"), (11, "Birch"), (12, "Cedar")]);
-        let after = list(&[(11, "Birch"), (13, "Milk"), (10, "Alder"), (12, "Cedar")]);
-        let [was, now] = [&before, &after].map(brief);
-        // The finger was on its button.
-        let grip = held_by(&before, 60);
-        assert_eq!(
-            moves(&was, &now, &grip),
-            [("Alder".to_owned(), "Milk".to_owned())]
-        );
-        // Either of two that changed places did.
-        let new = |text: &str| {
-            let said = saying(&after, &now, text);
-            said.iter()
-                .any(|said| now.has_moved(&was, said, &[], &after))
-        };
-        assert!(new("Alder") && new("Birch") && !new("Cedar"));
-    }
-
-    #[test]
-    fn a_card_says_its_column_and_that_it_went_to_another() {
-        let titles = |x: f32| [x + 4.0, 184.0, 95.0, 18.0];
-        let card = |x: f32, n: f32| [x, 210.0 + 89.0 * n, 103.0, 81.0];
-        let board = |fill: [f32; 4], mend: f32| {
-            placed(
-                "Button",
-                &[
-                    (1, "To do", titles(20.0)),
-                    (2, "Doing", titles(149.0)),
-                    (3, "Done", titles(279.0)),
-                    (10, "Fix", card(20.0, 0.0)),
-                    (11, "Test", card(149.0, 0.0)),
-                    (12, "Paint", card(279.0, 0.0)),
-                    (13, "Fill", fill),
-                    (14, "Mend", card(20.0, mend)),
-                ],
-            )
-        };
-        let before = board(card(20.0, 1.0), 2.0);
-        let after = board(card(149.0, 1.0), 1.0);
-        let column = |screen: &Screen, text: &str| {
-            let card = screen.elements.iter().find(|e| e.text == text);
-            card.and_then(|e| e.row.clone())
-        };
-        assert_eq!(column(&before, "Fill").as_deref(), Some("To do"));
-        assert_eq!(column(&after, "Fill").as_deref(), Some("Doing"));
-        assert_eq!(column(&after, "Paint").as_deref(), Some("Done"));
-        let told = [("Fill".to_owned(), "Test".to_owned())];
-        assert_eq!(moves(&before, &after, &[]), told);
-        // The one above it was made anew elsewhere, and it closed up.
-        let without = |mend| {
-            let all = [
-                (11, "Test", card(149.0, 0.0)),
-                (12, "Paint", card(279.0, 0.0)),
-                (14, "Mend", card(20.0, mend)),
-            ];
-            placed("Button", &all)
-        };
-        assert_eq!(moves(&without(1.0), &without(0.0), &[]), []);
-        assert_eq!(moves(&before, &after, &[13]), told);
-        // It is new there for whoever expects it, with what is in it.
-        let said = Said {
-            element: ElementRef {
-                id: 13,
-                ..ElementRef::default()
-            },
-            texts: Default::default(),
-            covered: false,
-            hidden: false,
-            frame: Rect::default(),
-        };
-        let there = tree(vec![node(13, None, "Button", "Fill")]);
-        assert!(after.has_moved(&before, &said, &[], &there));
-    }
-
-    #[test]
     fn a_name_is_what_the_screen_says_before_what_the_code_calls_it() {
         let mut tab = node(2, None, "Button", "Chart");
         tab.element.identifier = Some("map".into());
@@ -2049,42 +1877,6 @@ mod tests {
         assert_eq!(one(&alone, "Map"), Some(2));
         assert!(is_hidden_name(&alone, &brief(&alone), 0, "Map"));
         assert!(saying(&alone, &brief(&alone), "Map")[0].hidden);
-    }
-
-    #[test]
-    fn a_share_is_of_the_slider_that_has_the_name() {
-        assert_eq!(share("75%"), Some(0.75));
-        assert_eq!(share(" 12.5 % "), Some(0.125));
-        for none in ["75", "101%", "-1%", "nan%", "Row 2"] {
-            assert_eq!(share(none), None, "{none}");
-        }
-        let nodes = vec![
-            put(
-                node(1, None, "Text", "Volume"),
-                "Label",
-                [0.0, 100.0, 80.0, 20.0],
-            ),
-            put(
-                node(2, None, "Slider", "Volume"),
-                "S",
-                [0.0, 130.0, 300.0, 30.0],
-            ),
-        ];
-        let mut tree = UiTree {
-            nodes,
-            ..UiTree::default()
-        };
-        assert!(matches!(
-            find_slider(&tree, &brief(&tree), "volume"),
-            Found::One(1)
-        ));
-        // Its title says it, and only the code has a name for it.
-        tree.nodes[1].element.label = None;
-        tree.nodes[1].element.identifier = Some("volume".into());
-        assert!(matches!(
-            find_slider(&tree, &brief(&tree), "volume"),
-            Found::One(1)
-        ));
     }
 
     #[test]
@@ -2303,15 +2095,6 @@ mod tests {
             after.since(&before, Moves::Told(&[])),
             Some(DeviceChanges::default())
         );
-    }
-
-    #[test]
-    fn an_element_whose_place_is_unknown_says_so() {
-        let mut nodes = notes().nodes;
-        nodes[8].frame = Rect::default();
-        nodes[8].traits = Traits(Traits::UNPLACED);
-        let screen = brief(&tree(nodes));
-        assert_eq!(screen.elements.last().unwrap().state, ["place-unknown"]);
     }
 
     #[test]

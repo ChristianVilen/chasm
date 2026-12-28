@@ -1,7 +1,0 @@
-duplicate symbol '_shared_fn' in:
-    /dd/Build/Intermediates.noindex/App.build/Debug-iphonesimulator/App.build/Objects-normal/arm64/B.o
-    /dd/Build/Intermediates.noindex/App.build/Debug-iphonesimulator/App.build/Objects-normal/arm64/A.o
-
-duplicate symbol '_shared_count' in:
-    /dd/Build/Intermediates.noindex/App.build/Debug-iphonesimulator/App.build/Objects-normal/arm64/B.o
-    /dd/Build/Intermediates.noindex/App.build/Debug-iphonesimulator/App.build/Objects-normal/arm64/A.o

@@ -1,4 +1,0 @@
-The script phase "Check things" failed:
-checking the things
-lint: App.swift has 3 problems
-  line 4: too long

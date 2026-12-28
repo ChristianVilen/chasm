@@ -3104,36 +3104,6 @@ mod tests {
     }
 
     #[test]
-    fn a_step_that_failed_without_words_still_has_a_reason() {
-        let end = |outcome, message: &str, why: Option<&str>| match ended(
-            &report(outcome, message, ""),
-            false,
-            why.map(Into::into),
-        ) {
-            StepPart::Ended {
-                not_done, unsure, ..
-            } => (not_done, unsure),
-            other => panic!("{other:?}"),
-        };
-        let some = |text: &str| Some(text.to_owned());
-        use DeviceOutcome::*;
-        let general = some("The simulator didn't do it");
-        assert_eq!(end(NotDone, "", None), (general.clone(), None));
-        assert_eq!(end(NotDone, "", Some("")), (general, None));
-        assert_eq!(
-            end(NotDone, "It is off. Try.", None),
-            (some("It is off"), None)
-        );
-        assert_eq!(
-            end(Unsure, "x", Some("")),
-            (None, some("It may not be done"))
-        );
-        // The result of its action tells.
-        assert_eq!(end(Unsure, "x", None), (None, None));
-        assert_eq!(end(Done, "x", None), (None, None));
-    }
-
-    #[test]
     fn a_scroll_goes_on_until_what_it_is_for_can_be_tapped() {
         let mut app = Node::default();
         app.frame.height = 800.0;

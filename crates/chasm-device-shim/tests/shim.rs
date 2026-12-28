@@ -392,39 +392,6 @@ fn only_a_step_that_acts_by_itself_takes_control() {
     assert_eq!(daemon.refusal().0, Refusal::NotInControl);
 }
 
-/// The user may take control while it goes on, and what came of it is still
-/// to be known.
-#[test]
-fn how_a_step_came_out_is_recorded_whoever_has_control() {
-    let run = Run::start(script());
-    let (mut daemon, _) = run.connect(Role::Daemon, 1);
-    let (mut viewer, _) = run.connect(Role::Viewer, 0);
-    let step = |part| {
-        Request::Step(Box::new(Step {
-            id: 9,
-            actor: agent(),
-            part,
-        }))
-    };
-    let app = "Todo".to_owned();
-    daemon.send(&step(StepPart::Began {
-        doing: Doing::Launch { app },
-    }));
-    viewer.state(|s| s.control == Some(agent()));
-    viewer.touch();
-    viewer.state(|s| s.control == Some(Actor::User));
-    daemon.send(&step(StepPart::Ended {
-        met: None,
-        not_done: Some("It isn't installed".into()),
-        unsure: None,
-    }));
-    run.wait_entries(|entries| {
-        let ended =
-            |e: &Entry| matches!(e, Entry::Step(s) if matches!(s.part, StepPart::Ended { .. }));
-        entries.iter().any(ended)
-    });
-}
-
 /// An agent's change of a setting is its use of the device. The user's
 /// leaves an agent at its work.
 #[test]
@@ -1700,64 +1667,4 @@ fn assert_lifted(run: &Run) {
     };
     assert!(count(false) > 0);
     assert_eq!(count(false), count(true), "{touches:?}");
-}
-
-#[test]
-fn a_gesture_that_is_cut_short_leaves_no_finger_down() {
-    let on = |name: &str| Target::Match(Selector::identifier(name));
-    let drag = Action::Drag {
-        from: on("go"),
-        to: on("field"),
-        duration_ms: None,
-        edge: None,
-        hold_ms: Some(600),
-        rest_ms: Some(100),
-        share: None,
-    };
-    let pinch = Action::Pinch {
-        target: on("go"),
-        scale: 2.0,
-    };
-    // In the hold before a drag or as two fingers have come, and on the way.
-    for (gesture, after, fingers) in [
-        (drag.clone(), 1, 1),
-        (drag, 700, 1),
-        (pinch.clone(), 1, 2),
-        (pinch, 100, 2),
-    ] {
-        for ending in ["takeover", "cancel", "gone"] {
-            let hold = HoldFile::new();
-            let mut script = script();
-            let what = match ending {
-                "gone" => What::Gone,
-                _ => What::Hold(hold.path()),
-            };
-            script.rule(When::Down("go".into()), [(after, what)]);
-            let mut run = Run::start(script);
-            let (mut daemon, _) = run.connect(Role::Daemon, 1);
-            let (mut viewer, _) = run.connect(Role::Viewer, 0);
-            let act = Act {
-                action: gesture.clone(),
-                ..tap(1, "go")
-            };
-            daemon.send(&Request::Act(Box::new(act)));
-            run.wait_entries(|_| run.touches().len() >= fingers);
-            match ending {
-                "takeover" => {
-                    viewer.input(touch(0, TouchPhase::Down, 5.0, 5.0));
-                    let result = daemon.result(1);
-                    assert_eq!(result.stop, Stop::TakenOver { by: Actor::User });
-                    viewer.input(touch(0, TouchPhase::Up, 5.0, 5.0));
-                    let is_up = |run: &Run| run.touches().contains(&(Actor::User, TouchPhase::Up));
-                    run.wait_entries(|_| is_up(&run));
-                }
-                "cancel" => {
-                    daemon.send(&Request::CancelAct { id: 1 });
-                    assert_eq!(daemon.result(1).stop, Stop::Cancelled);
-                }
-                _ => run.wait_exit(),
-            }
-            assert_lifted(&run);
-        }
-    }
 }
