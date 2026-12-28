@@ -1,6 +1,7 @@
 //! What the device's apps log.
 
 use chasm_device_protocol::journal::{LogLevel, LogLine};
+use chasm_device_protocol::shown_link;
 use serde::Deserialize;
 
 /// Lines of apps that were installed, without what the system's own
@@ -139,23 +140,17 @@ fn address(text: &str) -> Option<String> {
     let url = &text[..end.unwrap_or(text.len())];
     let url = url.strip_suffix(',').unwrap_or(url);
     let (scheme, rest) = url.split_once("://")?;
-    if !matches!(scheme, "http" | "https" | "ws" | "wss") {
-        return None;
-    }
-    let host_end = rest.find(['/', '?', '#']);
-    if cut && host_end.is_none() {
+    if cut && !rest.contains(['/', '?', '#']) {
         // What is there may be a user and half a password.
         return None;
     }
-    let (host, path) = rest.split_at(host_end.unwrap_or(rest.len()));
-    let host = host.rsplit('@').next()?;
-    let path_end = path.find(['?', '#']);
-    let path = match path_end {
-        Some(end) => &path[..end],
-        None if cut => "/…",
-        None => path,
-    };
-    Some(format!("{scheme}://{host}{path}"))
+    let shown = shown_link(url);
+    if cut && !rest.contains(['?', '#']) {
+        let (_, rest) = shown.split_once("://")?;
+        let host = rest.split('/').next()?;
+        return Some(format!("{scheme}://{host}/…"));
+    }
+    Some(shown)
 }
 
 #[cfg(target_os = "macos")]
@@ -326,6 +321,7 @@ mod tests {
                 Some("https://[2001:db8::1]:80/x"),
             ),
             ("data:text/plain,secret}", None),
+            ("quay://ada:pw@in/x?to=1}", Some("quay://in/x")),
         ];
         for (text, shown) in cases {
             assert_eq!(address(text).as_deref(), shown, "{text}");

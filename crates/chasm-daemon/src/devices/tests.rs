@@ -1829,3 +1829,25 @@ fn a_project_that_turns_into_one_for_devices_is_told_of() {
         .unwrap();
     w.wait("none", told(&[]));
 }
+
+fn opens(url: &str) -> DeviceVerb {
+    DeviceVerb::Act {
+        input: DeviceInput::OpenUrl { url: url.into() },
+        expect: None,
+        limit_ms: Some(10),
+    }
+}
+
+#[test]
+fn a_link_is_told_without_its_secrets_and_opened_with_them() {
+    let w = World::new();
+    w.opened("a");
+    let url = "myapp://ada:pw@login/in?token=hunter2#frag";
+    let why = format!("Simulator device failed to open {url}.");
+    w.fake.fault("openurl", Fault::Fail(SimError::Failed(why)));
+    let told = w.uses(Some(agent()), &opens(url));
+    assert!(told.message.contains("myapp://login/in"), "{told:?}");
+    for secret in ["hunter2", "pw", "frag"] {
+        assert!(!told.message.contains(secret), "{told:?}");
+    }
+}

@@ -23,7 +23,7 @@ use chasm_device_protocol::journal::{Crash, Cursor, Entry, Kinds};
 use chasm_device_protocol::{
     Act, Action, ActionResult, Actor, Button, Delivered, Doing, Edge, ElementRef, Expectation,
     Expected, Mods, Orientation, Outside, Point, Rect, Refusal, Selector, Side, Step, StepPart,
-    Stop, Target, Typed, UiTree, count_errors, counted, key_without_text,
+    Stop, Target, Typed, UiTree, count_errors, counted, key_without_text, shown_link,
 };
 use chasm_protocol::{
     DeviceExpect, DeviceExpected, DeviceInput, DeviceInspection, DeviceLogLine, DeviceLogs,
@@ -1013,7 +1013,7 @@ impl Driver<'_> {
             DeviceInput::Back {} => Doing::Back {},
             DeviceInput::Rotate { .. } => Doing::Rotate {},
             DeviceInput::OpenUrl { url } => Doing::OpenUrl {
-                url: self.plain(url, STEP_TEXT),
+                url: self.plain(&shown_link(url), STEP_TEXT),
             },
             DeviceInput::Launch { bundle, .. } => Doing::Launch {
                 app: self.app_name(bundle),
@@ -1368,6 +1368,7 @@ impl Driver<'_> {
                 },
             },
             DeviceInput::OpenUrl { url } => {
+                let shown = shown_link(url);
                 self.open_link(url).map_err(|e| {
                     let mut p = e.problem();
                     if p.hint.is_empty() {
@@ -1375,14 +1376,14 @@ impl Driver<'_> {
                     }
                     self.failed(&p)
                 })?;
-                said = format!("Opened {}.", plain(url, 120));
+                said = format!("Opened {}.", plain(&shown, 120));
                 let web = url.starts_with("http:") || url.starts_with("https:");
                 if web && self.is_off("universal-links") {
                     said += " Universal links are off on this device, so it opens in Safari \
                              whatever the app declares.";
                 }
                 Action::Wait {
-                    after: Some(Outside::OpenedUrl { url: url.clone() }),
+                    after: Some(Outside::OpenedUrl { url: shown }),
                 }
             }
             DeviceInput::Launch { bundle, args, env } => {

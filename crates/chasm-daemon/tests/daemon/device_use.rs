@@ -1376,3 +1376,31 @@ fn what_was_there_before_is_met_by_an_expectation_once_it_moved() {
     };
     assert_eq!(last, Some(end));
 }
+
+/// The end of the last step, once it is written.
+fn last_end(w: &World, steps: usize) -> StepPart {
+    let mut end = None;
+    wait_until("the last step's end", || {
+        let all = steps_of(w);
+        let last = all.last().filter(|_| all.len() == steps);
+        end = last.and_then(|(parts, _)| parts.last().cloned());
+        matches!(end, Some(StepPart::Ended { .. }))
+    });
+    end.unwrap()
+}
+
+#[test]
+fn a_link_is_recorded_without_its_secrets() {
+    let w = World::new();
+    let url = "myapp://ada:hunter2horse@login/in?token=hunter3horse#hunter4horse".to_owned();
+    let input = || DeviceInput::OpenUrl { url: url.clone() };
+    let told = [w.act(input(), None), w.by_hand(by_hand(input()))];
+    last_end(&w, 2);
+    let kept = files(&w.run_dir());
+    let has = |text: &str| kept.windows(text.len()).any(|k| k == text.as_bytes());
+    assert!(has("myapp://login/in"));
+    for secret in ["hunter2horse", "hunter3horse", "hunter4horse"] {
+        assert!(!has(secret), "{secret}");
+        assert!(!format!("{told:?}").contains(secret), "{told:?}");
+    }
+}

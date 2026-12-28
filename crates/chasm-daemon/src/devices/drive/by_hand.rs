@@ -6,6 +6,7 @@
 //! doing, and only then does this wait for its turn. The user keeps control
 //! afterwards. Nothing is looked at or waited for: they see what comes.
 
+use chasm_device_protocol::shown_link;
 use chasm_protocol::{DeviceInput, DeviceOutcome, DeviceReport};
 use std::collections::BTreeMap;
 use std::sync::atomic::Ordering;
@@ -118,7 +119,12 @@ impl Driver<'_> {
                 url.len()
             )));
         }
-        self.core.sims.open_url(self.udid, url)
+        let opened = self.core.sims.open_url(self.udid, url);
+        opened.map_err(|e| match e {
+            // Its tool repeats the link.
+            SimError::Failed(why) => SimError::Failed(why.replace(url, &shown_link(url))),
+            e => e,
+        })
     }
 }
 
