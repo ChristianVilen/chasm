@@ -283,6 +283,8 @@ impl Element for EditorElement {
             let editor = self.editor.clone();
             let mut style = Style::default();
             style.size.width = relative(1.).into();
+            // In a parent with less room than its rows take, it scrolls.
+            style.max_size.height = relative(1.).into();
             let layout =
                 window.request_measured_layout(style, move |known, available, window, cx| {
                     let width = known.width.or(match available.width {

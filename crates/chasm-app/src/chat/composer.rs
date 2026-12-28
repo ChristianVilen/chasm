@@ -2660,9 +2660,12 @@ impl ChatView {
         let squeeze = self.foot_squeeze(window, cx);
         // A create on its way took the agent's settings as they were.
         let settable = can_act && !self.launching();
+        // In a short pane it gives way, and scrolls, before what is around it.
         let text = div()
-            .when_some(placeholder_label, |d, label| {
-                d.debug_selector(move || label.to_string())
+            .min_h_0()
+            .debug_selector(move || match placeholder_label {
+                Some(label) => label.to_string(),
+                None => "composer-text".to_owned(),
             })
             .child(self.editor.clone());
         // A follow-up put back as a form closes flashes as it returns.
@@ -3411,7 +3414,7 @@ fn composer_box(body: AnyElement, foot: Div) -> Div {
         .rounded(style::radius::R10)
         .bg(style::panel())
         .child(body)
-        .child(foot)
+        .child(foot.flex_none())
 }
 
 /// The composer of a chat that isn't there yet: `text`, and in its foot
@@ -3813,6 +3816,7 @@ fn send_button(
 fn answer_band(qi: usize, question: &chasm_model::Question, n: usize) -> Div {
     let quiet = style::mix(style::ask(), 0.65, style::faint());
     div()
+        .flex_none()
         .flex()
         .items_center()
         .gap(style::space::S8)

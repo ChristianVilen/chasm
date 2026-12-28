@@ -548,3 +548,44 @@ fn a_removal_is_told_once_done(cx: &mut TestAppContext) {
         assert_eq!(told.get(), (!refused).then_some(q.ids[1]));
     }
 }
+
+/// Under a request and a queue, a long text gives way to them: it scrolls
+/// in the composer, with its end and the buttons in view.
+#[gpui::test]
+fn a_long_text_scrolls_in_a_short_pane(cx: &mut TestAppContext) {
+    let long = "a line\n".repeat(30) + "the end";
+    let mut q = queued(cx, &long);
+    q.live.queued[2].text = long.clone();
+    q.live.state.open_requests = vec![approval("long", &"echo\n".repeat(20))];
+    q.serve();
+    for editing in [false, true] {
+        if editing {
+            q.chat.update_in(q.cx, |chat, window, cx| {
+                chat.edit_latest_queued(window, cx);
+            });
+            q.open(2);
+        }
+        for height in [440., 560., 700., 1400.] {
+            q.cx.simulate_resize(gpui::size(px(2700.), px(height)));
+            q.chat.update(q.cx, |chat, cx| {
+                let end = long.len();
+                chat.editor.update(cx, |e, cx| e.select_range(end..end, cx));
+            });
+            find::tests::frames(q.cx);
+            let action = q.cx.debug_bounds("composer-action").unwrap();
+            let (text, end) = q.chat.read_with(q.cx, |chat, cx| {
+                let editor = chat.editor.read(cx);
+                assert_eq!(editor.text(), long);
+                (editor.bounds().unwrap(), editor.offset_bounds(long.len()))
+            });
+            let end = end.unwrap();
+            let at = format!("{editing} {height}: {text:?} {end:?} {action:?}");
+            assert!(text.bottom() <= action.top(), "{at}");
+            assert!(action.bottom() < px(height), "{at}");
+            assert!(
+                end.top() >= text.top() && end.bottom() <= text.bottom(),
+                "{at}"
+            );
+        }
+    }
+}
