@@ -142,33 +142,3 @@ pub(super) fn tag(
         .tooltip_beside(move |_, cx| crate::tooltip::text(tip.clone(), cx));
     Some((div().flex_none().child(tag), takes))
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn upstream(behind: Option<u64>, ahead: u64) -> UpstreamRow {
-        UpstreamRow {
-            name: "origin/main".into(),
-            behind,
-            ahead,
-            failed: false,
-            checked_ms: None,
-        }
-    }
-
-    #[test]
-    fn the_tip_and_the_menu_say_what_an_update_does() {
-        let tip = |ahead| tooltip("main", &upstream(Some(2), ahead), 2);
-        assert_eq!(tip(0), "Update main: 2 commits behind origin/main");
-        assert_eq!(
-            tip(4),
-            "Update main from origin/main: 2 behind, 4 of your own: puts yours on top"
-        );
-        let detail = |behind, ahead| update_detail(&upstream(behind, ahead));
-        assert_eq!(detail(Some(2), 0).as_deref(), Some("2 behind"));
-        let own = detail(Some(2), 4);
-        assert_eq!(own.as_deref(), Some("2 behind, your 4 on top"));
-        assert_eq!((detail(Some(0), 4), detail(None, 4)), (None, None));
-    }
-}

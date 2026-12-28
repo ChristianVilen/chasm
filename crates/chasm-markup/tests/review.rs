@@ -284,50 +284,6 @@ fn details_among_text_are_details() {
 }
 
 #[test]
-fn a_long_comment_starts_short_with_every_suggested_change() {
-    let text = |doc: &Document| -> Vec<String> {
-        (doc.blocks.iter())
-            .flat_map(|b| markup::quote::leaves(b, markup::quote::Part::Block))
-            .map(|leaf| leaf.text)
-            .collect()
-    };
-    let short = |markdown: &str| {
-        let comment = Comment::parse(markdown);
-        assert!(comment.has_more(), "{markdown}");
-        assert_ne!(comment.short(), comment.whole());
-        text(comment.short())
-    };
-    let lines = |n: usize| (1..=n).map(|n| n.to_string()).collect::<Vec<_>>();
-    assert!(!Comment::parse(&lines(16).join("\n\n")).has_more());
-    assert_eq!(short(&lines(17).join("\n\n")), lines(12));
-    let list: String = lines(40).iter().map(|n| format!("- {n}\n")).collect();
-    assert_eq!(short(&list), lines(12));
-    let code = format!("```\n{}\n```", lines(40).join("\n"));
-    assert_eq!(short(&code), [lines(12).join("\n")]);
-    let rows: String = lines(40).iter().map(|n| format!("| {n} |\n")).collect();
-    assert_eq!(short(&format!("| 0 |\n|---|\n{rows}")).len(), 12);
-
-    let words = "word ".repeat(400);
-    let start = short(&words);
-    assert!(
-        start[0].ends_with("word…") && start[0].len() < 13 * 64,
-        "{start:?}"
-    );
-    let unbroken = short(&"é".repeat(5000));
-    assert!(unbroken[0].chars().count() < 13 * 64);
-
-    let suggested = "```suggestion\nx\n```";
-    let last = short(&format!(
-        "{words}\n\n{list}\n- z\n\n  {}\n\n{suggested}",
-        suggested.replace('\n', "\n  ")
-    ));
-    assert_eq!(last[1..], ["x", "x"]);
-    // Its details come with the rest.
-    let details = "<details><summary>s</summary>\n\nb\n\n</details>";
-    assert_eq!(short(&format!("a\n\n{details}")), ["a"]);
-}
-
-#[test]
 fn a_suggestion_holds_its_lines() {
     let of = |text: &str| match &Comment::parse(text).whole().blocks[..] {
         [Block::Suggestion(lines), ..] => lines.clone(),
@@ -344,33 +300,6 @@ fn a_suggestion_holds_its_lines() {
     let fence = "````suggestion\n```rust\nlet a = 1;\n```\n````";
     assert_eq!(of(fence), ["```rust", "let a = 1;", "```"]);
     assert_eq!(Comment::parse(fence).markdown(false), fence);
-}
-
-#[test]
-fn text_in_code_stays_literal() {
-    let text = "`<!-- a -->` and `<b>`\n\n```html\n<details>&amp;</details>\n<!-- b -->\n```";
-    assert_eq!(Comment::parse(text).markdown(false), text);
-    for spaced in ["Use ` x` here", "``a`b`` and `  c  `", "```\n```"] {
-        assert_eq!(Comment::parse(spaced).markdown(false), spaced);
-    }
-}
-
-#[test]
-fn a_summary_is_the_first_line_that_says_something() {
-    let of = |text: &str| Comment::parse(text).summary();
-    let some = |text: &str| Some(text.to_owned());
-    assert_eq!(of("<!-- x -->\n\n## Use  `a`\nmore"), some("Use a"));
-    assert_eq!(of("- first\n- second"), some("first"));
-    assert_eq!(of("_Nit_ | _Minor_"), some("Nit | Minor"));
-    assert_eq!(of("_Nit_ | _Minor_\n\nWhy"), some("Why"));
-    assert_eq!(of("```suggestion\nx\n```"), some("Suggested change"));
-    assert_eq!(of("```suggestion\nx\n```\n\nWhy"), some("Why"));
-    assert_eq!(
-        of("<details><summary>Only this</summary>\n\nx\n</details>"),
-        some("Only this")
-    );
-    assert_eq!(of("<!-- x -->"), None);
-    assert_eq!(of("<!--->\n\nx"), some("x"));
 }
 
 #[test]

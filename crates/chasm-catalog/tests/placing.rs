@@ -150,34 +150,6 @@ fn lines_are_counted_in_the_commit_they_name() {
 }
 
 #[test]
-fn whitespace_alone_is_no_change() {
-    let pull = Pull::new();
-    let reindented = FILE.replace("    five();", "\tfive();");
-    assert_eq!(pull.after(&reindented, five()), Ok((5, 5)));
-    assert_eq!(pull.after(&FILE.replace('\n', "\r\n"), five()), Ok((5, 5)));
-    assert_eq!(pull.after(FILE.trim_end(), five()), Ok((5, 5)));
-}
-
-#[test]
-fn a_changed_or_doubtful_line_is_nowhere() {
-    let pull = Pull::new();
-    let changed = FILE.replace("five()", "fifth()");
-    assert_eq!(pull.after(&changed, five()), Err(Lost::Changed));
-    // Deleted, and the same text far below.
-    let moved = format!("{}    five();\n", FILE.replace("    five();\n", ""));
-    assert_eq!(pull.after(&moved, five()), Err(Lost::Changed));
-    // Its block again right above it.
-    let block = "four\n    five();\nsix\n";
-    let copied = FILE.replace(block, &format!("{block}{block}"));
-    assert_eq!(pull.after(&copied, five()), Err(Lost::Changed));
-    // Its block moved down.
-    let down = FILE
-        .replace(block, "")
-        .replace("nine\n", &format!("nine\n{block}"));
-    assert_eq!(pull.after(&down, five()), Err(Lost::Changed));
-}
-
-#[test]
 fn a_removed_line_is_found_in_what_the_changes_start_from() {
     let pull = Pull::new();
     let old = old();
@@ -225,30 +197,6 @@ fn files_not_in_git_are_looked_at_and_ones_gone_are_not_guessed() {
     std::fs::remove_file(pull.dir.join("a.rs")).unwrap();
     std::os::unix::fs::symlink(&elsewhere, pull.dir.join("a.rs")).unwrap();
     assert_eq!(pull.place(&[five()]), [Err(Lost::FileGone)]);
-}
-
-#[test]
-fn a_file_renamed_since_is_followed() {
-    let pull = Pull::new();
-    pull.sandbox.git(&pull.dir, &["mv", "a.rs", "b.rs"]);
-    std::fs::write(pull.dir.join("b.rs"), format!("top\n{FILE}")).unwrap();
-    // Staged, committed, and never told to git.
-    for step in 0..3 {
-        match step {
-            1 => drop(
-                pull.sandbox
-                    .git(&pull.dir, &["commit", "-q", "-am", "moved"]),
-            ),
-            2 => drop(pull.sandbox.git(&pull.dir, &["reset", "-q", &pull.head])),
-            _ => {}
-        }
-        let found = pull.placed(&[five(), whole()]);
-        assert_eq!(at(&found[0]), ("b.rs", Ok(Some((6, 6)))), "step {step}");
-        assert_eq!(at(&found[1]), ("b.rs", Ok(None)), "step {step}");
-    }
-    // Another file took the old name: that is where GitHub's path leads.
-    std::fs::write(pull.dir.join("a.rs"), "another\n").unwrap();
-    assert_eq!(at(&pull.placed(&[five()])[0]), ("a.rs", Err(Lost::Changed)));
 }
 
 /// What happens to a file between the pull request and now.

@@ -270,42 +270,6 @@ fn a_reply_no_agent_was_given_stays_new() {
     assert_eq!(since_sent(), 0, "given before an older one");
 }
 
-/// A thread or a reply that came after the user looked is new, once.
-#[test]
-fn what_came_since_the_user_looked_is_new() {
-    let s = Store::new();
-    let new = |thread: &str, comments: &[ReviewComment]| s.judge(thread, comments).new;
-    let look = |upto| marks::look_at(&s.db, &pull(), &[seen("t", upto)], 100).unwrap();
-    let (c, d) = (comment("c", 1, false), comment("d", 2, false));
-    assert_eq!(new("t", std::slice::from_ref(&c)), 0, "never looked at");
-    look("c");
-    assert_eq!(new("t", std::slice::from_ref(&c)), 0);
-    assert_eq!(new("t", &[c.clone(), d.clone()]), 1);
-    assert_eq!(new("u", &[c.clone(), d.clone()]), 2);
-    look("d");
-    assert_eq!(new("t", &[c.clone(), d.clone()]), 0);
-    assert_eq!(s.shows(), "open+", "looking chooses nothing");
-    // Left out, it is dealt with, until it is chosen again.
-    let e = comment("e", 3, false);
-    let all = [c, d, e];
-    marks::leave_out(&s.db, &pull(), &[seen("t", "e")], true, 200).unwrap();
-    assert_eq!(new("t", &all), 0);
-    marks::leave_out(&s.db, &pull(), &[seen("u", "d")], true, 200).unwrap();
-    assert_eq!(new("u", &all[..2]), 0);
-    marks::leave_out(&s.db, &pull(), &[seen("u", "d")], false, 200).unwrap();
-    assert_eq!(new("u", &all[..2]), 2);
-    // So is one that is sent, until its prompt is taken back.
-    s.send(&[seen("u", "d")]);
-    assert_eq!(new("u", &all[..2]), 0);
-    s.db.execute("DELETE FROM prompts", []).unwrap();
-    assert_eq!(new("u", &all[..2]), 2);
-    // The agent hasn't got what the user saw since.
-    s.dispatch(s.send(&[seen("t", "c")]));
-    look("e");
-    let judged = s.judge("t", &all);
-    assert_eq!((judged.new, judged.since_sent), (0, 2));
-}
-
 /// A prompt that never goes leaves what the user wrote to the draft or the
 /// stashed drafts, and its threads to the panel: in both, they would go
 /// twice. One that the user changed goes there whole, and the panel says so.

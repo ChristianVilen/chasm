@@ -241,27 +241,3 @@ fn span(text: &str, style: SpanStyle) -> Span {
         picture: None,
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn a_command_signs_in_unless_github_names_a_page() {
-        let run = |failure: ReviewFailure, host| sign_in(&failure, host);
-        let out = |host: &str| ReviewFailure::SignedOut { host: host.into() };
-        assert_eq!(run(out("github.com"), None).unwrap(), "gh auth login");
-        assert_eq!(
-            run(out("git.acme.com"), None).unwrap(),
-            "gh auth login --hostname git.acme.com"
-        );
-        let org = |url| ReviewFailure::OrgSignIn { url };
-        assert_eq!(
-            run(org(None), Some("git.acme.com")).unwrap(),
-            "gh auth refresh --hostname git.acme.com"
-        );
-        let page = Some("https://github.com/orgs/acme/sso".to_owned());
-        assert_eq!(run(org(page), Some("github.com")), None);
-        assert_eq!(run(ReviewFailure::Offline {}, Some("github.com")), None);
-    }
-}

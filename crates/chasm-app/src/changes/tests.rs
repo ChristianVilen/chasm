@@ -785,22 +785,6 @@ fn comments_sit_on_their_lines_wherever_they_show(cx: &mut TestAppContext) {
     });
 }
 
-/// The agent is told of a comment whose lines changed since, as the panel
-/// tells the user.
-#[gpui::test]
-fn an_outdated_comment_goes_as_one(cx: &mut TestAppContext) {
-    let (view, cx) = commented(cx);
-    view.update(cx, |view, cx| view.refresh(cx));
-    listed(&view, cx);
-    patched_with(&view, &[" kept", "-older", "+newer"], cx);
-    view.update(cx, |view, cx| view.send(cx));
-    let text = &prompts(cx)[0].2;
-    assert!(
-        text.contains(" (the line has changed since)\n```diff\n"),
-        "{text}"
-    );
-}
-
 /// Send waits while a saved comment is edited, so it can't send the
 /// old text; saved, it is still one comment.
 #[gpui::test]

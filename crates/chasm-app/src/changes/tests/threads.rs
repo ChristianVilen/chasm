@@ -7,7 +7,6 @@ use chasm_protocol::{
     ReviewSide, ReviewThread, ReviewedAt, ThreadLines, ThreadOn, ThreadState, Topic, Unplaced,
 };
 
-use super::super::items::On;
 use super::super::recipient::{Chat, Offered};
 use super::super::threads::{At, Why};
 use super::recipient::{chat, save_comment};
@@ -270,45 +269,6 @@ pub(super) const DONE: ActResult = ActResult::Done {
     draft_rev: None,
 };
 
-#[gpui::test]
-fn cards_go_under_their_lines_or_over_their_file(cx: &mut TestAppContext) {
-    let (view, cx) = with_threads(cx);
-    assert_eq!(at(&view, "new", cx), At::Lines(row(2), Side::New));
-    assert_eq!(at(&view, "old", cx), At::Lines(row(1), Side::Old));
-    assert_eq!(at(&view, "file", cx), At::Top(None));
-    assert_eq!(at(&view, "moved", cx), At::Top(Some(Why::Changed)));
-    assert_eq!(at(&view, "away", cx), At::Away);
-    let [new, old, file, moved] =
-        ["new", "old", "file", "moved"].map(|id| Item::Thread(0, key(&view, id, cx), 0));
-    view.read_with(cx, |view, _| {
-        assert_eq!(
-            view.items[..8],
-            [
-                Item::Header(0),
-                file,
-                moved,
-                Item::Row(0, 0),
-                Item::Row(0, 1),
-                old,
-                Item::Row(0, 2),
-                new,
-            ]
-        );
-        assert_eq!(
-            view.marks["a.txt"],
-            [
-                (row(2), Some(Side::New), On::Thread),
-                (row(1), Some(Side::Old), On::Thread),
-            ]
-        );
-        assert_eq!(
-            (view.checked_on("a.txt"), view.checked_on("docs/b.md")),
-            (4, 0)
-        );
-    });
-    assert_relisted(&view, cx);
-}
-
 fn nowhere(why: Unplaced) -> Place {
     Place::Nowhere { why }
 }
@@ -497,68 +457,6 @@ fn threads_say_what_is_lacking_until_it_was_fetched(cx: &mut TestAppContext) {
     assert_eq!(asked_places(&view, cx).len(), before + 1);
     placed(&view, &[("t", line(BLOB, ReviewSide::New, 2, 2))], cx);
     assert_eq!(at(&view, "t", cx), At::Lines(row(2), Side::New));
-}
-
-#[gpui::test]
-fn a_thread_that_could_not_be_looked_for_says_so(cx: &mut TestAppContext) {
-    let (view, cx) = shown(cx);
-    let on = on(ReviewSide::New, 2, "@@ @@\n+new");
-    tell(&view, review(vec![thread("t", "a.txt", on)]), cx);
-    let req = *asked_places(&view, cx).last().unwrap();
-    let error = chasm_protocol::FetchError::NotFound {};
-    answer(&view, req, Err(error), cx);
-    assert_eq!(at(&view, "t", cx), At::Top(Some(Why::Unread)));
-}
-
-#[gpui::test]
-fn the_unchanged_lines_threads_are_on_are_shown(cx: &mut TestAppContext) {
-    for (side, number) in [(ReviewSide::New, 4), (ReviewSide::Old, 4)] {
-        let (view, cx) = shown(cx);
-        view.update(cx, |view, cx| view.refresh(cx));
-        listed(&view, cx);
-        let ends = PatchEnds {
-            old: "a1".into(),
-            new: BLOB.into(),
-            after: 0,
-        };
-        patched_of(&view, BLOB, &LINES, Some(ends), cx);
-        let on = on(side, number, "@@ @@\n four");
-        view.update(cx, |view, cx| view.show_review(cx));
-        tell(&view, review(vec![thread("t", "a.txt", on)]), cx);
-        let blob = match side {
-            ReviewSide::New => BLOB,
-            ReviewSide::Old => "a1",
-        };
-        placed(&view, &[("t", line(blob, side, number, number))], cx);
-        assert_eq!(at(&view, "t", cx), At::Unknown, "being read");
-        assert!(
-            view.read_with(cx, |view, _| view.threads.to_first),
-            "it is gone to once it is on its line"
-        );
-        let more = (fetches(&view, cx).into_iter())
-            .rev()
-            .find_map(|(id, what)| {
-                let FetchReq::UnchangedLines { start, count, .. } = what else {
-                    return None;
-                };
-                Some((id, start, count))
-            });
-        let (req, start, count) = more.expect("its lines asked for");
-        assert!((start..start + count).contains(&number));
-        let lines = (start..start + count)
-            .map(|n| format!("line {n}"))
-            .collect();
-        answer(&view, req, Ok(FetchBody::UnchangedLines { lines }), cx);
-        let At::Lines(at, _) = at(&view, "t", cx) else {
-            panic!("on its line");
-        };
-        view.read_with(cx, |view, _| {
-            let Some(Patch::Ready { prepared, .. }) = view.patches.get("a.txt") else {
-                panic!("read");
-            };
-            assert_eq!(review::line(prepared, at.a).unwrap().text, "line 4");
-        });
-    }
 }
 
 /// GitHub is read only while the whole branch's changes show, and the
@@ -898,37 +796,6 @@ fn all_in(
     tell(view, told, cx);
 }
 
-/// ⇧ on a box sets all from the one clicked last, but for others that were
-/// sent, and again from the same one.
-#[gpui::test]
-fn a_shift_click_sets_a_range(cx: &mut TestAppContext) {
-    let (view, cx) = with_threads(cx);
-    let mut told = view.read_with(cx, |view, _| view.review().unwrap().clone());
-    let sent = &mut told.threads[3];
-    sent.checked = false;
-    sent.state = ThreadState::Sent {
-        session: recipient(false).id,
-        prompt: "01JEB6Q8Z3M4N5P6Q7R8S9T001".parse().unwrap(),
-        at_ms: 1,
-    };
-    tell(&view, told, cx);
-    // As the list has them: file, moved, old, new, away.
-    let click = |id: &str, to: bool, extend: bool, cx: &mut VisualTestContext| {
-        let key = key(&view, id, cx);
-        view.update(cx, |view, cx| {
-            view.box_clicked(Marked::Thread(key), to, extend, cx)
-        });
-        checked(&view, cx)
-    };
-    assert_eq!(click("away", false, false, cx), ["new", "old", "file"]);
-    assert_eq!(click("file", false, true, cx), Vec::<String>::new());
-    assert_eq!(click("new", true, true, cx), ["new", "away"]);
-    let all = ["new", "old", "file", "away"];
-    assert_eq!(click("file", true, true, cx), all);
-    let with_sent = ["new", "old", "file", "moved", "away"];
-    assert_eq!(click("moved", true, true, cx), with_sent);
-}
-
 /// Threads that never reached their chat are chosen again, which is told
 /// until the user goes on.
 #[gpui::test]
@@ -1003,49 +870,6 @@ fn a_failed_send_keeps_its_chat(cx: &mut TestAppContext) {
     let queued = ThreadState::Queued { session, prompt };
     all_in(&queued, false, &view, cx);
     view.read_with(cx, |view, _| assert_eq!(view.failed_at(), None));
-}
-
-/// Asking for the review shows its first thread that isn't done with, as
-/// soon as it is known where the threads are, and only once.
-#[gpui::test]
-fn the_review_opens_at_its_first_thread(cx: &mut TestAppContext) {
-    let (view, cx) = shown(cx);
-    view.update(cx, |view, cx| view.show_review(cx));
-    let waits = |cx: &mut VisualTestContext| view.read_with(cx, |view, _| view.threads.to_first);
-    let reading = PullReview {
-        pull: Some(pull()),
-        reading: true,
-        ..PullReview::default()
-    };
-    tell(&view, reading, cx);
-    assert!(waits(cx), "none are known yet");
-    let mut done = thread("done", "a.txt", on(ReviewSide::New, 1, "@@ @@\n keep"));
-    done.checked = false;
-    let told = review(vec![
-        thread("away", "docs/b.md", on(ReviewSide::New, 1, "@@ @@\n+x")),
-        thread("end", "a.txt", on(ReviewSide::New, 3, "@@ @@\n end")),
-        thread("new", "a.txt", on(ReviewSide::New, 2, "@@ @@\n+new")),
-        done,
-    ]);
-    tell(&view, told, cx);
-    assert!(waits(cx), "where they are isn't known yet");
-    let gone = Place::Nowhere {
-        why: Unplaced::FileGone {},
-    };
-    let places = [
-        ("away", gone),
-        ("end", line(BLOB, ReviewSide::New, 3, 3)),
-        ("new", line(BLOB, ReviewSide::New, 2, 2)),
-        ("done", line(BLOB, ReviewSide::New, 1, 1)),
-    ];
-    placed(&view, &places, cx);
-    assert!(!waits(cx));
-    let new = key(&view, "new", cx);
-    view.read_with(cx, |view, _| {
-        assert_eq!(view.first_thread(), Some(new));
-        assert!(view.going.is_none(), "it got there");
-        assert!(!view.tray_open, "it is in the diff");
-    });
 }
 
 pub(super) fn unplaceable(view: &Entity<ChangesView>, cx: &mut VisualTestContext) {

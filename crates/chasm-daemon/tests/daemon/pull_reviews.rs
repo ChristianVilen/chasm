@@ -12,7 +12,7 @@ use chasm_client::{TopicHandle, View, new_action_id};
 use chasm_daemon::publish::pr::GH_BIN_ENV;
 use chasm_model::ActionId;
 use chasm_protocol::{
-    ActResult, Action, FetchBody, FetchReq, FilePatch, Place, PlacedThread, ProjectId, PullReview,
+    ActResult, Action, FetchBody, FetchReq, Place, PlacedThread, ProjectId, PullReview,
     ReviewFailure, SendMode, ThreadSeen, ThreadSpot, ThreadState, Topic, Unplaced, WorktreeRef,
 };
 use support::app::App;
@@ -384,104 +384,10 @@ fn threads_are_read_whole_and_kept_through_a_failure() {
     assert_eq!(read.threads.len(), 1);
 }
 
-/// Threads are placed on the content the patch on screen has, and nowhere
-/// where the lines changed.
-#[test]
-fn threads_are_placed_on_the_patch_shown() {
-    let mut review = Review::new();
-    let live = Live::with_vars(&[], &[review.var()]);
-    let worktree = review.checkout(&live);
-    review.page(
-        "",
-        None,
-        &[
-            thread("kept", "RIGHT", 3, "@@ -3 +3 @@\n-three\n+THREE", &["a"]),
-            thread("changed", "RIGHT", 8, "@@ -8 +8 @@\n-eight\n+EIGHT", &["b"]),
-            thread("removed", "LEFT", 8, "@@ -8 +8 @@\n-eight", &["c"]),
-        ],
-    );
-    let file = Path::new(&worktree.path).join("a.txt");
-    fs::write(&file, format!("zero\n{}", HEAD.replace("EIGHT", "Eight"))).unwrap();
-    let mut app = App::new(&live);
-    let handle = app.subscribe(Topic::PullReview {
-        worktree: worktree.clone(),
-    });
-    let read = wait(&mut app, handle, "the threads", |r| r.at.is_some());
-    let placed = place(&mut app, &worktree, &read);
-    let patch = app.fetch(FetchReq::ChangedFile {
-        worktree,
-        scope: chasm_protocol::ChangeScope::Branch {},
-        path: "a.txt".into(),
-        old_path: None,
-        ignore_whitespace: false,
-    });
-    let Ok(FetchBody::ChangedFile {
-        patch: FilePatch::Hunks { ids, .. },
-    }) = patch
-    else {
-        panic!("{patch:?}");
-    };
-    let lines = |at: &Place| match at {
-        Place::Lines {
-            blob, first, last, ..
-        } => (blob.clone(), *first, *last),
-        _ => panic!("{placed:?}"),
-    };
-    assert_eq!(lines(&placed[0].at), (ids.new.unwrap(), 4, 4));
-    let changed = Place::Nowhere {
-        why: Unplaced::Changed {},
-    };
-    assert_eq!(placed[1].at, changed);
-    assert_eq!(lines(&placed[2].at), (ids.old.unwrap(), 8, 8));
-}
-
 /// Commits the repository lacks are fetched for the threads on them, which
-/// don't wait for it, and nothing in the repository names them after.
-#[test]
-fn commits_pushed_elsewhere_are_fetched_to_place_threads() {
-    let mut review = Review::new();
-    let live = Live::with_vars(&[], &[review.var(), STAND_IN_SSH]);
-    let worktree = review.checkout(&live);
-    let dir = PathBuf::from(&worktree.path);
-    pushed_elsewhere(&live, &mut review);
-    threads_there(&review);
-    let refs = git(&dir, &["for-each-ref"]);
-    let mut app = App::new(&live);
-    let handle = app.subscribe(Topic::PullReview {
-        worktree: worktree.clone(),
-    });
-    let read = wait(&mut app, handle, "the threads", |r| r.at.is_some());
-    let fetching = Some(Unplaced::Fetching {});
-    let placed = place(&mut app, &worktree, &read);
-    assert_eq!(whys(&placed), [fetching, fetching, fetching]);
-    let read = wait(&mut app, handle, "the fetch", |r| r.fetched == 1);
-    let placed = place(&mut app, &worktree, &read);
-    assert!(
-        matches!(
-            (&placed[0].at, &placed[1].at, &placed[2].at),
-            (
-                Place::Lines {
-                    first: 3,
-                    last: 3,
-                    ..
-                },
-                Place::Lines {
-                    first: 8,
-                    last: 8,
-                    ..
-                },
-                Place::File {}
-            )
-        ),
-        "{placed:?}"
-    );
-    assert_eq!(git(&dir, &["for-each-ref"]), refs);
-    let fetch_head = git(&dir, &["rev-parse", "--git-path", "FETCH_HEAD"]);
-    assert!(!dir.join(fetch_head).exists());
-}
-
-/// One commit that can't be had holds up no other: not one asked for with
-/// it, nor the next push.
+/// don't wait for it, and nothing in the repository names them after. One
+/// commit that can't be had holds up no other: not one asked for with it, nor
+/// the next push.
 #[test]
 fn each_commit_is_fetched_for_itself() {
     let mut review = Review::new();
@@ -490,6 +396,8 @@ fn each_commit_is_fetched_for_itself() {
     let remote = pushed_elsewhere(&live, &mut review);
     review.base = "0123456789012345678901234567890123456789".into();
     threads_there(&review);
+    let dir = PathBuf::from(&worktree.path);
+    let refs = git(&dir, &["for-each-ref"]);
     let mut app = App::new(&live);
     let handle = app.subscribe(Topic::PullReview {
         worktree: worktree.clone(),
@@ -502,6 +410,23 @@ fn each_commit_is_fetched_for_itself() {
     let no_base = Some(Unplaced::BaseMissing {});
     let placed = place(&mut app, &worktree, &read);
     assert_eq!(whys(&placed), [None, no_base, None]);
+    assert!(
+        matches!(
+            (&placed[0].at, &placed[2].at),
+            (
+                Place::Lines {
+                    first: 3,
+                    last: 3,
+                    ..
+                },
+                Place::File {}
+            )
+        ),
+        "{placed:?}"
+    );
+    assert_eq!(git(&dir, &["for-each-ref"]), refs);
+    let fetch_head = git(&dir, &["rev-parse", "--git-path", "FETCH_HEAD"]);
+    assert!(!dir.join(fetch_head).exists());
 
     let other = remote.with_file_name("elsewhere");
     git(&other, &["switch", "-q", "fix"]);

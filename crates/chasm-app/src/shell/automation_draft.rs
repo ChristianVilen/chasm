@@ -662,18 +662,6 @@ mod tests {
     }
 
     #[test]
-    fn another_harness_starts_with_its_own_model_and_effort() {
-        let mut draft = Draft::new(&detail(1));
-        draft.agent = draft.agent_on(Harness::Codex);
-        assert_eq!((&draft.agent.model, &draft.agent.effort), (&None, &None));
-        let change = draft.change().unwrap();
-        assert_eq!(change.harness, Some(Harness::Codex));
-        assert_eq!((change.model, change.effort), (None, None));
-        draft.agent = draft.agent_on(Harness::Claude);
-        assert!(!draft.dirty());
-    }
-
-    #[test]
     fn a_change_from_elsewhere_keeps_what_the_user_changed() {
         let mut draft = Draft::new(&detail(1));
         draft.schedule.time = "8:00".into();

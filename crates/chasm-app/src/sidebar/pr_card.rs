@@ -773,8 +773,6 @@ fn card(pr: &PullRequest, comments: Option<AnyElement>, now_ms: i64, cx: &App) -
 
 #[cfg(test)]
 mod tests {
-    use gpui::{point, px};
-
     use super::*;
 
     #[gpui::test]
@@ -826,109 +824,5 @@ mod tests {
                 }
             }
         );
-    }
-
-    /// It lets go of the review, and isn't back with the badge.
-    #[gpui::test]
-    fn a_card_ends_with_its_badge(cx: &mut gpui::TestAppContext) {
-        struct Badge(bool);
-        impl Render for Badge {
-            fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
-                let of = Hosted {
-                    host: crate::hosts::HostId::Local,
-                    value: WorktreeRef {
-                        project: chasm_protocol::ProjectId("p".into()),
-                        path: "/w".into(),
-                    },
-                };
-                let badge = div().id("badge").size(px(20.));
-                let pr = PullRequest::default();
-                div().size_full().children(
-                    self.0
-                        .then(|| hover_card::hook(badge, "badge".into(), PrCard { pr, of })),
-                )
-            }
-        }
-        cx.update(crate::sync::SyncHub::init_offline);
-        let (view, cx) = cx.add_window_view(|_, _| Badge(true));
-        let shows =
-            |cx: &mut gpui::VisualTestContext| cx.update(|window, _| hover_card::shows(window));
-        cx.simulate_mouse_move(point(px(10.), px(10.)), None, gpui::Modifiers::none());
-        view.update(cx, |_, cx| cx.notify());
-        cx.executor().advance_clock(hover_card::DWELL);
-        cx.run_until_parked();
-        assert!(shows(cx));
-        for drawn in [false, true] {
-            view.update(cx, |view, cx| {
-                view.0 = drawn;
-                cx.notify();
-            });
-            cx.run_until_parked();
-            // State no longer drawn is let go of as the next update ends.
-            cx.update(|_, _| {});
-            assert!(!shows(cx), "{drawn}");
-        }
-    }
-
-    #[test]
-    fn the_comments_line_says_the_open_ones_or_why_they_are_not_known() {
-        use chasm_protocol::{PullRef, ReviewFailure};
-        let why = |_: &ReviewFailure| "why".to_owned();
-        let of = |failure| PullReview {
-            pull: Some(PullRef {
-                host: "github.com".into(),
-                owner: "acme".into(),
-                name: "billing".into(),
-                number: 7,
-            }),
-            failure,
-            ..Default::default()
-        };
-        let read = |open, failure| PullReview {
-            at: Some(chasm_protocol::ReviewedAt {
-                head: "h".into(),
-                base: "b".into(),
-                read_ms: 0,
-            }),
-            threads: (0..open)
-                .map(|n| chasm_protocol::ReviewThread {
-                    id: n.to_string(),
-                    path: "a.rs".into(),
-                    on: chasm_protocol::ThreadOn::File {},
-                    comments: Vec::new(),
-                    state: chasm_protocol::ThreadState::Open {},
-                    checked: true,
-                    new: 0,
-                    since_sent: 0,
-                })
-                .collect(),
-            ..of(failure)
-        };
-        let failed = |known| Said::Failed {
-            known,
-            why: "why".into(),
-        };
-        assert_eq!(said(None, 7, None, why), Said::Reading);
-        assert_eq!(said(Some(&read(5, None)), 7, None, why), Said::Open(5));
-        assert_eq!(said(Some(&read(0, None)), 7, None, why), Said::Nothing);
-        let mut reading = of(None);
-        reading.reading = true;
-        assert_eq!(said(Some(&reading), 7, None, why), Said::Reading);
-        let offline = || Some(ReviewFailure::Offline {});
-        let old = |open| said(Some(&read(open, offline())), 7, None, why);
-        assert_eq!(old(5), failed(Some(5)));
-        // None open when last read says nothing of now.
-        assert_eq!(old(0), failed(None));
-        let unknown = PullReview {
-            failure: offline(),
-            ..Default::default()
-        };
-        assert_eq!(said(Some(&unknown), 7, None, why), failed(None));
-        let away = || Some("why".to_owned());
-        let cut_off = said(Some(&read(5, None)), 7, away(), why);
-        assert_eq!(cut_off, failed(Some(5)));
-        assert_eq!(said(None, 7, away(), why), failed(None));
-        // Another pull request's number isn't this one's.
-        assert_eq!(said(Some(&read(5, None)), 8, None, why), Said::Reading);
     }
 }

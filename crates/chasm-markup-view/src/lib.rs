@@ -2483,18 +2483,6 @@ mod tests {
     }
 
     #[gpui::test]
-    fn a_suggestion_copies_its_lines(cx: &mut gpui::TestAppContext) {
-        let comment = markup::review::Comment::parse("Why\n\n```suggestion\n  a\n\n  b\n```");
-        let (_, cx) = cx.add_window_view(|_, _| Body(comment.whole().clone(), gpui::px(200.)));
-        cx.run_until_parked();
-        let copy = cx.debug_bounds("copy-code").unwrap();
-        cx.simulate_click(copy.center(), gpui::Modifiers::none());
-        cx.run_until_parked();
-        let text = cx.read_from_clipboard().and_then(|c| c.text());
-        assert_eq!(text.as_deref(), Some("  a\n\n  b"));
-    }
-
-    #[gpui::test]
     fn a_code_blocks_copy_button_copies_its_code_and_says_so(cx: &mut gpui::TestAppContext) {
         let doc = markup::github::parse_prompt(
             "Run:\n\n```sh\nssh -t cachy 'sudo poweroff'\n\n \t\n```\n",

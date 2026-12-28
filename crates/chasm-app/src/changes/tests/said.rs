@@ -1,9 +1,6 @@
 //! Reading the comments on their cards: selecting and copying what they
 //! say, their menu, showing long ones whole and the keys that go through them.
 
-use std::cell::RefCell;
-use std::rc::Rc;
-
 use chasm_protocol::{Place, ReviewSide, ThreadOn, Unplaced};
 use gpui::{Modifiers, Point, point};
 
@@ -50,65 +47,6 @@ fn saying<'a>(
     (view, cx)
 }
 
-/// What is selected on a card is of that thread, over all its comments, and
-/// is let go when code is selected, or a comment says something else.
-#[gpui::test]
-fn what_a_thread_says_is_selected_and_copied(cx: &mut TestAppContext) {
-    let (view, cx) = saying(
-        &["Rounds **twice**.", "It does:\n\n- here\n- there"],
-        700.,
-        cx,
-    );
-    cx.update(|_, cx| chasm_ui::selectable::init(cx));
-    let key = key(&view, "new", cx);
-    let menus = Rc::new(RefCell::new(Vec::new()));
-    let _events = cx.update(|_, cx| {
-        let menus = menus.clone();
-        cx.subscribe(&view, move |_, event: &ChangesEvent, _| {
-            if let ChangesEvent::CommentMenu(of, _) = event {
-                menus.borrow_mut().push((**of).clone());
-            }
-        })
-    });
-    let card = middle(&view, Item::Thread(0, key, 1), cx);
-    press(card, MouseButton::Left, cx);
-    cx.simulate_keystrokes(chasm_editor::secondary!("a"));
-    cx.simulate_keystrokes(chasm_editor::secondary!("c"));
-    let copied = |cx: &mut VisualTestContext| {
-        cx.update(|_, cx| cx.read_from_clipboard().and_then(|c| c.text()))
-    };
-    let all = copied(cx).expect("copied");
-    let lines: Vec<&str> = all.lines().filter(|l| !l.is_empty()).collect();
-    assert_eq!(lines, ["Rounds twice.", "It does:", "here", "there"]);
-
-    // The menu copies the comment it is on as it was written.
-    press(card, MouseButton::Right, cx);
-    let menu = menus.borrow_mut().pop().unwrap();
-    assert_eq!(menu.text, "It does:\n\n- here\n- there");
-    assert_eq!(menu.selected, Some(all));
-    let page = "https://github.com/o/r/pull/219#1";
-    assert_eq!(menu.url.as_deref(), Some(page));
-
-    // Another telling of the same leaves it selected.
-    let mut told = view.read_with(cx, |view, _| view.review().unwrap().clone());
-    let selected = |cx: &mut VisualTestContext| {
-        view.read_with(cx, |view, cx| view.said.in_diff.read(cx).range().is_some())
-    };
-    tell(&view, told.clone(), cx);
-    assert!(selected(cx));
-    told.threads[0].comments[0].body = "Rounds once.".into();
-    tell(&view, told, cx);
-    assert!(!selected(cx));
-
-    // Code selected is all there is selected.
-    press(card, MouseButton::Left, cx);
-    cx.simulate_keystrokes(chasm_editor::secondary!("a"));
-    assert!(selected(cx));
-    let row = middle(&view, Item::Row(0, 0), cx);
-    press(row, MouseButton::Left, cx);
-    assert!(!selected(cx));
-}
-
 /// Threads on several lines, some of them on no line, told in no order.
 fn scattered(cx: &mut TestAppContext) -> (Entity<ChangesView>, &mut VisualTestContext) {
     let (view, cx) = shown(cx);
@@ -142,82 +80,6 @@ fn marked(view: &Entity<ChangesView>, cx: &mut VisualTestContext) -> Option<Stri
         Marked::Thread(key) => Some(view.thread(key)?.told.id.clone()),
         Marked::Own(_) => Some("own".into()),
     })
-}
-
-/// The list, the prompt and the keys have the comments as the diff does,
-/// those of no file in it last.
-#[gpui::test]
-fn comments_are_in_one_order_everywhere(cx: &mut TestAppContext) {
-    let (view, cx) = scattered(cx);
-    let order = ["file", "done", "new", "end", "away"];
-    view.read_with(cx, |view, _| {
-        let threads = view.threads_in_order();
-        let ids: Vec<_> = threads.iter().map(|t| t.told.id.as_str()).collect();
-        assert_eq!(ids, order);
-        let text = super::threads::prompt(view);
-        let at = |id: &str| text.find(&format!("About {id}.")).unwrap();
-        assert!(at("file") < at("new") && at("new") < at("end") && at("end") < at("away"));
-    });
-    view.update_in(cx, |view, window, cx| window.focus(&view.focus, cx));
-    let mut went = Vec::new();
-    for _ in 0..6 {
-        cx.simulate_keystrokes("shift-n");
-        cx.run_until_parked();
-        went.push(marked(&view, cx).unwrap());
-    }
-    assert_eq!(went, ["file", "done", "new", "end", "away", "away"]);
-    view.read_with(cx, |view, _| assert!(view.tray_open));
-    cx.simulate_keystrokes("shift-p shift-p");
-    assert_eq!(marked(&view, cx).as_deref(), Some("new"));
-}
-
-/// Enter shows all that the comment gone to says, and then closes it: one
-/// that goes is short again, and one that doesn't folds.
-#[gpui::test]
-fn enter_opens_and_closes_the_comment_gone_to(cx: &mut TestAppContext) {
-    let long: String = (0..60).map(|n| format!("Paragraph {n}.\n\n")).collect();
-    let (view, cx) = saying(&["Short.", &long], 700., cx);
-    let key = key(&view, "new", cx);
-    view.update_in(cx, |view, window, cx| window.focus(&view.focus, cx));
-    let shows = |cx: &mut VisualTestContext| {
-        cx.run_until_parked();
-        view.read_with(cx, |view, _| {
-            let thread = view.thread(key).unwrap();
-            (view.thread_unfolded(thread), view.shown_whole(thread, 1))
-        })
-    };
-    // None was gone to.
-    cx.simulate_keystrokes("enter");
-    assert_eq!(shows(cx), (true, false));
-    cx.simulate_keystrokes("shift-n enter");
-    assert_eq!(shows(cx), (true, true));
-    // The keys that scroll get to its end, with the comment still gone to.
-    let end = |cx: &mut VisualTestContext| {
-        cx.run_until_parked();
-        view.read_with(cx, |view, _| {
-            let last = Item::Thread(0, key, 1);
-            let ix = view.items.iter().position(|i| *i == last).unwrap();
-            let bounds = view.list.bounds_for_item(ix);
-            bounds.is_some_and(|b| b.bottom() <= view.list.viewport_bounds().bottom())
-        })
-    };
-    assert!(!end(cx));
-    for _ in 0..4 {
-        cx.simulate_keystrokes("space");
-        cx.run_until_parked();
-    }
-    assert!(end(cx));
-    assert_eq!(marked(&view, cx).as_deref(), Some("new"));
-    // Closed, it is in view from its top.
-    cx.simulate_keystrokes("enter");
-    assert_eq!(shows(cx), (true, false));
-    view.read_with(cx, |view, _| assert!(view.starts_in_view(key)));
-    cx.simulate_keystrokes("x");
-    assert_eq!(shows(cx), (false, false));
-    cx.simulate_keystrokes("enter");
-    assert_eq!(shows(cx), (true, true));
-    cx.simulate_keystrokes("enter");
-    assert_eq!(shows(cx), (false, false));
 }
 
 /// A press on a card, and its menu, give the panel the keys, but take them

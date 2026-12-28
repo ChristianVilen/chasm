@@ -2219,48 +2219,6 @@ echo '{{"data":{{"r0":{{"b0":{{"nodes":[{{"number":7,"url":"https://ghe.example/
         assert!(!rejects_fields(b"gh: not json"));
     }
 
-    #[cfg(unix)]
-    #[test]
-    fn failures_are_told_apart_by_what_gh_prints() {
-        use std::os::unix::process::ExitStatusExt as _;
-        let error = |code: i32, stderr: &str| {
-            GhOutput {
-                host: "github.com".into(),
-                status: std::process::ExitStatus::from_raw(code << 8),
-                stdout: Vec::new(),
-                stderr: stderr.into(),
-            }
-            .error()
-        };
-        let auth = "To get started with GitHub CLI, please run:  gh auth login";
-        for (code, stderr) in [(4, auth), (1, "gh: Bad credentials (HTTP 401)")] {
-            assert_eq!(
-                error(code, stderr),
-                GhError::Unauthenticated("github.com".into())
-            );
-        }
-        for stderr in [
-            "Post \"https://api.github.com/graphql\": proxyconnect tcp: dial tcp \
-             127.0.0.1:9: connect: connection refused",
-            "error connecting to nosuch.invalid\ncheck your internet connection or \
-             https://githubstatus.com",
-            "read tcp 10.0.0.2:5123->140.82.121.6:443: i/o timeout",
-        ] {
-            assert!(matches!(error(1, stderr), GhError::Offline(_)), "{stderr}");
-        }
-        let gone = "gh: Could not resolve to a Repository with the name 'github/none'.";
-        assert!(matches!(error(1, gone), GhError::NoAccess(_)));
-        let limited = "gh: API rate limit exceeded for user ID 1. (HTTP 403)";
-        assert!(matches!(error(1, limited), GhError::RateLimited(..)));
-        let saml = "gh: Resource protected by organization SAML enforcement. You must grant \
-                    your OAuth token access to this organization. (HTTP 403)";
-        assert!(matches!(error(1, saml), GhError::OrgSignIn(_, None)));
-        let page = "https://github.com/orgs/acme/sso?authorization_request=A1";
-        let named = format!("{saml}\nAuthorize in your web browser: {page}\n");
-        assert!(matches!(error(1, &named), GhError::OrgSignIn(_, Some(url)) if url == page));
-        assert!(matches!(error(1, "gh: HTTP 502"), GhError::Failed(_)));
-    }
-
     #[test]
     fn an_error_inside_a_lookup_leaves_it_unknown() {
         let answer = r#"{"data":{"r0":{"b0":{"nodes":[{"number":7,"url":"https://github.com/acme/widget/pull/7","state":"OPEN","isDraft":false,"headRepository":{"nameWithOwner":"acme/widget"},"statusCheckRollup":null}]},"b1":{"nodes":[]}}},

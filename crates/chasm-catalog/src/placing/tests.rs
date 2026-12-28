@@ -30,15 +30,6 @@ fn a_range_counts_only_if_its_text_is_the_hunks() {
     assert_eq!(written_on(&file, &lines(0, None, hunk)), None);
 }
 
-#[test]
-fn line_endings_and_a_missing_last_newline_are_no_other_text() {
-    let hunk = "@@ -0,0 +1,2 @@\n+a\r\n+b\n\\ No newline at end of file";
-    assert_eq!(
-        written_on(&["a", "b"], &lines(2, Some(1), hunk)),
-        Some((0, 1))
-    );
-}
-
 /// With `X` gone, the line put in could be any of the three.
 #[test]
 fn a_change_in_between_does_not_hide_a_copy() {

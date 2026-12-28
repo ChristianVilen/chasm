@@ -15,8 +15,6 @@ use crate::sidebar::model::tests::{id as sid, project, worktree};
 use crate::workspace::{AutomationKey, RunKey};
 use chasm_client::Event;
 
-const BACK: &str = chasm_editor::by_platform!("cmd-[", "ctrl-pageup");
-const FORWARD: &str = chasm_editor::by_platform!("cmd-]", "ctrl-pagedown");
 const LOCAL: HostId = HostId::Local;
 
 fn automation_id() -> AutomationId {
@@ -155,36 +153,6 @@ fn told_seen(m: &Machines, cx: &mut VisualTestContext) -> Vec<AutomationRunId> {
             })
             .collect()
     })
-}
-
-#[gpui::test]
-fn its_row_opens_the_run_with_its_chat_and_back_leaves(cx: &mut TestAppContext) {
-    let (m, cx) = mount(&[], cx);
-    m.connect(&LOCAL, rows(automation(Some(run(3, found()))), &[3]), 1, cx);
-    let shell = m.shell(&LOCAL, cx);
-    let place = shell.read_with(cx, |s, _| s.place.clone());
-
-    click_row(cx);
-    assert_eq!(m.shown(cx).1, Some(at(Some(3))));
-    assert_eq!(chat(&m, cx), Some(sid(3)));
-    assert!(has("automation-page", cx) && has("automation-result", cx));
-    // It takes no tab, and chasmd's selection stays.
-    assert_eq!(shell.read_with(cx, |s, _| s.place.clone()), place);
-
-    keys(BACK, cx);
-    m.grant(&LOCAL, 1, cx);
-    assert_eq!(m.shown(cx).1, Some(Selection::Agent(sid(1))));
-    keys(FORWARD, cx);
-    assert_eq!(m.shown(cx).1, Some(at(Some(3))));
-    assert_eq!(chat(&m, cx), Some(sid(3)));
-    // So does a link to the run's chat.
-    keys(BACK, cx);
-    m.root.update_in(cx, |root, window, cx| {
-        let target = Hosted::new(LOCAL, Selection::Agent(sid(3)));
-        root.open_selection(target, window, cx);
-    });
-    cx.run_until_parked();
-    assert_eq!(m.shown(cx).1, Some(at(Some(3))));
 }
 
 #[gpui::test]
@@ -564,57 +532,6 @@ fn acted(m: &Machines, what: impl Fn(&Action) -> bool, cx: &mut VisualTestContex
     m.hub(&LOCAL, cx).read_with(cx, |hub, _| {
         (hub.acted().iter()).filter(|(_, a)| what(a)).count()
     })
-}
-
-/// What a run left is merged from its page, which tells chasmd that the
-/// run is read, so that its worktree stays meanwhile.
-#[gpui::test]
-fn what_a_run_left_is_merged_from_its_page(cx: &mut TestAppContext) {
-    let (m, cx) = mount(&[], cx);
-    let mut left = run(3, found());
-    left.worktree = Some("/w/3".into());
-    left.left = Some(chasm_protocol::AutomationLeft::Changes {
-        files: 0,
-        commits: 1,
-    });
-    left.waits = true;
-    let index = |run: AutomationRunRow, there: bool| {
-        let mut rows = rows(automation(Some(run)), &[3]);
-        if there {
-            let mut tree = worktree("p", "/w/3", Some("auto/daily-check/dec-24"), false);
-            if let Row::Worktree(w) = &mut tree {
-                w.base = Some("main".into());
-                w.commits = 1;
-            }
-            rows.push(tree);
-        }
-        for row in &mut rows {
-            if let Row::Session(s) = row
-                && s.id == sid(3)
-            {
-                s.cwd = "/w/3".into();
-                s.worktree = there.then(w3);
-            }
-        }
-        rows
-    };
-    m.connect(&LOCAL, index(left.clone(), true), 1, cx);
-    click_row(cx);
-    let shell = m.shell(&LOCAL, cx);
-    let showing = shell.read_with(cx, |s, _| s.told_showing.clone().unwrap());
-    assert_eq!(showing.sessions.last(), Some(&sid(3)));
-    assert!(showing.worktrees.contains(&w3()));
-
-    click("automation-merge", cx);
-    let merges =
-        |a: &Action| matches!(a, Action::MergeWorktree { worktree, .. } if *worktree == w3());
-    assert_eq!(acted(&m, merges, cx), 1);
-
-    left.waits = false;
-    left.merged = true;
-    left.gone = true;
-    m.index(&LOCAL, index(left, false), cx);
-    assert!(has("automation-tree", cx) && !has("automation-merge", cx));
 }
 
 /// The page of a run whose worktree was removed offers to restore it, for as

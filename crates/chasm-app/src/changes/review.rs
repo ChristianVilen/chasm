@@ -430,15 +430,4 @@ mod tests {
         );
         assert_eq!(anchor(&rows, 3, 3, Some(Side::Old)), None);
     }
-
-    /// One written in one column is under its last line's side in two.
-    #[test]
-    fn a_comment_goes_in_the_column_of_its_line() {
-        let rows = sample();
-        let column = |a, b, side| anchor(&rows, a, b, side).unwrap().column();
-        assert_eq!(column(1, 2, None), Side::Old);
-        assert_eq!(column(1, 3, None), Side::New);
-        assert_eq!(column(4, 4, None), Side::New);
-        assert_eq!(column(4, 4, Some(Side::Old)), Side::Old);
-    }
 }

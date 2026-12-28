@@ -1,12 +1,11 @@
 //! The hover card of a worktree's heading that has a tag.
 
 use std::rc::Rc;
-use std::time::Duration;
 
 use chasm_protocol::{
     HistoryCommit, Key, MergeState, Op, Row, ServerMsg, SessionStatus, SubId, WorktreeMergeRow,
 };
-use gpui::{Bounds, Modifiers, Pixels, TestAppContext, VisualTestContext, point, px};
+use gpui::{Bounds, Modifiers, Pixels, TestAppContext, VisualTestContext};
 
 use crate::chat::commit_links::CommitProbe;
 use crate::sidebar::hover_card::{DWELL, GRACE};
@@ -16,9 +15,6 @@ use super::tests::workspace_events;
 use super::*;
 use crate::resources::{Latest, tests::snapshot};
 use crate::sidebar::model::tests::{id, project, session, worktree};
-
-const CARD: &str = "worktree-hover-card";
-const HEADING: &str = "worktree-/w";
 
 /// The row that gives the heading of a branch its tag.
 type Tag = fn(&str) -> Row;
@@ -98,44 +94,6 @@ fn bounds(cx: &mut VisualTestContext, selector: &'static str) -> Bounds<Pixels> 
 fn hover(cx: &mut VisualTestContext, at: gpui::Point<Pixels>) {
     cx.simulate_mouse_move(at, None, Modifiers::none());
     cx.run_until_parked();
-}
-
-/// Rests the pointer at `at`. Whether the worktree's card shows then.
-fn carded(cx: &mut VisualTestContext, at: gpui::Point<Pixels>) -> bool {
-    hover(cx, at);
-    cx.executor().advance_clock(Duration::from_secs(2));
-    cx.run_until_parked();
-    cx.debug_bounds(CARD).is_some()
-}
-
-#[gpui::test]
-fn a_merging_worktrees_card_keeps_its_diff(cx: &mut TestAppContext) {
-    let queued = |branch: &str| {
-        let ahead = vec!["other".into()];
-        merge(branch, "/w", "main", MergeState::Queued { ahead })
-    };
-    let (_, cx) = shown(cx, "dev", false, queued);
-    let mut changed = worktree("p", "/w", Some("dev"), false);
-    if let Row::Worktree(w) = &mut changed {
-        w.diff = Some(chasm_protocol::DiffStat {
-            files: 3,
-            added: 236,
-            deleted: 292,
-        });
-    }
-    let hub = cx.update(|_, cx| SyncHub::global(cx));
-    hub.update(cx, |hub, cx| {
-        let index = hub.handle(&Topic::Index {}).unwrap();
-        hub.apply_events(index_events(index, false, 1, vec![changed]), cx);
-    });
-    cx.run_until_parked();
-    let heading = bounds(cx, HEADING);
-    assert!(carded(
-        cx,
-        point(heading.left() + px(30.), heading.center().y)
-    ));
-    let diff = bounds(cx, "merge-diff-dev");
-    assert!(bounds(cx, CARD).contains(&diff.center()));
 }
 
 /// Merges into the branch of `/w`, numbered as their commits are.

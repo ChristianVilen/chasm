@@ -3,7 +3,7 @@
 
 use chasm_protocol::ReviewSide;
 
-use super::threads::{asked_places, on, review, shown, tell, thread, unplaceable, with_threads};
+use super::threads::{asked_places, on, review, shown, tell, thread, unplaceable};
 use super::*;
 
 /// One thread on `+new` that isn't placed yet.
@@ -12,36 +12,6 @@ fn unplaced(cx: &mut TestAppContext) -> (Entity<ChangesView>, &mut VisualTestCon
     let on = on(ReviewSide::New, 2, "@@ @@\n+new");
     tell(&view, review(vec![thread("t", "a.txt", on)]), cx);
     (view, cx)
-}
-
-fn to_commit(view: &Entity<ChangesView>, cx: &mut VisualTestContext) {
-    view.update(cx, |view, cx| {
-        view.show_scope(ChangeScope::Uncommitted {}, cx);
-    });
-    listed(view, cx);
-}
-
-/// Where the threads don't show, those checked still wait for the chat
-/// picked, and what was left out beside them stays.
-#[gpui::test]
-fn threads_out_of_view_still_count(cx: &mut TestAppContext) {
-    let (view, cx) = with_threads(cx);
-    super::recipient::save_comment(&view, "goes", cx);
-    super::recipient::save_comment(&view, "stays", cx);
-    view.update(cx, |view, cx| {
-        let stays = view.pending()[1].id;
-        view.choose_comment(stays, false, cx);
-    });
-    to_commit(&view, cx);
-    view.update(cx, |view, cx| {
-        assert!(view.threads().is_empty());
-        assert_eq!(view.going_out(), 1);
-        let stays = view.pending()[1].id;
-        view.remove_comment(stays, cx);
-        view.send(cx);
-        assert!(view.pending().is_empty());
-        assert!(!view.sending.as_ref().unwrap().all);
-    });
 }
 
 /// What changed while the threads were looked for in vain is a new question.

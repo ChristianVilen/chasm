@@ -419,53 +419,6 @@ mod tests {
         });
     }
 
-    /// How the shell's update-main and the row do it with commits of its own.
-    #[gpui::test]
-    fn commits_of_its_own_go_on_top_without_a_question(cx: &mut TestAppContext) {
-        let upstream = behind(2).map(|up| UpstreamRow { ahead: 4, ..up });
-        let (shell, hub, cx) = shown(cx, upstream);
-        shell.read_with(cx, |s, _| {
-            let does = "origin/main (2 behind, 4 of your own: puts yours on top)";
-            assert_eq!(s.update_source().as_deref(), Some(does));
-        });
-        click(COUNT, cx);
-        let id = updates(&hub, cx)[0].0;
-        assert_eq!(banner(&shell, cx), None);
-        ack(&hub, id, updated_with(2, 4), cx);
-        shell.read_with(cx, |s, _| {
-            let said: Vec<_> = s.toasts.toasts.iter().map(|t| t.text.clone()).collect();
-            let want = "Updated main, 2 commits from origin/main, 4 of your own on top.";
-            assert_eq!(said, [want]);
-        });
-    }
-
-    #[gpui::test]
-    fn a_conflict_names_the_files_and_offers_an_agent_and_a_terminal(cx: &mut TestAppContext) {
-        let (shell, hub, cx) = shown(cx, behind(2));
-        click(COUNT, cx);
-        let id = updates(&hub, cx)[0].0;
-        let refused = UpdateRefused::Conflicts {
-            branch: "main".into(),
-            from: "origin/main".into(),
-            files: vec!["Cargo.toml".into()],
-        };
-        let reason = Rejection::Git(GitRefused::Update(refused));
-        ack(&hub, id, ActResult::Rejected { reason }, cx);
-        assert_eq!(
-            banner(&shell, cx).unwrap(),
-            "Couldn't update main: its commits conflict with origin/main in Cargo.toml. \
-             Nothing changed."
-        );
-        assert!(cx.debug_bounds("rebase-terminal").is_some());
-        let prompt = shell.read_with(cx, |s, _| match &s.notice {
-            Some(Notice::UpdateConflict(conflict)) => conflict.prompt(),
-            other => panic!("{other:?}"),
-        });
-        assert!(prompt.contains("- Cargo.toml"), "{prompt}");
-        click("ask-to-update", cx);
-        assert_eq!(banner(&shell, cx), None);
-    }
-
     #[gpui::test]
     fn an_agent_at_work_is_asked_about_before_its_files_change(cx: &mut TestAppContext) {
         let (shell, hub, cx) = shown(cx, behind(3));

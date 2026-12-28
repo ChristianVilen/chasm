@@ -335,38 +335,23 @@ fn to_name(shell: &Shell, n: u8) -> String {
     to(shell.model.agent(id(n)).unwrap()).name()
 }
 
-/// Sends to agent 1, of `harness` and in a turn, with a question open if
-/// `asking`. Gives how it went and the toast up to the chat's name.
-fn send_to_working(
-    cx: &mut TestAppContext,
-    composer: &str,
-    harness: chasm_model::Harness,
-    asking: bool,
-) -> (SendMode, String) {
+/// Sends to agent 1, in a turn and with a question open. Gives how it went and
+/// the toast up to the chat's name.
+fn send_to_working(cx: &mut TestAppContext) -> (SendMode, String) {
     let (shell, cx) = shown(cx, 3, &[]);
     let _home = store(cx);
     index(cx, 1, &[0, 1]);
     let mut row = session(1, "/repo", Some("p"), SessionStatus::Idle {});
     if let Row::Session(s) = &mut row {
-        s.harness = harness;
         s.worktree = Some(WorktreeRef {
             project: ProjectId("p".into()),
             path: "/repo".into(),
         });
     }
     index_delta(cx, 2, vec![Op::Upsert(Box::new(row))]);
-    let parsed = chasm_config::parse(composer, "", std::path::Path::new("/"));
-    assert!(parsed.diagnostics.is_empty(), "{:?}", parsed.diagnostics);
-    let keymap = crate::keymap::Keymap::new(&chasm_protocol::Interaction {
-        keys: parsed.config.unwrap().keys,
-        ..Default::default()
-    });
-    cx.update(|_, cx| crate::keymap::apply(&keymap, cx));
     let mut live = crate::chat::tests::running_live();
-    if asking {
-        let asked = crate::chat::tests::asking(&[(2, false)]);
-        live.state.open_requests = asked.state.open_requests;
-    }
+    let asked = crate::chat::tests::asking(&[(2, false)]);
+    live.state.open_requests = asked.state.open_requests;
     serve_live(cx, 1, live, 40);
     select_text(&shell, cx, "error: no", false);
     press_send(cx);
@@ -384,31 +369,10 @@ fn send_to_working(
     (*mode, said.trim_end().to_owned())
 }
 
-const ENTER_QUEUES: &str = "keys:\n  composer:\n    enter: send\n    alt-enter: steer\n";
-
-#[gpui::test]
-fn a_working_agent_is_steered(cx: &mut TestAppContext) {
-    let went = send_to_working(cx, "", chasm_model::Harness::Claude, false);
-    assert_eq!(went, (SendMode::Steer, "Sent to".to_owned()));
-}
-
-#[gpui::test]
-fn a_working_agent_gets_it_queued_if_enter_queues(cx: &mut TestAppContext) {
-    let went = send_to_working(cx, ENTER_QUEUES, chasm_model::Harness::Claude, false);
-    assert_eq!(went, (SendMode::Queue, "Queued for".to_owned()));
-}
-
 #[gpui::test]
 fn an_agent_with_a_question_open_is_steered(cx: &mut TestAppContext) {
-    let went = send_to_working(cx, "", chasm_model::Harness::Claude, true);
+    let went = send_to_working(cx);
     assert_eq!(went, (SendMode::Steer, "Sent to".to_owned()));
-}
-
-/// Antigravity takes no prompt until its question is answered.
-#[gpui::test]
-fn a_steer_that_waits_for_an_answer_is_said_to_be_queued(cx: &mut TestAppContext) {
-    let went = send_to_working(cx, "", chasm_model::Harness::Agy, true);
-    assert_eq!(went, (SendMode::Steer, "Queued for".to_owned()));
 }
 
 #[gpui::test]

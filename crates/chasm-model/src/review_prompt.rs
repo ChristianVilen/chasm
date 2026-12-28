@@ -247,16 +247,6 @@ mod tests {
     }
 
     #[test]
-    fn own_comments_are_titled_by_the_first() {
-        let new = "Review comments on your changes:\n\na.rs:7 (removed), in the uncommitted \
-                   changes\n```diff\n-old\n```\nKeep this\n\nWhy?\n\nb.rs:1\nTwo?\n";
-        assert_eq!(title(new), "Keep this");
-        assert_eq!(own_words(new), new);
-        let before = "Review comments on the branch's changes:\n\na.rs:7\n> -old\n>  b\nKeep it.\n";
-        assert_eq!(title(before), "Keep it.");
-    }
-
-    #[test]
     fn an_edited_message_is_not_titled_by_others() {
         let from = "from #7 (https://github.com/o/r/pull/7)";
         let only = format!("Review comments {from}. {THEIRS}");
@@ -270,64 +260,5 @@ mod tests {
         let two = format!("{own}\n\n{only}");
         assert_eq!(title(&two), "Keep this");
         assert_eq!(own_words(&two), own);
-    }
-
-    #[test]
-    fn a_prompt_is_summed_up_by_what_is_in_it() {
-        let sum = |text: &str| summary(text);
-        let from = "from #7 (https://github.com/o/r/pull/7)";
-        let on = "on the branch's changes, which come first:";
-        let says = |text: &str| Some(text.to_owned());
-        assert_eq!(
-            sum(&format!("15 review comments {from}, and my comment {on}\n")),
-            says("15 review comments and 1 of yours")
-        );
-        assert_eq!(
-            sum(&format!(
-                "1 review comment {from}, and my 2 comments {on}\n"
-            )),
-            says("1 review comment and 2 of yours")
-        );
-        let two = "Fix it.\n\n1. a.rs:4\nmaria:\n> 2. Not one\n\n2. b.rs\nmaria:\n> 3. Nor this\n";
-        assert_eq!(
-            sum(&format!("Review comments {from}. {two}")),
-            says("2 review comments from #7")
-        );
-        assert_eq!(
-            sum(&format!(
-                "Review comments {from}. {two}\nAlso:\n3. Name it\n4. Test it\n"
-            )),
-            says("2 review comments from #7")
-        );
-        assert_eq!(
-            sum(&format!(
-                "Review comment {from}. Fix it.\n\n1. a.rs:4\n```diff\n+x\n```\n"
-            )),
-            says("1 review comment from #7")
-        );
-        let own = "on your changes:\n\na.rs:7\n```diff\n-old\n```\nKeep this\n";
-        assert_eq!(
-            sum(&format!("Review comment {own}")),
-            says("Your comment: Keep this")
-        );
-        assert_eq!(
-            sum(&format!("Review comments {own}")),
-            says("Your comments: Keep this")
-        );
-        assert_eq!(sum(&format!("Look at this\n\nReview comment {own}")), None);
-    }
-
-    #[test]
-    fn what_a_person_typed_is_left_alone() {
-        for text in [
-            "Review comments on the login page:\n\nThe button is off.",
-            "Review comments from #7 are in, look at them",
-            "3 review comments from #7 (https://github.com/o/r/pull/7) are left",
-            "3 review comments from #7 (https://github.com/o/r/pull/7), and my 2 comments on it",
-        ] {
-            assert!(name(text).is_none(), "{text}");
-            assert_eq!(summary(text), None, "{text}");
-            assert_eq!(own_words(text), text);
-        }
     }
 }

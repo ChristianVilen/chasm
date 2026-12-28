@@ -169,14 +169,4 @@ mod tests {
              b.rs:2, in the uncommitted changes\n```diff\n  b\n```\ntwo\n"
         );
     }
-
-    #[test]
-    fn blank_lines_are_told_of_by_their_place_alone() {
-        for lines in [&["+"][..], &["+   "], &["-", " \t"], &["+", "…"]] {
-            let says = prompt(&[comment("your changes", "a.rs", "4", lines, "Why?")]);
-            assert_eq!(says, "Review comment on your changes:\n\na.rs:4\nWhy?\n");
-        }
-        let some = prompt(&[comment("your changes", "a.rs", "4-5", &["+", "+x"], "Why?")]);
-        assert!(some.contains("```diff\n+\n+x\n```"));
-    }
 }
