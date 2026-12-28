@@ -808,7 +808,7 @@ impl Walk<'_> {
         let own = label(n);
         // The arrow at the end of a row says nothing that the row doesn't.
         let arrow = own == "chevron" && n.traits.has(Traits::DISABLED);
-        if is_keyboard(n) || arrow {
+        if is_keyboard(n) || arrow || is_symbol(self.nodes, n) {
             return;
         }
         // Of how the system builds an alert.
@@ -871,12 +871,19 @@ impl Walk<'_> {
     }
 }
 
+/// Whether it is the picture in a tab that has a name. iOS calls it by what the
+/// symbol shows, such as "Gear shape, filled", which nobody reads there.
+fn is_symbol(nodes: &[Node], n: &Node) -> bool {
+    let tab = n.parent.and_then(|p| nodes.get(p as usize));
+    n.kind == "Image" && tab.is_some_and(|tab| tab.kind == "Tab" && !label(tab).is_empty())
+}
+
 /// Adds the texts within element `i` that aren't of something to act on by
 /// itself, each once.
 fn texts_within(nodes: &[Node], children: &[Vec<usize>], i: usize, texts: &mut Vec<String>) {
     for &c in &children[i] {
         let n = &nodes[c];
-        if acts(n) || is_keyboard(n) {
+        if acts(n) || is_keyboard(n) || is_symbol(nodes, n) {
             continue;
         }
         for text in [
@@ -1412,6 +1419,20 @@ mod tests {
                 )
             })
             .collect()
+    }
+
+    #[test]
+    fn a_tab_is_named_without_its_symbol() {
+        let bar = tree(vec![
+            node(1, None, "", "Tab Bar"),
+            node(2, Some(0), "Tab", "Jobs"),
+            node(3, Some(1), "Image", "Checklist with checkmarks"),
+            node(4, Some(0), "Tab", ""),
+            node(5, Some(3), "Image", "Gear shape"),
+        ]);
+        let tabs = lines(&brief(&bar));
+        let tabs: Vec<_> = tabs.iter().filter(|l| !l.contains("Tab Bar")).collect();
+        assert_eq!(tabs, ["e2 tab:Jobs", "e4 tab:Gear shape"]);
     }
 
     #[test]
