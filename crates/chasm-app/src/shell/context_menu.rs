@@ -102,7 +102,11 @@ impl Shell {
                 (!rows.is_empty()).then(|| menu::chosen_menu(&rows, workers, ctx, &menu.opened))
             }
             MenuTarget::SnoozeTime(from) => self.snooze_time_menu(from, &menu.time, ctx),
-            MenuTarget::Process { pid, start_us } => {
+            MenuTarget::Process {
+                pid,
+                start_us,
+                line,
+            } => {
                 let jobs = crate::resources::Latest::get_for(self.host.id(), cx)?;
                 let job = jobs
                     .jobs
@@ -114,11 +118,12 @@ impl Shell {
                     job,
                     scope,
                     self.server_ports(cx).as_ref(),
+                    &|port| Some(self.port_browser(port, *line, cx)?.0),
                     can_act,
                     sidebar::now_ms(),
                 ))
             }
-            MenuTarget::Jobs(keys) => {
+            MenuTarget::Jobs(keys, line) => {
                 let jobs = crate::resources::Latest::get_for(self.host.id(), cx)?;
                 let listed: Vec<&chasm_protocol::Job> = (keys.iter())
                     .filter_map(|&(pid, start_us)| {
@@ -132,10 +137,14 @@ impl Shell {
                 let scope = live_scope(&jobs, first.filter(|_| same));
                 let server = self.server_ports(cx);
                 let server = server.as_ref();
+                let beside =
+                    |port: &crate::resources::LinePort| Some(self.port_browser(port, *line, cx)?.0);
                 let now = sidebar::now_ms();
                 Some(match listed.as_slice() {
-                    [one] => menu::process_menu(&jobs.jobs, one, scope, server, can_act, now),
-                    _ => menu::jobs_menu(&jobs.jobs, &listed, scope, server),
+                    [one] => {
+                        menu::process_menu(&jobs.jobs, one, scope, server, &beside, can_act, now)
+                    }
+                    _ => menu::jobs_menu(&jobs.jobs, &listed, scope, server, &beside),
                 })
             }
             MenuTarget::NeedsYou(project) => {

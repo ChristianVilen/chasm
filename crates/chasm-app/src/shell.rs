@@ -94,6 +94,7 @@ mod opening_tests;
 mod past_sessions;
 mod peers;
 mod popup;
+mod port_links;
 mod prefix_mode;
 mod processes;
 mod profiles;
@@ -3057,9 +3058,6 @@ impl Shell {
             }
             SidebarEvent::Automation(id, act) => self.do_with_automation(id, act, cx),
             SidebarEvent::StopRun(run) => self.stop_automation_run(run, cx),
-            SidebarEvent::OpenPort(port) => {
-                self.open_server_page(port, cx);
-            }
             SidebarEvent::DragOver(at) => self.project_dragged(at, cx),
             SidebarEvent::DropProject(project, fallback) => {
                 self.project_dropped(project, fallback, cx)
@@ -3099,6 +3097,7 @@ impl Shell {
             | SidebarEvent::OpenChanges(..)
             | SidebarEvent::OpenReview(_)
             | SidebarEvent::OpenMerge(..)
+            | SidebarEvent::OpenPort { .. }
             | SidebarEvent::HideSidebar
             | SidebarEvent::Mention(_)
             | SidebarEvent::MentionWorktree(_)
@@ -7273,6 +7272,15 @@ impl Root {
         {
             return;
         }
+        // The chat a port's page opens beside, which shows then.
+        let beside = match &event {
+            SidebarEvent::OpenPort {
+                port,
+                line,
+                outside: false,
+            } => (self.shell_for(&host)).and_then(|s| s.read(cx).port_browser(port, *line, cx)),
+            _ => None,
+        };
         if host != self.active_host {
             // Mentions stay strictly scoped within the active host.
             if matches!(
@@ -7306,7 +7314,7 @@ impl Root {
                     | SidebarEvent::NewShell(_)
                     | SidebarEvent::ShowWorktreeOp(_)
             );
-            if switches {
+            if switches || beside.is_some() {
                 // Automations have a section of their own above the hosts.
                 if !matches!(
                     event,
@@ -7337,6 +7345,12 @@ impl Root {
                         s.allow_mark_seen_for(id, cx);
                     }
                 });
+            }
+        }
+        if let Some((session, _)) = beside {
+            self.traversal = None;
+            if let Some(shell) = self.shell_for(&host).cloned() {
+                shell.update(cx, |s, cx| s.allow_mark_seen_for(session, cx));
             }
         }
         if matches!(event, SidebarEvent::Settings) {
@@ -7373,6 +7387,11 @@ impl Root {
                     this.insert_mention(mention.text(), window, cx);
                 }
             }
+            SidebarEvent::OpenPort {
+                port,
+                line,
+                outside,
+            } => this.open_port(&port, line, outside, window, cx),
             event => this.sidebar_event(event, cx),
         });
     }

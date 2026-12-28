@@ -524,7 +524,7 @@ impl Shell {
         (crate::resources::Ports::every(&jobs).into_iter())
             .map(|(port, job)| palette::PortItem {
                 place: (server.as_ref()).map(|s| s.place(port.listener.port)),
-                target: port,
+                beside: self.port_browser(&port, None, cx).map(|(_, name)| name),
                 command: job.command.clone(),
                 owner: match &job.owner {
                     JobOwner::Agent { session } => {
@@ -537,6 +537,7 @@ impl Shell {
                         .map_or_else(|| "shell".to_owned(), |(_, g)| g.label.clone()),
                     JobOwner::Stray {} => "outside Chasm".to_owned(),
                 },
+                target: port,
             })
             .collect()
     }
@@ -738,6 +739,7 @@ impl Shell {
                 };
                 let (PaletteEvent::Chose(_, key)
                 | PaletteEvent::Port(_, key, _)
+                | PaletteEvent::PortOutside(_, key, _)
                 | PaletteEvent::Stop(_, key, _)
                 | PaletteEvent::Watch(_, key, _)
                 | PaletteEvent::Wakeup(_, key, _)
@@ -759,6 +761,7 @@ impl Shell {
                         Some(handle),
                         PaletteEvent::Chose(..)
                         | PaletteEvent::Port(..)
+                        | PaletteEvent::PortOutside(..)
                         | PaletteEvent::Stop(..)
                         | PaletteEvent::Watch(..)
                         | PaletteEvent::Wakeup(..)
@@ -770,7 +773,7 @@ impl Shell {
                 }
                 // A list chosen from the commands counts as run there.
                 match event {
-                    PaletteEvent::Port(_, _, true) => {
+                    PaletteEvent::Port(_, _, true) | PaletteEvent::PortOutside(_, _, true) => {
                         palette::remember(&mut this.palette_recent, "open-port")
                     }
                     PaletteEvent::Stop(_, _, true) => {
@@ -792,24 +795,24 @@ impl Shell {
                 }
                 match event {
                     PaletteEvent::Chose(item, _) => this.run_item(item, window, cx),
-                    PaletteEvent::Port(port, ..)
+                    PaletteEvent::Port(port, ..) | PaletteEvent::PortOutside(port, ..)
                         if !crate::resources::Latest::get_for(this.host.id(), cx)
                             .is_some_and(|s| port.target.is_current(&s)) =>
                     {
                         this.toast("Port changed. Choose a port again.", None, cx);
                     }
-                    PaletteEvent::Port(port, ..) if !this.host.id().is_local() => {
-                        let number = port.target.listener.port;
-                        let then = match port.target.can_open() {
-                            true => PortUse::Open(crate::remote_ports::page(number)),
-                            false => PortUse::CopyHost,
-                        };
-                        this.use_port(number, then, cx);
+                    PaletteEvent::Port(port, ..) | PaletteEvent::PortOutside(port, ..)
+                        if port.target.can_open() =>
+                    {
+                        let outside = matches!(event, PaletteEvent::PortOutside(..));
+                        this.open_port(&port.target, None, outside, window, cx)
                     }
-                    PaletteEvent::Port(port, ..) if port.target.can_open() => {
-                        crate::dev_control::open_url(&port.target.external_url(), cx)
+                    PaletteEvent::Port(port, ..) | PaletteEvent::PortOutside(port, ..)
+                        if !this.host.id().is_local() =>
+                    {
+                        this.use_port(port.target.listener.port, PortUse::CopyHost, cx)
                     }
-                    PaletteEvent::Port(port, ..) => {
+                    PaletteEvent::Port(port, ..) | PaletteEvent::PortOutside(port, ..) => {
                         let text = port.target.raw_host();
                         if !crate::dev_control::enabled() {
                             cx.write_clipboard(

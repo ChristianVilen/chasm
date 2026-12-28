@@ -643,11 +643,15 @@ impl Shell {
         let model = self.model.clone();
         let shell = cx.entity_id();
         let me = cx.entity().downgrade();
-        let open_port = (!self.host.id().is_local()).then(|| -> res::OpenServerPort {
-            Rc::new(move |port, cx| {
-                let _ = me.update(cx, |this, cx| this.open_server_page(port, cx));
-            })
-        });
+        let hints = Self::port_hints(me.clone());
+        let ports = res::PortLinks {
+            open: Rc::new(move |port, outside, window, cx| {
+                let _ = me.update(cx, |this, cx| {
+                    this.open_port(port, None, outside, window, cx)
+                });
+            }),
+            hint: Rc::new(move |port, cx| hints(port, None, cx)),
+        };
         let Some(open) = &mut self.processes else {
             return false;
         };
@@ -659,7 +663,7 @@ impl Shell {
             let w = section.group.clone();
             let view = match old.iter().position(|(o, _)| *o == w) {
                 Some(at) => old.swap_remove(at).1,
-                None => cx.new(|cx| TableView::new(shell, open_port.clone(), cx)),
+                None => cx.new(|cx| TableView::new(shell, ports.clone(), cx)),
             };
             view.update(cx, |t, cx| t.set(s, &model, section, stop.clone(), cx));
             open.tables.push((w, view));

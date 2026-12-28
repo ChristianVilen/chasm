@@ -193,7 +193,7 @@ def exercise(stack):
     assert request(docs.replace(a.name, b.name)) == 404
 
     shortcut = "shift-cmd-p" if sys.platform == "darwin" else "ctrl-shift-p"
-    demo("keys", shortcut, *"open", "space", *"port", "enter", *str(port), "enter")
+    demo("keys", shortcut, *"open", "space", *"port", "enter", *str(port), "shift-enter")
     assert demo("opened") == login
     session = fixture["session_stream"]
     demo("click-id", f"worktree-agent-{session}")

@@ -331,14 +331,16 @@ pub enum MenuTarget {
     /// number.
     GithubItem(ProjectId, u64),
     /// A job, by the process that names it: a runaway's chip, or a
-    /// line's ports of one job.
+    /// line's ports of one job. `line` is the agent whose line it was
+    /// opened on.
     Process {
         pid: i32,
         start_us: u64,
+        line: Option<SessionId>,
     },
     /// The jobs listening on a line's ports, by the processes that name
-    /// them.
-    Jobs(Vec<(i32, u64)>),
+    /// them, and the agent whose line it is.
+    Jobs(Vec<(i32, u64)>, Option<SessionId>),
     /// A terminal, at a link when `link`, with text selected when there is
     /// a chat to add it to.
     Terminal {
@@ -1567,6 +1569,7 @@ pub fn process_menu(
     job: &chasm_protocol::Job,
     scope: Option<WorktreeRef>,
     server: Option<&ServerPorts>,
+    beside: Beside,
     can_act: bool,
     now_ms: i64,
 ) -> Vec<MenuItem<Pick>> {
@@ -1594,7 +1597,7 @@ pub fn process_menu(
     let ports = crate::resources::ordered(crate::resources::line_ports(job, &shared).collect());
     if !ports.is_empty() {
         items.push(separator());
-        items.extend(port_items(&ports, server));
+        items.extend(port_items(&ports, server, beside));
     }
     let pick = Pick::DismissRunaway {
         pid: job.pid,
@@ -1641,6 +1644,7 @@ pub fn jobs_menu(
     jobs: &[&chasm_protocol::Job],
     scope: Option<WorktreeRef>,
     server: Option<&ServerPorts>,
+    beside: Beside,
 ) -> Vec<MenuItem<Pick>> {
     let mut items = Vec::new();
     let shared = crate::resources::shared_ports(all);
@@ -1652,7 +1656,7 @@ pub fn jobs_menu(
     );
     for job in jobs {
         let own = ports.iter().filter(|p| p.job == (job.pid, job.start_us));
-        let actions = port_items(own, server);
+        let actions = port_items(own, server, beside);
         if !actions.is_empty() {
             items.push(heading(job.command.clone()));
             items.extend(actions);
@@ -1665,17 +1669,26 @@ pub fn jobs_menu(
     items
 }
 
+/// The agent whose chat a port's page opens beside, if one can show it.
+type Beside<'a> = &'a dyn Fn(&crate::resources::LinePort) -> Option<SessionId>;
+
+const OPEN_BESIDE: &str = "Open in Chasm's browser";
+const OPEN_OUTSIDE: &str = "Open in the system browser";
+
 /// What a job's menu offers for each port it listens on: a web page
 /// opens or its URL copies, anything else copies as `localhost:PORT`, and
-/// one not yet probed offers both. A `server`'s are forwarded for it.
+/// one not yet probed offers both. Where a page can open `beside` a chat,
+/// the menu offers either browser, as a link's does. A `server`'s are
+/// forwarded for it.
 fn port_items<'a>(
     ports: impl IntoIterator<Item = &'a crate::resources::LinePort>,
     server: Option<&ServerPorts>,
+    beside: Beside,
 ) -> Vec<MenuItem<Pick>> {
     let mut items = Vec::new();
     for p in ports {
         if let Some(server) = server {
-            items.extend(server_port_items(p, server));
+            items.extend(server_port_items(p, server, beside(p)));
             continue;
         }
         let host = p.raw_host();
@@ -1689,19 +1702,23 @@ fn port_items<'a>(
             let url = p.external_url();
             let named = p.named_address();
             let address = named.unwrap_or(&host);
-            items.push(item(
-                format!("Open {address}"),
-                None,
-                Pick::OpenUrl(url.clone()),
-            ));
+            let session = beside(p);
+            let open = Pick::OpenUrl(url.clone());
+            if let Some(session) = session {
+                let pick = Pick::OpenBeside(session, p.raw_url());
+                items.push(item(OPEN_BESIDE, Some(host.clone()), pick));
+                items.push(item(OPEN_OUTSIDE, Some(address.to_owned()), open));
+            } else {
+                items.push(item(format!("Open {address}"), None, open));
+            }
             let detail = named.map(|_| format!(":{}", p.listener.port));
             items.push(item("Copy URL", detail.clone(), Pick::Copy(url)));
             if named.is_some() && p.raw_available {
-                items.push(item(
-                    format!("Open {host}"),
-                    None,
-                    Pick::OpenUrl(p.raw_url()),
-                ));
+                let label = match session {
+                    Some(_) => format!("Open {host} in the system browser"),
+                    None => format!("Open {host}"),
+                };
+                items.push(item(label, None, Pick::OpenUrl(p.raw_url())));
                 items.push(item("Copy localhost URL", detail, Pick::Copy(p.raw_url())));
             }
         }
@@ -1709,16 +1726,28 @@ fn port_items<'a>(
     items
 }
 
-/// What a menu offers for a port of `server`.
-fn server_port_items(p: &crate::resources::LinePort, server: &ServerPorts) -> Vec<MenuItem<Pick>> {
+/// What a menu offers for a port of `server`, whose page can open beside
+/// the chat of `beside`.
+fn server_port_items(
+    p: &crate::resources::LinePort,
+    server: &ServerPorts,
+    beside: Option<SessionId>,
+) -> Vec<MenuItem<Pick>> {
     let port = p.listener.port;
     let pick = |pick| Pick::ServerPort(port, pick);
     let local = server.local(port);
     let here = local.map(|local| format!("localhost:{local}"));
     let mut items = Vec::new();
     if p.can_open() {
-        items.push(item(format!("Open :{port}"), here, pick(PortPick::Open)));
         let detail = Some(format!(":{port}"));
+        if let Some(session) = beside {
+            let open = Pick::OpenBeside(session, p.raw_url());
+            items.push(item(OPEN_BESIDE, detail.clone(), open));
+            let at = here.or_else(|| detail.clone());
+            items.push(item(OPEN_OUTSIDE, at, pick(PortPick::Open)));
+        } else {
+            items.push(item(format!("Open :{port}"), here, pick(PortPick::Open)));
+        }
         items.push(item("Copy URL", detail, pick(PortPick::CopyUrl)));
     } else if let Some(here) = here {
         let detail = Some(format!("{} :{port}", server.server));
@@ -1780,16 +1809,12 @@ fn link_menu(uri: &str, remote: bool) -> Vec<MenuItem<Pick>> {
 pub fn web_link_menu(url: &str, browser: Option<SessionId>) -> Vec<MenuItem<Pick>> {
     let beside = browser.map(|session| {
         let pick = Pick::OpenBeside(session, url.to_owned());
-        item("Open in Chasm's browser", None, pick)
+        item(OPEN_BESIDE, None, pick)
     });
     beside
         .into_iter()
         .chain([
-            item(
-                "Open in the system browser",
-                None,
-                Pick::OpenUrl(url.to_owned()),
-            ),
+            item(OPEN_OUTSIDE, None, Pick::OpenUrl(url.to_owned())),
             item("Copy link", None, Pick::Copy(url.to_owned())),
         ])
         .collect()
@@ -2711,6 +2736,7 @@ pub(crate) mod tests {
             &job(serde_json::json!({"Command": {}}), 1),
             None,
             None,
+            &|_| None,
             true,
             0,
         );
@@ -2730,6 +2756,7 @@ pub(crate) mod tests {
             &job(serde_json::json!({"Command": {}}), 3),
             None,
             None,
+            &|_| None,
             false,
             0,
         );
@@ -2742,6 +2769,7 @@ pub(crate) mod tests {
             &job(serde_json::json!({"Runtime": {}}), 1),
             None,
             None,
+            &|_| None,
             true,
             0,
         );

@@ -584,9 +584,15 @@ impl LinePort {
             .map_or_else(|| self.raw_url(), str::to_owned)
     }
 
-    /// Neither WebKit host pins named domains to loopback through redirects.
+    /// The address the preview shows it at, for a confirmed web page.
     pub fn preview_url(&self) -> Option<String> {
-        (self.is_web() && self.raw_available).then(|| self.raw_url())
+        self.is_web().then(|| self.beside_url()).flatten()
+    }
+
+    /// The address the preview opens it at when chosen. Always the raw one:
+    /// neither WebKit host pins named domains to loopback through redirects.
+    pub fn beside_url(&self) -> Option<String> {
+        (self.can_open() && self.raw_available).then(|| self.raw_url())
     }
 
     pub fn is_web(&self) -> bool {

@@ -210,8 +210,13 @@ pub enum SidebarEvent {
     /// The + of a project's heading.
     OpenBranch(ProjectId),
     CloseShell(TerminalId),
-    /// A web page's port on a server: opens it on this machine.
-    OpenPort(u16),
+    /// A web page's port on the line of the agent `line`, or on another's:
+    /// opens it beside a chat, or in the system browser if `outside`.
+    OpenPort {
+        port: Box<crate::resources::LinePort>,
+        line: Option<SessionId>,
+        outside: bool,
+    },
     ToggleFold(ProjectId),
     /// Folds or unfolds the workers of the lead with this session.
     ToggleWorkers(SessionId),
@@ -304,6 +309,10 @@ impl SidebarEvent {
     }
 }
 
+/// What a click on a web page's port does, on the line of an agent if any.
+pub type PortHint =
+    Rc<dyn Fn(&crate::resources::LinePort, Option<SessionId>, &gpui::App) -> String>;
+
 /// How a click chooses a session's line with others.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ChooseBy {
@@ -390,6 +399,7 @@ pub struct Props<'a> {
     pub ports: &'a crate::resources::Ports,
     /// The server they are on; `None` for this machine.
     pub server: Option<&'a crate::remote_ports::ServerPorts>,
+    pub port_hint: &'a PortHint,
     /// The lines of processes Chasm didn't start.
     pub strays: &'a crate::resources::Strays,
     /// The key that opens a project, as the empty sidebar names it.

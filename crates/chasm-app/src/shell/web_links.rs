@@ -24,7 +24,7 @@ use super::terminal_links::{LinkRoute, Place, route_for_host};
 use super::*;
 
 /// The click that opens a local page in the system browser.
-const SYSTEM_CLICK: &str = chasm_editor::by_platform!("⇧-click", "Shift-click");
+pub(super) const SYSTEM_CLICK: &str = chasm_editor::by_platform!("⇧-click", "Shift-click");
 
 /// The most characters of a URL its tooltip shows.
 const URL_SHOWN: usize = 100;
@@ -47,7 +47,7 @@ impl Shell {
     }
 
     /// The agent whose browser shows a local page linked in `from`.
-    fn web_link_browser(&self, from: LinkFrom, cx: &App) -> Option<(SessionId, String)> {
+    pub(super) fn web_link_browser(&self, from: LinkFrom, cx: &App) -> Option<(SessionId, String)> {
         if !browser::available() {
             return None;
         }

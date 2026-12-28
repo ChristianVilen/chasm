@@ -325,7 +325,7 @@ pub(super) fn agent_line(
     });
     // Before the tail, which keeps it clear of the hover strip.
     let chip = (cx.props.chips.agent(a.id, &a.beside))
-        .map(|c| runaway(format!("heat-{}", a.id), c, false, cx));
+        .map(|c| runaway(format!("heat-{}", a.id), c, false, Some(a.id), cx));
     // A chip takes the ports' place: their job's menu still lists them.
     let ports = chip
         .is_none()
@@ -333,6 +333,7 @@ pub(super) fn agent_line(
             ports_badge(
                 &format!("ag-{}", a.id),
                 &cx.props.ports.agent(a.id, &a.beside),
+                Some(a.id),
                 style::ty::UI,
                 cx,
             )
@@ -616,19 +617,22 @@ pub(super) fn marker(
 }
 
 /// A runaway's chip on a line or, `bare`, a folded heading: a click opens
-/// the agent's menu, or the job's.
+/// the agent's menu, or the job's. `line` is the agent whose line it is on.
 pub(super) fn runaway(
     id: String,
     chip: &crate::resources::Chip,
     bare: bool,
+    line: Option<SessionId>,
     cx: &Ctx,
 ) -> Stateful<Div> {
     let on_open = cx.on_event.clone();
     let target = match chip.target {
         crate::resources::ChipTarget::Agent(session) => menu::MenuTarget::Session(session),
-        crate::resources::ChipTarget::Job { pid, start_us } => {
-            menu::MenuTarget::Process { pid, start_us }
-        }
+        crate::resources::ChipTarget::Job { pid, start_us } => menu::MenuTarget::Process {
+            pid,
+            start_us,
+            line,
+        },
     };
     let chip = crate::resources::view::chip(id, chip, bare).on_click(
         move |event: &ClickEvent, window, cx| {
@@ -731,10 +735,10 @@ pub(super) fn terminal_line(
             }),
         )
     });
-    let chip = chip.map(|c| runaway(format!("heat-{id}"), c, false, cx));
+    let chip = chip.map(|c| runaway(format!("heat-{id}"), c, false, None, cx));
     let ports = chip
         .is_none()
-        .then(|| ports_badge(&id, ports, style::ty::CAPTION.mono(), cx))
+        .then(|| ports_badge(&id, ports, None, style::ty::CAPTION.mono(), cx))
         .flatten();
     // What the close button covers: as wide as it, so the chip before it
     // stays in view under the pointer.
@@ -814,13 +818,15 @@ impl Reach {
 }
 
 /// A line's ports: the first, a web page's in the accent, and how many
-/// more, which its tooltip lists. A click opens a web page; any other,
-/// or a right-click, opens the menu of the job listening, which offers
-/// to open or copy each of its ports. A server's port forwarded to this
-/// machine has an arrow, as [`Reach`] says.
+/// more, which its tooltip lists. A click opens a web page, beside the
+/// chat of the agent `line` whose line it is, or with Shift in the system
+/// browser; on any other port it, or a right-click on each, opens the menu
+/// of the job listening, which offers to open or copy each of its ports. A
+/// server's port forwarded to this machine has an arrow, as [`Reach`] says.
 pub(super) fn ports_badge(
     id: &str,
     ports: &[crate::resources::LinePort],
+    line: Option<SessionId>,
     base: style::ty::Type,
     cx: &Ctx,
 ) -> Option<Stateful<Div>> {
@@ -832,11 +838,12 @@ pub(super) fn ports_badge(
         [(pid, start_us)] => menu::MenuTarget::Process {
             pid: *pid,
             start_us: *start_us,
+            line,
         },
-        _ => menu::MenuTarget::Jobs(jobs),
+        _ => menu::MenuTarget::Jobs(jobs, line),
     };
     let server = cx.props.server;
-    let mut tip: Vec<String> = ports
+    let tip: Vec<String> = ports
         .iter()
         .map(|p| {
             let (page, host) = match server {
@@ -853,12 +860,18 @@ pub(super) fn ports_badge(
             }
         })
         .collect();
-    tip.push(if first.is_web() {
-        "Click to open · Right-click for more options".to_owned()
-    } else {
-        "Click to open or copy".to_owned()
-    });
-    let tip = SharedString::from(tip.join("\n"));
+    let listed = tip.join("\n");
+    let hint = cx.props.port_hint.clone();
+    let tip = {
+        let first = first.clone();
+        move |cx: &gpui::App| match first.is_web() {
+            true => format!(
+                "{listed}\n{}\nRight-click for more options",
+                hint(&first, line, cx)
+            ),
+            false => format!("{listed}\nClick to open or copy"),
+        }
+    };
     let color = if first.is_web() {
         style::accent()
     } else {
@@ -867,7 +880,6 @@ pub(super) fn ports_badge(
     let (on_click, on_right) = (cx.on_event.clone(), cx.on_event.clone());
     let (click_target, right_target) = (target.clone(), target);
     let number = first.listener.port;
-    let is_remote = server.is_some();
     let reach = Reach::of(number, server, cx.props.width);
     let more_forwarded = server.is_some_and(|s| {
         (ports.iter().skip(1))
@@ -888,13 +900,19 @@ pub(super) fn ports_badge(
         .items_center()
         .gap(style::r(3.))
         .cursor_pointer()
-        .tooltip_beside(move |_, cx| crate::tooltip::text(tip.clone(), cx))
+        .tooltip_beside(move |_, cx| {
+            let tip = tip(cx);
+            crate::tooltip::text(tip, cx)
+        })
         .on_click(move |event: &ClickEvent, window, cx| {
             cx.stop_propagation();
-            if first.is_web() && is_remote {
-                on_click(SidebarEvent::OpenPort(number), window, cx);
-            } else if first.is_web() {
-                crate::dev_control::open_url(&first.external_url(), cx);
+            if first.is_web() {
+                let open = SidebarEvent::OpenPort {
+                    port: Box::new(first.clone()),
+                    line,
+                    outside: event.modifiers().shift,
+                };
+                on_click(open, window, cx);
             } else {
                 on_click(
                     SidebarEvent::OpenMenu(
@@ -947,11 +965,12 @@ pub(super) fn stray_line(stray: &crate::resources::StrayLine, cx: &Ctx) -> State
     let target = menu::MenuTarget::Process {
         pid: stray.pid,
         start_us: stray.start_us,
+        line: None,
     };
-    let chip = (stray.chip.as_ref()).map(|c| runaway(format!("heat-{id}"), c, false, cx));
+    let chip = (stray.chip.as_ref()).map(|c| runaway(format!("heat-{id}"), c, false, None, cx));
     let ports = chip
         .is_none()
-        .then(|| ports_badge(&id, &stray.ports, style::ty::CAPTION.mono(), cx))
+        .then(|| ports_badge(&id, &stray.ports, None, style::ty::CAPTION.mono(), cx))
         .flatten();
     let (on_click, on_right) = (cx.on_event.clone(), cx.on_event.clone());
     let (click_target, right_target) = (target.clone(), target);

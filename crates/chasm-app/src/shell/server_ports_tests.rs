@@ -74,7 +74,25 @@ fn a_click_on_a_port_opens_it_and_stays_at_the_machine_shown(cx: &mut TestAppCon
     let (w, mut cx) = window(0, cx);
     let cx = &mut cx;
     w.root.update_in(cx, |r, window, cx| {
-        r.handle_hosted_sidebar_event(w.host.clone(), SidebarEvent::OpenPort(5173), window, cx);
+        // No chat of the server's shows it.
+        let mut job = crate::fixtures::job(
+            chasm_protocol::JobOwner::Stray {},
+            chasm_protocol::JobRole::Command {},
+            1,
+            0,
+        );
+        job.ports = vec![chasm_protocol::Port {
+            port: 5173,
+            web: Some(true),
+            named_url: None,
+        }];
+        let port = crate::resources::line_ports(&job, &Default::default()).next();
+        let open = SidebarEvent::OpenPort {
+            port: Box::new(port.unwrap()),
+            line: None,
+            outside: false,
+        };
+        r.handle_hosted_sidebar_event(w.host.clone(), open, window, cx);
     });
     cx.run_until_parked_with_frame();
     assert_eq!(

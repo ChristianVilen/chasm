@@ -58,6 +58,8 @@ actions!(
         Previous,
         Confirm,
         ConfirmOther,
+        /// Opens the highlighted port in the system browser.
+        ConfirmOutside,
         Dismiss,
         Complete,
         ToggleProfiles,
@@ -89,6 +91,7 @@ pub fn init(cx: &mut App) {
             KeyBinding::new("ctrl-p", Previous, ctx),
             KeyBinding::new("enter", Confirm, ctx),
             KeyBinding::new(chasm_editor::secondary!("enter"), ConfirmOther, ctx),
+            KeyBinding::new("shift-enter", ConfirmOutside, ctx),
             KeyBinding::new("escape", Dismiss, ctx),
             KeyBinding::new("tab", Complete, ctx),
         ]);

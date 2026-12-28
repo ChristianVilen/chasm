@@ -1390,10 +1390,16 @@ impl Render for SidebarView {
                         this.insert_mention(mention.text(), window, cx);
                     }
                 }
+                sidebar::SidebarEvent::OpenPort {
+                    port,
+                    line,
+                    outside,
+                } => this.open_port(&port, line, outside, window, cx),
                 event => this.sidebar_event(event, cx),
             });
         });
         let rows = Rows {
+            port_hint: Shell::port_hints(self.shell.clone()),
             listing: listed.listing.clone(),
             items: listed.items.clone(),
             hooks,
@@ -1554,6 +1560,7 @@ impl SidebarView {
 
 /// What the list's rows draw from, as of the sidebar's last render.
 struct Rows {
+    port_hint: sidebar::PortHint,
     listing: Rc<Listing>,
     items: Rc<Vec<Item>>,
     hooks: peek::Hooks,
@@ -1641,6 +1648,7 @@ impl Rows {
             chips: &inputs.chips,
             ports: &inputs.ports,
             server: inputs.server.as_ref(),
+            port_hint: &self.port_hint,
             strays: &inputs.strays,
             open_key: inputs.open_key.as_deref(),
             reveal: self.reveal.as_ref(),

@@ -302,8 +302,8 @@ For behaviour checks, `scripts/demo-app up --control --state DIR` routes to the 
 Run `scripts/test-demo-urls` on a machine with embedded browser support.
 It starts a local hidden showcase, serves three pages from two worktrees,
 and reads the process menus with `scripts/demo-app port-menus`. Copy targets
-are checked before clipboard dispatch. The palette's open goes to the
-controlled app's URL recorder. The browser picker loads a real localhost page.
+are checked before clipboard dispatch. The palette's Shift+Enter goes to
+the controlled app's URL recorder. The browser picker loads a real localhost page.
 HTTP and WebSocket clients connect directly to loopback with the advertised
 Host, so this doesn't check the system browser's DNS or proxy settings.
 The test reassigns a port while a WebSocket is open, moves a live server

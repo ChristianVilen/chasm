@@ -520,7 +520,7 @@ pub(super) fn project_heading(project: &FocusProject, cx: &Ctx, window: &Window)
     let heat = folded
         .then(|| cx.props.chips.project(&project.group.id))
         .flatten()
-        .map(|c| runaway(format!("heat-{}", project.group.id.0), c, true, cx).ml_auto());
+        .map(|c| runaway(format!("heat-{}", project.group.id.0), c, true, None, cx).ml_auto());
     let folded_content = folded.then(|| {
         let agents = project.agents();
         let terminals: Vec<_> = (project.terminal_lines())

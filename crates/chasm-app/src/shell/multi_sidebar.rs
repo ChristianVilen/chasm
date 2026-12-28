@@ -57,6 +57,7 @@ struct HostSectionContext {
     health: HostHealth,
     last_synced_ms: Option<i64>,
     peek_hooks: peek::Hooks,
+    port_hint: sidebar::PortHint,
     is_active: bool,
     shortcut_offset: usize,
 }
@@ -543,6 +544,7 @@ impl MultiSidebar {
                 health,
                 last_synced_ms: reg.entry(host_id).and_then(|e| e.known_until()),
                 peek_hooks,
+                port_hint: Shell::port_hints(shell_entity.downgrade()),
                 is_active,
                 shortcut_offset: section_offset.unwrap_or(0),
             });
@@ -949,6 +951,7 @@ impl Render for MultiSidebar {
                         chips: &inputs.chips,
                         ports: &inputs.ports,
                         server: inputs.server.as_ref(),
+                        port_hint: &ctx.port_hint,
                         strays: &inputs.strays,
                         devices: &inputs.devices,
                         open_key: inputs.open_key.as_deref(),

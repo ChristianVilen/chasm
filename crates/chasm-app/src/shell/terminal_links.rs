@@ -261,14 +261,19 @@ impl Shell {
                 }
             }
         }
-        let worktree = worktree?;
+        self.worktree_browser(worktree?, cx).and_then(named)
+    }
+
+    /// The agent of `worktree` whose browser shows a local page of no agent
+    /// in particular: one with a browser open, else the latest.
+    pub(super) fn worktree_browser(&self, worktree: &WorktreeRef, cx: &App) -> Option<SessionId> {
         let agents = || {
             (self.all.agents())
                 .filter(|a| a.worktree.as_ref() == Some(worktree) && a.role.is_ordinary())
         };
         let open = agents().find(|a| self.browser_open(a.id, cx));
         let latest = || agents().max_by_key(|a| a.last_activity_ms);
-        open.or_else(latest).and_then(|a| named(a.id))
+        open.or_else(latest).map(|a| a.id)
     }
 
     /// The router of terminal `id`'s links, reading the shell's state as

@@ -32,7 +32,9 @@ use gpui::{
 use chasm_editor::{Editor, EditorEvent};
 use chasm_ui::in_view::in_view;
 
-use crate::chooser::{self, Complete, Confirm, ConfirmOther, Dismiss, Next, Previous};
+use crate::chooser::{
+    self, Complete, Confirm, ConfirmOther, ConfirmOutside, Dismiss, Next, Previous,
+};
 use crate::icons::{Icon, icon};
 use crate::keymap::{Bound, Call, Keymap, Lost, display_key, prefix_label};
 use crate::prefix::Cmd;
@@ -1400,6 +1402,9 @@ pub struct PortItem {
     pub target: crate::resources::LinePort,
     /// Where it is, for a server's.
     pub place: Option<String>,
+    /// The agent whose chat its page opens beside; Shift opens it in the
+    /// system browser, as does choosing one without.
+    pub beside: Option<String>,
     /// The command listening.
     pub command: String,
     /// Whose it is: an agent's name, a shell, or outside Chasm.
@@ -1697,6 +1702,8 @@ pub enum PaletteEvent {
     /// A port of "Open port…", and whether it was listed from the
     /// commands rather than opened straight.
     Port(PortItem, Option<&'static str>, bool),
+    /// Such a port, for the system browser.
+    PortOutside(PortItem, Option<&'static str>, bool),
     /// A job of "Stop process…", likewise.
     Stop(JobItem, Option<&'static str>, bool),
     /// A watch of "Watches…", likewise.
@@ -2012,6 +2019,16 @@ impl Palette {
         });
     }
 
+    /// Opens the highlighted port in the system browser.
+    fn choose_port_outside(&mut self, key: Option<&'static str>, cx: &mut Context<Self>) {
+        if let Some((List::Ports, listed)) = &self.listing
+            && let Some(at) = listed.get(self.selected)
+        {
+            let port = self.ports[*at].clone();
+            cx.emit(PaletteEvent::PortOutside(port, key, !self.straight));
+        }
+    }
+
     fn scroll_to_selected(&self) {
         self.scroll.scroll_to_item(self.selected);
     }
@@ -2233,10 +2250,13 @@ impl Palette {
             .when(!selected, |d| d.tinted_with(style::hover(), style::sel()))
             .on_mouse_down(
                 MouseButton::Left,
-                cx.listener(move |this, _, _, cx| {
+                cx.listener(move |this, event: &gpui::MouseDownEvent, _, cx| {
                     cx.stop_propagation();
                     this.selected = at;
-                    this.choose_listed(at, None, cx);
+                    match event.modifiers.shift {
+                        true => this.choose_port_outside(None, cx),
+                        false => this.choose_listed(at, None, cx),
+                    }
                 }),
             )
             .child(
@@ -2588,6 +2608,12 @@ impl Palette {
         }
     }
 
+    /// Whether the highlighted row is a port that opens beside a chat.
+    fn opens_beside(&self) -> bool {
+        matches!(&self.listing, Some((List::Ports, listed))
+            if listed.get(self.selected).is_some_and(|i| self.ports[*i].beside.is_some()))
+    }
+
     /// The line under a list: what choosing the highlighted row does.
     fn listed_details(&self) -> gpui::Div {
         let Some((list, i)) =
@@ -2599,8 +2625,17 @@ impl Palette {
             List::Ports => {
                 let port = &self.ports[i];
                 match (port.target.can_open(), &port.place) {
-                    (true, None) => format!("Opens {}", port.target.external_url()),
-                    (true, Some(place)) => format!("Opens {place}"),
+                    (true, place) => match (&port.beside, place) {
+                        (Some(name), None) => format!(
+                            "Opens {} in Chasm's browser beside {name}",
+                            port.target.raw_host()
+                        ),
+                        (Some(name), Some(place)) => {
+                            format!("Opens {place} in Chasm's browser beside {name}")
+                        }
+                        (None, None) => format!("Opens {}", port.target.external_url()),
+                        (None, Some(place)) => format!("Opens {place}"),
+                    },
                     (false, None) => {
                         format!("Copies {} · not a web page", port.target.raw_host())
                     }
@@ -2915,6 +2950,10 @@ impl Render for Palette {
                                 let keys = chasm_editor::by_platform!(&["⌘↵"], &["Ctrl+↵"]);
                                 d.child(chooser::key_hint(keys, "run now"))
                             })
+                            .when(self.opens_beside(), |d| {
+                                let keys = chasm_editor::by_platform!(&["⇧↵"], &["Shift+↵"]);
+                                d.child(chooser::key_hint(keys, "open in the system browser"))
+                            })
                             .child(div().flex_1())
                             .child(chooser::key_hint(
                                 &["esc"],
@@ -2938,6 +2977,9 @@ impl Render for Palette {
             }
         }))
         .on_action(cx.listener(|this, _: &ConfirmOther, _, cx| this.run_listed(cx)))
+        .on_action(cx.listener(|this, _: &ConfirmOutside, _, cx| {
+            this.choose_port_outside(Some("enter"), cx)
+        }))
         .on_action(cx.listener(|this, _: &Dismiss, _, cx| {
             if this.listing.is_some() && !this.straight {
                 this.show(None, cx)

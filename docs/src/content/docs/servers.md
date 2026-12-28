@@ -129,13 +129,11 @@ If the editor's command-line tool, such as `code`, isn't installed, the menu ite
 
 ## Open a web page or forward a port
 
-Click a web port in the sidebar or a `localhost` link in a server's chat or terminal. Chasm forwards the port to your computer and opens the page in your system browser.
+Click a web port in the sidebar. Chasm forwards the port to your computer and opens the page [beside the chat](/browser-preview/#pages-on-a-server). `Shift`-click it to use your system browser instead. A `localhost` link in a server's chat or terminal, and a port in a worktree without a chat, always open in the system browser.
 
 If the port is already in use on your computer, Chasm picks another and shows both numbers. For example, **localhost:5174 → build-box :5173** means you can open `localhost:5174` on your computer to reach port 5173 on `build-box`.
 
 Right-click a port to copy its address, forward a service such as a database, or stop forwarding it. Right-click the server's heading to see all its forwarded ports and stop any of them.
-
-To open a page beside a chat and annotate it for the agent, see [Pages on a server](/browser-preview/#pages-on-a-server).
 
 ## Settings, popups and scripts
 

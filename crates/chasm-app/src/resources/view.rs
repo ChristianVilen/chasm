@@ -156,24 +156,24 @@ fn lead(glyph: impl IntoElement) -> Div {
         .child(glyph)
 }
 
-/// Opens the page on a server's port.
-pub type OpenServerPort = Rc<dyn Fn(u16, &mut App)>;
+type OpenPort = dyn Fn(&super::LinePort, bool, &mut Window, &mut App);
+type PortHint = dyn Fn(&super::LinePort, &App) -> String;
 
-/// Where a click on a web page's port leads.
-enum PortLinks<'a> {
-    Nowhere,
-    /// The page on this machine.
-    Here,
-    /// The page on the server the jobs run on.
-    Server(&'a OpenServerPort),
+/// What a click on a web page's port does.
+#[derive(Clone)]
+pub struct PortLinks {
+    /// Opens its page, in the system browser if told so.
+    pub open: Rc<OpenPort>,
+    /// What a click does, for its tooltip.
+    pub hint: Rc<PortHint>,
 }
 
 /// The ports `jobs` listen on, web pages first, in mono: a web page's in
-/// the accent, opening on a click as `links`.
+/// the accent, opening on a click as `links` does.
 fn ports<'a>(
     shared: &'a std::collections::HashSet<u16>,
     jobs: impl IntoIterator<Item = &'a Job>,
-    links: PortLinks,
+    links: Option<&PortLinks>,
 ) -> Option<Div> {
     let all = super::ordered(
         jobs.into_iter()
@@ -192,29 +192,21 @@ fn ports<'a>(
             )))
             .text_color(if web { style::accent() } else { style::muted() })
             .child(SharedString::from(format!(":{}", p.listener.port)));
-        let server = match &links {
-            PortLinks::Nowhere => return label,
-            PortLinks::Here => None,
-            PortLinks::Server(open) => Some(Rc::clone(open)),
+        let Some(links) = links.filter(|_| web).cloned() else {
+            return label;
         };
-        label.when(web, |d| {
-            let (url, port) = (p.external_url(), p.listener.port);
-            let tip = match server {
-                Some(_) => format!("Open port {port}"),
-                None => url.clone(),
-            };
-            let tip = SharedString::from(tip);
-            d.cursor_pointer()
-                .tooltip_beside(move |_, cx| crate::tooltip::text(tip.clone(), cx))
-                .hover(|s| s.underline())
-                .on_click(move |_, _, cx| {
-                    cx.stop_propagation();
-                    match &server {
-                        Some(open) => open(port, cx),
-                        None => crate::dev_control::open_url(&url, cx),
-                    }
-                })
-        })
+        let (port, PortLinks { open, hint }) = (p.clone(), links);
+        label
+            .cursor_pointer()
+            .tooltip_beside(move |_, cx| {
+                let tip = format!("{}\n{}", port.external_url(), hint(&port, cx));
+                crate::tooltip::text(tip, cx)
+            })
+            .hover(|s| s.underline())
+            .on_click(move |event, window, cx| {
+                cx.stop_propagation();
+                open(&p, event.modifiers().shift, window, cx)
+            })
     });
     Some(
         div()
@@ -398,7 +390,7 @@ impl Table<'_> {
                 row()
                     .child(glyph)
                     .child(name(label, false).flex_1())
-                    .children(ports(&shared, group.iter().copied(), PortLinks::Nowhere))
+                    .children(ports(&shared, group.iter().copied(), None))
                     .children(numbers(
                         s,
                         super::worst(group.iter().copied()),
@@ -489,7 +481,7 @@ impl Table<'_> {
                     })
                     .child(tag("outside Chasm", style::faint()))
                     .child(div().flex_1())
-                    .children(ports(&shared, [j], PortLinks::Nowhere))
+                    .children(ports(&shared, [j], None))
                     .children(numbers(s, Some(j), j.cpu, j.footprint))
                     .into_any_element(),
             );
@@ -1541,65 +1533,10 @@ fn unsampled_status(a: &AgentRow, folder: bool) -> &'static str {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, target_os = "macos"))]
 mod tests {
-    use super::*;
-    use crate::fixtures::job;
-
-    /// A command's port 5173, on this machine or a server.
-    struct Served(Option<OpenServerPort>);
-
-    impl Render for Served {
-        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
-            let mut job = job(JobOwner::Stray {}, JobRole::Command {}, 1, 0);
-            job.ports = vec![chasm_protocol::Port {
-                port: 5173,
-                web: Some(true),
-                named_url: None,
-            }];
-            let links = match &self.0 {
-                Some(open) => PortLinks::Server(open),
-                None => PortLinks::Here,
-            };
-            div()
-                .flex()
-                .children(ports(&Default::default(), [&job], links))
-        }
-    }
-
-    #[gpui::test]
-    fn a_servers_port_opens_through_its_forward(cx: &mut gpui::TestAppContext) {
-        let opened = Rc::new(Cell::new(None));
-        let open: OpenServerPort = {
-            let opened = opened.clone();
-            Rc::new(move |port, _| opened.set(Some(port)))
-        };
-        let at = gpui::point(gpui::px(8.), gpui::px(6.));
-        let (view, mut cx) = cx.add_window_view(|_, _| Served(Some(open)));
-        let cx = &mut cx;
-        cx.run_until_parked_with_frame();
-        cx.simulate_click(at, Default::default());
-        assert_eq!(
-            (opened.take(), cx.platform().opened_url()),
-            (Some(5173), None)
-        );
-
-        view.update(cx, |v, cx| {
-            v.0 = None;
-            cx.notify();
-        });
-        cx.run_until_parked_with_frame();
-        cx.simulate_click(at, Default::default());
-        assert_eq!(opened.take(), None);
-        assert_eq!(
-            cx.platform().opened_url().as_deref(),
-            Some("http://localhost:5173")
-        );
-    }
-
     /// A small graph in a window filling a 6K display makes the renderer hold
     /// no texture of the window's size, which would take 80 MB or more.
-    #[cfg(target_os = "macos")]
     #[test]
     fn a_graph_takes_no_memory_for_the_whole_window() {
         use gpui::{

@@ -159,7 +159,7 @@ struct Tree<'a> {
     shown: &'a Shown,
     folds: &'a Folds,
     view: gpui::WeakEntity<TableView>,
-    open_port: Option<&'a OpenServerPort>,
+    links: &'a PortLinks,
 }
 
 impl Tree<'_> {
@@ -231,11 +231,7 @@ impl Tree<'_> {
             .child(name(label, depth > 0. && !owner).flex_1())
             .tooltip_beside(move |_, cx| crate::tooltip::text(tip.clone(), cx));
         if depth > 0. && !owner {
-            let links = match self.open_port {
-                Some(open) => PortLinks::Server(open),
-                None => PortLinks::Here,
-            };
-            line = line.children(ports(&self.shared, jobs.iter().copied(), links));
+            line = line.children(ports(&self.shared, jobs.iter().copied(), Some(self.links)));
         }
         if depth > 0.
             && let Some(stop) = &self.shown.stop
@@ -362,7 +358,7 @@ pub struct TableView {
     parent: EntityId,
     /// Opens a port of the server whose jobs it lists; `None` for this
     /// machine's.
-    open_port: Option<OpenServerPort>,
+    links: PortLinks,
 }
 
 struct Shown {
@@ -459,11 +455,7 @@ impl TableKey {
 impl TableView {
     /// A table whose spinners a [`crate::icons::Spinners`] with its
     /// entity as a scope draws, so that they turn without drawing it.
-    pub fn new(
-        parent: EntityId,
-        open_port: Option<OpenServerPort>,
-        cx: &mut Context<Self>,
-    ) -> Self {
+    pub fn new(parent: EntityId, links: PortLinks, cx: &mut Context<Self>) -> Self {
         let scope = cx.entity_id();
         cx.on_release(move |_, cx| crate::icons::forget_spin_scope(scope, cx))
             .detach();
@@ -473,7 +465,7 @@ impl TableView {
             folds: Folds::default(),
             height: Rc::new(Cell::new(None)),
             parent,
-            open_port,
+            links,
         }
     }
 
@@ -515,7 +507,7 @@ impl Render for TableView {
             shown: w,
             folds: &self.folds,
             view: cx.entity().downgrade(),
-            open_port: self.open_port.as_ref(),
+            links: &self.links,
         };
         let (height, parent) = (self.height.clone(), self.parent);
         let content = div()
