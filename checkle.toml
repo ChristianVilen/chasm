@@ -153,6 +153,15 @@ name = "clippy-app"
 mode = "cargo"
 command = ["scripts/with-gpui-packages", "scripts/clippy", "--message-format=json", "--all-targets", "--locked", "--", "-D", "warnings", "-D", "clippy::all"]
 
+# The app as it ships. The other checks also build tests, whose dependencies
+# turn on the crates' `test-support` features, so app code that calls a test
+# helper of another crate passes them and fails only in a real build. A target
+# directory of its own keeps it from waiting for clippy-app's lock.
+[[check]]
+name = "clippy-app-plain"
+mode = "cargo"
+command = ["scripts/clippy", "--target-dir", "target/clippy-plain", "-p", "chasm-app", "--bins", "--message-format=json", "--locked", "--", "-D", "warnings", "-D", "clippy::all"]
+
 [[check]]
 name = "clippy-darwin-app"
 mode = "cargo"
@@ -228,12 +237,12 @@ checks = ["format-check", "readonly"]
 
 [[group]]
 name = "app"
-checks = ["clippy-app", "test-app"]
+checks = ["clippy-app", "clippy-app-plain", "test-app"]
 
 # The Linux app route also lints the AppKit code.
 [[group]]
 name = "remote-app"
-checks = ["clippy-app", "clippy-darwin-app", "test-app"]
+checks = ["clippy-app", "clippy-app-plain", "clippy-darwin-app", "test-app"]
 
 # scripts/merge-gate's groups. `gate` is `check` and `app` at once, so one
 # half's tests run while the other half builds. `gate-app` is for a branch
