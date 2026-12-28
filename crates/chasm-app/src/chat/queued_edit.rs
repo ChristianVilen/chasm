@@ -245,7 +245,8 @@ impl ChatView {
             .child(icon(Icon::Pencil, style::icon::I12).text_color(accent))
             .child(
                 div()
-                    .flex_none()
+                    .min_w_0()
+                    .truncate()
                     .font_weight(FontWeight::SEMIBOLD)
                     .child("Editing queued prompt"),
             )

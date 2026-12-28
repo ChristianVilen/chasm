@@ -3534,10 +3534,25 @@ fn foot(
                 .children(settings.into_iter().flatten())
                 .child(room),
         )
-        .children(attach)
-        .children(mcp)
-        .children(live.and_then(|l| meta::context_ring(&l.state, l.usage.as_ref(), harness, inert)))
-        .children(hint)
+        // Cut short where even they don't fit, so that the button stays in
+        // the box.
+        .child(
+            div()
+                .min_w_0()
+                .h_full()
+                .flex()
+                .items_center()
+                .gap(style::space::S14)
+                .overflow_hidden()
+                .children(attach)
+                .children(mcp)
+                .children(
+                    live.and_then(|l| {
+                        meta::context_ring(&l.state, l.usage.as_ref(), harness, inert)
+                    }),
+                )
+                .children(hint),
+        )
         .child(action)
 }
 
