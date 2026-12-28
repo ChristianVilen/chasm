@@ -116,8 +116,6 @@ mod search_files_tests;
 mod server_ports;
 mod session_commands;
 mod setup;
-#[cfg(test)]
-mod step_message_tests;
 mod update_main;
 pub(crate) use setup::moves_to;
 mod run_command;

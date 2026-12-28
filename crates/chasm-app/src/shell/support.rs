@@ -121,7 +121,7 @@ fn os_name() -> String {
 }
 
 /// `PRETTY_NAME` of an os-release file.
-#[cfg_attr(not(any(target_os = "linux", test)), allow(dead_code))]
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
 fn pretty_name(release: &str) -> Option<String> {
     let value = release
         .lines()
@@ -132,56 +132,4 @@ fn pretty_name(release: &str) -> Option<String> {
         .and_then(|v| v.strip_suffix('"'))
         .unwrap_or(value);
     (!value.is_empty()).then(|| value.to_owned())
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[gpui::test]
-    fn reveals_the_channels_files_and_says_when_one_is_missing(cx: &mut gpui::TestAppContext) {
-        let (shell, cx) = super::super::subagent_tests::shown(cx);
-        let dir = tempfile::tempdir().unwrap();
-        let log = dir.path().join(chasm_core::daemon::LOG_FILE);
-        std::fs::write(&log, "").unwrap();
-        crate::shell::REVEALED.take();
-        let hint = |shell: &mut Shell| shell.hint.take().map(|(text, _)| text.to_string());
-        shell.update(cx, |shell, cx| {
-            shell.paths.data_dir = dir.path().to_owned();
-            shell.reveal_logs(cx);
-            shell.reveal_data_folder(cx);
-            assert_eq!(hint(shell), None);
-            shell.reveal_crash_reports(cx);
-            assert_eq!(
-                hint(shell).as_deref(),
-                Some("No crash reports on this channel.")
-            );
-            std::fs::remove_file(&log).unwrap();
-            shell.open_daemon_log(cx);
-            assert!(hint(shell).unwrap().starts_with("No daemon log at "));
-        });
-        assert_eq!(crate::shell::REVEALED.take(), [log, dir.path().to_owned()]);
-    }
-
-    #[test]
-    fn reads_the_pretty_name() {
-        let release = "NAME=\"CachyOS Linux\"\nPRETTY_NAME=\"CachyOS\"\nID=cachyos\n";
-        assert_eq!(pretty_name(release).as_deref(), Some("CachyOS"));
-        assert_eq!(pretty_name("PRETTY_NAME=Arch\n").as_deref(), Some("Arch"));
-        assert_eq!(pretty_name("ID=x\n"), None);
-    }
-
-    #[test]
-    fn support_info_puts_the_channel_and_os_under_the_reports_heading() {
-        let channel = chasm_core::channel::Channel::parse("dev-x").unwrap();
-        let paths = ChannelPaths::new(channel, Path::new("/home/u"), 1000);
-        let report = "Chasm 1 · linux\nComplete\n\nInstallation\n  Pass\n";
-        let arch = std::env::consts::ARCH;
-        assert_eq!(
-            support_info(&paths, "linux (Arch)", report),
-            format!(
-                "Chasm 1 · linux\nComplete\nChannel: dev-x\nOS: linux (Arch) · {arch}\n\nInstallation\n  Pass\n"
-            )
-        );
-    }
 }

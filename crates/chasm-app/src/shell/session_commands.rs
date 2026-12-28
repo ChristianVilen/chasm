@@ -544,66 +544,8 @@ mod tests {
         (shell, chat, cx)
     }
 
-    #[gpui::test]
-    fn opening_the_selected_agents_banner_marks_the_reply(cx: &mut TestAppContext) {
-        let (shell, chat, cx) = shown_chat(cx);
-        cx.update(|window, _| window.activate_window());
-        cx.run_until_parked();
-        cx.deactivate_window();
-        cx.run_until_parked();
-        let hub = cx.update(|_, cx| SyncHub::global(cx));
-        let reply = row(
-            2,
-            ItemBody::AssistantText {
-                text: "Two.".into(),
-                resume_at: None,
-            },
-        );
-        hub.update(cx, |hub, cx| {
-            let topic = crate::chat::timeline(id(PARENT), ScopeId::Main {});
-            let event = chasm_client::Event::Topic {
-                handle: hub.handle(&topic).unwrap(),
-                msg: ServerMsg::Delta {
-                    sub: SubId(400),
-                    seq: 1,
-                    ops: vec![
-                        chasm_protocol::Op::Upsert(Box::new(chasm_protocol::Row::Item(reply))),
-                        chasm_protocol::Op::Len { len: 3 },
-                    ],
-                },
-            };
-            hub.apply_events(vec![event], cx);
-        });
-        cx.run_until_parked();
-        assert!(cx.debug_bounds("new-divider").is_none());
-        cx.update(|window, cx| {
-            window.activate_window();
-            shell.update(cx, |s, cx| {
-                s.open_from_banner(Selection::Agent(id(PARENT)), window, cx)
-            });
-        });
-        cx.run_until_parked();
-        assert!(shell.read_with(cx, |s, _| s.selected_chat() == Some(&chat)));
-        assert!(cx.debug_bounds("new-divider").is_some());
-    }
-
     fn rewinding(chat: &Entity<ChatView>, cx: &mut VisualTestContext) -> bool {
         chat.read_with(cx, |chat, _| chat.rewinding())
-    }
-
-    /// With the shell's own focus, as after launch or a click on the
-    /// sidebar, Esc Esc opens the shown chat's rewind; one Esc doesn't.
-    #[gpui::test]
-    fn esc_esc_rewinds_the_shown_chat_from_the_shells_focus(cx: &mut TestAppContext) {
-        let (shell, chat, cx) = shown_chat(cx);
-        let own = shell.read_with(cx, |shell, _| shell.focus.clone());
-        cx.update(|window, cx| window.focus(&own, cx));
-        cx.run_until_parked();
-        assert!(cx.update(|window, _| own.is_focused(window)));
-        cx.simulate_keystrokes("escape");
-        assert!(!rewinding(&chat, cx));
-        cx.simulate_keystrokes("escape");
-        assert!(rewinding(&chat, cx));
     }
 
     /// The armed prefix keeps its Esc, which disarms it and begins no

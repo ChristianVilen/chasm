@@ -164,14 +164,8 @@ pub(super) fn available() -> bool {
 }
 
 #[cfg(test)]
-thread_local! {
-    /// Stands in for what the machine running the tests has.
-    pub(super) static MISSING: Cell<bool> = const { Cell::new(cfg!(windows)) };
-}
-
-#[cfg(test)]
 pub(super) fn available() -> bool {
-    !MISSING.get()
+    !cfg!(windows)
 }
 
 pub(super) fn bind_keys(cx: &mut App) {

@@ -1410,12 +1410,6 @@ impl ChangesView {
         self.arrive(cx);
     }
 
-    /// The worktree shown and the scope of its changes.
-    #[cfg(test)]
-    pub(crate) fn showing(&self) -> (Option<&WorktreeRef>, &ChangeScope) {
-        (self.worktree.as_ref(), self.scope_picked())
-    }
-
     /// Shows `scope`. A file shown stays over it.
     fn set_scope(&mut self, scope: ChangeScope, cx: &mut Context<Self>) {
         self.scope_default = false;
@@ -2503,11 +2497,6 @@ impl ChangesView {
             (None, Some(viewing)) => &viewing.selection,
             (None, None) => &self.selection,
         }
-    }
-
-    #[cfg(test)]
-    pub(crate) fn file_selection(&self) -> Entity<TextSelection> {
-        self.shown_selection().clone()
     }
 }
 

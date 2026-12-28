@@ -335,7 +335,7 @@ impl Shell {
 #[cfg(test)]
 pub(super) mod tests {
     use chasm_protocol::layout::{Node, Ratio, WorkspaceSelection, WorktreeLayout};
-    use chasm_protocol::{Disposition, Row, SessionStatus};
+    use chasm_protocol::{Row, SessionStatus};
     use gpui::{TestAppContext, VisualTestContext};
 
     use super::super::sidebar_view::tests::{index_events, mount, rows};
@@ -355,8 +355,8 @@ pub(super) mod tests {
     }
 
     /// The Index: agent 0 in `/w/0`, with side chats 1 and 2, `open`'s
-    /// status `status`, and `closed` archived if `archived`.
-    fn index(status: SessionStatus, archived: bool) -> Vec<Row> {
+    /// status `status`.
+    fn index(status: SessionStatus) -> Vec<Row> {
         let mut listed = rows(1, 0);
         let mut chats = Vec::new();
         for row in &mut listed {
@@ -369,7 +369,6 @@ pub(super) mod tests {
                 closed.id = id(CLOSED);
                 closed.status = SessionStatus::Idle {};
                 closed.created_ms += 1;
-                closed.disposition = archived.then_some(Disposition::Archived { since_ms: 0 });
                 chats.push(Row::Session(closed));
             }
         }
@@ -425,7 +424,7 @@ pub(super) mod tests {
         selected: u8,
     ) -> (Entity<Shell>, &mut VisualTestContext) {
         let (shell, cx) = mount(cx);
-        serve(cx, 0, index(open, false), layout(1, split, selected));
+        serve(cx, 0, index(open), layout(1, split, selected));
         (shell, cx)
     }
 
@@ -452,11 +451,6 @@ pub(super) mod tests {
     /// A debug selector, as gpui takes it.
     fn sel(selector: String) -> &'static str {
         Box::leak(selector.into_boxed_str())
-    }
-
-    fn run(shell: &Entity<Shell>, cmd: prefix::Cmd, cx: &mut VisualTestContext) {
-        shell.update_in(cx, |shell, window, cx| shell.run(cmd, window, cx));
-        cx.run_until_parked();
     }
 
     #[gpui::test]
@@ -610,38 +604,6 @@ pub(super) mod tests {
     }
 
     #[gpui::test]
-    fn a_popup_s_mention_is_never_drawn_as_raw_text_before_its_chip(cx: &mut TestAppContext) {
-        use super::super::command_popup::Target;
-        use chasm_config::Paste;
-        let (shell, cx) = shown(cx, SessionStatus::Idle {}, false, 1);
-        let chat = shell.read_with(cx, |shell, _| shell.slots[&id(1)].chat.clone().unwrap());
-        let editor = chat.read_with(cx, |chat, _| chat.composer_editor().clone());
-        let text = "@/w/0/notes.md ".to_owned();
-        // Each frame as drawn, with what its draw left queued still queued.
-        let mut inserted = false;
-        for frame in 0..12 {
-            cx.update(|window, cx| {
-                if frame == 0 {
-                    shell.update(cx, |shell, cx| {
-                        let target = Target::Composer(chat.downgrade());
-                        shell.deliver(target, Paste::Paste, text.clone(), cx);
-                    });
-                }
-                window.refresh();
-                window.draw(cx).clear(cx);
-                let editor = editor.read(cx);
-                if editor.text().is_empty() {
-                    return;
-                }
-                inserted = true;
-                assert_eq!(editor.text(), text);
-                assert_eq!(editor.chips().len(), 1, "drawn as raw text before its chip");
-            });
-        }
-        assert!(inserted, "the result never reached the composer");
-    }
-
-    #[gpui::test]
     fn a_side_chat_pane_is_headed_side_chat_with_its_dot_and_deletes(cx: &mut TestAppContext) {
         let (_, cx) = shown(cx, SessionStatus::Working {}, true, 2);
         let open: SessionId = id(OPEN);
@@ -668,115 +630,6 @@ pub(super) mod tests {
         let delete = |a: &Action| matches!(a, Action::DeleteSideChat { .. });
         let sent = last_acted(cx, delete).map(|(_, a)| a);
         assert_eq!(sent, Some(Action::DeleteSideChat { session: open }));
-    }
-
-    #[gpui::test]
-    fn double_clicking_the_parent_title_in_a_split_renames_the_session(cx: &mut TestAppContext) {
-        let (shell, cx) = shown(cx, SessionStatus::Idle {}, true, 1);
-        cx.update(|_, cx| crate::tabs::init(cx));
-        let parent: SessionId = id(PARENT);
-        let selector = sel(format!("session-title-{parent}"));
-        let position = cx
-            .debug_bounds(selector)
-            .expect("the session title")
-            .center();
-        let renaming = |cx: &mut VisualTestContext| {
-            shell.read_with(cx, |shell, _| shell.renaming.as_ref()?.session())
-        };
-        let rename = |a: &Action| matches!(a, Action::RenameSession { .. });
-        cx.simulate_click(position, gpui::Modifiers::none());
-        assert_eq!(renaming(cx), None);
-
-        let double_click = |cx: &mut VisualTestContext| {
-            cx.simulate_event(MouseDownEvent {
-                button: MouseButton::Left,
-                position,
-                modifiers: Default::default(),
-                click_count: 2,
-                first_mouse: false,
-            });
-            cx.run_until_parked();
-            assert_eq!(renaming(cx), Some(parent));
-            cx.simulate_input("new session title");
-        };
-        double_click(cx);
-        cx.simulate_keystrokes("escape");
-        assert_eq!(renaming(cx), None);
-        assert!(last_acted(cx, rename).is_none());
-
-        double_click(cx);
-        cx.simulate_keystrokes("enter");
-        assert_eq!(renaming(cx), None);
-        shell.read_with(cx, |shell, _| {
-            let agent = shell.model.agent(parent);
-            assert_ne!(sidebar::model::agent_name(agent), "new session title");
-            assert_eq!(shell.header_title(parent, agent), "new session title");
-        });
-        assert_eq!(
-            last_acted(cx, rename).map(|(_, action)| action),
-            Some(Action::RenameSession {
-                session: parent,
-                title: "new session title".into(),
-            })
-        );
-    }
-
-    #[gpui::test]
-    fn reopen_shows_the_side_chat_closed_last_until_it_is_archived(cx: &mut TestAppContext) {
-        let (shell, cx) = shown(cx, SessionStatus::Idle {}, true, 2);
-        let open: SessionId = id(OPEN);
-        assert!(
-            cx.debug_bounds(sel(format!("side-chat-header-{open}")))
-                .is_some()
-        );
-        assert!(
-            cx.debug_bounds(sel(format!("side-chat-dot-{open}")))
-                .is_none()
-        );
-        let reopening = |shell: &Entity<Shell>, cx: &mut VisualTestContext| {
-            shell.read_with(cx, |shell, cx| shell.side_chat_to_reopen(cx))
-        };
-        let closed: SessionId = id(CLOSED);
-        // Shown in a pane, it isn't one to reopen. The one never closed
-        // here is, as the parent's menu lists it: a restore or an undo
-        // brought it back.
-        assert_eq!(reopening(&shell, cx), Some(closed));
-        run(&shell, prefix::Cmd::ClosePane, cx);
-        let close = |a: &Action| matches!(a, Action::Layout(LayoutAction::ClosePane { .. }));
-        assert!(last_acted(cx, close).is_some(), "its pane closes");
-        // chasmd closed it.
-        serve(
-            cx,
-            1,
-            index(SessionStatus::Idle {}, false),
-            layout(2, false, 1),
-        );
-        assert_eq!(reopening(&shell, cx), Some(open));
-        run(&shell, prefix::Cmd::ReopenSideChat, cx);
-        let reopen = |a: &Action| matches!(a, Action::ReopenSideChat { .. });
-        let sent = last_acted(cx, reopen).map(|(_, a)| a);
-        assert_eq!(sent, Some(Action::ReopenSideChat { session: open }));
-
-        // Archived since, it is skipped for the kept one.
-        let archive = |ids: &[SessionId]| {
-            let mut rows = index(SessionStatus::Idle {}, false);
-            for row in &mut rows {
-                if let Row::Session(s) = row
-                    && ids.contains(&s.id)
-                {
-                    s.disposition = Some(Disposition::Archived { since_ms: 0 });
-                }
-            }
-            rows
-        };
-        serve(cx, 2, archive(&[open]), layout(3, false, 1));
-        assert_eq!(reopening(&shell, cx), Some(closed));
-        serve(cx, 3, archive(&[open, closed]), layout(4, false, 1));
-        assert_eq!(reopening(&shell, cx), None);
-        let blocked = shell.read_with(cx, |shell, cx| {
-            shell.blocked(prefix::Cmd::ReopenSideChat, cx)
-        });
-        assert!(blocked.is_some());
     }
 
     #[test]

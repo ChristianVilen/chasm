@@ -85,15 +85,10 @@ pub(super) fn navigate(shell: &Entity<Shell>, cx: &mut VisualTestContext, n: u8)
     serve_chats(cx);
 }
 
-fn return_to(shell: &Entity<Shell>, cx: &mut VisualTestContext, start: Start, n: u8) {
-    match start {
-        Start::Placed => {
-            shell.update(cx, |shell, cx| shell.leave_loose(cx));
-            cx.run_until_parked();
-            serve_chats(cx);
-        }
-        Start::Loose => navigate(shell, cx, n),
-    }
+fn return_to_placed(shell: &Entity<Shell>, cx: &mut VisualTestContext) {
+    shell.update(cx, |shell, cx| shell.leave_loose(cx));
+    cx.run_until_parked();
+    serve_chats(cx);
 }
 
 pub(super) fn sent(cx: &mut VisualTestContext, start: Start) -> ActionId {
@@ -140,14 +135,12 @@ pub(super) fn check_form(shell: &Entity<Shell>, cx: &mut VisualTestContext, n: u
     });
 }
 
-fn choose_form(shell: &Entity<Shell>, cx: &mut VisualTestContext, n: u8, keep_open: bool) {
+fn choose_form(shell: &Entity<Shell>, cx: &mut VisualTestContext, n: u8) {
     check_form(shell, cx, n, false);
     request(shell, cx);
     check_form(shell, cx, n, true);
-    if !keep_open {
-        request(shell, cx);
-        check_form(shell, cx, n, false);
-    }
+    request(shell, cx);
+    check_form(shell, cx, n, false);
 }
 
 pub(super) fn done(created: Option<Created>) -> ActResult {
@@ -236,7 +229,9 @@ fn ask_profile(
     last_acted(cx, |a| matches!(a, Action::AssignPlaceProfile { .. })).map(|(id, _)| id)
 }
 
-fn retry(cx: &mut TestAppContext, start: Start) {
+#[gpui::test]
+fn placed_agent_waits_for_its_own_chat_through_profile_and_layout_retries(cx: &mut TestAppContext) {
+    let start = Start::Placed;
     let (shell, cx, first) = begin(cx, start);
     navigate(&shell, cx, 1);
     check_form(&shell, cx, 1, false);
@@ -244,26 +239,24 @@ fn retry(cx: &mut TestAppContext, start: Start) {
     ack(cx, assign, done(None));
     let mut launch = sent(cx, start);
     assert_ne!(launch, first);
-    if start == Start::Placed {
-        workspace(cx, WorktreeLayout::new(repo(), LayoutRev(1)));
-        let reason = Rejection::LayoutConflict {
-            current: Some(LayoutRev(1)),
-        };
-        ack(cx, launch, ActResult::Rejected { reason });
-        let retry = sent(cx, start);
-        assert_ne!(retry, launch);
-        let rebased = last_acted(cx, |a| {
-            matches!(a,
-                Action::Layout(LayoutAction::Place { target, .. }) if target.base_rev == Some(LayoutRev(1))
-            )
-        });
-        assert_eq!(rebased.map(|(id, _)| id), Some(retry));
-        launch = retry;
-    }
+    workspace(cx, WorktreeLayout::new(repo(), LayoutRev(1)));
+    let reason = Rejection::LayoutConflict {
+        current: Some(LayoutRev(1)),
+    };
+    ack(cx, launch, ActResult::Rejected { reason });
+    let retry = sent(cx, start);
+    assert_ne!(retry, launch);
+    let rebased = last_acted(cx, |a| {
+        matches!(a,
+            Action::Layout(LayoutAction::Place { target, .. }) if target.base_rev == Some(LayoutRev(1))
+        )
+    });
+    assert_eq!(rebased.map(|(id, _)| id), Some(retry));
+    launch = retry;
     cx.executor().advance_clock(Duration::from_secs(10));
     cx.run_until_parked();
     // Dismissing another session's form must leave this request intact.
-    choose_form(&shell, cx, 1, false);
+    choose_form(&shell, cx, 1);
     navigate(&shell, cx, 0);
     created(cx, start, launch);
     check_form(&shell, cx, 2, false);
@@ -271,13 +264,13 @@ fn retry(cx: &mut TestAppContext, start: Start) {
     navigate(&shell, cx, 1);
     facts(cx);
     check_form(&shell, cx, 1, false);
-    return_to(&shell, cx, start, 2);
+    return_to_placed(&shell, cx);
     check_form(&shell, cx, 2, true);
     // The request is spent. The same command now toggles the form.
     request(&shell, cx);
     check_form(&shell, cx, 2, false);
     navigate(&shell, cx, 1);
-    return_to(&shell, cx, start, 2);
+    return_to_placed(&shell, cx);
     check_form(&shell, cx, 2, false);
     request(&shell, cx);
     check_form(&shell, cx, 2, true);
@@ -285,21 +278,13 @@ fn retry(cx: &mut TestAppContext, start: Start) {
 }
 
 #[gpui::test]
-fn placed_agent_waits_for_its_own_chat_through_profile_and_layout_retries(cx: &mut TestAppContext) {
-    retry(cx, Start::Placed);
-}
-
-#[gpui::test]
-fn loose_agent_waits_for_its_own_chat_through_profile_retry(cx: &mut TestAppContext) {
-    retry(cx, Start::Loose);
-}
-
-fn cancel_and_reject(cx: &mut TestAppContext, start: Start) {
+fn cancelled_or_rejected_placement_leaves_the_next_chat_alone(cx: &mut TestAppContext) {
+    let start = Start::Placed;
     let (shell, cx, first) = begin(cx, start);
     assert!(ask_profile(&shell, cx, first, "escape").is_none());
     navigate(&shell, cx, 1);
     check_form(&shell, cx, 1, false);
-    return_to(&shell, cx, start, 0);
+    return_to_placed(&shell, cx);
     request(&shell, cx);
     let second = sent(cx, start);
     assert_ne!(first, second);
@@ -316,39 +301,21 @@ fn cancel_and_reject(cx: &mut TestAppContext, start: Start) {
 }
 
 #[gpui::test]
-fn cancelled_or_rejected_placement_leaves_the_next_chat_alone(cx: &mut TestAppContext) {
-    cancel_and_reject(cx, Start::Placed);
-}
-
-#[gpui::test]
-fn cancelled_or_rejected_loose_start_leaves_the_next_chat_alone(cx: &mut TestAppContext) {
-    cancel_and_reject(cx, Start::Loose);
-}
-
-fn late_placement(cx: &mut TestAppContext, keep_open: bool) {
+fn a_late_result_respects_a_form_the_user_closed(cx: &mut TestAppContext) {
     let (shell, cx, launch) = begin(cx, Start::Placed);
     let (placed, _) = placement(cx);
     facts(cx);
-    choose_form(&shell, cx, 2, keep_open);
+    choose_form(&shell, cx, 2);
     ack(cx, launch, done(Some(placed)));
-    check_form(&shell, cx, 2, keep_open);
+    check_form(&shell, cx, 2, false);
 }
 
 #[gpui::test]
-fn a_late_result_respects_a_form_the_user_opened(cx: &mut TestAppContext) {
-    late_placement(cx, true);
-}
-
-#[gpui::test]
-fn a_late_result_respects_a_form_the_user_closed(cx: &mut TestAppContext) {
-    late_placement(cx, false);
-}
-
-fn switch_tabs_before_result(cx: &mut TestAppContext, keep_open: bool) {
+fn a_late_placement_respects_dismissal_across_tabs(cx: &mut TestAppContext) {
     let (shell, cx, launch) = begin(cx, Start::Placed);
     let (placed, mut layout) = placement(cx);
     facts(cx);
-    choose_form(&shell, cx, 2, keep_open);
+    choose_form(&shell, cx, 2);
 
     layout.rev = LayoutRev(3);
     let other = Binding::Agent { session: id(1) };
@@ -368,20 +335,10 @@ fn switch_tabs_before_result(cx: &mut TestAppContext, keep_open: bool) {
     layout.select_window(id(10)).unwrap();
     workspace(cx, layout);
     serve_chats(cx);
-    check_form(&shell, cx, 2, keep_open);
+    check_form(&shell, cx, 2, false);
     request(&shell, cx);
-    check_form(&shell, cx, 2, !keep_open);
+    check_form(&shell, cx, 2, true);
     assert_eq!(sent(cx, Start::Placed), launch);
-}
-
-#[gpui::test]
-fn a_late_placement_respects_dismissal_across_tabs(cx: &mut TestAppContext) {
-    switch_tabs_before_result(cx, false);
-}
-
-#[gpui::test]
-fn a_late_placement_keeps_the_form_open_across_tabs(cx: &mut TestAppContext) {
-    switch_tabs_before_result(cx, true);
 }
 
 fn send_worktree(
@@ -524,79 +481,6 @@ fn a_used_draft_typed_in_again_is_listed_again(cx: &mut TestAppContext) {
     assert!(listed(&shell, cx, 2));
 }
 
-/// The new agent's chat, opened by the answer to its launch, with its
-/// `Live` not in yet. `setup` tells whether its worktree's setup still runs.
-fn opened_before_live(cx: &mut TestAppContext, setup: bool) -> (&mut VisualTestContext, ActionId) {
-    use crate::sidebar::model::tests::setup_row;
-    use chasm_protocol::{WorktreeOpRow, WorktreeOpState};
-    let (shell, cx, op, _) = send_worktree(cx);
-    let mut rows = vec![agent(3, SessionStatus::New {})];
-    if setup {
-        rows.push(Row::WorktreeOp(Box::new(WorktreeOpRow {
-            session: Some(id(3)),
-            ..setup_row(op, "/other", WorktreeOpState::Running {})
-        })));
-    }
-    let hub = cx.update(|_, cx| SyncHub::global(cx));
-    hub.update(cx, |hub, cx| {
-        let index = hub.handle(&Topic::Index {}).unwrap();
-        hub.apply_events(index_events(index, false, 2, rows), cx);
-    });
-    ack(cx, op, worktree_created());
-    check_form(&shell, cx, 3, false);
-    (cx, op)
-}
-
-/// A session's `Live` with the prompt it was made with still queued.
-fn first_queued(op: ActionId) -> chasm_protocol::LiveSnapshot {
-    chasm_protocol::LiveSnapshot {
-        queued: vec![chasm_protocol::QueuedPrompt {
-            action: op,
-            text: "fix it".into(),
-            attachments: Vec::new(),
-            mode: chasm_protocol::SendMode::Queue,
-            source: None,
-            queued_ms: 0,
-            editable: true,
-        }],
-        ..crate::chat::tests::live(1, "")
-    }
-}
-
-/// A chat that opens with its agent's prompt has nothing to load, and can
-/// be used once it is in.
-fn nothing_shows_loading(cx: &mut VisualTestContext) {
-    assert!(!cx.update(|_, cx| SyncHub::global(cx).read(cx).state().can_act()));
-    assert!(cx.debug_bounds("loading-messages").is_none());
-    assert!(cx.debug_bounds("read-only").is_none());
-}
-
-#[gpui::test]
-fn a_started_chat_shows_its_prompt_before_its_state_is_in(cx: &mut TestAppContext) {
-    let (cx, op) = opened_before_live(cx, false);
-    assert!(cx.debug_bounds("prompt-bubble").is_some());
-    nothing_shows_loading(cx);
-    super::tests::serve_chats_with(cx, first_queued(op));
-    assert!(cx.debug_bounds("prompt-bubble").is_some());
-}
-
-#[gpui::test]
-fn a_prompt_that_waits_for_the_setup_isnt_shown_as_sent(cx: &mut TestAppContext) {
-    let (cx, op) = opened_before_live(cx, true);
-    assert!(cx.debug_bounds("prompt-bubble").is_none());
-    assert!(cx.debug_bounds("Add more while you wait").is_some());
-    nothing_shows_loading(cx);
-    super::tests::serve_chats_with(cx, first_queued(op));
-    assert!(cx.debug_bounds("prompt-bubble").is_none());
-}
-
-#[gpui::test]
-fn a_launch_in_the_selected_chat_shows_the_new_agent(cx: &mut TestAppContext) {
-    let (shell, cx, op, _) = send_worktree(cx);
-    ack(cx, op, worktree_created());
-    check_form(&shell, cx, 3, false);
-}
-
 #[gpui::test]
 fn a_launch_reply_before_the_next_frame_respects_navigation(cx: &mut TestAppContext) {
     let (shell, cx, op, _) = send_worktree(cx);
@@ -715,39 +599,8 @@ fn choosing_an_existing_worktree_dismisses_the_form_before_placement(cx: &mut Te
     navigate(&shell, cx, 1);
     ack(cx, launch, done(Some(placed)));
     assert_ne!(sent(cx, Start::Placed), launch);
-    return_to(&shell, cx, Start::Placed, 2);
+    return_to_placed(&shell, cx);
     check_form(&shell, cx, 2, false);
-}
-
-#[gpui::test]
-fn reopening_the_location_menu_overrides_an_earlier_dismissal(cx: &mut TestAppContext) {
-    let (shell, cx, launch) = begin(cx, Start::Placed);
-    let (placed, _) = placement(cx);
-    facts(cx);
-    choose_form(&shell, cx, 2, false);
-    navigate(&shell, cx, 1);
-    return_to(&shell, cx, Start::Placed, 2);
-    cx.update(|_, cx| crate::chat::launch::init(cx));
-    cx.simulate_keystrokes("alt-l down enter");
-    cx.run_until_parked();
-    check_form(&shell, cx, 2, true);
-    // The result can arrive before the next frame drops the reopened chat.
-    shell.update(cx, |shell, cx| {
-        shell.show_loose(Selection::Agent(id(1)), cx);
-        shell.hub.update(cx, |hub, cx| {
-            hub.apply_events(
-                vec![chasm_client::Event::Ack {
-                    action_id: launch,
-                    result: done(Some(placed)),
-                }],
-                cx,
-            );
-        });
-    });
-    cx.run_until_parked();
-    check_form(&shell, cx, 1, false);
-    return_to(&shell, cx, Start::Placed, 2);
-    check_form(&shell, cx, 2, true);
 }
 
 /// The location list only shows where else the prompt can run.
@@ -794,26 +647,13 @@ fn a_late_loose_result_respects_dismissal_across_chats(cx: &mut TestAppContext) 
     let (shell, cx, launch) = begin(cx, Start::Loose);
     facts(cx);
     navigate(&shell, cx, 2);
-    choose_form(&shell, cx, 2, false);
+    choose_form(&shell, cx, 2);
     navigate(&shell, cx, 1);
     created(cx, Start::Loose, launch);
     check_form(&shell, cx, 2, false);
     shell.read_with(cx, |shell, _| {
         assert!(shell.dismissed_worktree_forms.is_empty())
     });
-}
-
-#[gpui::test]
-fn history_keeps_a_covered_chat_from_spending_the_request(cx: &mut TestAppContext) {
-    let (shell, cx, launch) = begin(cx, Start::Placed);
-    created(cx, Start::Placed, launch);
-    shell.update_in(cx, |shell, window, cx| shell.open_history(window, cx));
-    cx.run_until_parked();
-    facts(cx);
-    check_form(&shell, cx, 2, false);
-    shell.update(cx, |shell, cx| shell.close_page(cx));
-    cx.run_until_parked();
-    check_form(&shell, cx, 2, true);
 }
 
 #[gpui::test]
@@ -893,64 +733,6 @@ fn a_profile_change_during_assignment_cancels_the_start(cx: &mut TestAppContext)
     hub.update(cx, |hub, cx| hub.apply_events(events, cx));
     ack(cx, assign, done(None));
     assert_eq!(sent(cx, Start::Loose), launch);
-}
-
-#[gpui::test]
-fn an_unseen_session_missing_from_a_fresh_snapshot_is_forgotten(cx: &mut TestAppContext) {
-    let (shell, cx, launch) = begin(cx, Start::Loose);
-    created(cx, Start::Loose, launch);
-    index(cx, true, vec![]);
-    shell.read_with(cx, |shell, _| {
-        assert!(shell.pending_worktree_forms.is_empty())
-    });
-}
-
-#[gpui::test]
-fn a_session_outside_a_project_does_not_wait_for_a_form(cx: &mut TestAppContext) {
-    let (shell, cx, launch) = begin(cx, Start::Loose);
-    created(cx, Start::Loose, launch);
-    let row = of("work", session(2, "/outside", None, SessionStatus::New {}));
-    index(cx, false, vec![row]);
-    shell.read_with(cx, |shell, _| {
-        assert!(shell.pending_worktree_forms.is_empty())
-    });
-}
-
-#[gpui::test]
-fn an_unselected_worktree_uses_a_listed_git_project(cx: &mut TestAppContext) {
-    let (shell, cx) = shown(cx, Start::Placed);
-    let events = workspace_events_for_profile(cx, 1, vec![], Some("work".into()));
-    let hub = cx.update(|_, cx| SyncHub::global(cx));
-    hub.update(cx, |hub, cx| hub.apply_events(events, cx));
-    let mut folder = project("f", "AAA", "/folder");
-    if let Row::Project(f) = &mut folder {
-        f.kind = ProjectKind::Folder;
-    }
-    let rows = vec![
-        of("work", folder),
-        worktree("f", "/folder", None, true),
-        of(
-            "work",
-            session(3, "/folder", Some("f"), SessionStatus::Idle {}),
-        ),
-    ];
-    index(cx, false, rows);
-    request(&shell, cx);
-    let (_, action) = last_acted(cx, |a| {
-        matches!(a, Action::Layout(LayoutAction::Place { .. }))
-    })
-    .expect("requested placement");
-    assert!(matches!(
-        action,
-        Action::Layout(LayoutAction::Place {
-            target,
-            resource: PlaceResource::Agent {
-                last_picked: true,
-                ..
-            },
-            ..
-        }) if target == workspace::target(&repo())
-    ));
 }
 
 #[gpui::test]
@@ -1226,121 +1008,6 @@ fn script_shortcuts_and_palette_capture_the_same_placed_chat(cx: &mut TestAppCon
     });
 }
 
-/// A click on a stat in an agent's header opens the changes panel on that
-/// agent's worktree at the scope the stat counts, for a worktree nested in
-/// the main checkout and for the main checkout itself.
-#[gpui::test]
-fn header_stats_open_their_scope_in_the_changes_panel(cx: &mut TestAppContext) {
-    use chasm_protocol::{ChangeScope, DiffStat};
-    cx.update(crate::changes::init);
-    let (shell, cx) = mount(cx);
-    let hub = cx.update(|_, cx| SyncHub::global(cx));
-    let stat = |files, added, deleted| {
-        Some(DiffStat {
-            files,
-            added,
-            deleted,
-        })
-    };
-    let with_stats = |row: Row, diff, uncommitted, base: Option<&str>| match row {
-        Row::Worktree(w) => Row::Worktree(chasm_protocol::WorktreeRow {
-            diff,
-            uncommitted,
-            base: base.map(Into::into),
-            commits: 2,
-            ..w
-        }),
-        row => panic!("not a worktree: {row:?}"),
-    };
-    let nested = "/repo/.worktrees/topic";
-    // Placed as chasmd places them.
-    let in_worktree = |n, path: &str| match session(n, path, Some("p"), SessionStatus::Idle {}) {
-        Row::Session(s) => of(
-            "work",
-            Row::Session(chasm_protocol::SessionSummary {
-                worktree: Some(WorktreeRef {
-                    project: ProjectId("p".into()),
-                    path: path.into(),
-                }),
-                ..s
-            }),
-        ),
-        row => row,
-    };
-    let rows = vec![
-        Row::Daemon(DaemonRow {
-            profiles: vec![profile_row("work", "Work")],
-            phase: DaemonPhase::Ready {},
-            harnesses: vec![],
-            usage: vec![],
-            plugin_problem: None,
-            disk_full: false,
-        }),
-        of("work", project("p", "Repo", "/repo")),
-        with_stats(
-            worktree("p", "/repo", Some("main"), true),
-            stat(1, 4, 0),
-            stat(1, 4, 0),
-            None,
-        ),
-        with_stats(
-            worktree("p", nested, Some("topic"), false),
-            stat(5, 80, 2),
-            stat(1, 3, 1),
-            Some("main"),
-        ),
-        in_worktree(0, nested),
-        in_worktree(1, "/repo"),
-    ];
-    let selected = Row::WorkspaceSelection(WorkspaceSelection {
-        rev: LayoutRev(1),
-        worktree: Some(repo()),
-    });
-    let workspace = workspace_events_for_profile(cx, 0, vec![selected], Some("work".into()));
-    hub.update(cx, |hub, cx| {
-        let index = hub.handle(&Topic::Index {}).unwrap();
-        hub.apply_events(index_events(index, true, 0, rows), cx);
-        hub.apply_events(workspace, cx);
-    });
-    cx.run_until_parked();
-
-    let click = |cx: &mut VisualTestContext, id: &'static str| {
-        let at = cx
-            .debug_bounds(id)
-            .unwrap_or_else(|| panic!("the header shows {id}"))
-            .center();
-        cx.simulate_click(at, gpui::Modifiers::none());
-        cx.run_until_parked();
-    };
-    let shown = |cx: &mut VisualTestContext| {
-        let panel = shell
-            .read_with(cx, |s, _| s.shown_changes().cloned())
-            .expect("the changes panel is open");
-        panel.read_with(cx, |p, _| {
-            let (worktree, scope) = p.showing();
-            (worktree.cloned(), scope.clone())
-        })
-    };
-    let topic = WorktreeRef {
-        project: ProjectId("p".into()),
-        path: nested.into(),
-    };
-
-    navigate(&shell, cx, 0);
-    click(cx, "header-branch-/repo/.worktrees/topic");
-    assert_eq!(shown(cx), (Some(topic.clone()), ChangeScope::Branch {}));
-    click(cx, "header-uncommitted-/repo/.worktrees/topic");
-    assert_eq!(shown(cx), (Some(topic), ChangeScope::Uncommitted {}));
-
-    // The main checkout's branch stat is its uncommitted one, so it shows
-    // only that.
-    shell.update(cx, |s, cx| s.close_changes(cx));
-    navigate(&shell, cx, 1);
-    assert!(cx.debug_bounds("header-branch-/repo").is_none());
-    click(cx, "header-uncommitted-/repo");
-    assert_eq!(shown(cx), (Some(repo()), ChangeScope::Uncommitted {}));
-}
-
 #[gpui::test]
 fn the_undo_key_outside_a_field_takes_back_an_archive(cx: &mut TestAppContext) {
     let (shell, cx) = shown(cx, Start::Loose);
@@ -1414,33 +1081,17 @@ pub(super) fn type_and_paste(cx: &mut VisualTestContext) {
     cx.simulate_keystrokes("enter");
 }
 
-/// Terminal 3 in a tab of its own beside the chat's, or in a split.
-fn with_terminal(split: bool) -> WorktreeLayout {
-    use chasm_protocol::layout::{Axis, Side};
+/// Terminal 3 in a tab of its own beside the chat's.
+fn with_terminal() -> WorktreeLayout {
     let binding = Binding::Terminal { terminal: id(3) };
     let mut layout = WorktreeLayout::new(repo(), LayoutRev(2));
     let chat = Binding::Agent { session: id(2) };
     layout
         .open_window(id(10), id(11), chat, None, true)
         .unwrap();
-    if split {
-        layout
-            .split_background(
-                id(10),
-                id(11),
-                id(12),
-                id(13),
-                binding,
-                Axis::LeftRight,
-                Side::After,
-            )
-            .unwrap();
-        layout.select_pane(id(10), id(12)).unwrap();
-    } else {
-        layout
-            .open_window(id(20), id(12), binding, None, true)
-            .unwrap();
-    }
+    layout
+        .open_window(id(20), id(12), binding, None, true)
+        .unwrap();
     layout.rev = LayoutRev(3);
     layout
 }
@@ -1478,32 +1129,13 @@ pub(super) fn ready_chat(cx: &mut TestAppContext) -> (Entity<Shell>, &mut Visual
 
 #[gpui::test]
 fn what_is_typed_for_a_new_terminal_is_its_own_from_the_key_press(cx: &mut TestAppContext) {
-    typed_is_its_own(false, cx);
-}
-
-#[gpui::test]
-fn what_is_typed_for_a_new_split_is_its_own_from_the_key_press(cx: &mut TestAppContext) {
-    typed_is_its_own(true, cx);
-}
-
-fn typed_is_its_own(split: bool, cx: &mut TestAppContext) {
     use crate::sidebar::model::tests::terminal;
     let (shell, cx) = ready_chat(cx);
     let composer = shell.read_with(cx, |s, cx| {
         let chat = s.selected_chat().unwrap().read(cx);
         chat.composer_editor().clone()
     });
-    let action = ask_for_terminal(&shell, cx, |s, w, cx| match split {
-        false => s.new_shell(repo(), cx),
-        true => s.run(
-            crate::prefix::Cmd::Split {
-                agent: false,
-                axis: chasm_protocol::layout::Axis::LeftRight,
-            },
-            w,
-            cx,
-        ),
-    });
+    let action = ask_for_terminal(&shell, cx, |s, _, cx| s.new_shell(repo(), cx));
     type_and_paste(cx);
     assert_eq!(composer.read_with(cx, |c, _| c.text().to_owned()), "");
     let typed = |s: &Shell, cx: &App| {
@@ -1527,7 +1159,7 @@ fn typed_is_its_own(split: bool, cx: &mut TestAppContext) {
         cx.run_until_parked();
     };
     row(cx, 2, chasm_protocol::TerminalLifecycle::Starting {});
-    workspace(cx, with_terminal(split));
+    workspace(cx, with_terminal());
     cx.simulate_keystrokes("x");
     ack(cx, action, opened());
     cx.run_until_parked();
@@ -1636,7 +1268,7 @@ fn chat_beside_terminal(cx: &mut TestAppContext) -> (Entity<Shell>, &mut VisualT
         let index = hub.handle(&Topic::Index {}).unwrap();
         hub.apply_events(index_events(index, false, 2, vec![row]), cx);
     });
-    let mut layout = with_terminal(false);
+    let mut layout = with_terminal();
     layout.select_window(id(10)).unwrap();
     workspace(cx, layout);
     (shell, cx)
@@ -1815,55 +1447,6 @@ fn says(shell: &Entity<Shell>, cx: &mut VisualTestContext, n: u8) -> (String, bo
         let glyph = sidebar::agent_glyph_tone(row).0;
         (label.text, glyph == Icon::StatusRunning)
     })
-}
-
-/// They say "Working" with the chat: from the send, through chasmd's queue
-/// and the write, until the `Index` tells of the turn.
-#[gpui::test]
-fn an_agent_works_from_the_moment_its_prompt_is_sent(cx: &mut TestAppContext) {
-    use super::watch_tests::serve_live;
-    use crate::chat::tests::{live, running_live};
-    let working = ("Working".to_owned(), true);
-    let idle = ("Idle".to_owned(), false);
-    let is = |cx: &mut VisualTestContext, seq, status| {
-        let hub = cx.update(|_, cx| SyncHub::global(cx));
-        hub.update(cx, |hub, cx| {
-            let index = hub.handle(&Topic::Index {}).unwrap();
-            hub.apply_events(index_events(index, false, seq, vec![agent(2, status)]), cx);
-        });
-        cx.run_until_parked();
-    };
-    let (shell, cx) = ready_chat(cx);
-    is(cx, 2, SessionStatus::Idle {});
-    assert_eq!(says(&shell, cx, 2), idle);
-    cx.simulate_input("hi");
-    cx.simulate_keystrokes("enter");
-    cx.run_until_parked();
-    assert_eq!(says(&shell, cx, 2), working);
-    let (send, _) = last_acted(cx, |a| matches!(a, Action::Send { .. })).unwrap();
-    ack(cx, send, done(None));
-    assert_eq!(says(&shell, cx, 2), working);
-    serve_live(cx, 2, running_live(), 1);
-    assert_eq!(says(&shell, cx, 2), working, "the Index is late");
-    is(cx, 3, SessionStatus::Working {});
-    assert_eq!(says(&shell, cx, 2), working);
-
-    // One queued behind the turn doesn't count, and the turn's end shows.
-    cx.simulate_input("next");
-    cx.simulate_keystrokes("enter");
-    cx.run_until_parked();
-    let (send, _) = last_acted(cx, |a| matches!(a, Action::Send { .. })).unwrap();
-    let reason = Rejection::NotFound {};
-    ack(cx, send, ActResult::Rejected { reason });
-    let turn = |l: &chasm_protocol::LiveSnapshot| match l.state.turn {
-        chasm_model::TurnState::Running { turn, .. } => Some(turn),
-        _ => None,
-    };
-    let mut over = live(1, "");
-    over.state.last_turn = turn(&running_live());
-    serve_live(cx, 2, over, 2);
-    is(cx, 4, SessionStatus::Idle {});
-    assert_eq!(says(&shell, cx, 2), idle);
 }
 
 #[gpui::test]

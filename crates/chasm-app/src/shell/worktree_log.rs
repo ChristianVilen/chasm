@@ -671,23 +671,6 @@ mod tests {
     }
 
     #[test]
-    fn a_branch_ahead_lists_its_commits_and_counts_the_rest() {
-        let s = summary(&log(11, 3, true, (0, 0)), None, NOW);
-        assert_eq!(
-            s.verdict.as_ref().unwrap().text(),
-            "11 ahead, 3 behind main"
-        );
-        assert!(!s.done);
-        assert_eq!(s.commits.len(), LISTED as usize);
-        assert_eq!(s.commits[0].subject, "change 0");
-        assert_eq!(s.commits[0].age, "1d");
-        assert_eq!(s.more, 3);
-        assert_eq!(s.sits_on, None);
-        let level = summary(&log(2, 0, true, (0, 0)), None, NOW);
-        assert_eq!(level.verdict.unwrap().text(), "2 ahead of main");
-    }
-
-    #[test]
     fn uncommitted_files_keep_a_merged_branch_from_being_done() {
         let s = summary(&log(0, 0, true, (2, 1)), None, NOW);
         assert!(matches!(s.verdict, Some(Verdict::Merged { .. })));

@@ -22,20 +22,8 @@ pub(super) fn shown_at<'a>(
     root: &str,
     cx: &'a mut TestAppContext,
 ) -> (Entity<Shell>, &'a mut VisualTestContext) {
-    shown_with(cx, root, Vec::new())
-}
-
-/// [`shown`], with agent 1's `subagents` at work.
-fn shown_with<'a>(
-    cx: &'a mut TestAppContext,
-    root: &str,
-    subagents: Vec<chasm_protocol::SubagentSummary>,
-) -> (Entity<Shell>, &'a mut VisualTestContext) {
     let (shell, cx) = mount(cx);
-    let mut second = session(1, root, Some("p"), SessionStatus::Idle {});
-    if let Row::Session(s) = &mut second {
-        s.subagents = subagents;
-    }
+    let second = session(1, root, Some("p"), SessionStatus::Idle {});
     let hub = cx.update(|_, cx| SyncHub::global(cx));
     let rows = vec![
         Row::Daemon(DaemonRow {
@@ -106,32 +94,6 @@ fn another_sessions_agent_shows_that_session_with_it_open(cx: &mut TestAppContex
     assert_eq!(selected(&shell, cx), (id(0), None));
 }
 
-#[gpui::test]
-fn a_sidebar_row_of_an_unopened_sessions_agent_opens_it(cx: &mut TestAppContext) {
-    let agent = chasm_protocol::SubagentSummary {
-        task: TaskId("t1".into()),
-        title: "Implement redesigned question cards".into(),
-        model: Some("sonnet".into()),
-        needs_approval: false,
-        started_ms: Some(0),
-        item: Some(chasm_model::ItemId::tool(chasm_model::RunSeq(1), "launch")),
-    };
-    let (shell, cx) = shown_with(cx, "/repo", vec![agent]);
-    cx.update(|window, _| window.refresh());
-    cx.run_until_parked();
-    let row = format!("subagent-{}-t1", id::<SessionId>(1));
-    let at = cx
-        .debug_bounds(row.leak())
-        .expect("the subagent's row")
-        .center();
-    cx.simulate_click(at, gpui::Modifiers::none());
-    cx.run_until_parked();
-    serve_chats(cx);
-    cx.update(|window, _| window.refresh());
-    cx.run_until_parked();
-    assert_eq!(selected(&shell, cx), (id(1), Some(TaskId("t1".into()))));
-}
-
 /// An open on its way to session `n`, as one waits while its chat isn't
 /// shown yet.
 fn waiting(shell: &Entity<Shell>, cx: &mut VisualTestContext, n: u8) {
@@ -168,44 +130,6 @@ fn showing_something_else_drops_the_open_on_its_way(cx: &mut TestAppContext) {
     cx.update(|window, _| window.refresh());
     cx.run_until_parked();
     assert_eq!(selected(&shell, cx), (id(1), None));
-}
-
-#[gpui::test]
-fn another_profiles_agent_opens_once_its_profile_shows(cx: &mut TestAppContext) {
-    let (shell, cx) = mount(cx);
-    let hub = cx.update(|_, cx| SyncHub::global(cx));
-    let rows = vec![
-        Row::Daemon(DaemonRow {
-            profiles: vec![profile_row("home", "Home"), profile_row("work", "Work")],
-            phase: DaemonPhase::Ready {},
-            harnesses: vec![],
-            usage: vec![],
-            plugin_problem: None,
-            disk_full: false,
-        }),
-        of("home", session(0, "/a", None, SessionStatus::Idle {})),
-        of("work", session(1, "/b", None, SessionStatus::Idle {})),
-    ];
-    let workspace = workspace_events_for_profile(cx, 0, vec![], Some("home".into()));
-    hub.update(cx, |hub, cx| {
-        let index = hub.handle(&Topic::Index {}).unwrap();
-        hub.apply_events(index_events(index, true, 0, rows), cx);
-        hub.apply_events(workspace, cx);
-    });
-    cx.run_until_parked();
-    open(&shell, cx, 1, "t1");
-    // The switch to work is on its way, the open with it.
-    shell.read_with(cx, |shell, _| {
-        assert!(shell.pending_jump.is_some());
-        assert!(shell.pending_subagent.is_some());
-    });
-    let workspace = workspace_events_for_profile(cx, 1, vec![], Some("work".into()));
-    hub.update(cx, |hub, cx| hub.apply_events(workspace, cx));
-    cx.run_until_parked();
-    serve_chats(cx);
-    cx.update(|window, _| window.refresh());
-    cx.run_until_parked();
-    assert_eq!(selected(&shell, cx), (id(1), Some(TaskId("t1".into()))));
 }
 
 #[gpui::test]

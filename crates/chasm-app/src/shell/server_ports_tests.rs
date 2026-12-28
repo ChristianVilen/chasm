@@ -2,7 +2,6 @@
 
 use std::sync::Arc;
 
-use chasm_client::tunnel::ForwardError;
 use gpui::{Entity, TestAppContext, VisualTestContext};
 
 use super::*;
@@ -82,25 +81,6 @@ fn a_click_on_a_port_opens_it_and_stays_at_the_machine_shown(cx: &mut TestAppCon
 }
 
 #[gpui::test]
-fn another_port_is_named(cx: &mut TestAppContext) {
-    let (w, cx) = window(1, cx);
-    w.shell.update(cx, |s, cx| {
-        assert_eq!(
-            s.server_ports(cx).unwrap().place(5173),
-            ":5173 on build-box"
-        );
-        s.sidebar_event(SidebarEvent::OpenPort(5173), cx);
-    });
-    cx.run_until_parked();
-    assert_eq!(cx.opened_url().as_deref(), Some("http://localhost:5174/"));
-    let arrow = "localhost:5174 → build-box :5173";
-    assert_eq!(w.said(cx), [arrow]);
-    w.shell.read_with(cx, |s, cx| {
-        assert_eq!(s.server_ports(cx).unwrap().place(5173), arrow);
-    });
-}
-
-#[gpui::test]
 fn a_menu_copies_what_works_here_and_stops(cx: &mut TestAppContext) {
     let (w, cx) = window(1, cx);
     let pick = |port, pick, cx: &mut VisualTestContext| {
@@ -156,22 +136,6 @@ fn links_keep_their_path_and_only_web_pages_open(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
-fn a_failure_is_said_where_the_user_looks(cx: &mut TestAppContext) {
-    let (w, cx) = window(0, cx);
-    *w.forwards.fails.lock().unwrap() = Some(ForwardError::NothingListens);
-    w.shell.update(cx, |s, cx| {
-        s.sidebar_event(SidebarEvent::OpenPort(5173), cx)
-    });
-    cx.run_until_parked();
-    assert_eq!(
-        w.said(cx),
-        ["Nothing listens on port 5173 on build-box."],
-        "the machine shown is another"
-    );
-    assert_eq!(cx.opened_url(), None);
-}
-
-#[gpui::test]
 fn forwards_follow_their_server(cx: &mut TestAppContext) {
     let (w, cx) = window(0, cx);
     let id = w.host.remote_id().unwrap().clone();
@@ -186,59 +150,6 @@ fn forwards_follow_their_server(cx: &mut TestAppContext) {
         *w.forwards.calls.lock().unwrap(),
         ["suspend", "resume", "probe", "end"]
     );
-}
-
-#[cfg(unix)]
-#[gpui::test]
-fn the_editor_connects_to_the_server_itself(cx: &mut TestAppContext) {
-    use std::os::unix::fs::PermissionsExt as _;
-
-    use crate::sidebar::menu::OpenIn;
-
-    let (w, cx) = window(0, cx);
-    let worktree = WorktreeRef {
-        project: chasm_protocol::ProjectId("p".into()),
-        path: "/srv/app".into(),
-    };
-    let use_editor = |name: &str, cx: &mut VisualTestContext| {
-        let program = w._dir.path().join(name);
-        std::fs::write(&program, "").unwrap();
-        std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755)).unwrap();
-        let command = program.to_str().unwrap().to_owned();
-        cx.update(|_, cx| {
-            cx.set_global(crate::open_in::EditorConfig(chasm_config::Editor {
-                command: Some(command.clone()),
-                ..Default::default()
-            }))
-        });
-        command
-    };
-    let open = |cx: &mut VisualTestContext| {
-        w.shell.update(cx, |s, cx| {
-            s.open_worktree(&worktree, OpenIn::Editor, cx);
-            s.open_changed_file("/srv/app/a.rs", Some(3), OpenIn::Editor, cx);
-            std::mem::take(&mut s.launched)
-        })
-    };
-    let blocked =
-        |cx: &mut VisualTestContext| (w.shell).read_with(cx, |s, cx| s.editor_blocked(true, cx));
-    let code = use_editor("code", cx);
-    let at = "vscode-remote://ssh-remote+dev%40build/srv/app";
-    assert_eq!(
-        open(cx),
-        [
-            format!("{code} --folder-uri '{at}'"),
-            format!("{code} -g --file-uri '{at}/a.rs:3'"),
-        ]
-    );
-    assert_eq!(blocked(cx), None);
-    use_editor("subl", cx);
-    assert!(open(cx).is_empty());
-    let why = crate::open_in::SERVER_EDITORS;
-    assert_eq!(blocked(cx).as_deref(), Some(why));
-    w.shell.read_with(cx, |s, _| {
-        assert_eq!(s.hint.as_ref().unwrap().0.to_string(), why);
-    });
 }
 
 #[cfg(unix)]

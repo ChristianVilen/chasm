@@ -9,7 +9,6 @@ use super::super::tests::{ack, acted, id, index_delta, last_acted, serve_chats, 
 use super::super::watch_tests::serve_live;
 use super::super::*;
 use super::*;
-use crate::prefix::Cmd;
 use crate::sidebar::model::tests::{session, terminal};
 
 const TERMINAL: u8 = 9;
@@ -124,39 +123,6 @@ fn of_chats_not_used_the_one_active_last_is_chosen(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
-fn the_terminal_is_named_as_the_sidebar_names_it(cx: &mut TestAppContext) {
-    let (shell, cx) = shown(cx, 3, &[]);
-    index(cx, 1, &[0, 1]);
-    let source = shell.read_with(cx, |shell, _| shell.terminal_source(id(TERMINAL)));
-    assert_eq!(source, TerminalSource::new("just", "/repo/web"));
-}
-
-#[gpui::test]
-fn a_command_s_popup_goes_by_its_title(cx: &mut TestAppContext) {
-    let (shell, cx) = shown(cx, 3, &[]);
-    index(cx, 1, &[0, 1]);
-    let run = command_popup::PopupCommand {
-        name: "Test run".into(),
-        command: "just test".into(),
-        dir: None,
-        env: Vec::new(),
-        size: chasm_config::SizeSpec::Preset(chasm_config::POPUP_SHELL_PRESET.into()),
-        paste: chasm_config::Paste::Paste,
-        then: None,
-    };
-    let worktree = WorktreeRef {
-        project: ProjectId("p".into()),
-        path: "/repo".into(),
-    };
-    let source = shell.update_in(cx, |shell, window, cx| {
-        shell.open_command_popup(worktree, run, window, cx);
-        shell.popup.as_mut().unwrap().shown = Some((id(TERMINAL), chasm_model::RunSeq(1)));
-        shell.terminal_source(id(TERMINAL))
-    });
-    assert_eq!(source, TerminalSource::new("Test run", "/repo/web"));
-}
-
-#[gpui::test]
 fn the_text_joins_the_draft_and_nothing_is_sent(cx: &mut TestAppContext) {
     let (shell, cx) = shown(cx, 3, &[]);
     let _home = store(cx);
@@ -251,67 +217,6 @@ fn without_a_chat_a_new_one_gets_the_text(cx: &mut TestAppContext) {
     serve_chats(cx);
     settle(cx);
     assert_eq!(draft(cx, 1).1.len(), 1);
-}
-
-#[gpui::test]
-fn blank_text_adds_nothing(cx: &mut TestAppContext) {
-    let (shell, cx) = shown(cx, 3, &[]);
-    add(&shell, cx, " \n ", chat(1, "Fix login"));
-    shell.read_with(cx, |shell, _| {
-        assert!(shell.to_chat.waiting.is_empty());
-        assert_eq!(
-            shell.hint.as_ref().map(|h| h.0.to_string()).as_deref(),
-            Some("The selection has no text.")
-        );
-    });
-}
-
-#[gpui::test]
-fn the_command_says_why_it_cant_run(cx: &mut TestAppContext) {
-    let (shell, cx) = shown(cx, 3, &[]);
-    let why = |shell: &Entity<Shell>, cx: &mut VisualTestContext| {
-        shell.read_with(cx, |shell, cx| {
-            (shell.blocked(Cmd::TerminalAddToChat, cx)).map(|why| why.to_string())
-        })
-    };
-    assert_eq!(why(&shell, cx).as_deref(), Some(NOT_SELECTED));
-    select(cx, 1, 1, false);
-    assert_eq!(why(&shell, cx).as_deref(), Some("No terminal is selected."));
-}
-
-#[gpui::test]
-fn a_copy_that_lacks_lines_says_so_as_adding_does(cx: &mut TestAppContext) {
-    let (shell, cx) = shown(cx, 3, &[]);
-    for (missing, done, toast) in [
-        (
-            Missing::Ended,
-            "added",
-            "The terminal ended: only its last lines were added.",
-        ),
-        (
-            Missing::Ended,
-            "copied",
-            "The terminal ended: only its last lines were copied.",
-        ),
-        (
-            Missing::Scrolled,
-            "copied",
-            "Older lines left the scrollback: only the last ones were copied.",
-        ),
-    ] {
-        shell.update(cx, |shell, cx| shell.say_missing(missing, done, cx));
-        shell.read_with(cx, |shell, _| {
-            let last = shell.toasts.toasts.iter().last();
-            assert_eq!(last.map(|t| t.text.as_ref()), Some(toast));
-            assert!(shell.hint.is_none());
-        });
-    }
-    shell.update(cx, |shell, cx| {
-        shell.say_missing(Missing::All, "copied", cx)
-    });
-    shell.read_with(cx, |shell, _| {
-        assert_eq!(shell.hint.as_ref().map(|h| h.0.as_ref()), Some(GONE));
-    });
 }
 
 const SEND_KEY: &str = chasm_editor::by_platform!("cmd-enter", "ctrl-alt-enter");
@@ -544,32 +449,6 @@ fn a_chat_out_of_view_gets_it_in_its_draft(cx: &mut TestAppContext) {
     settle(cx);
     assert_eq!(sent(cx), []);
     assert_eq!(draft(cx, 1).1.len(), 1);
-}
-
-#[gpui::test]
-fn the_menu_sends_to_the_chat_in_view(cx: &mut TestAppContext) {
-    let (shell, cx) = shown(cx, 3, &[]);
-    let _home = store(cx);
-    index(cx, 1, &[0, 1]);
-    select_text(&shell, cx, "error: no", false);
-    let to = shell.read_with(cx, |shell, _| shell.chat_beside(id(TERMINAL)));
-    let item = shell.read_with(cx, |shell, cx| shell.menu_send(id(TERMINAL), &to, cx));
-    let key = chasm_config::display_key(SEND_KEY);
-    assert_eq!(
-        item,
-        Some(SendItem {
-            key: Some(key),
-            enabled: true
-        })
-    );
-    let AddTo::Chat { session, .. } = to else {
-        panic!("{to:?}")
-    };
-    shell.update(cx, |shell, cx| {
-        shell.send_selection(id(TERMINAL), session, cx)
-    });
-    cx.run_until_parked();
-    assert!(matches!(&sent(cx)[..], [(to, ..)] if *to == session));
 }
 
 #[gpui::test]

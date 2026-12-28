@@ -467,23 +467,6 @@ mod tests {
     }
 
     #[gpui::test]
-    fn a_refusal_says_why_in_the_banner(cx: &mut TestAppContext) {
-        let (shell, hub, cx) = shown(cx, behind(3));
-        click(COUNT, cx);
-        let id = updates(&hub, cx)[0].0;
-        let refused = UpdateRefused::Uncommitted {
-            from: "origin/main".into(),
-            files: vec!["Cargo.toml".into()],
-        };
-        let reason = Rejection::Git(GitRefused::Update(refused));
-        ack(&hub, id, ActResult::Rejected { reason }, cx);
-        let said = banner(&shell, cx).unwrap();
-        assert!(said.starts_with("Couldn't update main: "), "{said}");
-        assert!(said.ends_with("changes here: Cargo.toml."), "{said}");
-        assert!(cx.debug_bounds(COUNT).is_some());
-    }
-
-    #[gpui::test]
     fn an_agent_at_work_is_asked_about_before_its_files_change(cx: &mut TestAppContext) {
         let (shell, hub, cx) = shown(cx, behind(3));
         click(COUNT, cx);

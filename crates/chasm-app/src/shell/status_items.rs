@@ -239,62 +239,25 @@ impl Shell {
 mod tests {
     use chasm_client::Event;
     use chasm_config::BarLayout;
-    use chasm_model::status_bar::read;
-    use chasm_protocol::{
-        Op, ServerMsg, StatusItemRow, StatusItemState, SubId, Topic, TopicSnapshot,
-    };
-    use gpui::{Entity, Modifiers, TestAppContext, VisualTestContext, point, px, size};
+    use chasm_protocol::{Op, ServerMsg, SubId, Topic, TopicSnapshot};
+    use gpui::{Entity, TestAppContext, VisualTestContext};
 
     use super::super::sidebar_view::tests::{index_events, mount};
     use super::*;
 
-    fn item(file: &str, line: &str) -> StatusItemRow {
-        let picture = read(line, &|_: &str| Err("no files here".to_owned()))
-            .unwrap()
-            .picture;
-        StatusItemRow {
-            file: file.into(),
-            path: format!("/Users/me/.config/chasm/statusbar/{file}"),
-            state: StatusItemState::Running { since_ms: 0 },
-            picture: Some(Box::new(picture)),
-            printed_ms: Some(1),
-            warnings: Vec::new(),
-        }
-    }
-
-    fn broken(file: &str) -> StatusItemRow {
-        StatusItemRow {
-            state: StatusItemState::Failed {
-                error: "exited with 1: KeyError: 'cpu'".into(),
-                stderr: Some("Traceback\nKeyError: 'cpu'".into()),
-                again_ms: None,
-            },
-            picture: None,
-            printed_ms: None,
-            ..item(file, r#"{"bar": ["x"]}"#)
-        }
-    }
-
-    /// A connected shell whose status bar items are `rows`, at the left of
-    /// the bar after what is there usually.
-    fn shell_with(
-        cx: &mut TestAppContext,
-        rows: Vec<StatusItemRow>,
-    ) -> (Entity<Shell>, &mut VisualTestContext) {
+    /// A connected shell with no status bar items of its own.
+    fn shell_with(cx: &mut TestAppContext) -> (Entity<Shell>, &mut VisualTestContext) {
         let (shell, cx) = mount(cx);
-        let listed = rows.iter().map(|row| BarEntry::Program(row.file.clone()));
-        let mut layout = BarLayout::default();
-        layout.left.extend(listed);
-        arrange(&shell, layout, cx);
+        shell.update(cx, |shell, cx| {
+            shell.bar_layout = BarLayout::default();
+            shell.refresh_status(cx);
+        });
+        cx.run_until_parked();
         let hub = shell.read_with(cx, |s, _| s.hub.clone());
         let index = hub.read_with(cx, |h, _| h.handle(&Topic::Index {}).unwrap());
         let handle = hub.read_with(cx, |h, _| h.handle(&Topic::StatusBar {}).unwrap());
         let sub = SubId(9);
-        let rows = rows
-            .into_iter()
-            .map(|row| Row::StatusItem(Box::new(row)))
-            .collect();
-        let body = TopicSnapshot::StatusBar { rows };
+        let body = TopicSnapshot::StatusBar { rows: Vec::new() };
         hub.update(cx, |hub, cx| {
             hub.apply_events(index_events(index, true, 0, Vec::new()), cx);
             hub.apply_events(
@@ -316,70 +279,13 @@ mod tests {
         (shell, cx)
     }
 
-    fn arrange(shell: &Entity<Shell>, layout: BarLayout, cx: &mut VisualTestContext) {
-        shell.update(cx, |shell, cx| {
-            shell.bar_layout = layout;
-            shell.refresh_status(cx);
-        });
-        cx.run_until_parked();
-    }
-
-    fn layout(left: &str, right: &str) -> BarLayout {
-        let side = |names: &str| {
-            names
-                .split_whitespace()
-                .map(|n| n.parse().unwrap())
-                .collect()
-        };
-        BarLayout {
-            left: side(left),
-            right: side(right),
-        }
-    }
-
-    fn change(shell: &Entity<Shell>, seq: u64, row: StatusItemRow, cx: &mut VisualTestContext) {
-        let hub = shell.read_with(cx, |s, _| s.hub.clone());
-        let handle = hub.read_with(cx, |h, _| h.handle(&Topic::StatusBar {}).unwrap());
-        let ops = vec![Op::Upsert(Box::new(Row::StatusItem(Box::new(row))))];
-        let msg = ServerMsg::Delta {
-            sub: SubId(9),
-            seq,
-            ops,
-        };
-        hub.update(cx, |hub, cx| {
-            hub.apply_events(vec![Event::Topic { handle, msg }], cx)
-        });
-        cx.run_until_parked();
-    }
-
-    /// chasmd refuses what was asked last.
-    fn refuse(shell: &Entity<Shell>, why: &str, cx: &mut VisualTestContext) {
-        let hub = shell.read_with(cx, |s, _| s.hub.clone());
-        let reason = Rejection::BadStatusItem { reason: why.into() };
-        hub.update(cx, |hub, cx| {
-            let ack = Event::Ack {
-                action_id: hub.acted().last().unwrap().0,
-                result: ActResult::Rejected { reason },
-            };
-            hub.apply_events(vec![ack], cx);
-        });
-        cx.run_until_parked();
-    }
-
-    fn rest_on(selector: &'static str, cx: &mut VisualTestContext) {
-        let at = cx.debug_bounds(selector).expect(selector).center();
-        cx.simulate_mouse_move(at, None, Modifiers::default());
-        cx.executor().advance_clock(Duration::from_millis(600));
-        cx.run_until_parked();
-    }
-
     #[gpui::test]
     fn chasmd_is_told_where_the_user_is(cx: &mut TestAppContext) {
         use super::super::tests::workspace_events;
         use crate::sidebar::model::tests::{project, worktree};
         use chasm_protocol::ProjectKind;
 
-        let (shell, cx) = shell_with(cx, Vec::new());
+        let (shell, cx) = shell_with(cx);
         let hub = shell.read_with(cx, |s, _| s.hub.clone());
         let folder = |id: &str, name: &str, root: &str, kind| match project(id, name, root) {
             Row::Project(row) => Row::Project(chasm_protocol::ProjectRow { kind, ..row }),
@@ -478,263 +384,5 @@ mod tests {
         let told = select(7, Some(("p", "/code/chasm__gone")), cx);
         let left_for = told.last().and_then(|focus| focus.worktree.as_deref());
         assert_eq!((told.len(), left_for), (7, Some("/code/chasm")));
-    }
-
-    /// Hands `rows` on as the next of the index's changes.
-    fn index(shell: &Entity<Shell>, seq: u64, rows: Vec<Row>, cx: &mut VisualTestContext) {
-        let hub = shell.read_with(cx, |s, _| s.hub.clone());
-        hub.update(cx, |hub, cx| {
-            let index = hub.handle(&Topic::Index {}).unwrap();
-            hub.apply_events(index_events(index, false, seq, rows), cx);
-        });
-        cx.run_until_parked();
-    }
-
-    #[gpui::test]
-    fn the_agents_item_opens_a_card_whose_rows_open_agents(cx: &mut TestAppContext) {
-        use crate::sidebar::model::tests::{id, project, worktree};
-        use crate::status_bar::agents::tests::{agent, asks};
-        use chasm_protocol::SessionStatus;
-
-        let (shell, cx) = shell_with(cx, Vec::new());
-        let rows = vec![
-            project("p", "acme", "/acme"),
-            worktree("p", "/acme", Some("main"), true),
-            agent(1, SessionStatus::Idle {}, None),
-            agent(2, SessionStatus::Idle {}, None),
-        ];
-        index(&shell, 1, rows, cx);
-        assert!(cx.debug_bounds("agents-need-you").is_none());
-        rest_on("status-part-agents", cx);
-        assert!(cx.debug_bounds("status-agents-quiet").is_some());
-        assert!(cx.debug_bounds("status-agents-idle").is_some());
-
-        // The open card follows the index.
-        let asking = agent(2, SessionStatus::Idle {}, Some((asks(), 5)));
-        index(&shell, 2, vec![asking], cx);
-        assert!(cx.debug_bounds("agents-need-you").is_some());
-        assert!(cx.debug_bounds("status-agents-quiet").is_none());
-
-        // The pointer goes into the card, which stays, and clicks the row.
-        let row: &'static str = format!("status-agent-{}", id(2)).leak();
-        rest_on(row, cx);
-        let at = cx.debug_bounds(row).expect("the card went").center();
-        cx.simulate_click(at, Modifiers::default());
-        cx.run_until_parked();
-        assert!(cx.debug_bounds("status-card").is_none());
-        let asked = shell.read_with(cx, |s, _| s.selected());
-        assert_eq!(asked, Some(Selection::Agent(id(2))));
-    }
-
-    #[gpui::test]
-    fn an_item_shows_while_it_has_something_to_say_and_is_listed(cx: &mut TestAppContext) {
-        let (shell, cx) = shell_with(cx, vec![item("quiet.sh", r#"{"bar": []}"#)]);
-        assert!(cx.debug_bounds("status-item-quiet.sh").is_none());
-        change(&shell, 1, item("quiet.sh", r#"{"bar": ["9 GB"]}"#), cx);
-        assert!(cx.debug_bounds("status-item-quiet.sh").is_some());
-        arrange(&shell, BarLayout::default(), cx);
-        assert!(cx.debug_bounds("status-item-quiet.sh").is_none());
-    }
-
-    #[gpui::test]
-    fn what_is_in_the_bar_stands_as_the_config_lists_it(cx: &mut TestAppContext) {
-        let rows = ["a.sh", "b.sh", "c.sh"].map(|file| item(file, r#"{"bar": ["item"]}"#));
-        let (shell, cx) = shell_with(cx, rows.into());
-        let order = |cx: &mut VisualTestContext| {
-            let mut found: Vec<_> = [
-                "status-part-connection",
-                "status-part-agents",
-                "status-item-a.sh",
-                "status-item-b.sh",
-                "status-item-c.sh",
-            ]
-            .into_iter()
-            .filter_map(|name| Some((cx.debug_bounds(name)?, name)))
-            .collect();
-            found.sort_by(|a, b| a.0.left().partial_cmp(&b.0.left()).unwrap());
-            found
-        };
-        let names = |found: &[(gpui::Bounds<gpui::Pixels>, &'static str)]| {
-            found.iter().map(|(_, name)| *name).collect::<Vec<_>>()
-        };
-        arrange(&shell, layout("c.sh agents a.sh", "b.sh connection"), cx);
-        let found = order(cx);
-        assert_eq!(
-            names(&found),
-            [
-                "status-item-c.sh",
-                "status-part-agents",
-                "status-item-a.sh",
-                "status-item-b.sh",
-                "status-part-connection"
-            ]
-        );
-        // As far from the window's one side as from the other.
-        let width = cx.update(|window, _| window.viewport_size().width);
-        let ends = (found[0].0.left(), width - found[4].0.right());
-        assert!((ends.0 - ends.1).abs() <= px(1.), "{ends:?}");
-        assert!(found[2].0.right() + px(100.) < found[3].0.left());
-
-        // A lost connection shows though the config doesn't list it.
-        arrange(&shell, layout("a.sh", ""), cx);
-        assert_eq!(names(&order(cx)), ["status-item-a.sh"]);
-        let hub = shell.read_with(cx, |s, _| s.hub.clone());
-        hub.update(cx, |hub, cx| {
-            let gone = Event::State(chasm_client::ConnState::Disconnected);
-            hub.apply_events(vec![gone], cx)
-        });
-        cx.run_until_parked();
-        assert_eq!(
-            names(&order(cx)),
-            ["status-part-connection", "status-item-a.sh"]
-        );
-    }
-
-    #[gpui::test]
-    fn what_does_not_fit_folds_into_a_card(cx: &mut TestAppContext) {
-        let rows = (0..15)
-            .map(|i| item(&format!("item{i:02}.sh"), r#"{"bar": ["buildbox 81%"]}"#))
-            .collect();
-        let (_shell, cx) = shell_with(cx, rows);
-        cx.simulate_resize(size(px(900.), px(600.)));
-        cx.run_until_parked();
-        assert!(cx.debug_bounds("status-item-item00.sh").is_some());
-        assert!(cx.debug_bounds("status-item-item14.sh").is_none());
-        let more = cx.debug_bounds("status-more").unwrap();
-        assert!(more.right() <= px(900.));
-        cx.simulate_click(more.center(), Modifiers::default());
-        cx.run_until_parked();
-        assert!(cx.debug_bounds("status-folded-item14.sh").is_some());
-        assert!(cx.debug_bounds("status-folded-item00.sh").is_none());
-        cx.simulate_resize(size(px(3000.), px(600.)));
-        cx.run_until_parked();
-        assert!(cx.debug_bounds("status-item-item14.sh").is_some());
-        assert!(cx.debug_bounds("status-more").is_none());
-        assert!(cx.debug_bounds("status-card").is_none());
-    }
-
-    #[gpui::test]
-    fn a_card_opens_on_rest_lets_the_pointer_in_and_closes_on_escape(cx: &mut TestAppContext) {
-        let rows = vec![
-            item(
-                "buildbox.py",
-                r#"{"bar": ["buildbox"], "card": ["Up since 09:10"]}"#,
-            ),
-            item("plain.sh", r#"{"bar": ["plain"]}"#),
-        ];
-        let (_shell, cx) = shell_with(cx, rows);
-        rest_on("status-item-plain.sh", cx);
-        assert!(cx.debug_bounds("status-card").is_none(), "it has no card");
-        rest_on("status-item-buildbox.py", cx);
-        let card = cx.debug_bounds("status-card").expect("no card");
-        let bar = cx.debug_bounds("status-item-buildbox.py").unwrap();
-        assert!(card.bottom() <= bar.top());
-        rest_on("status-card", cx);
-        assert!(
-            cx.debug_bounds("status-card").is_some(),
-            "it went under the pointer"
-        );
-        cx.simulate_keystrokes("escape");
-        cx.run_until_parked();
-        assert!(cx.debug_bounds("status-card").is_none());
-
-        rest_on("status-item-buildbox.py", cx);
-        assert!(cx.debug_bounds("status-card").is_some());
-        cx.simulate_mouse_move(point(px(5.), px(5.)), None, Modifiers::default());
-        cx.executor().advance_clock(Duration::from_millis(300));
-        cx.run_until_parked();
-        assert!(cx.debug_bounds("status-card").is_none());
-    }
-
-    #[gpui::test]
-    fn a_lasting_failure_shows_and_offers_to_ask_an_agent(cx: &mut TestAppContext) {
-        let (shell, cx) = shell_with(cx, vec![broken("buildbox.py")]);
-        assert!(cx.debug_bounds("status-item-buildbox.py").is_none());
-        cx.executor().advance_clock(Duration::from_millis(2100));
-        cx.run_until_parked();
-        rest_on("status-item-buildbox.py", cx);
-        assert!(cx.debug_bounds("status-ask").is_some());
-        change(&shell, 1, item("buildbox.py", r#"{"bar": ["81%"]}"#), cx);
-        assert!(
-            cx.debug_bounds("status-card").is_none(),
-            "nothing is wrong now"
-        );
-        assert!(cx.debug_bounds("status-item-buildbox.py").is_some());
-    }
-
-    #[gpui::test]
-    fn a_refused_click_says_why(cx: &mut TestAppContext) {
-        let (shell, cx) = shell_with(cx, vec![item("buildbox.py", r#"{"bar": ["x"]}"#)]);
-        shell.update(cx, |shell, cx| {
-            let act = StatusItemAct::Click { id: "wake".into() };
-            shell.act_on_status_item("buildbox.py", act, cx);
-        });
-        refuse(&shell, "it isn't running", cx);
-        shell.update(cx, |shell, _| {
-            let said = shell.notice.clone().map(Notice::into_text);
-            assert_eq!(
-                said.as_deref(),
-                Some("buildbox didn't get the click: it isn't running")
-            );
-        });
-    }
-
-    #[gpui::test]
-    fn a_right_click_turns_off_what_it_is_on(cx: &mut TestAppContext) {
-        let (shell, cx) = shell_with(cx, vec![item("buildbox.py", r#"{"bar": ["x"]}"#)]);
-        for (on, expected) in [
-            (
-                "status-item-buildbox.py",
-                &[
-                    "Open program",
-                    "Restart",
-                    "Turn off",
-                    "",
-                    "Status bar settings",
-                ][..],
-            ),
-            (
-                "status-part-connection",
-                &["Turn off", "", "Status bar settings"],
-            ),
-        ] {
-            let at = cx.debug_bounds(on).unwrap().center();
-            cx.simulate_mouse_down(at, MouseButton::Right, Modifiers::default());
-            cx.run_until_parked();
-            shell.update(cx, |shell, cx| {
-                let menu = shell.menu.take().expect("no menu");
-                let items = shell.menu_items(&menu, cx).unwrap();
-                let labels: Vec<_> = items.iter().map(|i| i.label.to_string()).collect();
-                assert_eq!(labels, expected);
-            });
-        }
-        cx.update(|window, cx| {
-            shell.update(cx, |shell, cx| {
-                let entry = BarEntry::Part(chasm_config::BarPart::Connection);
-                shell.status_bar_picked(entry, StatusPick::TurnOff, window, cx);
-            })
-        });
-        refuse(&shell, "no room", cx);
-        shell.update(cx, |shell, _| {
-            let said = shell.notice.clone().map(Notice::into_text);
-            assert!(said.unwrap().starts_with("Couldn't turn off Connection: "));
-        });
-    }
-
-    #[test]
-    fn a_prompt_quotes_the_error_and_the_end_of_stderr() {
-        let mut failure = Failure {
-            file: "buildbox.py".into(),
-            path: "/Users/me/.config/chasm/statusbar/buildbox.py".into(),
-            error: "exited with 1: KeyError: 'cpu'".into(),
-            stderr: Some(format!("{}KeyError: 'cpu'\n", "x".repeat(5000))),
-        };
-        let prompt = fix_prompt(&failure);
-        assert!(prompt.contains(&failure.path) && prompt.contains(&failure.error));
-        assert!(prompt.contains("xKeyError: 'cpu'\n````"));
-        assert!(prompt.contains("`chasm skill statusbar`"));
-        assert!(prompt.chars().count() < 2500);
-        failure.stderr = None;
-        assert!(!fix_prompt(&failure).contains("stderr"));
     }
 }

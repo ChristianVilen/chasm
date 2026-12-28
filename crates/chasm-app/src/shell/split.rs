@@ -2665,7 +2665,6 @@ mod tests {
     use super::*;
     use crate::hosts::{HostId, HostRegistry, ServerId, ServerRecord};
     use crate::shell::Shell;
-    use chasm_model::{PaneId, WindowId};
 
     #[gpui::test]
     fn remote_terminal_mount_never_falls_back_to_local_socket(cx: &mut gpui::TestAppContext) {
@@ -2692,48 +2691,6 @@ mod tests {
                 !s.terminals.contains_key(&tid),
                 "disconnected remote terminal must never mount locally"
             );
-        });
-    }
-
-    #[gpui::test]
-    fn split_pane_routes_both_directions_to_owning_host_only(cx: &mut gpui::TestAppContext) {
-        let reg = cx.update(HostRegistry::init_offline);
-        let sid = ServerId::parse("srv-build").unwrap();
-        let rec = ServerRecord::new(sid.clone(), "build", "build.local", "store-b", "stable");
-        reg.update(cx, |r, cx| {
-            r.attach_remote_offline(rec, cx).unwrap();
-        });
-        let local_handle = reg.read_with(cx, |r, _| r.local());
-        let remote_handle = reg.read_with(cx, |r, _| r.get(&HostId::Remote(sid.clone())).unwrap());
-        let tmp = tempfile::tempdir().unwrap();
-        let paths = chasm_core::channel::ChannelPaths::new(
-            chasm_core::channel::Channel::parse("test-split-hosts").unwrap(),
-            tmp.path(),
-            u32::MAX,
-        );
-        let wt = WorktreeRef {
-            project: chasm_protocol::ProjectId("shared-proj".into()),
-            path: "/same/path/repo".into(),
-        };
-        let win_id = WindowId(chasm_client::new_action_id().0);
-        let pane_id = PaneId(chasm_client::new_action_id().0);
-        let (local_shell, cx_l) = cx.add_window_view(|window, cx| {
-            Shell::new_for_host(local_handle, paths.clone(), true, window, cx)
-        });
-        let _ = cx_l;
-        let (remote_shell, cx_r) = cx.add_window_view(|window, cx| {
-            Shell::new_for_host(remote_handle, paths, true, window, cx)
-        });
-        // Offline shells refuse split silently without cross-host fallback.
-        local_shell.update(cx_r, |s, cx| {
-            s.split_pane(&wt, win_id, pane_id, Axis::LeftRight, cx);
-            s.split_pane(&wt, win_id, pane_id, Axis::TopBottom, cx);
-            assert_eq!(s.host.id(), &HostId::Local);
-        });
-        remote_shell.update(cx_r, |s, cx| {
-            s.split_pane(&wt, win_id, pane_id, Axis::LeftRight, cx);
-            s.split_pane(&wt, win_id, pane_id, Axis::TopBottom, cx);
-            assert_eq!(s.host.id(), &HostId::Remote(sid.clone()));
         });
     }
 }

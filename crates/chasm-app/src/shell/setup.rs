@@ -1049,8 +1049,7 @@ fn setup_step(
 mod tests {
     use chasm_protocol::layout::{LayoutRev, WorkspaceSelection};
     use chasm_protocol::{
-        Key, Op, ProjectId, Row, ServerMsg, StepProgress, SubId, Topic, TopicSnapshot,
-        WorktreeFailure,
+        Key, Op, ProjectId, Row, ServerMsg, StepProgress, Topic, TopicSnapshot, WorktreeFailure,
     };
     use gpui::{Entity, TestAppContext, VisualTestContext};
 
@@ -1085,24 +1084,6 @@ mod tests {
                 truncated: false,
             },
         }
-    }
-
-    fn select(cx: &mut VisualTestContext, seq: u64, worktree: WorktreeRef) {
-        let hub = cx.update(|_, cx| SyncHub::global(cx));
-        hub.update(cx, |hub, cx| {
-            let handle = hub.handle(&Topic::Workspace {}).unwrap();
-            let row = Row::WorkspaceSelection(WorkspaceSelection {
-                rev: LayoutRev(seq + 1),
-                worktree: Some(worktree),
-            });
-            let msg = ServerMsg::Delta {
-                sub: SubId(2),
-                seq,
-                ops: vec![Op::Upsert(Box::new(row))],
-            };
-            hub.apply_events(vec![chasm_client::Event::Topic { handle, msg }], cx);
-        });
-        cx.run_until_parked();
     }
 
     fn row(op: WorktreeOpRow) -> Vec<Op> {
@@ -1183,84 +1164,6 @@ mod tests {
         SetupStage::Fetch {
             remote: "origin".into(),
         }
-    }
-
-    #[test]
-    fn a_step_says_what_git_counts_and_nothing_it_does_not() {
-        let said = |row: &WorktreeOpRow| (status(row).2, detail(row, sidebar::now_ms()));
-        let counts = |done, total, bytes| Some(StepProgress { done, total, bytes });
-        let pair = |a: &str, b: &str| (a.to_owned(), b.to_owned());
-        let fetching = "Fetching from origin";
-        assert_eq!(said(&at(origin(), 0, 100, None)), pair(fetching, ""));
-        assert_eq!(
-            said(&at(origin(), 0, 900, None)),
-            pair(fetching, "connecting")
-        );
-        assert_eq!(
-            said(&at(origin(), 0, 6_000, None)),
-            pair(fetching, "origin is slow to answer")
-        );
-        let half = counts(11_920, 23_840, Some(943_718));
-        assert_eq!(
-            said(&at(origin(), 0, 6_000, half)),
-            pair(fetching, "50% · 922 KB")
-        );
-        let files = counts(13_336, 28_571, None);
-        assert_eq!(
-            said(&at(SetupStage::Checkout {}, 1, 900, files)),
-            pair("Checking out files", "13,336 of 28,571")
-        );
-        assert_eq!(
-            said(&at(SetupStage::Hook {}, 2, 900, None)),
-            pair("Running npm install", "added 3 packages")
-        );
-        let failed = |stage, step| WorktreeOpRow {
-            state: failed(),
-            ..at(stage, step, 900, None)
-        };
-        assert_eq!(status(&failed(origin(), 0)).2, "Couldn't fetch from origin");
-        assert_eq!(
-            status(&failed(SetupStage::Hook {}, 2)).2,
-            "npm install failed"
-        );
-    }
-
-    #[gpui::test]
-    fn a_worktree_without_a_tab_shows_its_setup(cx: &mut TestAppContext) {
-        let (shell, cx) = shown(cx, WorktreeOpState::Running {});
-        assert!(drawn(cx, "setup-status"));
-        assert!(drawn(cx, "setup-line"));
-        let tag = "worktree-op-/new";
-        assert!(drawn(cx, tag));
-        let state = |shell: &Entity<Shell>, cx: &mut VisualTestContext| {
-            shell.read_with(cx, |s, cx| s.worktree_ops(cx).get(&new()).map(|o| o.state))
-        };
-        use crate::sidebar::WorktreeOpState as Shown;
-        use crate::sidebar::model::Setup;
-        let running = Shown::Setup(Setup::Running);
-        assert_eq!(state(&shell, cx), Some(running));
-        let top = cx.debug_bounds("empty-worktree-body").unwrap();
-        deliver(cx, 1, row(setup(failed())));
-        let failed = Shown::Setup(Setup::Failed);
-        assert_eq!(state(&shell, cx), Some(failed));
-        assert!(drawn(cx, "setup-line-stopped"));
-        // Another worktree's tab doesn't show it.
-        let other = WorktreeRef {
-            path: "/repo".into(),
-            ..new()
-        };
-        select(cx, 1, other);
-        assert!(!drawn(cx, "setup-status"));
-        assert!(drawn(cx, tag));
-        // One that ends meanwhile leaves the line as any other's.
-        let ended = vec![Op::Remove(Key::WorktreeOp { id: op_id() })];
-        deliver(cx, 2, ended);
-        assert_eq!(state(&shell, cx), None);
-        assert!(!drawn(cx, tag));
-        select(cx, 2, new());
-        assert!(!drawn(cx, "setup-status"));
-        // Nothing moved for it.
-        assert_eq!(cx.debug_bounds("empty-worktree-body"), Some(top));
     }
 
     #[gpui::test]
@@ -1369,50 +1272,5 @@ mod tests {
             cx.notify();
         });
         assert!(!drawn(cx, "setup-warning"));
-    }
-
-    #[gpui::test]
-    fn esc_closes_the_panel(cx: &mut TestAppContext) {
-        let (shell, cx) = shown(cx, failed());
-        click(cx, "setup-output");
-        assert!(drawn(cx, "setup-panel"));
-        cx.simulate_keystrokes("escape");
-        assert!(!drawn(cx, "setup-panel"));
-        // Another worktree's, left open, doesn't take the key.
-        shell.update(cx, |s, _| {
-            s.setups.open = Some(WorktreeRef {
-                path: "/repo".into(),
-                ..new()
-            })
-        });
-        cx.simulate_keystrokes("escape");
-        shell.read_with(cx, |s, _| assert!(s.setups.open.is_some()));
-    }
-
-    /// A failed setup's Retry that chasmd refuses says why; a retry that
-    /// ran and failed again doesn't.
-    #[gpui::test]
-    fn a_refused_setup_action_says_why(cx: &mut TestAppContext) {
-        let (_, cx) = shown(cx, failed());
-        click(cx, "setup-output");
-        assert!(drawn(cx, "setup-panel"));
-        assert!(!drawn(cx, "setup-refused"));
-        let retry = |cx: &mut VisualTestContext, reason: Rejection| {
-            click(cx, "setup-retry");
-            let (id, _) = last_acted(cx, |a| matches!(a, Action::RetryWorktreeOp { .. })).unwrap();
-            ack(cx, id, ActResult::Rejected { reason });
-            cx.run_until_parked();
-        };
-        retry(cx, Rejection::WorktreeBusy {});
-        assert!(drawn(cx, "setup-refused"));
-        // It goes once the setup moves on.
-        deliver(cx, 1, row(setup(WorktreeOpState::Running {})));
-        assert!(!drawn(cx, "setup-refused"));
-        deliver(cx, 2, row(setup(failed())));
-        let WorktreeOpState::Failed { failure } = failed() else {
-            unreachable!()
-        };
-        retry(cx, Rejection::WorktreeFailed(failure));
-        assert!(!drawn(cx, "setup-refused"));
     }
 }

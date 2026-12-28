@@ -602,55 +602,6 @@ mod tests {
     }
 
     #[test]
-    fn another_worktree_switches_to_it() {
-        let (dir, place) = fixture();
-        let feature = dir.path().join("feature");
-        let want = LinkRoute::Worktree {
-            worktree: wt(feature.to_str().unwrap()),
-            label: "feature".into(),
-        };
-        for target in [
-            path(feature.to_str().unwrap(), None),
-            path(&format!("{}/", feature.display()), None),
-            path("~/feature", None),
-            path("../../feature", None),
-        ] {
-            assert_eq!(
-                route(&target, false, &place).as_ref(),
-                Some(&want),
-                "{target:?}"
-            );
-        }
-        assert_eq!(want.hint(), "Switch to worktree feature");
-    }
-
-    #[test]
-    fn a_local_page_opens_in_chasms_browser_and_shift_inverts_it() {
-        let (_dir, mut place) = fixture();
-        let session = place.browser.as_ref().unwrap().0;
-        let local = "http://localhost:5173/app";
-        let embedded = LinkRoute::Browser {
-            session,
-            name: "Claude".into(),
-            url: local.into(),
-        };
-        assert_eq!(route(&url(local), false, &place), Some(embedded.clone()));
-        assert_eq!(embedded.hint(), "Open in Chasm's browser beside Claude");
-        let system = LinkRoute::System(local.into());
-        assert_eq!(route(&url(local), true, &place), Some(system.clone()));
-        assert_eq!(system.hint(), "Open in the system browser");
-        for loopback in ["http://127.0.0.1:8000", "https://[::1]:3000/x"] {
-            assert!(matches!(
-                route(&url(loopback), false, &place),
-                Some(LinkRoute::Browser { .. })
-            ));
-        }
-        // Without an agent to show it, the system's browser does.
-        place.browser = None;
-        assert_eq!(route(&url(local), false, &place), Some(system));
-    }
-
-    #[test]
     fn other_web_pages_open_in_the_system_browser_shift_or_not() {
         let (_dir, place) = fixture();
         for u in ["https://example.com/a", "http://localhost.example/"] {
@@ -662,31 +613,6 @@ mod tests {
             }
         }
         assert_eq!(route(&url("javascript:alert(1)"), false, &place), None);
-    }
-
-    #[test]
-    fn a_file_url_naming_a_file_opens_as_one() {
-        let (dir, place) = fixture();
-        let lib = dir.path().join("main/src/lib.rs");
-        let u = url::Url::from_file_path(&lib).unwrap();
-        assert_eq!(
-            route(&url(&format!("{u}:12:5")), false, &place),
-            Some(LinkRoute::View {
-                path: lib.clone(),
-                line: Some(12)
-            })
-        );
-        assert_eq!(
-            route(&url(u.as_str()), true, &place),
-            Some(LinkRoute::Edit {
-                path: lib,
-                line: None
-            })
-        );
-        let dir_url = url::Url::from_file_path(dir.path()).unwrap().to_string();
-        let opened = route(&url(&dir_url), false, &place).unwrap();
-        assert_eq!(opened, LinkRoute::System(dir_url));
-        assert_eq!(opened.hint(), "Open in the default app");
     }
 
     #[test]

@@ -850,19 +850,6 @@ impl ChatView {
         self.web_links = Some(links);
     }
 
-    /// The styles whose web links the app opens, and a plan's.
-    #[cfg(test)]
-    pub(crate) fn web_link_styles(&self) -> ([&MarkupStyle; 5], &MarkupStyle) {
-        let linked = [
-            &*self.markup,
-            &*self.markup_plain,
-            &*self.markup_thought,
-            &*self.markup_thought_plain,
-            &*self.markup_prompt,
-        ];
-        (linked, &self.markup_plan)
-    }
-
     /// The worktree the chat's session is in.
     pub(super) fn worktree(&self) -> Option<WorktreeRef> {
         (self.facts.as_ref())

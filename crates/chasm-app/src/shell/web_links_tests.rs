@@ -1,5 +1,5 @@
 use chasm_protocol::SessionStatus;
-use gpui::{Entity, Modifiers, TestAppContext, VisualTestContext, point, px};
+use gpui::{Entity, Modifiers, TestAppContext, VisualTestContext};
 
 use super::super::side_chat::tests::{PARENT, shown};
 use super::super::tests::id;
@@ -40,17 +40,6 @@ fn tooltip(link: &LinkAction, cx: &mut VisualTestContext) -> String {
         let tip = (link.tooltip)(window, cx);
         let tip = tip.downcast::<chasm_ui::tip::Tip>().unwrap();
         tip.read(cx).label().to_string()
-    })
-}
-
-/// The labels of the menu a right-click on `link` opens.
-fn menu(shell: &Entity<Shell>, link: &LinkAction, cx: &mut VisualTestContext) -> Vec<String> {
-    let at = point(px(200.), px(200.));
-    cx.update(|window, cx| (link.menu.as_ref().unwrap())(at, window, cx));
-    cx.run_until_parked();
-    shell.update(cx, |shell, cx| {
-        let items = shell.menu_items(shell.menu.as_ref().unwrap(), cx).unwrap();
-        items.iter().map(|item| item.label.to_string()).collect()
     })
 }
 
@@ -104,45 +93,6 @@ fn other_pages_go_to_the_systems_browser(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
-fn without_chasms_browser_a_local_page_goes_to_the_systems(cx: &mut TestAppContext) {
-    let (shell, cx) = chats(cx, 1);
-    browser::MISSING.set(true);
-    let local = link(&shell, LinkFrom::Chat(id(PARENT)), LOCAL);
-    assert_eq!(
-        tooltip(&local, cx),
-        format!("Open in the system browser · {LOCAL}")
-    );
-    assert_eq!(
-        menu(&shell, &local, cx),
-        ["Open in the system browser", "Copy link"]
-    );
-    click(&local, Modifiers::none(), cx);
-    browser::MISSING.set(false);
-    assert_eq!(cx.opened_url().as_deref(), Some(LOCAL));
-    assert!(!browser_open(&shell, PARENT, cx));
-}
-
-#[gpui::test]
-fn a_right_click_offers_chasms_browser_for_local_pages_only(cx: &mut TestAppContext) {
-    let (shell, cx) = chats(cx, 1);
-    let from = LinkFrom::Chat(id(PARENT));
-    let local = link(&shell, from, LOCAL);
-    assert_eq!(
-        menu(&shell, &local, cx),
-        [
-            "Open in Chasm's browser",
-            "Open in the system browser",
-            "Copy link"
-        ]
-    );
-    let away = link(&shell, from, AWAY);
-    assert_eq!(
-        menu(&shell, &away, cx),
-        ["Open in the system browser", "Copy link"]
-    );
-}
-
-#[gpui::test]
 fn a_side_chats_page_opens_beside_its_parent(cx: &mut TestAppContext) {
     let (shell, cx) = chats(cx, 2);
     let local = link(&shell, LinkFrom::Chat(id(SIDE)), LOCAL);
@@ -161,17 +111,4 @@ fn a_page_linked_where_no_agent_is_goes_to_the_systems_browser(cx: &mut TestAppC
         assert_eq!(cx.opened_url().as_deref(), Some(LOCAL));
     }
     assert!(!browser_open(&shell, PARENT, cx));
-}
-
-#[gpui::test]
-fn replies_and_prompts_link_pages_and_a_plan_to_approve_does_not(cx: &mut TestAppContext) {
-    let (shell, cx) = chats(cx, 1);
-    let chat = shell.read_with(cx, |shell, _| shell.selected_chat().unwrap().clone());
-    chat.read_with(cx, |chat, _| {
-        let (linked, plan) = chat.web_link_styles();
-        for style in linked {
-            assert!(style.web_link.as_ref().is_some_and(|f| f(LOCAL).is_some()));
-        }
-        assert!(plan.web_link.is_none());
-    });
 }

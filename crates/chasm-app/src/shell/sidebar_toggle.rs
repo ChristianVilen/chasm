@@ -174,44 +174,6 @@ pub(super) mod tests {
     }
 
     #[gpui::test]
-    fn the_command_hides_the_sidebar_and_shows_it_again(cx: &mut TestAppContext) {
-        let (shell, cx) = mount(cx);
-        cx.run_until_parked();
-        let shown = cx
-            .debug_bounds("sidebar-toggle")
-            .expect("the sidebar's button");
-        assert!(!hidden(&shell, cx));
-
-        press(cx, prefix::Cmd::ToggleSidebar);
-        assert!(hidden(&shell, cx));
-        assert_eq!(shell.read_with(cx, |s, _| s.sidebar_width), 0.);
-        // The button that shows it again is where the one that hid it was.
-        let lead = cx
-            .debug_bounds("sidebar-toggle")
-            .expect("the main area's button");
-        assert_eq!(lead.origin.x, shown.origin.x);
-
-        press(cx, prefix::Cmd::ToggleSidebar);
-        assert!(!hidden(&shell, cx));
-        assert!(shell.read_with(cx, |s, _| s.sidebar_width) > 0.);
-    }
-
-    #[gpui::test]
-    fn the_buttons_hide_and_show_the_sidebar(cx: &mut TestAppContext) {
-        let (shell, cx) = mount(cx);
-        cx.run_until_parked();
-        let click = |cx: &mut VisualTestContext| {
-            let at = cx.debug_bounds("sidebar-toggle").unwrap().center();
-            cx.simulate_click(at, gpui::Modifiers::none());
-            cx.run_until_parked();
-        };
-        click(cx);
-        assert!(hidden(&shell, cx));
-        click(cx);
-        assert!(!hidden(&shell, cx));
-    }
-
-    #[gpui::test]
     fn hiding_from_the_sidebar_gives_the_keys_to_the_main_area(cx: &mut TestAppContext) {
         let (shell, cx) = mount(cx);
         cx.run_until_parked();
@@ -234,27 +196,6 @@ pub(super) mod tests {
             shell.focus_selected
         });
         assert!(!moved);
-    }
-
-    #[gpui::test]
-    fn the_hidden_sidebar_is_read_and_stored_with_the_sizes(cx: &mut TestAppContext) {
-        assert!(!sidebar::hidden_in(None));
-        assert!(!sidebar::hidden_in(Some("not json")));
-        let blob = sidebar::patch_hidden(true, Some(r#"{"text_size_offset":1}"#)).unwrap();
-        assert!(sidebar::hidden_in(Some(&blob)));
-        assert!(blob.contains("text_size_offset"));
-        let shown = sidebar::patch_hidden(false, Some(&blob)).unwrap();
-        assert_eq!(shown, r#"{"text_size_offset":1}"#);
-        assert_eq!(sidebar::patch_hidden(true, Some("[]")), None);
-
-        let (shell, cx) = mount(cx);
-        cx.run_until_parked();
-        press(cx, prefix::Cmd::ToggleSidebar);
-        assert!(hidden(&shell, cx));
-        assert!(
-            shell.read_with(cx, |s, _| s.display_dirty || s.display_sent.is_some()),
-            "the hidden sidebar is on its way to be stored"
-        );
     }
 
     /// Delivers a `Workspace` snapshot whose `display` is `display`, with

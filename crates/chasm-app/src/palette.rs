@@ -1797,11 +1797,6 @@ impl Palette {
         fetched(&self.watches)
     }
 
-    #[cfg(test)]
-    pub fn watch_list(&self) -> &[WatchItem] {
-        self.watch_items()
-    }
-
     /// How many of the profile's watches are paused, once fetched.
     pub fn paused_watches(&self) -> usize {
         self.watch_items().iter().filter(|w| w.paused).count()

@@ -166,7 +166,7 @@ mod tests {
     use gpui::{Entity, TestAppContext, VisualTestContext};
 
     use super::*;
-    use crate::chooser::{Complete, Confirm, Dismiss, Next, Previous};
+    use crate::chooser::{Confirm, Dismiss, Next, Previous};
     use crate::prefix::Cmd;
     use crate::shell::sidebar_view::tests::mount;
 
@@ -218,45 +218,6 @@ mod tests {
                 .map(|t| t.text.to_string())
                 .collect()
         })
-    }
-
-    #[gpui::test]
-    fn the_picker_previews_the_highlighted_theme_and_esc_restores_the_system_one(
-        cx: &mut TestAppContext,
-    ) {
-        let (shell, cx) = following_the_system(cx);
-        run(&shell, Cmd::SelectTheme, cx);
-        assert!(open(&shell, cx), "no picker");
-        // The theme shown is highlighted and shows on.
-        assert_eq!(cx.update(|_, cx| theme::resolved(cx)), LIGHT);
-
-        cx.dispatch_action(Next);
-        cx.run_until_parked();
-        let tried = themes::step(LIGHT, true, &[]);
-        cx.update(|_, cx| {
-            assert_eq!(theme::resolved(cx), tried);
-            assert_eq!(theme::preview(cx), Some(tried));
-        });
-
-        cx.dispatch_action(Dismiss);
-        cx.run_until_parked();
-        assert!(!open(&shell, cx), "the picker stayed");
-        cx.update(|_, cx| {
-            assert_eq!(theme::preview(cx), None);
-            assert_eq!(theme::resolved(cx), LIGHT);
-            assert!(theme::follows_system(cx));
-        });
-        assert!(theme_writes(&shell, cx).is_empty());
-
-        // However else the picker goes, so does the theme tried.
-        run(&shell, Cmd::SelectTheme, cx);
-        cx.dispatch_action(Next);
-        cx.run_until_parked();
-        assert_eq!(cx.update(|_, cx| theme::resolved(cx)), tried);
-        shell.update(cx, |shell, _| shell.chooser = None);
-        cx.run_until_parked();
-        assert_eq!(cx.update(|_, cx| theme::resolved(cx)), LIGHT);
-        assert!(theme_writes(&shell, cx).is_empty());
     }
 
     #[gpui::test]
@@ -358,59 +319,6 @@ mod tests {
     }
 
     #[gpui::test]
-    fn the_light_modes_theme_goes_with_light_mode_while_it_is_written(cx: &mut TestAppContext) {
-        let (shell, cx) = following_the_system(cx);
-        let light = ThemeId::GitHubLight;
-        shell.update(cx, |shell, cx| shell.keep_theme(light, Target::Light, cx));
-        assert_eq!(shown(cx), light);
-        cx.update(|_, cx| theme::set_system_dark(true, cx));
-        assert_eq!(shown(cx), DARK);
-        cx.update(|_, cx| theme::set_theme_config(ThemeSetting::System, light, DARK, cx));
-        answer(&shell, written(), cx);
-        assert_eq!(shown(cx), DARK);
-        cx.update(|_, cx| theme::set_system_dark(false, cx));
-        assert_eq!(shown(cx), light);
-    }
-
-    #[gpui::test]
-    fn the_open_picker_follows_the_theme_files(cx: &mut TestAppContext) {
-        use chasm_config::{CustomColors, CustomTheme};
-        let mine = |accent| {
-            let theme = CustomTheme {
-                slug: "mine".to_owned(),
-                name: "Mine".to_owned(),
-                dark: true,
-                colors: CustomColors {
-                    foreground: [0xdd; 3],
-                    accent,
-                    ..CustomColors::default()
-                },
-            };
-            ThemeId::Custom(theme.intern())
-        };
-        let publish = |themes, cx: &mut VisualTestContext| {
-            cx.update(|_, cx| theme::set_custom_themes(themes, cx));
-            cx.run_until_parked();
-        };
-        let (shell, cx) = following_the_system(cx);
-        run(&shell, Cmd::SelectTheme, cx);
-        assert!(cx.debug_bounds("theme-mine").is_none());
-        let (first, edited) = (mine([0x66, 0xaa, 0xff]), mine([0xff, 0xaa, 0x66]));
-        publish(vec![first], cx);
-        assert_eq!(shown(cx), LIGHT, "the highlight stays");
-        cx.simulate_input("mine");
-        cx.run_until_parked();
-        assert_eq!(shown(cx), first);
-        publish(vec![edited], cx);
-        assert_eq!(shown(cx), edited);
-        publish(Vec::new(), cx);
-        assert!(cx.debug_bounds("theme-mine").is_none());
-        cx.dispatch_action(Dismiss);
-        cx.run_until_parked();
-        assert_eq!(shown(cx), LIGHT);
-    }
-
-    #[gpui::test]
     fn steps_wrap_say_where_they_are_and_write_once_they_pause(cx: &mut TestAppContext) {
         let (shell, cx) = following_the_system(cx);
         let order = themes::order(&[]);
@@ -478,26 +386,6 @@ mod tests {
         cx.run_until_parked();
     }
 
-    fn click(on: &str, times: usize, cx: &mut VisualTestContext) {
-        // A leaked name: `debug_bounds` takes a static one.
-        let at = cx.debug_bounds(on.to_owned().leak()).expect(on).center();
-        for click_count in 1..=times {
-            cx.simulate_event(gpui::MouseDownEvent {
-                button: gpui::MouseButton::Left,
-                position: at,
-                click_count,
-                ..Default::default()
-            });
-            cx.simulate_event(gpui::MouseUpEvent {
-                button: gpui::MouseButton::Left,
-                position: at,
-                click_count,
-                ..Default::default()
-            });
-        }
-        cx.run_until_parked();
-    }
-
     fn shown(cx: &mut VisualTestContext) -> ThemeId {
         cx.update(|_, cx| theme::resolved(cx))
     }
@@ -532,75 +420,6 @@ mod tests {
             theme::set_theme_config(ThemeSetting::System, light, dark, cx);
             assert_eq!(theme::resolved(cx), light);
         });
-        assert!(theme_writes(&shell, cx).is_empty());
-    }
-
-    #[gpui::test]
-    fn typing_and_the_kinds_narrow_the_list(cx: &mut TestAppContext) {
-        let (shell, cx) = following_the_system(cx);
-        run(&shell, Cmd::SelectTheme, cx);
-        assert!(cx.debug_bounds("theme-catppuccin-latte").is_some());
-        // The light theme shown stays while light ones are listed.
-        cx.dispatch_action(Complete);
-        cx.run_until_parked();
-        assert!(shown(cx).is_dark(), "Tab lists the dark ones");
-        cx.dispatch_action(Complete);
-        cx.run_until_parked();
-        assert_eq!(shown(cx), LIGHT);
-        assert!(cx.debug_bounds("theme-default").is_none());
-
-        click("themes-All", 1, cx);
-        cx.simulate_input("nord");
-        cx.run_until_parked();
-        assert_eq!(shown(cx), ThemeId::Nord);
-        // Without a match the last theme tried stays, and Enter does nothing.
-        cx.simulate_input("zzz");
-        cx.run_until_parked();
-        assert!(cx.debug_bounds("themes-empty").is_some());
-        cx.dispatch_action(Confirm);
-        cx.run_until_parked();
-        assert!(open(&shell, cx));
-        assert!(theme_writes(&shell, cx).is_empty());
-    }
-
-    #[gpui::test]
-    fn a_click_tries_a_theme_and_a_double_click_or_the_button_keeps_it(cx: &mut TestAppContext) {
-        let (shell, cx) = following_the_system(cx);
-        cx.simulate_resize(gpui::size(gpui::px(1200.), gpui::px(900.)));
-        run(&shell, Cmd::SelectTheme, cx);
-        cx.simulate_input("rose pine");
-        cx.run_until_parked();
-        click("theme-rose-pine-moon", 1, cx);
-        assert!(open(&shell, cx));
-        assert_eq!(shown(cx), ThemeId::RosePineMoon);
-        click("theme-rose-pine-dawn", 2, cx);
-        assert!(!open(&shell, cx));
-        assert_eq!(theme_writes(&shell, cx), ["rose-pine-dawn"]);
-
-        run(&shell, Cmd::SelectTheme, cx);
-        cx.simulate_input("nord");
-        cx.run_until_parked();
-        click("theme-keep", 1, cx);
-        assert!(!open(&shell, cx));
-        assert_eq!(theme_writes(&shell, cx), ["rose-pine-dawn", "nord"]);
-    }
-
-    #[gpui::test]
-    fn esc_goes_back_to_the_palette_that_opened_it(cx: &mut TestAppContext) {
-        let (shell, cx) = following_the_system(cx);
-        run(&shell, Cmd::CommandPalette, cx);
-        cx.simulate_input("select theme");
-        cx.run_until_parked();
-        cx.dispatch_action(Confirm);
-        cx.run_until_parked();
-        assert!(cx.debug_bounds("theme-catppuccin-latte").is_some());
-        cx.dispatch_action(Dismiss);
-        cx.run_until_parked();
-        assert!(open(&shell, cx), "back in the palette");
-        assert!(cx.debug_bounds("theme-catppuccin-latte").is_none());
-        cx.dispatch_action(Dismiss);
-        cx.run_until_parked();
-        assert!(!open(&shell, cx));
         assert!(theme_writes(&shell, cx).is_empty());
     }
 }

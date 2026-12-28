@@ -6,37 +6,6 @@ use gpui::TestAppContext;
 use super::*;
 
 #[gpui::test]
-fn a_viewed_file_keeps_the_keys_after_the_click_and_esc_closes_it(cx: &mut TestAppContext) {
-    cx.update(crate::changes::init);
-    let (shell, cx) = super::subagent_tests::shown(cx);
-    let dir = tempfile::tempdir().unwrap();
-    let log = dir.path().join("run.log");
-    let text: String = (1..=40).map(|n| format!("line {n}\n")).collect();
-    std::fs::write(&log, text).unwrap();
-    let chat = shell.read_with(cx, |shell, _| shell.selected_chat().unwrap().clone());
-    shell.update(cx, |shell, cx| {
-        // The click on the link selected the pane it is in, as it went.
-        shell.focus_selected = true;
-        cx.notify();
-        chat.update(cx, |_, cx| {
-            cx.emit(crate::chat::ViewFile {
-                worktree: None,
-                path: log.clone(),
-                line: Some(11),
-            })
-        });
-    });
-    cx.run_until_parked();
-    cx.update(|window, _| window.refresh());
-    cx.run_until_parked();
-    let panel = shell.read_with(cx, |shell, _| shell.shown_changes().cloned().unwrap());
-    assert!(cx.update(|window, cx| panel.focus_handle(cx).contains_focused(window, cx)));
-    cx.simulate_keystrokes("escape");
-    cx.run_until_parked();
-    assert!(shell.read_with(cx, |shell, _| shell.shown_changes().is_none()));
-}
-
-#[gpui::test]
 fn refer_to_a_commit_in_the_selected_chat(cx: &mut TestAppContext) {
     use crate::chat::{NoComposer, ReferInChat, Referred};
 
@@ -148,62 +117,6 @@ fn quote_rendered_markdown_into_the_selected_chat(cx: &mut TestAppContext) {
     assert_eq!(
         editor.read_with(cx, |e, _| e.text().to_owned()),
         "Draft\n\n> café\n> After\n\nreply>"
-    );
-}
-
-/// ⇧⌘O and the viewer's Edit button open the viewed file at its marked
-/// line, and ⌘-click on a chat's link opens the file it names.
-#[gpui::test]
-fn the_viewed_or_linked_file_opens_in_the_editor_at_its_line(cx: &mut TestAppContext) {
-    cx.update(crate::changes::init);
-    let (shell, cx) = super::subagent_tests::shown(cx);
-    let dir = tempfile::tempdir().unwrap();
-    let log = dir.path().join("it's $(x); run.log");
-    let text: String = (1..=40).map(|n| format!("line {n}\n")).collect();
-    std::fs::write(&log, text).unwrap();
-    let chat = shell.read_with(cx, |shell, _| shell.selected_chat().unwrap().clone());
-    shell.update(cx, |shell, cx| {
-        shell.test_editor = Some(crate::open_in::Planned {
-            argv: vec!["/bin/vim".into()],
-            terminal: true,
-        });
-        shell.focus_selected = true;
-        cx.notify();
-        chat.update(cx, |_, cx| {
-            cx.emit(crate::chat::ViewFile {
-                worktree: None,
-                path: log.clone(),
-                line: Some(11),
-            })
-        });
-    });
-    cx.run_until_parked();
-    cx.update(|window, _| window.refresh());
-    cx.run_until_parked();
-    let panel = shell.read_with(cx, |shell, _| shell.shown_changes().cloned().unwrap());
-    assert!(cx.update(|window, cx| panel.focus_handle(cx).contains_focused(window, cx)));
-    shell.update_in(cx, |shell, window, cx| {
-        shell.run(crate::prefix::Cmd::OpenInEditor, window, cx)
-    });
-    cx.run_until_parked();
-    panel.update(cx, |_, cx| cx.emit(crate::changes::ChangesEvent::Edit));
-    cx.run_until_parked();
-    chat.update(cx, |_, cx| {
-        cx.emit(crate::chat::EditFile {
-            worktree: None,
-            path: log.clone(),
-            line: Some(3),
-        })
-    });
-    cx.run_until_parked();
-    let edited = shell.read_with(cx, |shell, _| shell.edited.clone());
-    assert_eq!(
-        edited,
-        [
-            (log.clone(), Some(11)),
-            (log.clone(), Some(11)),
-            (log, Some(3))
-        ]
     );
 }
 

@@ -471,12 +471,6 @@ impl ChatView {
             || self.list.logical_scroll_top().item_ix >= self.list.item_count()
     }
 
-    /// Where the view was scrolled to, `None` while it follows the end.
-    #[cfg(test)]
-    pub(crate) fn reading_at(&self) -> Option<(usize, Pixels)> {
-        (!self.at_end()).then(|| self.top_in_view())?
-    }
-
     /// The row at the top of the view and how much of it is above: where the
     /// list was last told to scroll, or at the end where it was painted.
     fn top_in_view(&self) -> Option<(usize, Pixels)> {
