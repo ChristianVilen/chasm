@@ -573,8 +573,9 @@ impl ChatView {
 
     /// The agent's own tasks still running
     /// ([`LiveState::own_background_tasks`]), each with Stop: background
-    /// commands, and commands in the foreground whose card is out of view:
-    /// one in view says itself that it runs. A subagent's own commands are
+    /// commands, and commands in the foreground whose row
+    /// ([`Self::foreground_rows`]) isn't whole in view: one that is says
+    /// itself that it runs. A subagent's own commands are
     /// its pane's.
     fn running_tasks(
         &self,
@@ -599,7 +600,7 @@ impl ChatView {
                 };
                 let running = self.item_state(item, result.as_ref(), cx) == ToolState::Running;
                 if running {
-                    let shown = !task.backgrounded && self.call_in_view(&item.id);
+                    let shown = !task.backgrounded && !self.shown.is_off(&item.id);
                     return (!shown).then(|| (task, Some(item.ran_from_ms())));
                 }
                 // Only a command's card counts for itself.
@@ -790,19 +791,35 @@ impl ChatView {
         )
     }
 
-    /// Whether the card of the main transcript's call `id` shows: its own
-    /// row in an open run, else the run that names it.
-    fn call_in_view(&self, id: &ItemId) -> bool {
+    /// The commands running in the foreground, each with the row that
+    /// says so: its own, else the closed run that names it. A frame's
+    /// layout finds which of them are out of view ([`Shown::settle_off`]).
+    ///
+    /// [`Shown::settle_off`]: super::Shown::settle_off
+    pub(super) fn foreground_rows(&self, cx: &App) -> Vec<(ItemId, Option<usize>)> {
+        let Some(live) = self.live_ref(cx) else {
+            return Vec::new();
+        };
+        (live.state.own_background_tasks())
+            .filter(|task| !task.backgrounded)
+            .filter_map(|task| task.item.clone())
+            .map(|id| {
+                let row = self.call_row(&id);
+                (id, row)
+            })
+            .collect()
+    }
+
+    fn call_row(&self, id: &ItemId) -> Option<usize> {
         let own = RowKey::Item(ScopeId::Main {}, id.clone());
-        let row = (self.rows.iter().position(|r| r.key == own)).or_else(|| {
+        (self.rows.iter().position(|r| r.key == own)).or_else(|| {
             self.rows.iter().position(|r| {
                 matches!(
                     r.key,
                     RowKey::Run(ScopeId::Main {}, _) | RowKey::Live(ScopeId::Main {}, _)
                 ) && r.members.contains(id)
             })
-        });
-        row.is_some_and(|ix| self.row_in_view(ix))
+        })
     }
 
     /// Whether digit keys answer the request `id`, so its card says so:

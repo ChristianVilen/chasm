@@ -2645,9 +2645,43 @@ struct Shown {
     cut: Cell<gpui::Pixels>,
     /// The rows painted so far this frame, and where.
     painted: std::cell::RefCell<Vec<(usize, gpui::Bounds<gpui::Pixels>)>>,
+    /// The foreground commands whose row is out of view.
+    off: std::cell::RefCell<HashSet<ItemId>>,
 }
 
 impl Shown {
+    fn is_off(&self, call: &ItemId) -> bool {
+        self.off.borrow().contains(call)
+    }
+
+    /// Takes which of `calls`, each with its row, are out of `viewport`
+    /// by this frame's painted rows. A row shows only whole, as a cut one
+    /// may have lost the line that names the command. Whether they changed.
+    /// Only a layout tells, so a call keeps out of the strip until one has
+    /// placed it.
+    fn settle_off(
+        &self,
+        calls: &[(ItemId, Option<usize>)],
+        viewport: gpui::Bounds<gpui::Pixels>,
+    ) -> bool {
+        let painted = self.painted.borrow();
+        let shows = |ix: usize| {
+            // The last painting of a row is where it stands.
+            (painted.iter().rev().find(|(i, _)| *i == ix)).is_some_and(|(_, row)| {
+                // Less than a pixel is rounding.
+                let slack = gpui::px(1.);
+                row.top() + slack >= viewport.top() && row.bottom() <= viewport.bottom() + slack
+            })
+        };
+        let off: HashSet<ItemId> = (calls.iter())
+            .filter(|(_, row)| !row.is_some_and(shows))
+            .map(|(id, _)| id.clone())
+            .collect();
+        let changed = *self.off.borrow() != off;
+        *self.off.borrow_mut() = off;
+        changed
+    }
+
     /// Takes this frame's painted rows as those in view of `viewport`.
     /// Whether they changed.
     fn settle(
@@ -2719,19 +2753,21 @@ impl ChatView {
         let view = cx.entity_id();
         let new = self.away.row;
         let hidden = self.message_hidden();
+        let commands = self.foreground_rows(cx);
         gpui::canvas(
             move |_, window, cx| {
                 // Nothing undrawn was seen.
                 if hidden {
                     shown.painted.borrow_mut().clear();
-                }
-                // The minimap lights the turns in view.
-                else if shown.settle(
-                    list.viewport_bounds(),
-                    new,
-                    style::height::H24.to_pixels(window.rem_size()),
-                ) {
-                    window.on_next_frame(move |_, cx| cx.notify(view));
+                } else {
+                    // The minimap lights the turns in view, and the strip
+                    // lists the commands out of it.
+                    let bounds = list.viewport_bounds();
+                    let line = style::height::H24.to_pixels(window.rem_size());
+                    let moved = shown.settle_off(&commands, bounds);
+                    if shown.settle(bounds, new, line) | moved {
+                        window.on_next_frame(move |_, cx| cx.notify(view));
+                    }
                 }
                 let Some((serial, pos, rect)) = selection.read(cx).found_reveal() else {
                     return;
@@ -3168,3 +3204,28 @@ impl Render for ChatView {
 
 #[cfg(test)]
 pub(crate) mod tests;
+
+#[cfg(test)]
+mod shown_tests {
+    use chasm_model::ItemId;
+    use gpui::{Bounds, point, px, size};
+
+    use super::Shown;
+
+    #[test]
+    fn a_command_is_off_until_its_row_shows() {
+        let at = |top, height| Bounds::new(point(px(0.), px(top)), size(px(100.), px(height)));
+        let shown = Shown::default();
+        // Above the view, cut at its top, whole in it, and never painted.
+        *shown.painted.borrow_mut() =
+            vec![(0, at(-60., 50.)), (1, at(-10., 50.)), (2, at(50., 50.))];
+        let calls = ["above", "cut", "in", "unpainted"].map(ItemId::user);
+        let rows: Vec<_> = (calls.iter().cloned())
+            .zip([Some(0), Some(1), Some(2), Some(3)])
+            .collect();
+        assert!(shown.settle_off(&rows, at(0., 200.)));
+        let off = calls.map(|id| shown.is_off(&id));
+        assert_eq!(off, [true, true, false, true]);
+        assert!(!shown.settle_off(&rows, at(0., 200.)));
+    }
+}

@@ -261,7 +261,7 @@ impl ChatView {
 
     /// Whether any of the transcript's row `ix` shows, one that is at the
     /// end of a list that follows its tail: that says no row's place.
-    pub(super) fn row_in_view(&self, ix: usize) -> bool {
+    fn row_in_view(&self, ix: usize) -> bool {
         if self.list.is_following_tail() {
             return true;
         }
