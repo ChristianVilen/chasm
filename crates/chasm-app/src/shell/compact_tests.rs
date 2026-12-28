@@ -193,3 +193,31 @@ fn a_compact_rows_menu_leads_to_its_worktrees(cx: &mut TestAppContext) {
     let two = items(3, cx);
     assert!(!two.contains(&menu::Pick::WorktreeMenu(place("/two"))));
 }
+
+#[gpui::test]
+fn the_guides_of_subagents_and_workers_are_one_line(cx: &mut TestAppContext) {
+    let mut lead = agent(1, "/told", "Run in terminal button", None);
+    if let Row::Session(s) = &mut lead {
+        s.subagents = vec![chasm_protocol::SubagentSummary {
+            task: chasm_model::TaskId("t".into()),
+            item: None,
+            title: "Test it".into(),
+            model: None,
+            started_ms: None,
+            needs_approval: false,
+        }];
+    }
+    let (_, cx) = mount(cx);
+    let rows = vec![
+        project("p", "Repo", "/repo"),
+        worktree("p", "/told", Some("run-in-terminal"), false),
+        worktree("p", "/w", Some("worker"), false),
+        lead,
+        agent(5, "/w", "Work", Some(id(1))),
+    ];
+    load(cx, 0, true, rows);
+    let rail = at(cx, format!("subagents-{}", id(1))).expect("the subagent has a row");
+    let guide = at(cx, "worker-guide-/w".into()).expect("the worker has a guide");
+    assert_eq!(rail.left(), guide.left());
+    assert!((rail.bottom() - guide.top()).abs() < px(0.5));
+}

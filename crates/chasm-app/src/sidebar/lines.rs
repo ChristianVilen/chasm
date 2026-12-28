@@ -356,6 +356,17 @@ pub(super) fn agent_line(
         |d| d.text_color(style::text2()),
     );
     let gap = style::r(if worktree.is_some() { 7. } else { 8. });
+    let compact = worktree.is_some();
+    let subagents = row.and_then(|r| {
+        let guide = if compact { compact::SUBAGENTS } else { GUIDE };
+        let rows = subagent_rows(r, guide, cx)?;
+        // One line with the workers' guide, whose colour would be lost on
+        // the row's own fills.
+        Some(rows.when(compact && !selected, |d| {
+            d.border_color(style::border())
+                .group_hover(group_name.clone(), |s| s.border_color(style::stripe()))
+        }))
+    });
     let (fold, under) = worktree.map(|w| (w.fold, w.under)).unzip();
     frame
         .children(crate::dev_control::maybe_target(|| {
@@ -387,7 +398,7 @@ pub(super) fn agent_line(
                 .children(actions),
         )
         .children(under)
-        .children(row.and_then(|r| subagent_rows(r, GUIDE, cx)))
+        .children(subagents)
 }
 
 /// The hover strip of a session's line or row, shown while its `group` is
@@ -473,6 +484,7 @@ const SUBAGENT_PAD: f32 = 2.;
 /// rail: glyph, title, and how long it has worked, or "approve" while it
 /// waits on the user. A click shows the session with that subagent open,
 /// or just the session where the subagent has no transcript to open.
+/// The rail is `guide` in.
 pub(super) fn subagent_rows(row: &AgentRow, guide: f32, cx: &Ctx) -> Option<Div> {
     if row.subagents.is_empty() {
         return None;
@@ -571,6 +583,7 @@ pub(super) fn subagent_rows(row: &AgentRow, guide: f32, cx: &Ctx) -> Option<Div>
     // Their own hovers, not the session's hover card.
     Some(peek::quiets(
         div()
+            .debug_selector(|| format!("subagents-{session}"))
             .flex()
             .flex_col()
             .mt(style::r(3.))

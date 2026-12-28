@@ -40,8 +40,10 @@ pub(super) fn lead_group(
     badge: bool,
     cx: &Ctx,
 ) -> Div {
-    let lead =
-        lead_line(l, w, worktree, cx).when(badge && w.folded, |d| d.child(folded_badge(w, cx)));
+    // Level with the lead's line, not with the subagents under it.
+    let lead = lead_line(l, w, worktree, cx).when(badge && w.folded, |d| {
+        d.child(folded_badge(w, cx).mt(style::r(3.)))
+    });
     line_stack().child(lead).children(body(w, 10., false, cx))
 }
 
@@ -50,12 +52,29 @@ fn lead_line(l: &Line, w: &Workers, worktree: &WorktreeRef, cx: &Ctx) -> Div {
     let toggle = workers_disclosure(w, cx);
     let on_toggle = cx.on_event.clone();
     let lead = w.lead;
+    let has_subagents = l.agent().is_some_and(|a| !a.subagents.is_empty());
     div()
         .flex()
-        .items_center()
-        .child(toggle.on_click(move |_: &ClickEvent, window, cx| {
-            on_toggle(SidebarEvent::ToggleWorkers(lead), window, cx)
-        }))
+        .child(
+            div()
+                .relative()
+                .flex_none()
+                .child(toggle.on_click(move |_: &ClickEvent, window, cx| {
+                    on_toggle(SidebarEvent::ToggleWorkers(lead), window, cx)
+                }))
+                // Past the lead's subagents, down to the first worker's elbow.
+                .when(!w.folded && has_subagents, |d| {
+                    d.child(
+                        div()
+                            .absolute()
+                            .left(style::r(10.))
+                            .top(style::r(26.))
+                            .bottom(style::r(3.))
+                            .border_l_1()
+                            .border_color(style::border()),
+                    )
+                }),
+        )
         .child(line_styled(l, cx, |d| {
             tab_drag_source(
                 d.flex_1().min_w_0().ml(px(0.)).pl(style::r(3.)),
@@ -269,11 +288,18 @@ fn rows(w: &Workers, indent: f32, tight: bool, swap: Option<&Swap>, cx: &Ctx) ->
 /// rail on to the next. Two pixels part adjacent rows, which the rail
 /// spans.
 fn guided(w: &Worker, first: bool, last: bool, tight: bool, cx: &Ctx) -> Div {
+    // Up to the lead's own rail: a compact lead's ends higher.
+    let up = match (first, tight) {
+        (true, true) => 6.,
+        (true, false) => 5.,
+        (false, _) => 0.,
+    };
     let elbow = div()
+        .debug_selector(|| format!("worker-guide-{}", w.group.path))
         .absolute()
         .left_0()
-        .top(style::r(if first { -5. } else { 0. }))
-        .h(style::r(if first { 18. } else { 13. }))
+        .top(style::r(-up))
+        .h(style::r(13. + up))
         .w(style::r(7.))
         .border_l_1()
         .border_b_1()

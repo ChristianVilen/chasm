@@ -25,12 +25,16 @@ const UNDER_CHROME: f32 = 128.;
 /// The room of the chevron that folds a lead's workers.
 const CHEVRON: f32 = 16.;
 
-/// How far a lead's workers are indented: their guide stands under its
-/// status.
-const WORKERS_INDENT: f32 = 25.;
+/// Where the middle of a row's status glyph is, past its indent, number and
+/// a gap. The guides of an agent's subagents and of its workers both stand
+/// under it, so that they are one line.
+const STATUS: f32 = START + 1. + 10. + ROW_GAP + 7.;
+
+/// The guide of a row's subagents, inside the row's indent.
+pub(super) const SUBAGENTS: f32 = STATUS - START - 1.;
 
 /// How much less room a worker has under a compact lead.
-pub(super) const WORKERS_LESS: f32 = 9.;
+pub(super) const WORKERS_LESS: f32 = 11.;
 
 /// What an agent's row holds of its worktree.
 pub(super) struct Parts {
@@ -201,7 +205,7 @@ pub(super) fn row(card: &Card, l: &Line, a: &AgentLine, cx: &Ctx) -> Div {
                 })
                 .children(first),
         )
-        .children(workers.and_then(|w| workers::body(w, WORKERS_INDENT, true, cx)))
+        .children(workers.and_then(|w| workers::body(w, STATUS, true, cx)))
 }
 
 /// The chevron after a lead's title that folds its workers.
