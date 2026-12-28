@@ -102,7 +102,6 @@ impl Following {
     pub fn shapes(&self, still: bool) -> (Vec<Shape>, bool) {
         self.deeds.shapes(Look {
             t: self.now(),
-            goes_on: self.work != Work::None,
             back: false,
             still,
         })

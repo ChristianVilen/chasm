@@ -124,7 +124,6 @@ impl<'a> Drawing<'a> {
         let t = film.t0 + ns;
         let look = Look {
             t,
-            goes_on: false,
             back: true,
             still: false,
         };

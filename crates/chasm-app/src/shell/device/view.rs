@@ -653,7 +653,11 @@ impl DevicePane {
             Control::Nobody => "Nobody is using the device. Click the screen to use it".to_owned(),
             Control::User => format!("{name}. {aside}"),
             Control::Agent { .. } => match said {
-                Some(said) => format!("{name}: {}. {aside}", said.whole()),
+                Some(said) => {
+                    let why = said.why.as_ref();
+                    let why = why.map_or(String::new(), |why| format!(": {why}"));
+                    format!("{name}: {}{why}. {aside}", said.whole())
+                }
                 None => format!("{name} {does}. {aside}"),
             },
         };
@@ -1587,21 +1591,77 @@ fn follow_press(pane: &gpui::WeakEntity<DevicePane>, window: &mut Window) {
 /// How what the user did from the pane went, on two lines where it is long.
 fn said_by_hand(told: by_hand::Told) -> Stateful<Div> {
     let full = told.says.clone();
+    let color = match told.failed {
+        true => style::fail(),
+        false => style::text(),
+    };
     div()
         .id("device-by-hand")
         .debug_selector(|| "device-by-hand".into())
         .flex_1()
         .min_w_0()
-        // Two lines have room in the strip.
-        .line_height(style::ty::CAPTION.line)
-        .line_clamp(2)
-        .text_ellipsis()
-        .text_color(match told.failed {
-            true => style::fail(),
-            false => style::text(),
-        })
         .tooltip_beside(move |_, cx| crate::tooltip::text(full.clone(), cx))
-        .child(told.says)
+        .child(on_two_lines(told, color))
+}
+
+/// The first of what `told` says that fits on two lines, for which there is
+/// room in the strip, or the last, cut at its end.
+fn on_two_lines(told: by_hand::Told, color: Rgba) -> impl IntoElement {
+    let line = style::ty::CAPTION.line;
+    canvas(
+        move |room, window, cx| {
+            let rem = window.rem_size();
+            let size = style::ty::LABEL.size.to_pixels(rem);
+            let mut font = window.text_style().font();
+            font.weight = FontWeight::NORMAL;
+            font.family = style::ty::LABEL.family();
+            font.features = style::ty::LABEL.features();
+            let fits = |says: &&SharedString| {
+                let run = gpui::TextRun {
+                    len: says.len(),
+                    font: font.clone(),
+                    color: color.into(),
+                    background_color: None,
+                    underline: None,
+                    strikethrough: None,
+                };
+                let text = window.text_system();
+                let across = Some(room.size.width);
+                let shaped = text.shape_text((*says).clone(), size, &[run], across, None);
+                shaped.is_ok_and(|lines| {
+                    lines
+                        .iter()
+                        .map(|l| l.wrap_boundaries().len() + 1)
+                        .sum::<usize>()
+                        <= 2
+                })
+            };
+            let all: Vec<_> = (std::iter::once(told.says).chain(told.shorter)).collect();
+            let says = all.iter().find(fits).or(all.last()).cloned();
+            let mut words = div()
+                .w(room.size.width)
+                .h(room.size.height)
+                .flex()
+                .items_center()
+                .ty(style::ty::LABEL)
+                .line_height(line)
+                .text_color(color)
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .line_clamp(2)
+                        .text_ellipsis()
+                        .children(says),
+                )
+                .into_any_element();
+            words.prepaint_as_root(room.origin, room.size.into(), window, cx);
+            words
+        },
+        |_, mut words, window, cx| words.paint(window, cx),
+    )
+    .w_full()
+    .h(line * 2.)
 }
 
 /// What the agent does, in one line of which the name is cut short first.
@@ -1614,6 +1674,8 @@ fn say(say: &Say) -> Div {
     // One text, which is cut only at its end: parts of their own would each
     // leave a gap where they are.
     let line = |say: &Say| {
+        let why = say.why.as_ref().map(|why| format!(": {why}"));
+        let why = SharedString::from(why.unwrap_or_default());
         let mut whole = String::new();
         let mut names = Vec::new();
         for (text, is_name) in [
@@ -1621,6 +1683,7 @@ fn say(say: &Say) -> Div {
             (&say.name, true),
             (&say.after, false),
             (&say.end, true),
+            (&why, false),
         ] {
             let from = whole.len();
             whole.push_str(text);
@@ -1634,7 +1697,11 @@ fn say(say: &Say) -> Div {
         .flex_1()
         .min_w_0()
         .h(style::ty::LABEL.line)
-        .child(fitted(say.shorter().iter().map(line).collect(), color))
+        .child(fitted(
+            say.shorter().iter().map(line).collect(),
+            style::ty::LABEL,
+            color,
+        ))
 }
 
 /// A text and how parts of it stand out.
@@ -1647,11 +1714,12 @@ type Line = (
 pub(super) fn fitted_words(
     says: SharedString,
     shorter: Vec<String>,
+    role: style::ty::Type,
     color: Rgba,
 ) -> impl IntoElement {
     let shorter = shorter.into_iter().map(SharedString::from);
     let lines = [says].into_iter().chain(shorter);
-    fitted(lines.map(|says| (says, Vec::new())).collect(), color)
+    fitted(lines.map(|says| (says, Vec::new())).collect(), role, color)
 }
 
 /// How wide `text` is as a label, in design pixels.
@@ -1660,20 +1728,23 @@ fn label_width(window: &Window, text: &str) -> f32 {
 }
 
 /// The first of `lines` that fits whole, or the last, cut at its end.
-fn fitted(lines: Vec<Line>, color: Rgba) -> impl IntoElement {
+fn fitted(lines: Vec<Line>, role: style::ty::Type, color: Rgba) -> impl IntoElement {
     canvas(
         move |room, window, cx| {
             let rem = window.rem_size();
             let fits = |(says, _): &&Line| {
-                style::r(label_width(window, says)).to_pixels(rem) <= room.size.width
+                let normal = FontWeight::NORMAL;
+                let width = crate::sidebar::text_width(window, says, role, normal).ceil();
+                style::r(width).to_pixels(rem) <= room.size.width
             };
-            let line = lines.iter().find(fits).or(lines.last());
+            let but_last = &lines[..lines.len().saturating_sub(1)];
+            let line = but_last.iter().find(fits).or(lines.last());
             let (says, names) = line.cloned().unwrap_or_default();
             let mut line = div()
                 .w(room.size.width)
                 .h(room.size.height)
                 .truncate()
-                .ty(style::ty::LABEL)
+                .ty(role)
                 .text_color(color)
                 .child(gpui::StyledText::new(says).with_highlights(names))
                 .into_any_element();

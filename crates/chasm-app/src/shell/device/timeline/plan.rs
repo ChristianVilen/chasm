@@ -20,6 +20,8 @@ const LEFT: u64 = SECOND / 2;
 const TOLD: u64 = 3 * SECOND;
 /// How much of that is left where waiting is cut: enough to read it.
 const READ: u64 = SECOND * 3 / 2;
+/// What shows for less can't be read.
+const GLIMPSE: u64 = SECOND / 2;
 /// The stretch around a time at which no agent was at work.
 const AROUND: u64 = 10 * SECOND;
 /// How long after an agent's last deed its turn is still what one looks at,
@@ -170,8 +172,12 @@ fn busy(story: &Story, from: u64, until: u64, told: bool) -> Vec<(u64, u64)> {
         .flat_map(|m| {
             // What left no touch may have changed nothing that shows.
             let is_told = told && says(m).is_some_and(|(_, how)| how.is_some() || !touched(m));
-            let read = if is_told { READ } else { 0 };
-            [(m.t, m.t), (m.until, m.until + read)]
+            let read = if is_told {
+                seen(story, m) + READ
+            } else {
+                m.until
+            };
+            [(m.t, m.t), (m.until, read)]
         });
     let mut busy: Vec<_> = moments.chain(story.deeds.touches(from, until)).collect();
     busy.sort_unstable();
@@ -216,6 +222,16 @@ fn says(moment: &Moment) -> Option<(SharedString, Option<SharedString>)> {
     Some((says.into(), whole))
 }
 
+/// When what `moment` tells of shows: once the screen has settled, unless
+/// that takes long or something else is done first.
+fn seen(story: &Story, moment: &Moment) -> u64 {
+    let over = moment.until;
+    let after = story.moments.partition_point(|m| m.t <= over);
+    let next = story.moments[after..].iter().find(|m| m.actor().is_some());
+    let settled = story.settled(over, u64::MAX).unwrap_or(over);
+    (settled.min(over + SECOND)).min(next.map_or(u64::MAX, |m| m.t))
+}
+
 fn captions(story: &Story, from: u64, until: u64) -> Vec<Caption> {
     let mut captions: Vec<Caption> = Vec::new();
     let done = (story.moments.iter())
@@ -232,13 +248,32 @@ fn captions(story: &Story, from: u64, until: u64) -> Vec<Caption> {
                 says,
             });
         };
-        match how {
-            Some(how) => {
-                // Not before it is so.
+        let doing = match &moment.what {
+            What::Action { id, .. } => story.deeds.doing(*id),
+            _ => None,
+        };
+        let over = !matches!(moment.what, What::Action { done: None, .. });
+        match (doing, how) {
+            // Not before it is so. A finger shows what it does, of all else
+            // only the outcome can be seen.
+            (Some(doing), how) => {
+                let seen = if over {
+                    seen(story, moment)
+                } else {
+                    moment.until + TOLD
+                };
+                if seen - moment.t >= GLIMPSE {
+                    add(moment.t, seen, crate::fmt::capitalised(&doing).into());
+                }
+                if over {
+                    add(seen, seen + TOLD, how.unwrap_or(says));
+                }
+            }
+            (None, Some(how)) => {
                 add(moment.t, moment.until, says);
                 add(moment.until, moment.until + TOLD, how);
             }
-            None => add(moment.t, moment.until + TOLD, says),
+            (None, None) => add(moment.t, moment.until + TOLD, says),
         }
     }
     // One gives way to the next, which may have begun before the one before it
@@ -413,7 +448,6 @@ mod tests {
             let shapes = |t| {
                 let look = super::super::super::follow::Look {
                     t,
-                    goes_on: false,
                     back: true,
                     still: false,
                 };
@@ -549,6 +583,32 @@ mod tests {
         let story = story_of(&[0.], pressed, 40.);
         let shown = shown_in(&story);
         assert!(shown.len() == 1 && shown[0] >= 1.5, "{shown:?}");
+    }
+
+    #[test]
+    fn what_was_done_is_told_once_it_shows() {
+        let did = |part| step(1, turn("1"), part);
+        let app = "Quay".into();
+        let ended = StepPart::Ended {
+            met: None,
+            not_done: None,
+            unsure: None,
+        };
+        let entries = vec![
+            (
+                2.,
+                did(StepPart::Began {
+                    doing: Doing::Quit { app },
+                }),
+            ),
+            (3., did(ended)),
+        ];
+        let story = story_of(&[0., 3.3, 3.5], entries, 20.);
+        let plan = Plan::of(&story, 0, ns(20.), ALL).unwrap();
+        let told: Vec<_> = (plan.captions.iter()).map(|c| (c.from, c.until)).collect();
+        assert_eq!(told, [(ns(2.), ns(3.5)), (ns(3.5), ns(6.5))]);
+        assert_ne!(plan.captions[0].says, plan.captions[1].says);
+        assert!(shown(&plan)[1] >= 1.5);
     }
 
     #[test]

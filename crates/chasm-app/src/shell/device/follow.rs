@@ -18,7 +18,7 @@ pub(super) const MS: u64 = 1_000_000;
 /// is lifted, and the trail it left.
 const LIFTED: u64 = 700 * MS;
 const TRAIL: u64 = 1000 * MS;
-/// How long the mark of where an agent is takes to a new place.
+/// How long the mark of where a finger is about to touch takes to a new place.
 const GLIDE: u64 = 200 * MS;
 /// How long before its touch the target of an action that is looked back at
 /// shows. It begins with finding that.
@@ -31,8 +31,6 @@ const APART: f32 = 3.;
 const MAX_DEEDS: usize = 5000;
 /// Deeds that may show at one time, the last one's marks still going.
 const TOGETHER: usize = 4;
-/// Deeds looked through for where an agent touched last.
-const LOOKED: usize = 200;
 /// What an element without a name in a list is called.
 const ROW: &str = "a row";
 
@@ -153,6 +151,8 @@ pub(super) struct Say {
     /// What it goes to, which stands out as well.
     pub end: SharedString,
     pub tone: Tone,
+    /// Why it couldn't be done, for where there is room.
+    pub why: Option<SharedString>,
 }
 
 impl Say {
@@ -177,11 +177,22 @@ impl Say {
     }
 
     /// Itself, then with ever shorter names if words come after one that a
-    /// long name would push out.
+    /// long name would push out, and without why it failed where that has no
+    /// room.
     pub fn shorter(&self) -> Vec<Self> {
         let mut all = vec![self.clone()];
-        if !self.after.is_empty() {
+        if !self.after.is_empty() || self.why.is_some() {
             all.extend([24, 16, 10].map(|most| self.cut(most)));
+        }
+        if self.why.is_some() {
+            let why = None;
+            all.extend(
+                Self {
+                    why,
+                    ..self.clone()
+                }
+                .shorter(),
+            );
         }
         all
     }
@@ -208,21 +219,14 @@ pub(super) enum Shape {
     Again { at: Point, strength: f32 },
     /// The way a finger went.
     Trail { path: Vec<Point>, strength: f32 },
-    /// Where the agent is between its touches.
-    Rest {
-        at: Point,
-        /// How much of a finger it still is: 1 as that is lifted there.
-        finger: f32,
-    },
+    /// Where a finger is about to touch.
+    Rest { at: Point },
 }
 
 /// What to show of a time.
 #[derive(Clone, Copy, Debug)]
 pub(super) struct Look {
     pub t: u64,
-    /// The agent goes on after its last deed. Looking back this is known
-    /// only by what it did next.
-    pub goes_on: bool,
     /// What comes next is known too: a target shows from the beginning of its
     /// action, where stepping stops.
     pub back: bool,
@@ -237,8 +241,8 @@ pub(super) struct Deeds {
     /// The deeds that actions under way are part of, and whether each only
     /// waits.
     parts: HashMap<u128, (u128, bool)>,
-    /// When control changed.
-    changes: Vec<u64>,
+    /// When control changed last.
+    changed: Option<u64>,
     /// The ways of fingers that were part of no command, as the user's are.
     own: Vec<Trace>,
 }
@@ -351,7 +355,7 @@ impl Deeds {
                 id
             }
             Entry::Control { from, .. } => {
-                self.changes.push(t);
+                self.changed = Some(t);
                 if let Some(from) = from {
                     self.end_of(t, from);
                 }
@@ -380,7 +384,6 @@ impl Deeds {
         self.end_of(t, actor);
         if self.all.len() >= MAX_DEEDS {
             self.all.drain(..MAX_DEEDS / 4);
-            self.changes.drain(..self.changes.len() / 4);
         }
         self.all.push(Arc::new(Deed {
             id,
@@ -416,7 +419,7 @@ impl Deeds {
 
     /// When control changed last.
     pub fn changed(&self) -> Option<u64> {
-        self.changes.last().copied()
+        self.changed
     }
 
     /// What shows over the picture, the lowest first, and whether that is
@@ -426,19 +429,16 @@ impl Deeds {
         let upto = self.all.partition_point(|d| d.began <= t);
         let mut shapes = Vec::new();
         let moves = Cell::new(false);
-        let agents = |d: &&Arc<Deed>| d.actor != Actor::User;
-        let (mut is_down, mut lifted) = (false, 0_f32);
+        let mut is_down = false;
         // The other finger of a pinch, which leaves no mark behind.
         let mut others = Vec::new();
         let mut fingers = Vec::new();
-        let recent = &self.all[self.recent(upto)..upto];
-        // Marks tell of one action: the next one's take the place of what is
-        // left of the last one's.
-        let marks = |d: &Arc<Deed>| {
-            d.aim(t, back).is_some() || d.traces.iter().any(|trace| trace.down <= t)
-        };
-        let newest = recent.iter().rposition(marks).unwrap_or(0);
-        for deed in recent[newest..].iter().filter(agents) {
+        // Marks tell of one action: the next one may show another screen, so
+        // nothing is left of them once it begins.
+        let newest = (self.all[..upto].iter().rfind(|d| !d.is_aside()))
+            .filter(|d| d.actor != Actor::User)
+            .filter(|d| d.ended.is_none_or(|ended| ended > self.touched_by(t)));
+        if let Some(deed) = newest {
             let fading = |since: u64, takes: u64| {
                 let age = t.saturating_sub(since) as f32 / takes as f32;
                 moves.set(moves.get() || age < 1.);
@@ -470,7 +470,7 @@ impl Deeds {
                 && !(deed.traces.iter()).any(|trace| trace.down >= aimed && trace.down <= t)
                 && deed.ended.is_none_or(|ended| ended > t)
             {
-                others.push(Shape::Rest { at, finger: 0. });
+                others.push(Shape::Rest { at });
             }
             let known = deed.traces.partition_point(|trace| trace.down <= t);
             // Stepping stops where a deed begins, and nothing goes on from
@@ -483,11 +483,6 @@ impl Deeds {
                     shapes.push(Shape::Again { at, strength: 1. });
                 }
             }
-            // The finger of a pinch that moved last leaves the mark, as in
-            // [`Self::rest`].
-            let left = (deed.traces[..known].iter())
-                .max_by_key(|trace| trace.upto(t).last().map(|(at, _)| *at))
-                .map(|trace| trace.finger);
             for (n, trace) in deed.traces[..known].iter().enumerate() {
                 // The second tap of two takes the place of the first.
                 if deed.act == Act::DoubleTap && n + 1 < known {
@@ -508,31 +503,19 @@ impl Deeds {
                     });
                     let fills = up.is_none() && held.is_some_and(|held| held < 1.);
                     moves.set(moves.get() || fills);
-                    match up {
-                        None => is_down = true,
-                        Some(_) => lifted = lifted.max(strength),
-                    }
+                    is_down |= up.is_none();
                     if deed.act == Act::DoubleTap && n % 2 == 1 {
                         shapes.push(Shape::Again { at, strength });
                     }
-                    let finger = Shape::Finger { at, strength, held };
-                    let is_pinch = matches!(deed.act, Act::Pinch { .. });
-                    if is_pinch && up.is_some() && left != Some(trace.finger) {
-                        others.push(finger);
-                    } else {
-                        fingers.push(finger);
-                    }
+                    fingers.push(Shape::Finger { at, strength, held });
                 }
             }
         }
-        // One mark for one finger: it stays as it is lifted, only quieter.
-        match self.rest(&self.all[..upto], look).filter(|_| !is_down) {
-            Some((at, glides)) => {
-                moves.set(moves.get() || glides);
-                let finger = lifted;
-                shapes.push(Shape::Rest { at, finger });
-            }
-            None => shapes.append(&mut fingers),
+        shapes.append(&mut fingers);
+        let rest = newest.and_then(|deed| deed.rest(look));
+        if let Some((at, glides)) = rest.filter(|_| !is_down) {
+            moves.set(moves.get() || glides);
+            shapes.push(Shape::Rest { at });
         }
         shapes.append(&mut others);
         (shapes, moves.get())
@@ -550,8 +533,11 @@ impl Deeds {
             .filter(|d| d.actor == Actor::User)
             .flat_map(|d| d.traces.iter().map(|trace| (trace, d.ended)));
         let mut shapes = Vec::new();
+        // As in [`Self::shapes`], nothing is left once something else begins.
+        let step = self.all[..upto].iter().rfind(|d| !d.is_aside());
+        let begun = step.map_or(0, |d| d.began).max(self.touched_by(t));
         for (trace, ended) in own.map(|trace| (trace, None)).chain(theirs) {
-            if trace.down > t {
+            if trace.down > t || trace.gone(ended) < begun {
                 continue;
             }
             let since = t.saturating_sub(trace.gone(ended));
@@ -587,39 +573,34 @@ impl Deeds {
             .collect()
     }
 
-    /// Where the agent is that did the last of `deeds`, while it goes on,
-    /// and whether it is on its way there.
-    fn rest(&self, deeds: &[Arc<Deed>], look: Look) -> Option<(Point, bool)> {
-        let Look { t, back, .. } = look;
-        let last = (deeds.iter().rfind(|d| !d.is_aside())).filter(|d| d.actor != Actor::User)?;
-        let going = last.ended.is_none_or(|ended| ended > t);
-        let mut later = self.all[deeds.len()..].iter().filter(|_| back);
-        let next = later.find(|d| !d.is_aside());
-        // An agent's turn is part of who it is.
-        let goes_on = next.is_some_and(|next| next.actor == last.actor);
-        let changed = self.changes.partition_point(|at| *at <= t);
-        let changed = changed.checked_sub(1).map_or(0, |n| self.changes[n]);
-        if !(going || look.goes_on || goes_on) || last.ended.is_some_and(|ended| ended <= changed) {
-            return None;
-        }
-        let ours = |d: &&Arc<Deed>| d.actor.same_holder(&last.actor);
-        // Another app has nothing to do with where it was.
-        let leaves = |d: &&Arc<Deed>| matches!(d.act, Act::Launch(_) | Act::Open(_));
-        let mut spots = (deeds.iter().rev().take(LOOKED))
-            .filter(|d| !d.is_aside())
-            .take_while(|d| ours(d) && !leaves(d))
-            .filter(|d| d.ended.is_none_or(|ended| ended >= changed))
-            .flat_map(|d| d.places(t, back));
-        let Spot { since, at, touched } = spots.next()?;
-        let age = t.saturating_sub(since);
-        // A finger is where it is at once.
-        let from = spots.next().map(|spot| spot.at);
-        let Some(from) = from.filter(|_| !touched && !look.still && age < GLIDE) else {
-            return Some((at, false));
-        };
-        let gone = 1. - (1. - age as f32 / GLIDE as f32).powi(3);
-        let along = |a: f32, b: f32| a + (b - a) * gone;
-        Some((Point::new(along(from.x, at.x), along(from.y, at.y)), true))
+    /// When the user's own finger last went down by `t`.
+    fn touched_by(&self, t: u64) -> u64 {
+        let upto = self.own.partition_point(|trace| trace.down <= t);
+        self.own[..upto].last().map_or(0, |trace| trace.down)
+    }
+
+    /// Since when `actor` is at something, if it is.
+    pub fn at_since(&self, actor: &Actor) -> Option<u64> {
+        let is = |d: &&Arc<Deed>| !d.is_aside() && d.actor.same_holder(actor);
+        let last = self.all.iter().rfind(is)?;
+        last.ended.is_none().then_some(last.began)
+    }
+
+    /// What is said of a deed while it goes on, if no finger shows it.
+    pub fn doing(&self, id: u128) -> Option<SharedString> {
+        let deed = self.all.iter().rfind(|d| d.id == id)?;
+        (!deed.touched()).then(|| deed.told(Tense::Now))
+    }
+
+    /// When something was next done after `t` that may have changed what the
+    /// screen shows: as a finger touched it, where one did.
+    pub fn next_after(&self, t: u64) -> Option<u64> {
+        let after = self.all.partition_point(|d| d.began <= t);
+        let deeds = (self.all[after..].iter())
+            .filter(|d| d.act != Act::Wait && !d.missed())
+            .map(|d| d.traces.first().map_or(d.began, |trace| trace.down));
+        let own = self.own.iter().map(|trace| trace.down);
+        deeds.chain(own.filter(|down| *down > t)).min()
     }
 }
 
@@ -678,6 +659,25 @@ impl Deed {
         spots.truncate(known);
         spots.reverse();
         spots
+    }
+
+    /// Where its finger is about to touch, while it goes on, and whether the
+    /// mark is on its way there.
+    fn rest(&self, look: Look) -> Option<(Point, bool)> {
+        let Look { t, back, still } = look;
+        if self.ended.is_some_and(|ended| ended <= t) {
+            return None;
+        }
+        let mut spots = self.places(t, back).into_iter();
+        let Spot { since, at, .. } = spots.next().filter(|spot| !spot.touched)?;
+        let age = t.saturating_sub(since);
+        let from = spots.next().map(|spot| spot.at);
+        let Some(from) = from.filter(|_| !still && age < GLIDE) else {
+            return Some((at, false));
+        };
+        let gone = 1. - (1. - age as f32 / GLIDE as f32).powi(3);
+        let along = |a: f32, b: f32| a + (b - a) * gone;
+        Some((Point::new(along(from.x, at.x), along(from.y, at.y)), true))
     }
 
     /// Whether the user only set the device up, which leaves an agent at
@@ -760,7 +760,11 @@ impl Deed {
         };
         if self.missed() {
             let base = format!("Couldn't {}", self.act.words(Tense::Base, name.is_some()));
-            return whole(base, name, Tone::Bad);
+            let why = self.how();
+            return Say {
+                why,
+                ..whole(base, name, Tone::Bad)
+            };
         }
         if let Some(Expected { text, gone }) = &self.expected
             && self.unsure.is_none()
@@ -782,18 +786,28 @@ impl Deed {
             true => Tone::Bad,
             false => Tone::Plain,
         };
-        match &self.typed {
+        let says = match &self.typed {
             Some(Typed::Text(text)) => say("Typing ", Some(short(text)), "", tone),
             Some(Typed::Private) => say("Typing something private", None, "", tone),
             None => {
                 let words = self.act.words(Tense::Now, name.is_some());
                 whole(words, name, tone)
             }
-        }
+        };
+        let why = self.how().filter(|_| tone == Tone::Bad);
+        Say { why, ..says }
     }
 
     /// What was done, to follow on who did it.
     pub fn did(&self) -> SharedString {
+        self.told(match self.missed() {
+            true => Tense::Base,
+            false => Tense::Past,
+        })
+    }
+
+    fn told(&self, tense: Tense) -> SharedString {
+        let now = matches!(tense, Tense::Now);
         let quoted = |name: &str| match name {
             ROW => ROW.to_owned(),
             _ => format!("“{}”", short(name)),
@@ -803,14 +817,15 @@ impl Deed {
         let (name, end) = self.names(16);
         let mut name = name.as_deref().map(quoted);
         if let (Act::Wait, Some(expected)) = (&self.act, &self.expected) {
-            if self.unmet() {
+            if self.unmet() && !now {
                 // That says what.
                 return WAITED.into();
             }
             let text = quoted(&expected.text);
+            let waits = if now { "waiting" } else { "waited" };
             return match expected.gone {
-                true => format!("waited for {text} to leave the screen"),
-                false => format!("waited to see {text} on the screen"),
+                true => format!("{waits} for {text} to leave the screen"),
+                false => format!("{waits} to see {text} on the screen"),
             }
             .into();
         }
@@ -818,21 +833,22 @@ impl Deed {
             // It didn't come to that.
             name = None;
         }
-        let tense = match self.missed() {
-            true => Tense::Base,
-            false => Tense::Past,
-        };
         let words = self.act.words(tense, name.is_some());
-        let tried = if self.missed() { "tried to " } else { "" };
+        let tried = if matches!(tense, Tense::Base) {
+            "tried to "
+        } else {
+            ""
+        };
         let name = name.unwrap_or_default();
         match &self.typed {
-            Some(typed) if !self.missed() => {
+            Some(typed) if tried.is_empty() => {
                 let what = match typed {
                     Typed::Text(text) => quoted(text),
                     Typed::Private => "something private".to_owned(),
                 };
                 let into = if name.is_empty() { "" } else { " into " };
-                format!("typed {what}{into}{name}").into()
+                let types = if now { "typing" } else { "typed" };
+                format!("{types} {what}{into}{name}").into()
             }
             _ => {
                 let end = end.map_or(String::new(), |end| format!(" to {}", quoted(&end)));
@@ -915,6 +931,7 @@ fn say(
         after: after.into(),
         end: SharedString::default(),
         tone,
+        why: None,
     }
 }
 
@@ -1167,6 +1184,9 @@ pub(super) fn shortened(text: &str, most: usize) -> String {
 /// `text` without what can go for its deed to fit: what was typed into a
 /// field, and that something is looked for on the screen.
 pub(super) fn terse(text: &str) -> String {
+    if let Some(name) = text.strip_prefix("Nothing on the screen says ") {
+        return format!("No {name}");
+    }
     let missed = text.strip_suffix(" didn't appear on the screen");
     if let Some((before, name)) = missed.and_then(|text| text.rsplit_once('“')) {
         let no = if before.is_empty() { "No" } else { "no" };
@@ -1177,6 +1197,36 @@ pub(super) fn terse(text: &str) -> String {
         (Some((typed, _)), Some((_, field))) => format!("{typed} into “{field}"),
         _ => text,
     }
+}
+
+/// `text` with the web addresses in it in at most `most` characters each. The
+/// end of an address tells more than its beginning.
+fn short_links(text: &str, most: usize) -> String {
+    let word = |word: &str| match word.split_once("://") {
+        Some((before, address)) => {
+            let of_scheme = |c: char| c.is_ascii_alphanumeric() || "+-.".contains(c);
+            let before = before.trim_end_matches(of_scheme);
+            match address.chars().count() > most {
+                true => format!("{before}{}", cut_start(address, most)),
+                false => format!("{before}{address}"),
+            }
+        }
+        None => word.to_owned(),
+    };
+    text.split(' ').map(word).collect::<Vec<_>>().join(" ")
+}
+
+/// `text` with ever shorter web addresses, then the first of them alone, if
+/// it has any.
+pub(super) fn shorter_links(text: &str) -> Vec<String> {
+    let Some(link) = text.split(' ').find(|word| word.contains("://")) else {
+        return Vec::new();
+    };
+    let within = [60, 40, 30, 22, 16].map(|most| short_links(text, most));
+    let alone = [40, 22, 16].map(|most| short_links(link, most));
+    let mut all: Vec<_> = within.into_iter().chain(alone).collect();
+    all.dedup();
+    all
 }
 
 /// The end of `text` in at most `most` characters.
@@ -1479,17 +1529,7 @@ mod tests {
             (400, touch(Up, 200.)),
             (500, ended(1, None)),
         ]);
-        let shapes = |deeds: &Deeds, still, back| {
-            let (t, goes_on) = (0, true);
-            deeds
-                .shapes(Look {
-                    t,
-                    goes_on,
-                    back,
-                    still,
-                })
-                .0
-        };
+        let shapes = |deeds: &Deeds, still, back| deeds.shapes(Look { t: 0, back, still }).0;
         let way = |shapes: Vec<Shape>| {
             shapes.into_iter().find_map(|shape| match shape {
                 Shape::Trail { path, .. } => path.last().copied(),
@@ -1643,7 +1683,6 @@ mod tests {
         let mut deeds = of(entries);
         let look = Look {
             t: 20 * MS,
-            goes_on: true,
             back: false,
             still: false,
         };

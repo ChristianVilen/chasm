@@ -109,6 +109,19 @@ const SEEN: [&str; 24] = [
 /// Those of them that only show what is there.
 const LOOKS: [&str; 4] = ["look", "screenshot", "install", "open"];
 
+/// Whether the last of them in `command`, of which the card tells, changes
+/// what the screen shows. What was waited for may be there only for a moment.
+fn changes(command: &str) -> bool {
+    let last = std::cell::Cell::new(false);
+    runs(command, |verb| {
+        if SEEN.contains(&verb) {
+            last.set(verb != "wait" && !LOOKS.contains(&verb));
+        }
+        false
+    });
+    last.get()
+}
+
 /// The exit code of a command that found no device to use.
 const NO_DEVICE: u8 = 7;
 
@@ -177,8 +190,8 @@ fn done_at(item: &Item) -> Option<u64> {
     done(item).map(|(at, ..)| at)
 }
 
-/// The same, whether it [`acts`], and what was said of it.
-fn done(item: &Item) -> Option<(u64, bool, Report)> {
+/// The same, the command, and what was said of it.
+fn done(item: &Item) -> Option<(u64, &str, Report)> {
     let ItemBody::ToolCall {
         tool: ToolKind::Bash,
         input,
@@ -194,7 +207,7 @@ fn done(item: &Item) -> Option<(u64, bool, Report)> {
         return None;
     }
     let report = Report::of(&result.preview)?;
-    Some(((*ended).max(0) as u64, acts(command), report))
+    Some(((*ended).max(0) as u64, command, report))
 }
 
 /// When the last device command of the turn that `reply` ends was done.
@@ -286,13 +299,15 @@ impl ChatView {
         if !self.devices.on {
             return None;
         }
-        let (at, acted, mut report) = done(item)?;
+        let (at, command, mut report) = done(item)?;
         let then = self
             .worktree()
-            .map(|w| crate::shell::then(&w.path, at, cx))
+            .map(|w| crate::shell::then(&w.path, at, changes(command), cx))
             .unwrap_or_default();
+        // What is clicked is what the picture shows.
+        let at = then.at.unwrap_or(at);
         // The system's report can come after the command's answer.
-        let crash = then.crash.filter(|_| acted);
+        let crash = then.crash.filter(|_| acts(command));
         if let Some(crash) = &crash {
             report.crashed(crash);
         }
@@ -342,10 +357,18 @@ impl ChatView {
             ),
             MomentPicture::None => None,
         };
-        let line = |text: String, color| {
+        // As many lines as the card has room for.
+        let (says, expected, error) = match (&report.expected, &report.error) {
+            (None, None) => (4, 0, 0),
+            (Some(_), None) => (1, 3, 0),
+            (None, Some(_)) => (1, 0, 3),
+            (Some(_), Some(_)) => (1, 1, 2),
+        };
+        let line = |text: String, lines, color| {
             div()
                 .w_full()
-                .truncate()
+                .line_clamp(lines)
+                .text_ellipsis()
                 .text_color(color)
                 .child(SharedString::from(text))
         };
@@ -376,12 +399,13 @@ impl ChatView {
                         .ty(style::ty::LABEL)
                         .children((!report.says.is_empty()).then(|| {
                             let color = if failed { style::fail() } else { style::text() };
-                            line(report.says, color)
+                            line(report.says, says, color)
                         }))
-                        .children(report.expected.map(|(says, held)| {
-                            line(came(&says, report.waited.as_deref()), good(held))
+                        .children(report.expected.map(|(text, held)| {
+                            let came = came(&text, report.waited.as_deref());
+                            line(came, expected, good(held))
                         }))
-                        .children(report.error.map(|says| line(says, style::fail()))),
+                        .children(report.error.map(|text| line(text, error, style::fail()))),
                 )
                 .into_any_element(),
         )
@@ -413,6 +437,10 @@ mod tests {
         }
         assert!(acts("chasm device tap e12"));
         assert!(!acts("chasm device look; chasm device screenshot"));
+        assert!(changes("chasm device look; chasm device quit a.b"));
+        assert!(!changes(
+            "chasm device tap e1 && chasm device wait --expect Hi"
+        ));
     }
 
     #[test]

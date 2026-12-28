@@ -65,6 +65,8 @@ pub(crate) fn remove_old_copies(runtime_dir: &Path) {
 #[derive(Clone, Debug, PartialEq)]
 pub(super) struct Told {
     pub says: SharedString,
+    /// The same in ever fewer words, for where there is no room for it.
+    pub shorter: Vec<SharedString>,
     pub failed: bool,
 }
 
@@ -127,6 +129,7 @@ impl ByHand {
             let (_, says) = self.doing.last()?;
             Some(Told {
                 says: says.clone(),
+                shorter: Vec::new(),
                 failed: false,
             })
         })
@@ -187,13 +190,40 @@ fn name(path: &Path) -> String {
     name.to_string_lossy().into_owned()
 }
 
-/// Says something of `names`: by name of one, else by how many they are.
+/// Files named before the others are only counted, where room is short.
+const NAMED: usize = 8;
+
+/// Says something of each of `names`.
 fn of_each(names: &[String], one: &str, many: &str) -> Option<String> {
     match names {
         [] => None,
         [name] => Some(format!("{name} {one}")),
-        names => Some(format!("{} files {many}", names.len())),
+        names => Some(format!("{} {many}", listed(names, names.len()))),
     }
+}
+
+/// The first `most` of `names`, and how many more there are.
+fn listed(names: &[String], most: usize) -> String {
+    match names.len().saturating_sub(most) {
+        0 => match names {
+            [before @ .., last] if !before.is_empty() => {
+                format!("{} and {last}", before.join(", "))
+            }
+            names => names.concat(),
+        },
+        more => format!("{} and {more} more", names[..most].join(", ")),
+    }
+}
+
+/// `name` in at most `most` characters, with its end, which has its kind.
+fn short_name(name: &str, most: usize) -> String {
+    let count = name.chars().count();
+    if count <= most {
+        return name.to_owned();
+    }
+    let (start, end) = (most - most / 2 - 1, count - most / 2);
+    let part = |from, to| name.chars().skip(from).take(to - from).collect::<String>();
+    format!("{}…{}", part(0, start), part(end, count))
 }
 
 /// What came of `dropped`, of which those named in `left` weren't added, and
@@ -218,6 +248,33 @@ fn outcome(
         (photos + videos > 0).then(|| format!("Added {} to Photos", counted(photos, videos)));
     let failed = added.is_none() || !left.is_empty() || !unread.is_empty();
     let why = why.filter(|_| added.is_none()).map(|why| why.to_string());
+    let missing: Vec<_> = [left, unread, &dropped.others].concat();
+    let shorter = match &why {
+        _ if missing.is_empty() => Vec::new(),
+        Some(why) if dropped.others.is_empty() => vec![why.clone().into()],
+        Some(why) => {
+            let others = listed(&dropped.others, 2);
+            vec![
+                format!("{why}. Not added: {others}").into(),
+                why.clone().into(),
+            ]
+        }
+        None => {
+            let short: Vec<_> = missing.iter().map(|name| short_name(name, 16)).collect();
+            let what = counted(photos, videos);
+            let of = |names: &[String], most| format!("Not added: {}", listed(names, most));
+            let counted = (added.iter()).map(|_| format!("Added {what}. {}", of(&missing, NAMED)));
+            let alone = [
+                of(&missing, NAMED),
+                of(&short, NAMED),
+                of(&short, 2),
+                of(&short, 1),
+            ];
+            let mut all: Vec<_> = counted.chain(alone).map(Into::into).collect();
+            all.dedup();
+            all
+        }
+    };
     let left = why.or_else(|| of_each(left, "couldn't be added", "couldn't be added"));
     let unread = of_each(unread, "couldn't be read", "couldn't be read");
     let others = of_each(
@@ -231,6 +288,7 @@ fn outcome(
         .collect();
     Told {
         says: all.join(". ").into(),
+        shorter,
         failed,
     }
 }
@@ -408,7 +466,15 @@ impl DevicePane {
 
     fn say_failed(&mut self, says: impl Into<SharedString>, cx: &mut Context<Self>) {
         let says = says.into();
-        self.say_by_hand(Told { says, failed: true }, cx);
+        let shorter = Vec::new();
+        self.say_by_hand(
+            Told {
+                says,
+                shorter,
+                failed: true,
+            },
+            cx,
+        );
     }
 
     /// Goes back to the device as it is now, for what is done to be seen.
@@ -775,7 +841,10 @@ mod tests {
         let (twins, _) = told(&["x/a.png", "y/a.png"], &["a.png", "a.png"]);
         assert!(!twins.contains("Added"), "{twins}");
         let (none, failed) = told(&["a.txt", "b.txt"], &[]);
-        assert!(none.starts_with("2 files aren't") && failed, "{none}");
+        assert!(
+            none.starts_with("a.txt and b.txt aren't") && failed,
+            "{none}"
+        );
     }
 
     #[test]

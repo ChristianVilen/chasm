@@ -21,7 +21,7 @@ use super::super::link::Target;
 use super::super::rim::Seen;
 use super::super::{DeviceEvent, DevicePane};
 use super::axis::{Axis, Laid};
-use super::band::{Columns, Room};
+use super::band::{Columns, Room, Tick};
 use super::clip::Clip;
 use super::playback::{Past, Playback};
 use super::reader::{Found, LogRow, Logs, Reader};
@@ -245,9 +245,14 @@ impl Timeline {
             (self.story.moments.iter())
                 .filter(|m| m.what != What::Screen)
                 .filter(|m| (m.is_trouble() || m.failed()) == trouble)
-                .map(|m| (place(m), m.t))
-                .min_by(|a, b| a.0.partial_cmp(&b.0).unwrap_or(std::cmp::Ordering::Equal))
+                .map(|m| (place(m), m))
+                // Of those in one place the one whose colour shows there.
+                .min_by(|(a, m), (b, n)| {
+                    let above = |m: &Moment| std::cmp::Reverse((Tick::of(m), m.t));
+                    a.total_cmp(b).then_with(|| above(m).cmp(&above(n)))
+                })
                 .filter(|(away, _)| *away <= SNAP)
+                .map(|(away, m)| (away, m.t))
         };
         of(true).or_else(|| of(false)).map(|(_, t)| t)
     }
@@ -310,7 +315,7 @@ impl Timeline {
 
     /// `moment` in a sentence, then in ever shorter ones for where that has
     /// no room: long names give way to what was done, and so does who did it
-    /// where it wasn't the user.
+    /// where it wasn't the user. Why something failed stays longest.
     pub(super) fn tellings(&self, moment: &Moment) -> Vec<String> {
         let whole = self.tell(moment).to_string();
         let (actor, says, done) = match &moment.what {
@@ -318,6 +323,13 @@ impl Timeline {
                 actor, says, done, ..
             } => (actor, says, done.as_ref()),
             What::Input { actor, says, .. } => (actor, says, None),
+            What::Error {
+                process, message, ..
+            } => {
+                let mut all = vec![whole, format!("{process}: {message}"), message.to_string()];
+                all.extend(follow::shorter_links(message));
+                return all;
+            }
             _ => return vec![whole],
         };
         let mut all = vec![whole.clone()];
@@ -331,6 +343,19 @@ impl Timeline {
         };
         all.extend([24, 16, 10].map(|most| shortened(&bare, most)));
         all.extend([10, 7].map(|most| shortened(&follow::terse(&bare), most)));
+        let last = all.last().map(|says| says.replace(['“', '”'], ""));
+        // The names tell more than that it was a drag, which can be seen.
+        let ends = shortened(says, 10);
+        let ends = ends.strip_prefix("dragged “").map(|ends| {
+            let ends = ends.replace("” to “", " → ");
+            ends.replace('”', "")
+        });
+        all.extend(last.into_iter().chain(ends));
+        if let Some(how) = done.and_then(|d| d.says.as_ref()) {
+            let how = crate::fmt::capitalised(how);
+            all.extend([60, 16, 10].map(|most| shortened(&how, most)));
+            all.push(shortened(&follow::terse(&how), 10));
+        }
         all.dedup();
         all
     }
@@ -935,7 +960,6 @@ impl DevicePane {
         }
         let look = follow::Look {
             t,
-            goes_on: false,
             back: true,
             still: !timeline.is_playing() || cx.reduce_motion(),
         };

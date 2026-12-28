@@ -1,9 +1,12 @@
 //! The device's log around the moment looked at.
 
 use chasm_device_protocol::journal::LogLevel;
+use chasm_ui::tip::Beside as _;
 use gpui::{AnyElement, ClickEvent, Context, Div, IntoElement as _, div, prelude::*, uniform_list};
 
 use super::super::DevicePane;
+use super::super::follow::shorter_links;
+use super::super::view::fitted_words;
 use super::pane::time_of_day;
 use crate::style::{self, Typed as _};
 
@@ -87,6 +90,8 @@ impl DevicePane {
                 .join(" "),
         };
         let t = line.t;
+        let shorter = shorter_links(&message);
+        let full = message.clone();
         div()
             .id(("device-log-line", line.seq))
             .w_full()
@@ -107,10 +112,15 @@ impl DevicePane {
                 div()
                     .flex_1()
                     .min_w_0()
-                    .truncate()
-                    .text_color(color)
-                    .child(message),
+                    .h(style::ty::CAPTION.line)
+                    .child(fitted_words(
+                        message.into(),
+                        shorter,
+                        style::ty::CAPTION.mono(),
+                        color,
+                    )),
             )
+            .tooltip_beside(move |_, cx| crate::tooltip::text(full.clone(), cx))
             .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| this.look_at(t, cx)))
             .into_any_element()
     }

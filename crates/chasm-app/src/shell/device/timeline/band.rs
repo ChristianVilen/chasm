@@ -79,7 +79,7 @@ const ZOOM: f64 = 0.004;
 
 /// What a column of the track marks. The later ones cover those before.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord)]
-enum Tick {
+pub(super) enum Tick {
     #[default]
     None,
     Screen,
@@ -93,7 +93,7 @@ enum Tick {
 }
 
 impl Tick {
-    fn of(moment: &Moment) -> Self {
+    pub fn of(moment: &Moment) -> Self {
         match (&moment.what, moment.actor()) {
             _ if moment.failed() => Tick::Failed,
             (_, Some(Actor::User)) => Tick::User,
@@ -510,7 +510,7 @@ impl DevicePane {
                 .when(!full.is_empty(), |d| {
                     d.tooltip_beside(move |_, cx| crate::tooltip::text(full.clone(), cx))
                 })
-                .child(fitted_words(says, shorter, color)),
+                .child(fitted_words(says, shorter, style::ty::LABEL, color)),
         );
         let keys = back.then(|| {
             let playing = timeline.is_playing();
@@ -940,6 +940,7 @@ impl DevicePane {
                     .child(fitted_words(
                         says,
                         shorter,
+                        style::ty::LABEL,
                         match cause.is_some_and(Moment::failed) {
                             true => style::fail(),
                             false => style::text(),
