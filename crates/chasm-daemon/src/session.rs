@@ -336,6 +336,18 @@ impl Leases {
         state.idle.push((db, cache));
         self.returned.notify_one();
     }
+
+    /// Frees the pages the connections not lent have read, up to 2 MB for
+    /// each, which SQLite otherwise keeps for as long as they are open.
+    fn free_pages(&self) {
+        let state = self.state.lock().unwrap();
+        for (db, cache) in &state.idle {
+            for conn in [db, cache].into_iter().flatten() {
+                // Pages kept are only memory: there is nothing to undo.
+                let _ = conn.release_memory();
+            }
+        }
+    }
 }
 
 impl Engine {
@@ -1251,6 +1263,8 @@ impl Actor {
                         Ok(msg) => Some(msg),
                         Err(TryRecvError::Empty | TryRecvError::Disconnected) => {
                             actors.remove(&self.session);
+                            drop(actors);
+                            self.engine.leases.free_pages();
                             return;
                         }
                     }
@@ -4162,6 +4176,35 @@ mod tests {
             engine.close_evidence()[SESSION].activity,
             Some(ProjectCloseActivity::Working { .. })
         ));
+    }
+
+    /// Connections waiting for the next session's actor don't hold on to
+    /// what the last ones read.
+    #[test]
+    fn idle_connections_free_the_pages_they_read() {
+        let home = tempfile::tempdir().unwrap();
+        let leases = Leases::new(home.path().join("db"), home.path().join("cache"));
+        let held = |conn: &Connection| {
+            let (mut now, mut peak) = (0, 0);
+            let status = rusqlite::ffi::SQLITE_DBSTATUS_CACHE_USED;
+            // SAFETY: the handle is the open connection's, and both counts
+            // outlive the call.
+            unsafe {
+                rusqlite::ffi::sqlite3_db_status(conn.handle(), status, &mut now, &mut peak, 0)
+            };
+            now
+        };
+        drop(leases.take());
+        let conn = open_db(&leases.db_path).unwrap();
+        conn.execute_batch("CREATE TABLE t (v BLOB); INSERT INTO t VALUES (zeroblob(1000000));")
+            .unwrap();
+        let read = held(&conn);
+        assert!(read > 500_000, "{read}");
+        leases.give(Some(conn), None);
+        leases.free_pages();
+        let (db, _) = leases.take();
+        let kept = held(&db.unwrap());
+        assert!(kept < 100_000, "{kept} of {read} bytes kept");
     }
 
     /// A discarded session's cache rows go, and a commit its stopping actor
