@@ -6069,25 +6069,15 @@ fn read_only() -> Div {
 /// A line across the window's top, about the connection or a failure.
 /// Its text and the buttons added after it share a centre line; the dot
 /// sits beside the text's first line.
-fn strip(
-    tone: gpui::Rgba,
-    message: String,
-    detail: Option<gpui::AnyElement>,
-    cx: &App,
-) -> gpui::Stateful<Div> {
-    div()
-        .id("banner")
-        .relative()
-        .children(crate::dev_control::maybe_target(|| "banner"))
-        .flex_none()
+fn strip(tone: gpui::Rgba, message: String, detail: Option<gpui::AnyElement>, cx: &App) -> Strip {
+    let said = div()
+        .flex_grow(1.)
+        .flex_shrink(1.)
+        .flex_basis(style::r(300.))
+        .min_w_0()
         .flex()
         .items_center()
         .gap_3()
-        .px_4()
-        .py_2()
-        .bg(style::panel2())
-        .border_b_1()
-        .border_color(style::border())
         .child(
             div()
                 .flex_none()
@@ -6124,7 +6114,57 @@ fn strip(
                             .child(d),
                     )
                 })),
-        )
+        );
+    Strip {
+        said,
+        buttons: Vec::new(),
+    }
+}
+
+/// A banner. Its children are its buttons, which stand beside what it says,
+/// or in a row under it where that would leave the text too little room.
+#[derive(IntoElement)]
+struct Strip {
+    said: Div,
+    buttons: Vec<gpui::AnyElement>,
+}
+
+impl ParentElement for Strip {
+    fn extend(&mut self, elements: impl IntoIterator<Item = gpui::AnyElement>) {
+        self.buttons.extend(elements);
+    }
+}
+
+impl gpui::RenderOnce for Strip {
+    fn render(self, _: &mut Window, _: &mut App) -> impl IntoElement {
+        div()
+            .id("banner")
+            .relative()
+            .children(crate::dev_control::maybe_target(|| "banner"))
+            .flex_none()
+            .flex()
+            .flex_wrap()
+            .items_center()
+            .gap_x_3()
+            .gap_y_2()
+            .px_4()
+            .py_2()
+            .bg(style::panel2())
+            .border_b_1()
+            .border_color(style::border())
+            .child(self.said)
+            .children((!self.buttons.is_empty()).then(|| {
+                div()
+                    .flex()
+                    .flex_wrap()
+                    .justify_end()
+                    .max_w_full()
+                    .ml_auto()
+                    .gap_x_3()
+                    .gap_y_2()
+                    .children(self.buttons)
+            }))
+    }
 }
 
 pub(crate) fn button(id: &'static str, label: impl Into<SharedString>) -> gpui::Stateful<Div> {

@@ -460,11 +460,8 @@ impl ChatView {
             Availability::SignedOut { .. }
         );
         Some(
-            note_row()
+            note_row(format!("{reason}, so this session can't continue.{then}"))
                 .border_b_1()
-                .child(div().flex_1().min_w_0().child(SharedString::from(format!(
-                    "{reason}, so this session can't continue.{then}"
-                ))))
                 .when(signed_out, |row| {
                     row.child(self.sign_in_button("banner-sign-in", harness, None, cx))
                 })
@@ -476,10 +473,9 @@ impl ChatView {
     /// waits for it.
     pub(super) fn disk_full_banner(&self) -> Option<AnyElement> {
         (self.facts.as_ref()?.disk_full).then(|| {
-            note_row()
+            note_row(crate::status_bar::DISK_FULL)
                 .debug_selector(|| "disk-full".into())
                 .border_b_1()
-                .child(div().flex_1().min_w_0().child(crate::status_bar::DISK_FULL))
                 .into_any_element()
         })
     }
@@ -499,12 +495,7 @@ impl ChatView {
                  it's listed in {mine}. Sending a message resumes it with {mine}'s accounts."
             ),
         };
-        Some(
-            note_row()
-                .border_b_1()
-                .child(div().flex_1().min_w_0().child(SharedString::from(text)))
-                .into_any_element(),
-        )
+        Some(note_row(text).border_b_1().into_any_element())
     }
 
     /// Whether the session never ran and more than one agent can start it.
@@ -667,17 +658,16 @@ fn fallback_note(facts: &Facts, order: Option<&[Harness]>) -> Option<(Div, Harne
 
 /// A warning at the top of the composer.
 fn launch_note(text: String) -> Div {
-    note_row()
-        .border_b_1()
-        .rounded_t(style::radius::R9)
-        .child(div().flex_1().min_w_0().child(SharedString::from(text)))
+    note_row(text).border_b_1().rounded_t(style::radius::R9)
 }
 
-/// A warning's row (`.lnote`): 12px text in the waiting tone.
-fn note_row() -> Div {
+/// A warning's row (`.lnote`): 12px text in the waiting tone. A button in
+/// it stands beside the text, or under it where there is little room.
+fn note_row(text: impl Into<SharedString>) -> Div {
     div()
         .flex_none()
         .flex()
+        .flex_wrap()
         .items_center()
         .gap(style::space::S8)
         .min_h(style::r(30.))
@@ -688,9 +678,20 @@ fn note_row() -> Div {
         .ty(style::ty::LABEL)
         .text_color(style::wait())
         .child(
-            icon(Icon::Warn, style::icon::I13)
-                .flex_none()
-                .text_color(style::wait()),
+            div()
+                .flex_grow(1.)
+                .flex_shrink(1.)
+                .flex_basis(style::r(240.))
+                .min_w_0()
+                .flex()
+                .items_center()
+                .gap(style::space::S8)
+                .child(
+                    icon(Icon::Warn, style::icon::I13)
+                        .flex_none()
+                        .text_color(style::wait()),
+                )
+                .child(div().flex_1().min_w_0().child(text.into())),
         )
 }
 
