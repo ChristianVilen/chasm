@@ -214,7 +214,7 @@ fn act(shared: &Arc<Shared>, conn: &Arc<Conn>, action_id: ActionId, action: &Act
     }
     if fx.schedule {
         shared.wake_schedule();
-        // Its live snapshot lists the session's heartbeats, and a handover
+        // Its live snapshot lists the session's wake-ups, and a handover
         // moves them to the new session.
         if let Some(session) = &session {
             shared.engine().control_changed(session);

@@ -17,10 +17,10 @@ use chasm_protocol::layout::{
 use chasm_protocol::wire::{self, Error};
 use chasm_protocol::{
     ActResult, Action, AttentionRank, AttentionReason, BusyReason, Checks, ClientKind, ClientMsg,
-    Created, DaemonPhase, Disposition, FetchBody, FetchError, FetchReq, Harness, HeartbeatCadence,
-    HeartbeatEnd, JobOwner, JobRole, Key, MemoryPressure, Op, OutboxStatus, PrState, QueuePlace,
-    Refusal, Rejection, RemovedBranch, ResetReason, Review, Row, RunawayKind, SendMode, ServerMsg,
-    SessionStatus, SnoozeUntil, StopState, TerminalKind, TerminalLifecycle, Topic, TopicSnapshot,
+    Created, DaemonPhase, Disposition, FetchBody, FetchError, FetchReq, Harness, JobOwner, JobRole,
+    Key, MemoryPressure, Op, OutboxStatus, PrState, QueuePlace, Refusal, Rejection, RemovedBranch,
+    ResetReason, Review, Row, RunawayKind, SendMode, ServerMsg, SessionStatus, SnoozeUntil,
+    StopState, TerminalKind, TerminalLifecycle, Topic, TopicSnapshot, WakeupCadence, WakeupEnd,
     WorktreeAgentState, WorktreeOpKind, WorktreeOpState, WorktreeStage, WorktreeUpstream, model,
 };
 use chasm_shim_protocol::framing::{read_frame, write_frame};
@@ -461,8 +461,8 @@ fn fixtures_cover_every_variant() {
             "AutomationHold",
             variants::<chasm_protocol::AutomationHold>(),
         ),
-        ("HeartbeatCadence", variants::<HeartbeatCadence>()),
-        ("HeartbeatEnd", variants::<HeartbeatEnd>()),
+        ("WakeupCadence", variants::<WakeupCadence>()),
+        ("WakeupEnd", variants::<WakeupEnd>()),
         ("WatchTrigger", variants::<chasm_protocol::WatchTrigger>()),
         ("WatchLifetime", variants::<chasm_protocol::WatchLifetime>()),
         ("WatchKeyRule", variants::<chasm_protocol::WatchKeyRule>()),

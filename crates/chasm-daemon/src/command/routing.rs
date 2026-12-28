@@ -39,8 +39,8 @@ pub(super) fn target(action: &Action) -> ActionTarget {
         | Action::SetEffort { session, .. }
         | Action::Rewind { session, .. }
         | Action::DeleteSideChat { session } => ActionTarget::SessionLive(*session),
-        Action::AddHeartbeat { session, .. }
-        | Action::RemoveHeartbeat { session, .. }
+        Action::AddWakeup { session, .. }
+        | Action::RemoveWakeup { session, .. }
         | Action::AddWatch { session, .. }
         | Action::PauseWatch { session, .. }
         | Action::ResumeWatch { session, .. }
@@ -257,8 +257,8 @@ pub(super) fn route(action: &Action) -> Route<'_> {
         | Action::SendReview { .. }
         | Action::LeaveOutThreads { .. }
         | Action::LookedAtThreads { .. }
-        | Action::AddHeartbeat { .. }
-        | Action::RemoveHeartbeat { .. }
+        | Action::AddWakeup { .. }
+        | Action::RemoveWakeup { .. }
         | Action::AddWatch { .. }
         | Action::PauseWatch { .. }
         | Action::ResumeWatch { .. }

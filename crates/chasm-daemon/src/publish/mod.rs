@@ -1637,7 +1637,7 @@ fn handle_fetch(shared: &Arc<Shared>, conn: &Arc<Conn>, req: FetchId, what: Fetc
                 move || crate::automation::fetch(&job_shared, &automation, before.as_ref(), limit),
             );
         }
-        FetchReq::Heartbeats { session } => {
+        FetchReq::Wakeups { session } => {
             // Asking the actor can start it and replay its log.
             let job_shared = shared.clone();
             submit_fetch(
@@ -1654,13 +1654,13 @@ fn handle_fetch(shared: &Arc<Shared>, conn: &Arc<Conn>, req: FetchId, what: Fetc
                     let live = job_shared.engine().live(&id).ok();
                     let db = job_shared.db();
                     crate::schedule::list(&db, &id)
-                        .and_then(|mut heartbeats| {
+                        .and_then(|mut wakeups| {
                             if let Some(live) = &live {
-                                crate::schedule::started(&db, &id, &mut heartbeats, live)?;
+                                crate::schedule::started(&db, &id, &mut wakeups, live)?;
                             }
-                            Ok(heartbeats)
+                            Ok(wakeups)
                         })
-                        .map(|heartbeats| FetchBody::Heartbeats { heartbeats })
+                        .map(|wakeups| FetchBody::Wakeups { wakeups })
                         .map_err(|e| FetchError::Internal {
                             message: e.to_string(),
                         })

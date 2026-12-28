@@ -15,8 +15,8 @@ use chasm_model::{AgentMode, Harness, ItemBody, RunState, SessionId, TurnState};
 use chasm_protocol::{
     ActResult, Action, AutomationChange, AutomationDetail, AutomationId, AutomationLate,
     AutomationNoticeKind, AutomationOutcome, AutomationPause, AutomationPlace, AutomationRow,
-    AutomationRunId, AutomationRunRef, Created, FetchBody, FetchReq, HeartbeatCadence,
-    NewAutomation, ProjectId, Rejection, Repeat, ReportKind, Row, SendMode, SessionRole, Topic,
+    AutomationRunId, AutomationRunRef, Created, FetchBody, FetchReq, NewAutomation, ProjectId,
+    Rejection, Repeat, ReportKind, Row, SendMode, SessionRole, Topic, WakeupCadence,
 };
 use support::app::App;
 use support::live::Live;
@@ -204,11 +204,11 @@ impl Rig {
 
     pub(crate) fn wake_up(&mut self, session: SessionId) {
         let now = support::live::now_ns() as i64 / 1_000_000 + self.ahead;
-        self.done(Action::AddHeartbeat {
+        self.done(Action::AddWakeup {
             session,
             prompt: "done".into(),
             name: None,
-            cadence: HeartbeatCadence::At {
+            cadence: WakeupCadence::At {
                 at_ms: now + 10 * MINUTE,
             },
             expires_in_ms: None,
@@ -567,7 +567,7 @@ fn a_run_going_on_skips_the_next_ones() {
 }
 
 /// A run that waits for a wake-up of its own or for work in the background
-/// isn't over. A repeating heartbeat would never let it be.
+/// isn't over. A repeating wake-up would never let it be.
 #[test]
 fn a_waiting_run_is_not_over() {
     let mut rig = Rig::new();
@@ -576,7 +576,7 @@ fn a_waiting_run_is_not_over() {
     rig.sleep(DAY);
     let session = rig.going(&id, 1);
     let now = support::live::now_ns() as i64 / 1_000_000 + rig.ahead;
-    let wake = |cadence| Action::AddHeartbeat {
+    let wake = |cadence| Action::AddWakeup {
         session,
         prompt: "done".into(),
         name: None,
@@ -585,12 +585,12 @@ fn a_waiting_run_is_not_over() {
         max_runs: None,
         from: Some(session),
     };
-    let every = HeartbeatCadence::Every { every_ms: 600_000 };
+    let every = WakeupCadence::Every { every_ms: 600_000 };
     match rig.refused(wake(every)) {
-        Rejection::BadHeartbeat { reason } => assert!(reason.contains("--in"), "{reason}"),
+        Rejection::BadWakeup { reason } => assert!(reason.contains("--in"), "{reason}"),
         other => panic!("{other:?}"),
     }
-    rig.done(wake(HeartbeatCadence::At {
+    rig.done(wake(WakeupCadence::At {
         at_ms: now + 10 * MINUTE,
     }));
     rig.report(session, ReportKind::Quiet, "said too early");
@@ -874,11 +874,11 @@ fn a_run_waits_for_its_worker_to_wake() {
     let session = rig.going(&id, 1);
     let worker = rig.worker(session, held);
     let now = support::live::now_ns() as i64 / 1_000_000 + rig.ahead;
-    rig.done(Action::AddHeartbeat {
+    rig.done(Action::AddWakeup {
         session: worker,
         prompt: "done".into(),
         name: None,
-        cadence: HeartbeatCadence::At {
+        cadence: WakeupCadence::At {
             at_ms: now + 20 * MINUTE,
         },
         expires_in_ms: None,
@@ -940,11 +940,11 @@ fn a_waiting_run_can_be_stopped() {
     rig.sleep(DAY);
     let session = rig.going(&id, 1);
     let now = support::live::now_ns() as i64 / 1_000_000 + rig.ahead;
-    rig.done(Action::AddHeartbeat {
+    rig.done(Action::AddWakeup {
         session,
         prompt: "done".into(),
         name: None,
-        cadence: HeartbeatCadence::At {
+        cadence: WakeupCadence::At {
             at_ms: now + 10 * MINUTE,
         },
         expires_in_ms: None,

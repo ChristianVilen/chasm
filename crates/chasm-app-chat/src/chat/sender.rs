@@ -19,13 +19,13 @@ pub fn name(rows: Option<&HashMap<Key, Row>>, id: SessionId) -> String {
 pub(crate) fn reason(reason: &ChasmSource, name: impl FnOnce(SessionId) -> String) -> String {
     match reason {
         ChasmSource::RateLimit {} => "Continued after the rate limit".to_owned(),
-        ChasmSource::Heartbeat { once: true, .. } => "Wake-up".to_owned(),
-        ChasmSource::Heartbeat {
+        ChasmSource::Wakeup { once: true, .. } => "Wake-up".to_owned(),
+        ChasmSource::Wakeup {
             name: Some(name),
             run,
             ..
         } => format!("Heartbeat {name} · run {run}"),
-        ChasmSource::Heartbeat { run, .. } => format!("Heartbeat · run {run}"),
+        ChasmSource::Wakeup { run, .. } => format!("Heartbeat · run {run}"),
         ChasmSource::Ci {} => "CI watch".to_owned(),
         ChasmSource::Moved { .. } => "Continued in the new worktree".to_owned(),
         ChasmSource::Watch {} => "Watch findings".to_owned(),
@@ -77,7 +77,7 @@ pub fn of<'a>(
                 return (Sender::Chasm(report.head), report.body);
             }
             let body = match why {
-                ChasmSource::Heartbeat { .. } => super::heartbeats::wake_parts(text).1,
+                ChasmSource::Wakeup { .. } => super::wakeups::wake_parts(text).1,
                 ChasmSource::Automation { prompt, .. } => prompt,
                 _ => text,
             };

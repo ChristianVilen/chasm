@@ -137,7 +137,7 @@ impl ChatView {
             let panels = self.pasted_panels(key, attachments, ix, cx);
             (thumbs, panels)
         };
-        // A heartbeat's prompt shows the agent's own words as the body,
+        // A wake-up's prompt shows the agent's own words as the body,
         // between the line that says which wake it is and the one that says
         // how to end it.
         let reply = chasm_model::async_questions::display(text);
@@ -171,8 +171,8 @@ impl ChatView {
         };
         let full = text;
         let (head, text, foot) = match &from {
-            Some(Sender::Chasm(chasm_model::ChasmSource::Heartbeat { .. })) => {
-                let (head, body, foot) = crate::chat::heartbeats::wake_parts(text);
+            Some(Sender::Chasm(chasm_model::ChasmSource::Wakeup { .. })) => {
+                let (head, body, foot) = crate::chat::wakeups::wake_parts(text);
                 (Some(head), body, foot)
             }
             Some(Sender::Chasm(chasm_model::ChasmSource::Automation { prompt, .. })) => {
@@ -274,8 +274,8 @@ impl ChatView {
             Sender::Chasm(reason) => {
                 let glyph = match &reason {
                     chasm_model::ChasmSource::RateLimit {} => Icon::Refresh,
-                    chasm_model::ChasmSource::Heartbeat { once: true, .. } => Icon::Clock,
-                    chasm_model::ChasmSource::Heartbeat { .. } => Icon::Loop,
+                    chasm_model::ChasmSource::Wakeup { once: true, .. } => Icon::Clock,
+                    chasm_model::ChasmSource::Wakeup { .. } => Icon::Loop,
                     chasm_model::ChasmSource::Ci {} | chasm_model::ChasmSource::Report { .. } => {
                         Icon::Agent
                     }
@@ -285,7 +285,7 @@ impl ChatView {
                     chasm_model::ChasmSource::Device {} => Icon::Device,
                 };
                 let label = match &reason {
-                    chasm_model::ChasmSource::Heartbeat {
+                    chasm_model::ChasmSource::Wakeup {
                         name: Some(name),
                         once: false,
                         run,
@@ -940,7 +940,7 @@ impl ChatView {
     }
 }
 
-/// The text of a prompt from `source` its bubble draws: a heartbeat's and
+/// The text of a prompt from `source` its bubble draws: a wake-up's and
 /// an automation's own words, an agent's without the header that names it, as the
 /// bubble's label does, and a folding report's without the header its
 /// card's says again.
@@ -953,8 +953,8 @@ pub(in crate::chat) fn bubble_text<'a>(
     }
     match source {
         Some(chasm_model::PromptSource::Chasm {
-            reason: chasm_model::ChasmSource::Heartbeat { .. },
-        }) => crate::chat::heartbeats::wake_parts(text).1,
+            reason: chasm_model::ChasmSource::Wakeup { .. },
+        }) => crate::chat::wakeups::wake_parts(text).1,
         Some(chasm_model::PromptSource::Chasm {
             reason: chasm_model::ChasmSource::Automation { prompt, .. },
         }) => prompt,

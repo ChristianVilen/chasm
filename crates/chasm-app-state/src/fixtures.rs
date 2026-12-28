@@ -255,7 +255,7 @@ pub fn live(rev: u64, text: &str) -> chasm_protocol::LiveSnapshot {
         stash: Vec::new(),
         outbox: Vec::new(),
         resume_blocked: None,
-        heartbeats: Vec::new(),
+        wakeups: Vec::new(),
         ci_notices: Vec::new(),
         watches: Vec::new(),
         findings: Vec::new(),

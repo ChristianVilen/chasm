@@ -1935,16 +1935,16 @@ impl Shell {
             let label = c.read(cx).bypass_label(cx)?;
             Some(div().flex_none().child(label))
         });
-        // The next wake-up and the heartbeats that repeat, with the popover
+        // The marks of the wake-ups that are set, with the popover
         // that lists them.
         let beats = chat.and_then(|c| {
             let me = c.downgrade();
             let chat = c.read(cx);
-            let marks = chat.heartbeat_marks(me.clone(), cx);
+            let marks = chat.wakeup_marks(me.clone(), cx);
             if marks.is_empty() {
                 return None;
             }
-            let popover = chat.heartbeat_popover(me, cx);
+            let popover = chat.wakeup_popover(me, cx);
             Some(
                 div()
                     .relative()

@@ -25,8 +25,8 @@ use gpui::{
 
 use super::ChatView;
 use super::findings::runs;
-use super::heartbeats::{button, clock, until};
 use super::ui::{self, Tone};
+use super::wakeups::{button, clock, until};
 use crate::actions::Busy;
 use crate::icons::{Icon, icon};
 use crate::style;
@@ -530,7 +530,7 @@ impl ChatView {
             && running.iter().any(|w| w.id == wanted)
         {
             self.watches.menu = true;
-            self.heartbeat_menu = false;
+            self.wakeup_menu = false;
             self.tick_watch_menu(cx);
         }
         self.watches.menu &= !running.is_empty();
@@ -745,7 +745,7 @@ impl ChatView {
         self.set_watch_menu(open, cx);
     }
 
-    /// Opens or closes the popover, closing the heartbeats' for it.
+    /// Opens or closes the popover, closing the wake-ups' for it.
     /// Opens the popover now if the chat lists `watch` running, else
     /// once the chat lists its watches if it is among them.
     pub fn open_watch_menu(&mut self, watch: &WatchId, cx: &mut Context<Self>) {
@@ -760,7 +760,7 @@ impl ChatView {
     pub(crate) fn set_watch_menu(&mut self, open: bool, cx: &mut Context<Self>) {
         self.watches.menu = open;
         if open {
-            self.heartbeat_menu = false;
+            self.wakeup_menu = false;
             let running: Vec<_> = (running(self.watch_list(cx)).into_iter())
                 .map(|w| w.id.clone())
                 .collect();

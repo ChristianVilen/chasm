@@ -15,7 +15,7 @@ use chasm_model::{
     ActionId, ChasmSource, ItemId, LiveState, PromptSource, RunOutcome, RunState, SessionId,
     TaskKind, TaskStatus, TurnId, TurnOutcome, TurnState,
 };
-use chasm_protocol::{AutomationOutcome, AutomationRunId, HeartbeatEnd, Rejection, ReportKind};
+use chasm_protocol::{AutomationOutcome, AutomationRunId, Rejection, ReportKind, WakeupEnd};
 use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
 
 use super::{bad, internal, store};
@@ -314,7 +314,7 @@ pub(super) fn stop(shared: &Shared, run: &AutomationRunId) -> Result<(), Rejecti
         }
         let stopping = match &session {
             Some(session) => {
-                let why = HeartbeatEnd::Removed {};
+                let why = WakeupEnd::Removed {};
                 crate::schedule::end_all(tx, session, why, now).map_err(internal)?;
                 crate::watches::store::stop_all(tx, session, now).map_err(internal)?;
                 crate::ci::stop(tx, session, None).map_err(internal)?;
@@ -565,7 +565,7 @@ impl<'a> Look<'a> {
                     session, no_report, ..
                 } => *session == me && !no_report,
                 PromptSource::Chasm {
-                    reason: ChasmSource::Heartbeat { reports, .. } | ChasmSource::Moved { reports },
+                    reason: ChasmSource::Wakeup { reports, .. } | ChasmSource::Moved { reports },
                 } => reports.iter().any(|(_, to)| *to == me),
                 _ => false,
             };

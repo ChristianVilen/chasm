@@ -360,9 +360,10 @@ pub enum ChasmSource {
     Ci {},
     /// To continue a turn a rate limit failed, once it reset.
     RateLimit {},
-    /// A heartbeat, or a wake-up (`once`), fell due. `run` counts the
-    /// heartbeat's admitted wakes, this one included.
-    Heartbeat {
+    /// A wake-up fell due, one that wakes the agent `once` or a repeating
+    /// one. `run` counts its admitted wakes, this one included.
+    #[serde(rename = "Heartbeat")]
+    Wakeup {
         id: String,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         name: Option<String>,

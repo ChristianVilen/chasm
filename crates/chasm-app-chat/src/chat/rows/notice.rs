@@ -484,7 +484,7 @@ pub fn context_row(notice: &Notice, status: ItemStatus, at_ms: i64, select: Sele
         }
         _ => notice_glyph(notice),
     };
-    let when = crate::chat::heartbeats::clock(at_ms, crate::times::now_ms());
+    let when = crate::chat::wakeups::clock(at_ms, crate::times::now_ms());
     let tip = (!when.is_empty()).then(|| SharedString::from(when));
     divider(text, color, glyph, None, select, tip, false)
 }

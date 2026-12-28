@@ -253,14 +253,15 @@ pub enum Action {
     ReadReview { worktree: WorktreeRef },
     /// Has chasm wake `session` with `prompt` on `cadence`. The prompt is
     /// sent once the session is idle and nothing of the user's waits ahead
-    /// of it. Rejected as `BadHeartbeat` for a cadence under a minute, a
-    /// time already past or a name the session's live heartbeats use.
-    AddHeartbeat {
+    /// of it. Rejected as `BadWakeup` for a cadence under a minute, a
+    /// time already past or a name the session's live wake-ups use.
+    #[serde(rename = "AddHeartbeat")]
+    AddWakeup {
         session: SessionId,
         prompt: String,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         name: Option<String>,
-        cadence: crate::HeartbeatCadence,
+        cadence: crate::WakeupCadence,
         /// It ends this long after it is added.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         expires_in_ms: Option<u64>,
@@ -271,13 +272,15 @@ pub enum Action {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         from: Option<SessionId>,
     },
-    /// Ends one of `session`'s live heartbeats, by its id, and cancels its
+    /// Ends one of `session`'s live wake-ups, by its id, and cancels its
     /// pending wake. A turn it already started isn't interrupted. An id
-    /// that has ended, or never was, is `NotFound`: no other heartbeat is
+    /// that has ended, or never was, is `NotFound`: no other wake-up is
     /// ended in its place.
-    RemoveHeartbeat {
+    #[serde(rename = "RemoveHeartbeat")]
+    RemoveWakeup {
         session: SessionId,
-        heartbeat: String,
+        #[serde(rename = "heartbeat")]
+        wakeup: String,
     },
     /// Adds an automation, active at once ([`Created::Automation`]). Its ID
     /// is the action's. Rejected as `BadAutomation` for one chasmd can't
@@ -1030,7 +1033,7 @@ pub enum Action {
     /// started. It leaves the Focus list, its attention and counts, and
     /// takes no prompts, until it is restored; its transcript, draft and
     /// seen mark stay, and each prompt still queued is kept as a stashed
-    /// draft. Its heartbeats, CI watch and watches end until it is restored;
+    /// draft. Its wake-ups, CI watch and watches end until it is restored;
     /// [`Created::Archived`] counts them. Rejected as `Busy` while a turn runs, a request is open or a
     /// prompt is on its way to its agent, and as `Archived` if it is
     /// archived already. A blank tab's session that was never sent anything
@@ -1058,7 +1061,7 @@ pub enum Action {
     DiscardUntouched {},
     /// Restores an archived session, in no pane, once its run has stopped:
     /// until then rejected as `StopPending`. No run is started or prompt sent
-    /// again; its draft is as it was. The heartbeats, CI watch and watches the
+    /// again; its draft is as it was. The wake-ups, CI watch and watches the
     /// archive ended go on, a recurring one from its next time. A wake-up due
     /// meanwhile wakes the agent now ([`Created::Restored`]). If the
     /// session's folder is gone, they end instead. Rejected as `AlreadyResolved` for a
@@ -1430,12 +1433,12 @@ pub enum MoveTarget {
 /// doesn't count.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Stopped {
-    /// Heartbeats that wake the agent once.
+    /// Wake-ups that wake the agent once.
     #[serde(default, skip_serializing_if = "is_default")]
     pub wake_ups: u32,
-    /// Recurring heartbeats.
-    #[serde(default, skip_serializing_if = "is_default")]
-    pub heartbeats: u32,
+    /// Repeating wake-ups.
+    #[serde(rename = "heartbeats", default, skip_serializing_if = "is_default")]
+    pub repeating: u32,
     #[serde(default, skip_serializing_if = "is_default")]
     pub ci_watches: u32,
     #[serde(default, skip_serializing_if = "is_default")]
@@ -1451,7 +1454,7 @@ impl Stopped {
     pub fn words(&self) -> String {
         let kinds = [
             (self.wake_ups, "wake-up", "wake-ups"),
-            (self.heartbeats, "heartbeat", "heartbeats"),
+            (self.repeating, "heartbeat", "heartbeats"),
             (self.ci_watches, "CI watch", "CI watches"),
             (self.watches, "watch", "watches"),
         ];
@@ -1470,7 +1473,7 @@ impl Stopped {
 impl std::ops::AddAssign for Stopped {
     fn add_assign(&mut self, other: Self) {
         self.wake_ups += other.wake_ups;
-        self.heartbeats += other.heartbeats;
+        self.repeating += other.repeating;
         self.ci_watches += other.ci_watches;
         self.watches += other.watches;
     }
@@ -1500,8 +1503,9 @@ pub enum Created {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         held: Option<Box<crate::AutomationHold>>,
     },
-    /// The heartbeat an `AddHeartbeat` made.
-    Heartbeat {
+    /// The wake-up an `AddWakeup` made.
+    #[serde(rename = "Heartbeat")]
+    Wakeup {
         id: String,
     },
     /// The watch an `AddWatch` made.
@@ -1675,8 +1679,9 @@ pub enum Rejection {
     /// An automation was changed since the `base` of a `ChangeAutomation`,
     /// which changed nothing.
     AutomationChanged {},
-    /// A heartbeat can't be added, for `reason`.
-    BadHeartbeat {
+    /// A wake-up can't be added, for `reason`.
+    #[serde(rename = "BadHeartbeat")]
+    BadWakeup {
         reason: String,
     },
     /// A watch can't be added, paused or resumed, for `reason`.

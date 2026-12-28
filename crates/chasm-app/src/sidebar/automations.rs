@@ -263,7 +263,7 @@ impl Next {
             Some(at) => Self {
                 lead: "Next",
                 what: when(at, now_ms),
-                tail: crate::chat::heartbeats::until(at, now_ms),
+                tail: crate::chat::wakeups::until(at, now_ms),
                 waits: false,
             },
         }
@@ -358,7 +358,7 @@ impl Row {
             // Of a run that is over, that no other follows says more.
             _ if row.paused.is_some() => "Paused".to_owned(),
             (Some(run), _) => ago(run.begun_ms, now_ms),
-            (None, Some(next)) => crate::chat::heartbeats::until(next, now_ms),
+            (None, Some(next)) => crate::chat::wakeups::until(next, now_ms),
             (None, None) => String::new(),
         };
         let agent = (latest.filter(|r| r.outcome.is_none()))

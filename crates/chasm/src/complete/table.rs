@@ -34,7 +34,7 @@ pub enum Values {
     RequestNumber,
     /// The options of the agent's open question.
     Choice,
-    Heartbeat,
+    Wakeup,
     Automation,
     ReportKind,
     AgentMode,
@@ -110,7 +110,7 @@ pub fn values(path: &[&str], arg: &Arg) -> Option<Values> {
         (["agent", "answer"], "choices") => Choice,
         (["agent", _], "request") => RequestNumber,
         (["agent", _], "agents") => Agent,
-        (["agent", "heartbeat", "rm"], "heartbeat") => Heartbeat,
+        (["agent", "heartbeat", "rm"], "heartbeat") => Wakeup,
         (["agent", "watch", ..], "watch" | "replaces") => Watch,
         (["agent" | "browser", ..], "agent") => Agent,
         (["agent", "new" | "move"], "worktree") => Worktree,

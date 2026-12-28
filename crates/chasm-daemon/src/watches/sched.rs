@@ -1,7 +1,7 @@
 //! Decides when each active watch runs its next check, and runs it.
 //!
 //! The [`crate::schedule`] deadline thread keeps the time for watches as for
-//! heartbeats: the same wall-clock looks, hold-back after a sleep and
+//! wake-ups: the same wall-clock looks, hold-back after a sleep and
 //! anchored slots ([`crate::schedule::next_slot`]). Each look claims the
 //! due watches ([`store::claim`]) and runs every check on a thread of its
 //! own, at most one per watch (its open claim, or its cancelled check not

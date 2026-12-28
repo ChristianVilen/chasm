@@ -38,8 +38,8 @@ pub struct Control {
     /// Why the last resume from the current run was blocked, while no
     /// resume from it has started since.
     pub resume_blocked: Option<String>,
-    /// The session's heartbeats ([`crate::schedule::recent`]).
-    pub heartbeats: Vec<chasm_protocol::Heartbeat>,
+    /// The session's wake-ups ([`crate::schedule::recent`]).
+    pub wakeups: Vec<chasm_protocol::Wakeup>,
     pub ci_notices: Vec<(i64, i64, String)>,
     /// It watches CI, and that isn't paused ([`crate::ci::watching`]).
     pub ci: bool,
@@ -84,7 +84,7 @@ impl Control {
 
     /// What can wake the session's agent without the user, if anything can.
     pub fn armed(&self) -> Option<chasm_protocol::Armed> {
-        use chasm_protocol::{Armed, HeartbeatCadence, WatchState};
+        use chasm_protocol::{Armed, WakeupCadence, WatchState};
         let mut armed = Armed {
             ci: self.ci,
             watches: (self.watches.iter())
@@ -92,13 +92,13 @@ impl Control {
                 .count() as u32,
             ..Armed::default()
         };
-        for beat in self.heartbeats.iter().filter(|b| b.ended.is_none()) {
-            if let HeartbeatCadence::At { at_ms } = beat.cadence {
+        for beat in self.wakeups.iter().filter(|b| b.ended.is_none()) {
+            if let WakeupCadence::At { at_ms } = beat.cadence {
                 armed.wake_ups += 1;
                 armed.wake_at_ms = Some(armed.wake_at_ms.map_or(at_ms, |at| at.min(at_ms)));
             } else {
-                armed.heartbeats += 1;
-                armed.repeat = (armed.heartbeats == 1).then(|| beat.cadence.clone());
+                armed.repeating += 1;
+                armed.repeat = (armed.repeating == 1).then(|| beat.cadence.clone());
             }
         }
         (armed != Armed::default()).then_some(armed)
@@ -347,7 +347,7 @@ pub fn control(db: &Connection, session: &str) -> rusqlite::Result<Control> {
         finish_due: None,
         stopped: crate::stop::stopped_runs(db, session)?,
         resume_blocked: resume_blocked(db, session)?,
-        heartbeats: crate::schedule::recent(db, session)?,
+        wakeups: crate::schedule::recent(db, session)?,
         ci: crate::ci::watching(db, session)?,
         ci_notices: db
             .prepare_cached(
@@ -407,7 +407,7 @@ pub(super) fn queued_at(
 }
 
 /// Every stored session's [`control`] as the Index reads it, each table
-/// read once: without the stash, heartbeats, CI notices, watches and
+/// read once: without the stash, wake-ups, CI notices, watches and
 /// findings, which only a session's own topics show. Read in a transaction, they are of one state.
 pub fn index_controls(db: &Connection) -> rusqlite::Result<HashMap<String, Control>> {
     let mut controls: HashMap<String, Control> = HashMap::new();

@@ -121,7 +121,7 @@ fn every_sessions_control_read_at_once_is_its_own() {
         let alone = Control {
             edit: None,
             stash: Vec::new(),
-            heartbeats: Vec::new(),
+            wakeups: Vec::new(),
             ci_notices: Vec::new(),
             ..control(&db, id).unwrap()
         };

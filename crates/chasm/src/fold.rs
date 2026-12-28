@@ -1,15 +1,15 @@
-//! Runs of heartbeat turns, which `chasm history show` and `chasm agent read`
+//! Runs of wake-up turns, which `chasm history show` and `chasm agent read`
 //! fold into one entry each, so a session's own work isn't lost among
 //! wakes that found nothing.
 
 use std::ops::Range;
 
-/// The heartbeat whose wake started a turn.
+/// The wake-up whose wake started a turn.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Beat {
     /// Its name, if it has one.
     pub name: Option<String>,
-    /// Its name, else its ID: the same for every wake of one heartbeat.
+    /// Its name, else its ID: the same for every wake of one wake-up.
     pub key: String,
     pub run: u32,
 }
@@ -19,12 +19,12 @@ pub struct Beat {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Entry {
     Turn(usize),
-    /// Consecutive turns that wakes of one heartbeat started.
+    /// Consecutive turns that wakes of one wake-up started.
     Beats(Range<usize>),
 }
 
-/// The entries of turns whose heartbeats are `beats`, with consecutive
-/// wakes of one heartbeat folded into one entry when `fold`.
+/// The entries of turns whose wake-ups are `beats`, with consecutive
+/// wakes of one wake-up folded into one entry when `fold`.
 pub fn entries(beats: &[Option<Beat>], fold: bool) -> Vec<Entry> {
     let mut out = Vec::new();
     let mut i = 0;
@@ -43,7 +43,7 @@ pub fn entries(beats: &[Option<Beat>], fold: bool) -> Vec<Entry> {
     out
 }
 
-/// A run of one heartbeat's wakes, as `heartbeat "ci" runs 4-9`.
+/// A run of one wake-up's wakes, as `wakeup "ci" runs 4-9`.
 pub fn label(first: &Beat, last: &Beat) -> String {
     let name = match &first.name {
         Some(name) => format!("\"{name}\""),
@@ -76,7 +76,7 @@ mod tests {
     }
 
     #[test]
-    fn consecutive_wakes_of_one_heartbeat_fold_into_one_entry() {
+    fn consecutive_wakes_of_one_wakeup_fold_into_one_entry() {
         let beats = [
             None,
             beat("ci", 1),

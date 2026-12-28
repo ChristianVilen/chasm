@@ -99,8 +99,8 @@ enum Command {
         #[arg(long, conflicts_with = "json")]
         index: bool,
         /// Show each heartbeat wake as its own turn
-        #[arg(long)]
-        heartbeats: bool,
+        #[arg(long = "heartbeats")]
+        wakeups: bool,
         /// Show the earlier conversation in full
         #[arg(long)]
         full: bool,
@@ -145,7 +145,7 @@ pub fn run(paths: &ChannelPaths, cmd: HistoryCmd) -> Result<()> {
             turns,
             from,
             index,
-            heartbeats,
+            wakeups,
             full,
             json,
         } => {
@@ -158,7 +158,7 @@ pub fn run(paths: &ChannelPaths, cmd: HistoryCmd) -> Result<()> {
                 per_page: turns,
                 from,
                 view,
-                heartbeats,
+                wakeups,
                 full,
             };
             show_session(&mut ctx, &reference, &show)
@@ -439,7 +439,7 @@ fn wrapping(text: &str) -> Wrapping<'_> {
         Some((block, rest)) => (Some(block), rest),
         None => (None, text),
     };
-    let beat = envelope::parse_heartbeat(typed).map(|w| Beat {
+    let beat = envelope::parse_wakeup(typed).map(|w| Beat {
         name: w.name,
         key: w.key,
         run: w.run,
@@ -462,7 +462,7 @@ struct Show {
     per_page: Option<usize>,
     from: Option<usize>,
     view: View,
-    heartbeats: bool,
+    wakeups: bool,
     full: bool,
 }
 
@@ -606,7 +606,7 @@ fn page_text(turns: &[Turn<'_>], start: usize, latest: bool, show: &Show, now: i
     if show.view == View::Index {
         out.push('\n');
     }
-    for entry in fold::entries(&beats, !show.heartbeats) {
+    for entry in fold::entries(&beats, !show.wakeups) {
         match entry {
             Entry::Beats(run) => {
                 folded |= run.len() > 1;
@@ -804,7 +804,7 @@ mod tests {
     /// then three wakes of one heartbeat, a prompt, and a last wake.
     fn session_messages() -> Vec<HistoryMessage> {
         let wake = |run| {
-            envelope::heartbeat_text(
+            envelope::wakeup_text(
                 Some("ci"),
                 "ci",
                 &format!("run {run}, every 10m"),
@@ -840,7 +840,7 @@ mod tests {
             per_page,
             from,
             view,
-            heartbeats: false,
+            wakeups: false,
             full: false,
         }
     }
@@ -848,7 +848,7 @@ mod tests {
     /// Wakes of one heartbeat fold into one entry and the earlier
     /// conversation into one line, numbered as every turn counts.
     #[test]
-    fn a_page_folds_heartbeat_wakes_and_the_earlier_conversation() {
+    fn a_page_folds_wakeup_wakes_and_the_earlier_conversation() {
         let messages = session_messages();
         let turns = turns(&messages);
         assert_eq!(turns.len(), 6);
@@ -870,7 +870,7 @@ mod tests {
              \n(runs of heartbeat wakes are folded: --heartbeats shows each)\n"
         );
         let full = Show {
-            heartbeats: true,
+            wakeups: true,
             full: true,
             ..show
         };
@@ -899,7 +899,7 @@ mod tests {
     /// JSON keeps every prompt whole and marks the wakes and the earlier
     /// conversation.
     #[test]
-    fn json_marks_heartbeat_wakes_and_the_earlier_conversation() {
+    fn json_marks_wakeup_wakes_and_the_earlier_conversation() {
         let messages = session_messages();
         let turns = turns(&messages);
         let first = turn_json(1, &turns[0]);

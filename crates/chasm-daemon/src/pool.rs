@@ -327,7 +327,7 @@ pub(crate) struct Pools {
     pub(crate) inspections: Arc<Pool>,
     /// Repository picker listings (bounds concurrent SQLite readers).
     pub(crate) repo_listings: Arc<Pool>,
-    /// Ordinary read-only fetches (`PromptHistory`, `Heartbeats`, worktree
+    /// Ordinary read-only fetches (`PromptHistory`, `Wakeups`, worktree
     /// queries, `SessionInfo`).
     pub(crate) fetches: Arc<Pool>,
     /// Subprocess and shim private RPC fetches (`StartModels`, `Mcp`).

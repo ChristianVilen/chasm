@@ -5914,8 +5914,8 @@ fn wall_ms() -> i64 {
         .as_millis() as i64
 }
 
-fn heartbeat(session: SessionId, cadence: chasm_protocol::HeartbeatCadence) -> Action {
-    Action::AddHeartbeat {
+fn wakeup(session: SessionId, cadence: chasm_protocol::WakeupCadence) -> Action {
+    Action::AddWakeup {
         session,
         prompt: "Check CI.".into(),
         name: None,
@@ -5926,9 +5926,9 @@ fn heartbeat(session: SessionId, cadence: chasm_protocol::HeartbeatCadence) -> A
     }
 }
 
-fn heartbeats(app: &mut App, session: SessionId) -> Vec<chasm_protocol::Heartbeat> {
-    match app.fetch(FetchReq::Heartbeats { session }) {
-        Ok(chasm_protocol::FetchBody::Heartbeats { heartbeats }) => heartbeats,
+fn wakeups(app: &mut App, session: SessionId) -> Vec<chasm_protocol::Wakeup> {
+    match app.fetch(FetchReq::Wakeups { session }) {
+        Ok(chasm_protocol::FetchBody::Wakeups { wakeups }) => wakeups,
         other => panic!("{other:?}"),
     }
 }
@@ -6294,18 +6294,18 @@ fn chasm_prompts(items: &[(u64, Item)]) -> Vec<chasm_model::ChasmSource> {
 /// over.
 #[test]
 fn a_wake_up_waits_for_the_turn_and_then_wakes_the_session_once() {
-    use chasm_protocol::{HeartbeatCadence, HeartbeatEnd};
+    use chasm_protocol::{WakeupCadence, WakeupEnd};
     let live = Live::new(&[&wake_script()]);
     let (session_id, run) = live.new_session();
     let session: SessionId = session_id.parse().unwrap();
     live.sent(&session_id, INIT);
     let mut app = App::new(&live);
-    let heartbeat_pass = |now_ms| {
+    let wakeup_pass = |now_ms| {
         assert!(matches!(
-            live.ctl(chasm_client::ctl::Request::Heartbeats {
+            live.ctl(chasm_client::ctl::Request::Wakeups {
                 now_ms: Some(now_ms)
             }),
-            chasm_client::ctl::Response::HeartbeatsRan
+            chasm_client::ctl::Response::WakeupsRan
         ));
     };
     assert_eq!(app.act(send(session, "first", SendMode::Queue)), done(None));
@@ -6314,43 +6314,43 @@ fn a_wake_up_waits_for_the_turn_and_then_wakes_the_session_once() {
     });
 
     let at_ms = wall_ms() + 3_600_000;
-    let added = app.act(heartbeat(session, HeartbeatCadence::At { at_ms }));
+    let added = app.act(wakeup(session, WakeupCadence::At { at_ms }));
     assert!(
         matches!(
             added,
             ActResult::Done {
-                created: Some(Created::Heartbeat { .. }),
+                created: Some(Created::Wakeup { .. }),
                 ..
             }
         ),
         "{added:?}"
     );
-    assert_eq!(heartbeats(&mut app, session).len(), 1);
+    assert_eq!(wakeups(&mut app, session).len(), 1);
     // A clock time it would expire before would never wake.
-    let mut short = heartbeat(
+    let mut short = wakeup(
         session,
-        HeartbeatCadence::Cron {
+        WakeupCadence::Cron {
             cron: "0 9 * * 1-5".into(),
         },
     );
-    if let Action::AddHeartbeat { expires_in_ms, .. } = &mut short {
+    if let Action::AddWakeup { expires_in_ms, .. } = &mut short {
         *expires_in_ms = Some(1);
     }
     assert!(matches!(
         app.act(short),
         ActResult::Rejected {
-            reason: Rejection::BadHeartbeat { .. }
+            reason: Rejection::BadWakeup { .. }
         }
     ));
     // Not yet due.
-    heartbeat_pass(at_ms - 1);
-    assert_eq!(heartbeats(&mut app, session)[0].pending_ms, None);
+    wakeup_pass(at_ms - 1);
+    assert_eq!(wakeups(&mut app, session)[0].pending_ms, None);
     // Due, with a turn running: it waits, outside the prompt queue.
-    heartbeat_pass(at_ms);
-    let waiting = heartbeats(&mut app, session);
+    wakeup_pass(at_ms);
+    let waiting = wakeups(&mut app, session);
     assert_eq!(waiting[0].pending_ms, Some(at_ms));
     assert!(waiting[0].ended.is_none());
-    heartbeat_pass(at_ms + 10_000);
+    wakeup_pass(at_ms + 10_000);
     assert!(chasm_prompts(&live.timeline(&session_id)).is_empty());
 
     assert_eq!(app.act(send(session, "steer", SendMode::Steer)), done(None));
@@ -6358,7 +6358,7 @@ fn a_wake_up_waits_for_the_turn_and_then_wakes_the_session_once() {
         let state = live.live_state(&session_id);
         state.turn == TurnState::Idle {} && state.last_turn_end.is_some_and(|e| e.turn.n == 1)
     });
-    heartbeat_pass(at_ms + 20_000);
+    wakeup_pass(at_ms + 20_000);
     wait_until("the wake to run", || {
         live.live_state(&session_id)
             .last_turn_end
@@ -6368,7 +6368,7 @@ fn a_wake_up_waits_for_the_turn_and_then_wakes_the_session_once() {
     assert!(
         matches!(
             &sent[..],
-            [chasm_model::ChasmSource::Heartbeat {
+            [chasm_model::ChasmSource::Wakeup {
                 once: true,
                 run: 1,
                 ..
@@ -6386,25 +6386,25 @@ fn a_wake_up_waits_for_the_turn_and_then_wakes_the_session_once() {
             .any(|w| w.contains("Wake-up you set at") && w.contains("Check CI.")),
         "{wrote:?}"
     );
-    let ended = heartbeats(&mut app, session);
+    let ended = wakeups(&mut app, session);
     assert_eq!(ended[0].runs, 1);
     // Its turn has run: the wake is no longer on its way.
     assert_eq!(ended[0].wake, None);
     assert_eq!(ended[0].pending_ms, None);
-    assert!(matches!(ended[0].ended, Some((HeartbeatEnd::Fired {}, _))));
+    assert!(matches!(ended[0].ended, Some((WakeupEnd::Fired {}, _))));
     // Over: nothing more however late.
-    heartbeat_pass(at_ms + 3_600_000);
+    wakeup_pass(at_ms + 3_600_000);
     assert_eq!(chasm_prompts(&live.timeline(&session_id)).len(), 1);
 }
 
 /// A worker's turn, prompted by `boss` (or by the user, without one), that
-/// arms a heartbeat for itself with `cadence` before it ends; the turn its
+/// arms a wake-up for itself with `cadence` before it ends; the turn its
 /// wake starts, which arms another like it; and the turn that one's wake
 /// starts. Returns the `reports` keys made of the worker's turns once each
 /// of the three ended. The first report is due when turn `due` ends.
 fn arm_and_wake(
     from_boss: bool,
-    cadence: impl Fn(i64) -> chasm_protocol::HeartbeatCadence,
+    cadence: impl Fn(i64) -> chasm_protocol::WakeupCadence,
     due: u32,
 ) -> [Vec<String>; 3] {
     let u = |n: u32| format!("00000000-0000-4000-8000-{n:012}");
@@ -6460,8 +6460,8 @@ fn arm_and_wake(
         });
         let at_ms = wall_ms() + 120_000;
         if n < 3 {
-            let mut arm = heartbeat(worker, cadence(at_ms));
-            if let Action::AddHeartbeat { from, .. } = &mut arm {
+            let mut arm = wakeup(worker, cadence(at_ms));
+            if let Action::AddWakeup { from, .. } = &mut arm {
                 *from = Some(worker);
             }
             assert!(
@@ -6484,7 +6484,7 @@ fn arm_and_wake(
         }
         seen.push(keys());
         if n < 3 {
-            live.ctl(chasm_client::ctl::Request::Heartbeats {
+            live.ctl(chasm_client::ctl::Request::Wakeups {
                 now_ms: Some(at_ms + 1000),
             });
         }
@@ -6498,11 +6498,8 @@ fn arm_and_wake(
 /// reported.
 #[test]
 fn a_wake_up_armed_in_a_reported_turn_reports_the_turn_it_wakes() {
-    let [first, second, last] = arm_and_wake(
-        true,
-        |at_ms| chasm_protocol::HeartbeatCadence::At { at_ms },
-        3,
-    );
+    let [first, second, last] =
+        arm_and_wake(true, |at_ms| chasm_protocol::WakeupCadence::At { at_ms }, 3);
     assert_eq!((first, second), (Vec::new(), Vec::new()));
     assert!(
         matches!(&last[..], [key] if key.starts_with("end:") && key.ends_with(":1.3")),
@@ -6579,13 +6576,13 @@ fn a_servers_report_outlasts_a_long_outage() {
     );
 }
 
-/// A recurring heartbeat carries no report: the turn that set it is
+/// A repeating wake-up carries no report: the turn that set it is
 /// reported at once, and its wakes are the agent's own.
 #[test]
-fn a_recurring_heartbeat_carries_no_report() {
+fn a_repeating_wakeup_carries_no_report() {
     let [first, second, last] = arm_and_wake(
         true,
-        |at_ms| chasm_protocol::HeartbeatCadence::Every {
+        |at_ms| chasm_protocol::WakeupCadence::Every {
             every_ms: u64::try_from(at_ms - wall_ms()).unwrap(),
         },
         1,
@@ -6597,19 +6594,19 @@ fn a_recurring_heartbeat_carries_no_report() {
     assert_eq!((&second, &last), (&first, &first));
 }
 
-/// A removed heartbeat's pending wake never reaches the queue, an interval
-/// heartbeat counts slots into one pending wake, and archiving the session
+/// A removed wake-up's pending wake never reaches the queue, an interval
+/// wake-up counts slots into one pending wake, and archiving the session
 /// ends what is left.
 #[test]
 fn removing_or_archiving_cancels_a_pending_wake() {
-    use chasm_protocol::{HeartbeatCadence, HeartbeatEnd};
+    use chasm_protocol::{WakeupCadence, WakeupEnd};
     let live = Live::new(&[&wake_script()]);
     let (session_id, _) = live.new_session();
     let session: SessionId = session_id.parse().unwrap();
     live.sent(&session_id, INIT);
     let mut app = App::new(&live);
     let pass = |now_ms| {
-        live.ctl(chasm_client::ctl::Request::Heartbeats {
+        live.ctl(chasm_client::ctl::Request::Wakeups {
             now_ms: Some(now_ms),
         })
     };
@@ -6620,41 +6617,41 @@ fn removing_or_archiving_cancels_a_pending_wake() {
 
     let now = wall_ms();
     let every = 600_000;
-    let mut named = heartbeat(session, HeartbeatCadence::Every { every_ms: every });
-    if let Action::AddHeartbeat { name, .. } = &mut named {
+    let mut named = wakeup(session, WakeupCadence::Every { every_ms: every });
+    if let Action::AddWakeup { name, .. } = &mut named {
         *name = Some("ci".into());
     }
     assert!(matches!(
         app.act(named.clone()),
         ActResult::Done {
-            created: Some(Created::Heartbeat { .. }),
+            created: Some(Created::Wakeup { .. }),
             ..
         }
     ));
     // Its name is taken while it lives; an interval under a minute and a
-    // time in the past aren't heartbeats.
+    // time in the past aren't wake-ups.
     assert!(matches!(
         app.act(named),
         ActResult::Rejected {
-            reason: Rejection::BadHeartbeat { .. }
+            reason: Rejection::BadWakeup { .. }
         }
     ));
     for bad in [
-        HeartbeatCadence::Every { every_ms: 59_000 },
-        HeartbeatCadence::At { at_ms: now - 1 },
+        WakeupCadence::Every { every_ms: 59_000 },
+        WakeupCadence::At { at_ms: now - 1 },
     ] {
         assert!(matches!(
-            app.act(heartbeat(session, bad)),
+            app.act(wakeup(session, bad)),
             ActResult::Rejected {
-                reason: Rejection::BadHeartbeat { .. }
+                reason: Rejection::BadWakeup { .. }
             }
         ));
     }
     // A wake-up fires once, so it takes no limits; an expiry shorter than
-    // the interval would end the heartbeat before its first wake.
+    // the interval would end the wake-up before its first wake.
     let limited = |cadence, expires_in_ms, max_runs| {
-        let mut action = heartbeat(session, cadence);
-        if let Action::AddHeartbeat {
+        let mut action = wakeup(session, cadence);
+        if let Action::AddWakeup {
             expires_in_ms: e,
             max_runs: m,
             ..
@@ -6664,14 +6661,14 @@ fn removing_or_archiving_cancels_a_pending_wake() {
         }
         action
     };
-    let once = HeartbeatCadence::At {
+    let once = WakeupCadence::At {
         at_ms: now + 3_600_000,
     };
     for bad in [
         limited(once.clone(), Some(60_000), None),
         limited(once, None, Some(2)),
         limited(
-            HeartbeatCadence::Every { every_ms: every },
+            WakeupCadence::Every { every_ms: every },
             Some(every - 1),
             None,
         ),
@@ -6679,56 +6676,56 @@ fn removing_or_archiving_cancels_a_pending_wake() {
         assert!(matches!(
             app.act(bad),
             ActResult::Rejected {
-                reason: Rejection::BadHeartbeat { .. }
+                reason: Rejection::BadWakeup { .. }
             }
         ));
     }
     // No session, no list.
     assert!(matches!(
-        app.fetch(FetchReq::Heartbeats {
+        app.fetch(FetchReq::Wakeups {
             session: SessionId("01JF0000000000000000000000".parse().unwrap())
         }),
         Err(chasm_protocol::FetchError::NotFound {})
     ));
-    let beat = heartbeats(&mut app, session).remove(0);
+    let beat = wakeups(&mut app, session).remove(0);
     let first = beat.next_ms.unwrap();
     assert!((first - now - every as i64).abs() < 60_000);
     // Three slots pass while a turn runs: one wake, the later ones folded
     // into it, and the next slot is the one after now.
     pass(first + 2 * every as i64 + 5);
-    let beat = heartbeats(&mut app, session).remove(0);
+    let beat = wakeups(&mut app, session).remove(0);
     assert_eq!(beat.pending_ms, Some(first));
     assert_eq!(beat.last_coalesced_ms, None);
     assert_eq!(beat.next_ms, Some(first + 3 * every as i64));
     pass(first + 3 * every as i64);
-    let beat = heartbeats(&mut app, session).remove(0);
+    let beat = wakeups(&mut app, session).remove(0);
     assert_eq!(beat.pending_ms, Some(first));
     assert!(beat.last_coalesced_ms.is_some());
 
-    // Only the ID ends a heartbeat: its name doesn't.
+    // Only the ID ends a wake-up: its name doesn't.
     assert!(matches!(
-        app.act(Action::RemoveHeartbeat {
+        app.act(Action::RemoveWakeup {
             session,
-            heartbeat: "ci".into()
+            wakeup: "ci".into()
         }),
         ActResult::Rejected {
             reason: Rejection::NotFound {}
         }
     ));
     assert_eq!(
-        app.act(Action::RemoveHeartbeat {
+        app.act(Action::RemoveWakeup {
             session,
-            heartbeat: beat.id.clone()
+            wakeup: beat.id.clone()
         }),
         done(None)
     );
-    let beat = heartbeats(&mut app, session).remove(0);
+    let beat = wakeups(&mut app, session).remove(0);
     assert_eq!(beat.pending_ms, None);
-    assert!(matches!(beat.ended, Some((HeartbeatEnd::Removed {}, _))));
+    assert!(matches!(beat.ended, Some((WakeupEnd::Removed {}, _))));
     assert!(matches!(
-        app.act(Action::RemoveHeartbeat {
+        app.act(Action::RemoveWakeup {
             session,
-            heartbeat: beat.id.clone()
+            wakeup: beat.id.clone()
         }),
         ActResult::Rejected {
             reason: Rejection::NotFound {}
@@ -6745,10 +6742,7 @@ fn removing_or_archiving_cancels_a_pending_wake() {
 
     // Archiving ends the live ones.
     assert!(matches!(
-        app.act(heartbeat(
-            session,
-            HeartbeatCadence::Every { every_ms: every }
-        )),
+        app.act(wakeup(session, WakeupCadence::Every { every_ms: every })),
         ActResult::Done { .. }
     ));
     let archived = app.act(Action::Archive {
@@ -6756,23 +6750,23 @@ fn removing_or_archiving_cancels_a_pending_wake() {
         force: false,
     });
     assert!(matches!(archived, ActResult::Done { .. }), "{archived:?}");
-    let all = heartbeats(&mut app, session);
+    let all = wakeups(&mut app, session);
     assert!(all.iter().all(|b| matches!(
         b.ended,
-        Some((HeartbeatEnd::Removed {} | HeartbeatEnd::Archived {}, _))
+        Some((WakeupEnd::Removed {} | WakeupEnd::Archived {}, _))
     )));
     assert!(
         all.iter()
-            .any(|b| matches!(b.ended, Some((HeartbeatEnd::Archived {}, _))))
+            .any(|b| matches!(b.ended, Some((WakeupEnd::Archived {}, _))))
     );
 }
 
 /// A wake-up whose time passes while its session is archived wakes the agent
-/// at the undo, once, and the result says so. A heartbeat that missed slots
+/// at the undo, once, and the result says so. A wake-up that missed slots
 /// doesn't.
 #[test]
 fn undoing_an_archive_wakes_the_agent_for_a_wake_up_due_meanwhile() {
-    use chasm_protocol::{HeartbeatCadence, HeartbeatEnd};
+    use chasm_protocol::{WakeupCadence, WakeupEnd};
     let live = Live::new(&["### respond", "### respond"]);
     let (session_id, _) = live.new_session();
     let session: SessionId = session_id.parse().unwrap();
@@ -6783,12 +6777,12 @@ fn undoing_an_archive_wakes_the_agent_for_a_wake_up_due_meanwhile() {
         live.live_state(&session_id).last_turn_end.is_some()
     });
     for cadence in [
-        HeartbeatCadence::At {
+        WakeupCadence::At {
             at_ms: wall_ms() + 600_000,
         },
-        HeartbeatCadence::Every { every_ms: 600_000 },
+        WakeupCadence::Every { every_ms: 600_000 },
     ] {
-        let added = app.act(heartbeat(session, cadence));
+        let added = app.act(wakeup(session, cadence));
         assert!(matches!(added, ActResult::Done { .. }), "{added:?}");
     }
     let archive = chasm_client::new_action_id();
@@ -6827,10 +6821,10 @@ fn undoing_an_archive_wakes_the_agent_for_a_wake_up_due_meanwhile() {
     wait_until("the wake", || {
         chasm_prompts(&live.timeline(&session_id)).len() == 1
     });
-    let all = heartbeats(&mut app, session);
+    let all = wakeups(&mut app, session);
     let (live_ones, ended): (Vec<_>, Vec<_>) = all.iter().partition(|b| b.ended.is_none());
     assert_eq!((live_ones.len(), live_ones[0].runs), (1, 0));
-    assert!(matches!(ended[0].ended, Some((HeartbeatEnd::Fired {}, _))));
+    assert!(matches!(ended[0].ended, Some((WakeupEnd::Fired {}, _))));
 }
 
 /// A session first titled by a pasted command, then by the title a model

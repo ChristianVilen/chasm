@@ -335,10 +335,10 @@ mod tests {
     }
 
     #[test]
-    fn archive_keeps_dispositions_undo_ids_heartbeat_ends_and_receipts() {
+    fn archive_keeps_dispositions_undo_ids_wakeup_ends_and_receipts() {
         use crate::{command, disposition, schedule};
         use chasm_model::ActionId;
-        use chasm_protocol::{ActResult, HeartbeatEnd, Rejection, SnoozeUntil};
+        use chasm_protocol::{ActResult, Rejection, SnoozeUntil, WakeupEnd};
 
         let tmp = tempfile::tempdir().unwrap();
         let path = tmp.path().join(DB_FILE);
@@ -405,7 +405,7 @@ mod tests {
         assert!(disposition::archived_by(&conn, "c", archive).unwrap());
         let beats = schedule::list(&conn, "c").unwrap();
         assert_eq!(beats[0].prompt, "settled");
-        assert_eq!(beats[0].ended, Some((HeartbeatEnd::Archived {}, 20)));
+        assert_eq!(beats[0].ended, Some((WakeupEnd::Archived {}, 20)));
         assert_eq!(
             command::receipt(&conn, rejected, &[0; 32]).unwrap(),
             Some(ActResult::Rejected {
@@ -429,7 +429,7 @@ mod tests {
         assert!(disposition::restore(&conn, "c", 30).unwrap().is_some());
         // What an archive before then ended has nothing to bring back.
         let beats = schedule::list(&conn, "c").unwrap();
-        assert_eq!(beats[0].ended, Some((HeartbeatEnd::Archived {}, 20)));
+        assert_eq!(beats[0].ended, Some((WakeupEnd::Archived {}, 20)));
         drop(conn);
         let conn = open(&path).unwrap();
         assert_eq!(

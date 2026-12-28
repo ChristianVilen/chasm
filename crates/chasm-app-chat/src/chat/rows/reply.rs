@@ -438,8 +438,5 @@ pub(in crate::chat::rows) fn action_time(at_ms: i64) -> Div {
         .pl(style::space::S4)
         .ty(style::ty::CAPTION)
         .text_color(style::faint())
-        .child(crate::chat::heartbeats::clock(
-            at_ms,
-            crate::times::now_ms(),
-        ))
+        .child(crate::chat::wakeups::clock(at_ms, crate::times::now_ms()))
 }

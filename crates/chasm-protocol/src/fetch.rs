@@ -275,9 +275,10 @@ pub enum FetchReq {
         before: Option<crate::AutomationRunId>,
         limit: u32,
     },
-    /// The heartbeats of `session`, live ones by next slot, then ended
+    /// The wake-ups of `session`, live ones by next slot, then ended
     /// ones, latest first.
-    Heartbeats { session: SessionId },
+    #[serde(rename = "Heartbeats")]
+    Wakeups { session: SessionId },
     /// The watches of `scope`.
     Watches { scope: crate::WatchScope },
     /// One of `session`'s watches with its spec and recent checks.
@@ -621,8 +622,10 @@ pub enum FetchBody {
     Automation {
         automation: Box<crate::AutomationDetail>,
     },
-    Heartbeats {
-        heartbeats: Vec<crate::Heartbeat>,
+    #[serde(rename = "Heartbeats")]
+    Wakeups {
+        #[serde(rename = "heartbeats")]
+        wakeups: Vec<crate::Wakeup>,
     },
     Watches {
         watches: Vec<crate::WatchSummary>,

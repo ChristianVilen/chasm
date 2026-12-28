@@ -1,4 +1,4 @@
-//! Heartbeat actions.
+//! Wake-up actions.
 
 use super::*;
 
@@ -15,7 +15,7 @@ pub(super) fn decide(
 ) -> rusqlite::Result<ActResult> {
     let Env { tx, now, .. } = env;
     Ok(match action {
-        Action::AddHeartbeat {
+        Action::AddWakeup {
             session,
             prompt,
             name,
@@ -32,7 +32,7 @@ pub(super) fn decide(
                 return Ok(rejected(Rejection::NotFound {}));
             }
             if cadence.repeat().is_some() && in_run(tx, &id)? {
-                return Ok(rejected(Rejection::BadHeartbeat {
+                return Ok(rejected(Rejection::BadWakeup {
                     reason: "a repeating heartbeat isn't available in an automation's run: the \
                              automation's own schedule starts the next one; to wait for \
                              something, set a single wake-up with --in or --at"
@@ -42,7 +42,7 @@ pub(super) fn decide(
             match crate::schedule::add(
                 tx,
                 &id,
-                crate::schedule::NewHeartbeat {
+                crate::schedule::NewWakeup {
                     prompt,
                     name: name.as_deref(),
                     cadence: cadence.clone(),
@@ -53,18 +53,18 @@ pub(super) fn decide(
                 prepared.kind.carry().as_ref(),
                 now,
             )? {
-                Ok(heartbeat) => {
+                Ok(wakeup) => {
                     fx.schedule = true;
                     ActResult::Done {
-                        created: Some(Created::Heartbeat { id: heartbeat }),
+                        created: Some(Created::Wakeup { id: wakeup }),
                         draft_rev: None,
                     }
                 }
-                Err(reason) => rejected(Rejection::BadHeartbeat { reason }),
+                Err(reason) => rejected(Rejection::BadWakeup { reason }),
             }
         }
-        Action::RemoveHeartbeat { session, heartbeat } => {
-            if crate::schedule::remove(tx, &session.to_string(), heartbeat, now)? {
+        Action::RemoveWakeup { session, wakeup } => {
+            if crate::schedule::remove(tx, &session.to_string(), wakeup, now)? {
                 fx.schedule = true;
                 done()
             } else {

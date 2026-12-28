@@ -1276,7 +1276,7 @@ impl ChatView {
             _ => brief,
         };
         let label = match agent.started_ms {
-            Some(at) => format!("{lead}'s brief, {}", super::heartbeats::clock(at, now)),
+            Some(at) => format!("{lead}'s brief, {}", super::wakeups::clock(at, now)),
             None => format!("{lead}'s brief"),
         };
         let doc = self.prompt_docs.get(shown);
@@ -1551,7 +1551,7 @@ fn state_text(agent: &Subagent, now: i64) -> String {
 /// The note under `agent`'s transcript, and its colour: how it ended, or
 /// what it waits on; none while it works.
 fn end_note(agent: &Subagent, lead: &str, now: i64) -> Option<(String, gpui::Rgba)> {
-    let at = agent.ended_ms.map(|ms| super::heartbeats::clock(ms, now));
+    let at = agent.ended_ms.map(|ms| super::wakeups::clock(ms, now));
     let (word, color) = match agent.phase {
         SubagentPhase::Starting => return Some(("Starting up".to_owned(), style::faint())),
         SubagentPhase::NeedsApproval => {
@@ -1760,7 +1760,7 @@ fn launch_details(agent: &Subagent, lead: &str, cwd: Option<String>, now: i64) -
         } else {
             "in the foreground"
         };
-        format!("{}, by {lead}, {place}", super::heartbeats::clock(ms, now))
+        format!("{}, by {lead}, {place}", super::wakeups::clock(ms, now))
     });
     // A harness whose task is its agent names it once.
     let task = (agent.task.as_ref())

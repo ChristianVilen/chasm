@@ -148,7 +148,7 @@ impl Publisher {
                 stash: Vec::new(),
                 outbox: vec![],
                 resume_blocked: None,
-                heartbeats: Vec::new(),
+                wakeups: Vec::new(),
                 ci_notices: Vec::new(),
                 watches: Vec::new(),
                 findings: Vec::new(),

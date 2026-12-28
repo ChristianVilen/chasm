@@ -43,7 +43,7 @@ pub fn rejection(reason: &Rejection) -> String {
         Rejection::BadAttachment { reason }
         | Rejection::BadProjectIcon { reason }
         | Rejection::BadAutomation { reason }
-        | Rejection::BadHeartbeat { reason }
+        | Rejection::BadWakeup { reason }
         | Rejection::BadWatch { reason }
         | Rejection::BadStatusItem { reason }
         | Rejection::CannotFork { reason }

@@ -66,9 +66,10 @@ pub enum Request {
     AutoContinue {
         now_ms: Option<i64>,
     },
-    /// Look at the heartbeats as of `now_ms` or of now: fall due and admit
+    /// Look at the wake-ups as of `now_ms` or of now: fall due and admit
     /// the wakes.
-    Heartbeats {
+    #[serde(rename = "Heartbeats")]
+    Wakeups {
         now_ms: Option<i64>,
     },
     /// Look at the watches as of `now_ms` or of now: start the checks
@@ -222,8 +223,9 @@ pub enum Response {
     IdleStopped(Vec<String>),
     /// The session continued, if one was.
     AutoContinued(Option<String>),
-    /// The heartbeats were looked at.
-    HeartbeatsRan,
+    /// The wake-ups were looked at.
+    #[serde(rename = "HeartbeatsRan")]
+    WakeupsRan,
     /// The watches were looked at and their due checks ended.
     WatchesRan,
     /// The session's run was started; `state` is where it got to in the

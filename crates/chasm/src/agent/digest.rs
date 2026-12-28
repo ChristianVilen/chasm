@@ -135,10 +135,7 @@ pub(super) fn usage_limit(resets_at_ms: Option<i64>, now_ms: i64) -> String {
     match resets_at_ms {
         Some(at) => {
             let verb = if at > now_ms { "resets" } else { "reset" };
-            format!(
-                "usage limit, {verb} {}",
-                super::heartbeat::clock(at, now_ms)
-            )
+            format!("usage limit, {verb} {}", super::wakeup::clock(at, now_ms))
         }
         None => "usage limit".to_owned(),
     }
@@ -212,7 +209,7 @@ fn beat(turn: &Turn<'_>) -> Option<Beat> {
             source:
                 Some(PromptSource::Chasm {
                     reason:
-                        ChasmSource::Heartbeat {
+                        ChasmSource::Wakeup {
                             id,
                             name,
                             once: false,
@@ -239,7 +236,7 @@ pub struct Shown {
     pub tools: bool,
     /// Each heartbeat wake as its own turn, rather than folding a run of
     /// them into one entry.
-    pub heartbeats: bool,
+    pub wakeups: bool,
 }
 
 impl Shown {
@@ -247,7 +244,7 @@ impl Shown {
     pub const LATEST: Self = Self {
         turns: 1,
         tools: false,
-        heartbeats: false,
+        wakeups: false,
     };
 }
 
@@ -304,7 +301,7 @@ fn turns_text(out: &mut String, agents: &Agents, all: &[Turn<'_>], shown: Shown)
     if let Some(last) = beats.last_mut() {
         *last = None;
     }
-    let entries = fold::entries(&beats, !shown.heartbeats);
+    let entries = fold::entries(&beats, !shown.wakeups);
     let mut folded = false;
     for entry in &entries[entries.len().saturating_sub(shown.turns.max(1))..] {
         out.push('\n');

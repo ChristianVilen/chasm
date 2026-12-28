@@ -1,5 +1,5 @@
 //! Run-scoped MCP controls beside the composer.
-use super::{ChatView, Mode, heartbeats::button, ui::spinner};
+use super::{ChatView, Mode, ui::spinner, wakeups::button};
 use crate::icons::{Icon, icon};
 use crate::style::{self, Typed as _};
 use chasm_model::{Harness, RunSeq, RunState};

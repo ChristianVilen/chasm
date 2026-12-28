@@ -47,7 +47,6 @@ mod git_mention;
 mod github_mention;
 mod glide;
 mod goal;
-pub mod heartbeats;
 mod interaction;
 mod kept;
 mod last_command;
@@ -56,6 +55,7 @@ pub mod launch;
 mod markdown;
 pub mod markup;
 mod mcp;
+pub mod wakeups;
 pub(crate) use crate::mentions;
 mod message_link;
 mod meta;
@@ -258,8 +258,8 @@ pub struct ChatView {
     model_menu: bool,
     /// The menu of the agents a blank session can start is open.
     agent_menu: bool,
-    /// The popover of the header's heartbeat marks is open.
-    heartbeat_menu: bool,
+    /// The popover of the header's wake-up marks is open.
+    wakeup_menu: bool,
     /// How removing status bar items from their cards went, by file.
     status_removals: HashMap<String, status_items::Removal>,
     /// The watches' setup cards and the header's watch popover.
@@ -270,9 +270,9 @@ pub struct ChatView {
     /// The room a popover has in the window, as of the last frame.
     room: gpui::Pixels,
     /// Whether the pointer is on a header mark, which toggles the popover.
-    heartbeat_mark_hovered: bool,
-    /// The heartbeats whose prompts the popover shows in full.
-    heartbeat_prompts_open: std::collections::HashSet<String>,
+    wakeup_mark_hovered: bool,
+    /// The wake-ups whose prompts the popover shows in full.
+    wakeup_prompts_open: std::collections::HashSet<String>,
     /// The composer foot's room for its pills.
     foot_room: foot::Room,
     /// The mode or effort menu that is open.
@@ -994,14 +994,14 @@ impl ChatView {
             restored: 0,
             model_menu: false,
             agent_menu: false,
-            heartbeat_menu: false,
+            wakeup_menu: false,
             status_removals: HashMap::new(),
             watches: watches::Watches::default(),
             automations: automations::Cards::default(),
             mcp: Default::default(),
             room: gpui::Pixels::MAX,
-            heartbeat_mark_hovered: false,
-            heartbeat_prompts_open: Default::default(),
+            wakeup_mark_hovered: false,
+            wakeup_prompts_open: Default::default(),
             foot_room: foot::Room::default(),
             setting_menu: None,
             confirm_speed: None,
@@ -1489,13 +1489,13 @@ impl ChatView {
         if live.as_ref().is_none_or(|l| l.stash.is_empty()) {
             self.stash_open = false;
         }
-        // With no heartbeat left the popover has nothing to show, and
+        // With no wake-up left the popover has nothing to show, and
         // mustn't open by itself on the next one.
         if live
             .as_ref()
-            .is_none_or(|l| l.heartbeats.iter().all(|b| b.ended.is_some()))
+            .is_none_or(|l| l.wakeups.iter().all(|b| b.ended.is_some()))
         {
-            self.heartbeat_menu = false;
+            self.wakeup_menu = false;
         }
         // The dock and composer follow the rest of `Live`.
         if self.live_shown != live {

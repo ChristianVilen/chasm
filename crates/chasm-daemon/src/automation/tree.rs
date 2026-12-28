@@ -26,7 +26,7 @@ use std::time::{Duration, Instant};
 use chasm_catalog::{Project, Tools, github};
 use chasm_model::SessionId;
 use chasm_protocol::{
-    AutomationId, AutomationLeft, AutomationRunId, HeartbeatEnd, ProjectId, SessionRole,
+    AutomationId, AutomationLeft, AutomationRunId, ProjectId, SessionRole, WakeupEnd,
     WorktreeAgent, WorktreeInspection, WorktreeOpKind, WorktreeRef,
 };
 use chasm_worktree::create::{CreatePlan, Source};
@@ -724,7 +724,7 @@ fn release(shared: &Shared, run: &str, merged: bool) -> Result<(), String> {
 
 /// Ends what would wake the agent of `session`, whose worktree is gone.
 pub(crate) fn end_wakes(tx: &Connection, session: &str, now: i64) -> rusqlite::Result<()> {
-    crate::schedule::end_all(tx, session, HeartbeatEnd::FolderGone {}, now)?;
+    crate::schedule::end_all(tx, session, WakeupEnd::FolderGone {}, now)?;
     crate::watches::store::folder_gone(tx, session, now)?;
     crate::ci::stop(tx, session, None).map(drop)
 }

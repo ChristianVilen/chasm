@@ -173,7 +173,7 @@ mod tests {
     fn only_a_long_report_from_chasm_folds() {
         let text = long("[Agent w finished its turn, sent through chasm.]");
         assert!(AgentReport::folding(&text, Some(&report())).is_some());
-        // The user's prompt, another agent's and a heartbeat's never fold.
+        // The user's prompt, another agent's and a wake-up's never fold.
         let agent = PromptSource::Agent {
             session: "01JEB6Q8Z3M4N5P6Q7R8S9T001".parse::<SessionId>().unwrap(),
             no_report: false,

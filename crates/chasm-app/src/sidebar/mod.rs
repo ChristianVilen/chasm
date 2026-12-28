@@ -3402,7 +3402,7 @@ mod tests {
         });
         let says = format!(
             "Usage limit · resets {}",
-            crate::chat::heartbeats::clock(reset, super::now_ms())
+            crate::chat::wakeups::clock(reset, super::now_ms())
         );
         assert!(!row.needs_attention());
         assert_eq!(

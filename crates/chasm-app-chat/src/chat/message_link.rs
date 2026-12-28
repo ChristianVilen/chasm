@@ -317,12 +317,12 @@ mod tests {
     use super::super::tests::{live, mount_split, reply, serve_live, session};
     use super::*;
 
-    /// A prompt a recurring heartbeat sent, at `pos`.
+    /// A prompt a repeating wake-up sent, at `pos`.
     fn wake(pos: u64, run: u32) -> TimelineRow {
         let mut row = prompt(pos, &format!("Wake {run}"));
         if let ItemBody::UserMessage { source, .. } = &mut row.item.body {
             *source = Some(PromptSource::Chasm {
-                reason: ChasmSource::Heartbeat {
+                reason: ChasmSource::Wakeup {
                     id: "hb1".into(),
                     name: Some("ci".into()),
                     once: false,
@@ -376,7 +376,7 @@ mod tests {
 
     /// A turn is its prompt's place among all the session's prompts: those
     /// on pages not loaded count once chasmd lists them, and a reply, in
-    /// each of its parts, is in its prompt's turn. A heartbeat's wake is a
+    /// each of its parts, is in its prompt's turn. A wake-up's wake is a
     /// turn as any prompt is.
     #[gpui::test]
     fn a_rows_turn_counts_every_prompt_before_it(cx: &mut TestAppContext) {

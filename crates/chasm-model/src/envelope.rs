@@ -1,4 +1,4 @@
-//! Text chasm wraps around prompts it writes itself: a heartbeat's wake,
+//! Text chasm wraps around prompts it writes itself: a wake-up's wake,
 //! and the earlier conversation given to an agent that starts afresh.
 //! A harness's transcript keeps both as plain prompt text, so whatever
 //! reads a transcript finds them with the readers here. The same module
@@ -31,28 +31,28 @@ pub fn split_earlier(text: &str) -> Option<(&str, &str)> {
 const REMOVE_OPEN: &str = "(Remove it with `chasm agent heartbeat rm ";
 const REMOVE_CLOSE: &str = "` when it has served its purpose.)";
 
-/// The prompt a recurring heartbeat wakes its agent with: `name` if it has
+/// The prompt a repeating wake-up wakes its agent with: `name` if it has
 /// one, `remove_key` as `heartbeat rm` takes it, `facts` such as
 /// `run 4 of at most 20, every 10m`, then its own `prompt`.
-pub fn heartbeat_text(name: Option<&str>, remove_key: &str, facts: &str, prompt: &str) -> String {
+pub fn wakeup_text(name: Option<&str>, remove_key: &str, facts: &str, prompt: &str) -> String {
     let name = name.map_or(String::new(), |name| format!(" \"{name}\""));
     format!("Heartbeat{name} ({facts}):\n{prompt}\n{REMOVE_OPEN}{remove_key}{REMOVE_CLOSE}")
 }
 
-/// A recurring heartbeat's wake, as read back from its prompt text.
+/// A repeating wake-up's wake, as read back from its prompt text.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub struct HeartbeatWake {
+pub struct WakeupWake {
     /// Its name, if it has one.
     pub name: Option<String>,
     /// What `heartbeat rm` takes: its name, else its ID. Wakes of one
-    /// heartbeat share it.
+    /// wake-up share it.
     pub key: String,
     /// Its admitted wakes, this one included.
     pub run: u32,
 }
 
-/// The wake [`heartbeat_text`] wrote as `text`, if it did.
-pub fn parse_heartbeat(text: &str) -> Option<HeartbeatWake> {
+/// The wake [`wakeup_text`] wrote as `text`, if it did.
+pub fn parse_wakeup(text: &str) -> Option<WakeupWake> {
     let (head, rest) = text.split_once('\n')?;
     let head = head.strip_prefix("Heartbeat")?.strip_suffix("):")?;
     let (name, facts) = head.rsplit_once(" (run ")?;
@@ -63,7 +63,7 @@ pub fn parse_heartbeat(text: &str) -> Option<HeartbeatWake> {
     };
     let last = rest.trim_end().rsplit('\n').next()?;
     let key = last.strip_prefix(REMOVE_OPEN)?.strip_suffix(REMOVE_CLOSE)?;
-    Some(HeartbeatWake {
+    Some(WakeupWake {
         name,
         key: key.to_owned(),
         run,
@@ -75,25 +75,25 @@ mod tests {
     use super::*;
 
     #[test]
-    fn a_heartbeat_wake_reads_back_as_written() {
-        let named = heartbeat_text(
+    fn a_wakeup_wake_reads_back_as_written() {
+        let named = wakeup_text(
             Some("keeper (okta)"),
             "keeper (okta)",
             "run 4 of at most 20, every 10m",
             "Check.\n(Not a trailer.)",
         );
         assert_eq!(
-            parse_heartbeat(&named),
-            Some(HeartbeatWake {
+            parse_wakeup(&named),
+            Some(WakeupWake {
                 name: Some("keeper (okta)".into()),
                 key: "keeper (okta)".into(),
                 run: 4,
             })
         );
-        let unnamed = heartbeat_text(None, "k3x9ab", "run 12, every 1h", "Check CI.");
+        let unnamed = wakeup_text(None, "k3x9ab", "run 12, every 1h", "Check CI.");
         assert_eq!(
-            parse_heartbeat(&unnamed),
-            Some(HeartbeatWake {
+            parse_wakeup(&unnamed),
+            Some(WakeupWake {
                 name: None,
                 key: "k3x9ab".into(),
                 run: 12,
@@ -102,14 +102,11 @@ mod tests {
     }
 
     #[test]
-    fn a_prompt_that_only_looks_like_a_heartbeat_is_not_one() {
-        assert_eq!(
-            parse_heartbeat("Heartbeat (run 1, every 1m):\nCheck."),
-            None
-        );
-        assert_eq!(parse_heartbeat("Heartbeat is fine"), None);
-        let cut = heartbeat_text(None, "k", "run 1, every 1m", "Check.");
-        assert_eq!(parse_heartbeat(&format!("{cut}\nmore")), None);
+    fn a_prompt_that_only_looks_like_a_wakeup_is_not_one() {
+        assert_eq!(parse_wakeup("Heartbeat (run 1, every 1m):\nCheck."), None);
+        assert_eq!(parse_wakeup("Heartbeat is fine"), None);
+        let cut = wakeup_text(None, "k", "run 1, every 1m", "Check.");
+        assert_eq!(parse_wakeup(&format!("{cut}\nmore")), None);
     }
 
     #[test]

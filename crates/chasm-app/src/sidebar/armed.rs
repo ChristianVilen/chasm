@@ -5,7 +5,7 @@ use chasm_protocol::{Armed, lower_first};
 use gpui::{Div, SharedString, Stateful, prelude::*};
 
 use super::focus::AgentLine;
-use crate::chat::heartbeats::clock;
+use crate::chat::wakeups::clock;
 use crate::icons::{Icon, icon};
 use crate::style;
 
@@ -24,7 +24,7 @@ pub(super) fn mark(a: &AgentLine) -> Option<Stateful<Div>> {
     Some(mark.debug_selector(|| format!("armed-{}", a.id)))
 }
 
-/// What is armed, a line each: "Wakes at 14:30", "Heartbeat every 30
+/// What is armed, a line each: "Wakes at 14:30", "Wake-up every 30
 /// minutes", "Watching CI", "2 watches running".
 pub(super) fn words(armed: &Armed, now_ms: i64) -> String {
     let mut lines = Vec::new();
@@ -39,7 +39,7 @@ pub(super) fn words(armed: &Armed, now_ms: i64) -> String {
         });
     }
     match (
-        armed.heartbeats,
+        armed.repeating,
         armed.repeat.as_ref().and_then(|r| r.repeat()),
     ) {
         (0, _) => {}

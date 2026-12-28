@@ -219,7 +219,7 @@ impl RenderOnce for Card {
         let remove = (removes && self.can_act).then(|| {
             let (chat, file) = (self.chat.clone(), file.clone());
             let target = file.clone();
-            super::heartbeats::button(SharedString::from(format!("{id}-remove")), "Remove")
+            super::wakeups::button(SharedString::from(format!("{id}-remove")), "Remove")
                 .debug_selector(|| "status-item-remove".to_owned())
                 .relative()
                 .children(maybe_target(|| format!("chat-item-remove-{target}")))

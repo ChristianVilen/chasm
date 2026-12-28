@@ -337,7 +337,7 @@ fn stopped_jobs(tx: &Connection, cutoff: i64) -> rusqlite::Result<usize> {
 }
 
 /// Blanks the text of the prompts chasm sent on its own, written to the
-/// agent before `cutoff`: a heartbeat's prompt is the user's own words, and
+/// agent before `cutoff`: a wake-up's prompt is the user's own words, and
 /// the transcript, not this row, is where it stays. The row itself stays
 /// (nothing else holds its `source`, and the outbox row that points at it
 /// is kept for as long as it is). A prompt that carries attachments, a

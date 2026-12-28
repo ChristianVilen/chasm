@@ -884,7 +884,7 @@ impl Shared {
         let _ = self.stops.send(wake);
     }
 
-    /// Has the heartbeat deadline thread look again now.
+    /// Has the wake-up deadline thread look again now.
     pub fn wake_schedule(&self) {
         let _ = self.schedule_wake.send(());
     }

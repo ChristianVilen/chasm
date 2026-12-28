@@ -15,7 +15,7 @@
 //! restored; nothing but a restore, or an undo of the `Archive` action that
 //! archived it, ends it. A snooze doesn't replace it.
 //!
-//! Archiving ends the session's heartbeats, CI watch and watches. Each keeps
+//! Archiving ends the session's wake-ups, CI watch and watches. Each keeps
 //! what it takes to go on, and either way of restoring the session brings
 //! back those the archive ended ([`restore`]).
 
@@ -197,10 +197,10 @@ pub fn archive(
     action_id: ActionId,
     now: i64,
 ) -> rusqlite::Result<Stopped> {
-    let (wake_ups, heartbeats) = crate::schedule::hold_session(tx, session, now)?;
+    let (wake_ups, repeating) = crate::schedule::hold_session(tx, session, now)?;
     let stopped = Stopped {
         wake_ups,
-        heartbeats,
+        repeating,
         ci_watches: crate::ci::hold_session(tx, session)?.into(),
         watches: crate::watches::store::hold_session(tx, session, now)?,
     };

@@ -581,7 +581,7 @@ impl ChatModel {
                 continue;
             }
             // A wake-up the agent set has a row of its own.
-            let wake_up = super::heartbeats::wake_up_set(&item.item.body).is_some();
+            let wake_up = super::wakeups::wake_up_set(&item.item.body).is_some();
             // The status bar item it made has a card, which never folds.
             let card = cards.contains(&item.item.id);
             // So does a skill call, which changes how the agent goes on,

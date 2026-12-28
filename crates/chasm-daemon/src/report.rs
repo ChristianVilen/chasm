@@ -32,7 +32,7 @@
 //! outlasts the wait again without a turn in between isn't. A failed turn
 //! and a request waiting on the user are reported at once.
 //!
-//! A heartbeat's wake is chasm's prompt, and a turn it starts is the
+//! A wake-up's wake is chasm's prompt, and a turn it starts is the
 //! agent's own, but for a wake-up (one that fires once) the agent armed
 //! for itself in a turn other agents' prompts joined: the wake-up carries
 //! those prompts ([`crate::schedule::Carry`]), and the turn its wake
@@ -43,7 +43,7 @@
 //! on and is due within [`WAKE_UP_WAIT`] of its end, until [`WAKE_GRACE`]
 //! after the wake-up is due (or after the report was offered, for one
 //! overdue), and the wake's turn takes it over, as for background work.
-//! Otherwise it goes out at once, and the wake's turn is reported too. A recurring heartbeat
+//! Otherwise it goes out at once, and the wake's turn is reported too. A repeating wake-up
 //! carries nothing, nor does a wake-up armed in a turn no other agent
 //! prompted. An agent that asked to move to another worktree goes on there
 //! after the turn that asked: that turn's report is held for it, and its
@@ -311,8 +311,7 @@ impl Turn {
             ItemBody::UserMessage {
                 source:
                     Some(PromptSource::Chasm {
-                        reason:
-                            ChasmSource::Heartbeat { reports, .. } | ChasmSource::Moved { reports },
+                        reason: ChasmSource::Wakeup { reports, .. } | ChasmSource::Moved { reports },
                     }),
                 ..
             } => {
@@ -456,7 +455,7 @@ fn wake(live: &LiveState, turn: &Turn, end: &TurnEnd, heard_ms: Option<i64>, wak
 pub(crate) fn hold_for_wake_up(
     owed: &mut [Owed],
     live: &LiveState,
-    wake_ups: &[crate::schedule::WakeUp],
+    wake_ups: &[crate::schedule::ArmedWakeup],
     now_ms: i64,
 ) {
     let Some(end) = &live.last_turn_end else {
@@ -2439,7 +2438,7 @@ mod tests {
 
     fn wake(reports: Vec<(ActionId, SessionId)>) -> Option<PromptSource> {
         Some(PromptSource::Chasm {
-            reason: ChasmSource::Heartbeat {
+            reason: ChasmSource::Wakeup {
                 id: "h".into(),
                 name: None,
                 once: true,
@@ -2451,7 +2450,7 @@ mod tests {
 
     /// The turn a wake-up's wake starts reports on the prompts the wake
     /// carries, and owes them on to a wake-up it arms; a wake that carries
-    /// none, a heartbeat's or one armed in the user's turn, reports to
+    /// none, a wake-up's or one armed in the user's turn, reports to
     /// nobody.
     #[test]
     fn a_wake_ups_turn_reports_on_the_prompts_its_wake_carries() {
@@ -2493,15 +2492,15 @@ mod tests {
     /// out at once.
     #[test]
     fn a_report_waits_for_a_near_wake_up_its_turn_armed() {
-        use crate::schedule::WakeUp;
+        use crate::schedule::ArmedWakeup;
         let live = ended(1, NOW, TurnOutcome::Completed {});
         let owed = reports(&live, 1, &[prompt(1, 1, NOW - 1000, boss())]);
         let carried = vec![(action(1), BOSS.parse().unwrap())];
-        let wake_up = |due_ms, reports: &Vec<_>| WakeUp {
+        let wake_up = |due_ms, reports: &Vec<_>| ArmedWakeup {
             due_ms,
             reports: reports.clone(),
         };
-        let held = |live: &LiveState, owed: &[Owed], wake_ups: &[WakeUp], now: i64| {
+        let held = |live: &LiveState, owed: &[Owed], wake_ups: &[ArmedWakeup], now: i64| {
             let mut owed = owed.to_vec();
             hold_for_wake_up(&mut owed, live, wake_ups, now);
             owed[0].wake

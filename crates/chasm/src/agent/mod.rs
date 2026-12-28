@@ -24,8 +24,8 @@ pub mod address;
 pub mod automation;
 mod create;
 pub mod digest;
-mod heartbeat;
 mod machines;
+mod wakeup;
 mod watch;
 #[derive(clap::Subcommand)]
 pub enum Ci {
@@ -147,8 +147,8 @@ enum Command {
         #[arg(long)]
         tools: bool,
         /// Show each heartbeat wake as its own turn
-        #[arg(long)]
-        heartbeats: bool,
+        #[arg(long = "heartbeats")]
+        wakeups: bool,
         #[arg(long)]
         json: bool,
     },
@@ -357,9 +357,10 @@ enum Command {
     },
     /// Have chasm wake an agent later: once (a wake-up) or every so often,
     /// instead of sleeping inside your turn
-    Heartbeat {
+    #[command(name = "heartbeat")]
+    Wakeup {
         #[command(subcommand)]
-        command: heartbeat::HeartbeatCmd,
+        command: wakeup::WakeupCmd,
     },
     /// Add a background watch: chasm runs cheap lookups on a clock, and
     /// only a match shows in this chat and wakes the agent
@@ -628,7 +629,7 @@ pub fn run(paths: &ChannelPaths, cmd: AgentCmd) -> Result<ExitCode> {
             agent,
             turns,
             tools,
-            heartbeats,
+            wakeups,
             json,
         } => {
             if let Some((address, turn)) = chasm_model::split_turn(&agent) {
@@ -640,7 +641,7 @@ pub fn run(paths: &ChannelPaths, cmd: AgentCmd) -> Result<ExitCode> {
             let shown = digest::Shown {
                 turns,
                 tools,
-                heartbeats,
+                wakeups,
             };
             ctx.print_digest(&agent, shown, json)?;
         }
@@ -763,7 +764,7 @@ pub fn run(paths: &ChannelPaths, cmd: AgentCmd) -> Result<ExitCode> {
                 other => anyhow::bail!("unexpected CI response {other:?}"),
             }
         }
-        Command::Heartbeat { command } => heartbeat::run(&mut ctx, command)?,
+        Command::Wakeup { command } => wakeup::run(&mut ctx, command)?,
         Command::Watch { command } => watch::run(&mut ctx, command)?,
         Command::Approve {
             agent,

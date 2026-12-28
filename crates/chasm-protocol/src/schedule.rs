@@ -1,12 +1,12 @@
-//! Heartbeats: prompts chasm sends a session on a clock.
+//! Wake-ups: prompts chasm sends a session on a clock.
 
 use chrono::{Offset, TimeZone};
 use serde::{Deserialize, Serialize};
 
-/// When a heartbeat wakes its session.
+/// When a wake-up wakes its session.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub enum HeartbeatCadence {
-    /// Every `every_ms`, from the heartbeat's creation. Never under a
+pub enum WakeupCadence {
+    /// Every `every_ms`, from the wake-up's creation. Never under a
     /// minute.
     Every { every_ms: u64 },
     /// Once, at `at_ms` (Unix milliseconds): a wake-up.
@@ -16,7 +16,7 @@ pub enum HeartbeatCadence {
     Cron { cron: String },
 }
 
-impl HeartbeatCadence {
+impl WakeupCadence {
     /// Whether it fires once.
     pub fn once(&self) -> bool {
         matches!(self, Self::At { .. })
@@ -34,7 +34,7 @@ impl HeartbeatCadence {
     }
 }
 
-/// How often a heartbeat or a watch repeats. A watch holds its field
+/// How often a wake-up or a watch repeats. A watch holds its field
 /// inline: `"every_ms": 900000` or `"cron": "0 9 * * 1-5"`.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 #[serde(untagged)]
@@ -358,9 +358,9 @@ fn listed(mut parts: Vec<String>) -> Option<String> {
     })
 }
 
-/// Why a heartbeat ended.
+/// Why a wake-up ended.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub enum HeartbeatEnd {
+pub enum WakeupEnd {
     /// A wake-up woke the session.
     Fired {},
     /// Removed or cancelled.
@@ -376,7 +376,7 @@ pub enum HeartbeatEnd {
     FolderGone {},
 }
 
-/// Where the latest wake prompt of a heartbeat is on its way to the agent,
+/// Where the latest wake prompt of a wake-up is on its way to the agent,
 /// until the turn it starts shows in the transcript.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum WakeState {
@@ -386,14 +386,14 @@ pub enum WakeState {
     Sent {},
 }
 
-/// A session's heartbeat, as `FetchReq::Heartbeats` lists it.
+/// A session's wake-up, as `FetchReq::Wakeups` lists it.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-pub struct Heartbeat {
+pub struct Wakeup {
     pub id: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub name: Option<String>,
     pub prompt: String,
-    pub cadence: HeartbeatCadence,
+    pub cadence: WakeupCadence,
     pub created_ms: i64,
     /// The next slot, while it is live.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -414,7 +414,7 @@ pub struct Heartbeat {
     pub last_coalesced_ms: Option<i64>,
     /// How and when it ended, if it has.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub ended: Option<(HeartbeatEnd, i64)>,
+    pub ended: Option<(WakeupEnd, i64)>,
     /// Its latest wake prompt, while that hasn't started a turn. A wake
     /// that is neither here nor in the transcript was dropped: the session
     /// was archived or the prompt discarded before it reached the agent.
@@ -683,8 +683,8 @@ mod tests {
             let e = serde_json::from_str::<Repeat>(bad).unwrap_err().to_string();
             assert!(e.contains("every_ms or cron"), "{e}");
         }
-        // A stored heartbeat cadence reads as it always has.
-        let stored: HeartbeatCadence =
+        // A stored wake-up cadence reads as it always has.
+        let stored: WakeupCadence =
             serde_json::from_str(r#"{"Every":{"every_ms":60000}}"#).unwrap();
         assert_eq!(stored.repeat(), Some(Repeat::Every { every_ms: 60_000 }));
     }

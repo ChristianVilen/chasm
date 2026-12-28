@@ -101,13 +101,12 @@ impl Ask<'_> {
             }
             Values::RequestNumber => numbered(self.agent_live("agent")?.state.open_requests),
             Values::Choice => self.choices()?,
-            Values::Heartbeat => {
+            Values::Wakeup => {
                 let session = self.target()?;
-                let FetchBody::Heartbeats { heartbeats } = fetch(FetchReq::Heartbeats { session })?
-                else {
+                let FetchBody::Wakeups { wakeups } = fetch(FetchReq::Wakeups { session })? else {
                     return None;
                 };
-                (heartbeats.into_iter())
+                (wakeups.into_iter())
                     .filter(|b| b.ended.is_none())
                     .map(|b| (b.name.unwrap_or(b.id), one_line(&b.prompt, TITLE_MAX)))
                     .collect()

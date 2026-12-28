@@ -6,7 +6,7 @@ use chasm_protocol::{Action, FindingId};
 use super::*;
 use crate::actions::Busy;
 use crate::chat::findings::{found, matches_label, offers, shown_items};
-use crate::chat::heartbeats::clock;
+use crate::chat::wakeups::clock;
 
 impl ChatView {
     pub(in crate::chat::rows) fn finding_card(

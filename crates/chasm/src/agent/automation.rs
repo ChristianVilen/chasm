@@ -20,8 +20,8 @@ use clap::builder::UnknownArgumentValueParser;
 use clap::{ArgGroup, Args, Subcommand};
 use serde_json::{Value, json};
 
-use super::heartbeat::{millis, parse_cron};
 use super::machines::{Found, Listed, Machines};
+use super::wakeup::{millis, parse_cron};
 use super::{Ctx, digest, me, parse_duration, prompt};
 
 #[derive(Args)]

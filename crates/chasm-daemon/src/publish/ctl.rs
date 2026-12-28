@@ -126,7 +126,7 @@ fn classify(request: &Request) -> CtlRoute {
         | Request::OpenBrowser(_)
         | Request::Prune
         | Request::IdleStop { .. }
-        | Request::Heartbeats { .. }
+        | Request::Wakeups { .. }
         | Request::Watches { .. }
         | Request::AutoContinue { .. }
         | Request::SessionNew { .. }
@@ -361,7 +361,7 @@ fn answer(shared: &Arc<Shared>, request: Request) -> Response {
         },
         Request::IdleStop { .. }
         | Request::AutoContinue { .. }
-        | Request::Heartbeats { .. }
+        | Request::Wakeups { .. }
         | Request::Watches { .. }
             if !shared.state().global_blockers().is_empty() =>
         {
@@ -373,9 +373,9 @@ fn answer(shared: &Arc<Shared>, request: Request) -> Response {
                 Err(e) => Response::Error(e),
             }
         }
-        Request::Heartbeats { now_ms } => {
+        Request::Wakeups { now_ms } => {
             match crate::schedule::pass(shared, now_ms.unwrap_or_else(crate::now_ms)) {
-                Ok(_) => Response::HeartbeatsRan,
+                Ok(_) => Response::WakeupsRan,
                 Err(e) => Response::Error(e),
             }
         }

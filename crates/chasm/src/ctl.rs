@@ -61,7 +61,8 @@ pub(crate) enum Ctl {
         now_ms: Option<i64>,
     },
     /// Look at the heartbeats now: wake the agents whose time has come
-    Heartbeats {
+    #[command(name = "heartbeats")]
+    Wakeups {
         /// Act as of this time, in ms since the epoch, rather than now
         #[arg(long)]
         now_ms: Option<i64>,
@@ -304,8 +305,8 @@ pub(crate) fn run(paths: &ChannelPaths, ctl: Ctl) -> Result<ExitCode> {
                 other => bail!(crate::unexpected("response", other)),
             }
         }
-        Ctl::Heartbeats { now_ms } => match request(paths, ctl::Request::Heartbeats { now_ms })? {
-            Response::HeartbeatsRan => {}
+        Ctl::Wakeups { now_ms } => match request(paths, ctl::Request::Wakeups { now_ms })? {
+            Response::WakeupsRan => {}
             other => bail!(crate::unexpected("response", other)),
         },
         Ctl::Watches { now_ms } => match ctl::Session::connect(paths)?

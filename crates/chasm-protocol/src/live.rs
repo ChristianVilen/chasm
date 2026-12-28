@@ -314,10 +314,10 @@ pub struct LiveSnapshot {
     /// sending one now does.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub resume_blocked: Option<String>,
-    /// The session's heartbeats: the live ones by next slot, then the
+    /// The session's wake-ups: the live ones by next slot, then the
     /// latest ended ones, so a wake-up the agent set shows how it ended.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub heartbeats: Vec<crate::Heartbeat>,
+    #[serde(rename = "heartbeats", default, skip_serializing_if = "Vec::is_empty")]
+    pub wakeups: Vec<crate::Wakeup>,
     /// Recent passive CI notices in transcript order (row, timestamp, text).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub ci_notices: Vec<(i64, i64, String)>,

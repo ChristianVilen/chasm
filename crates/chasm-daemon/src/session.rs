@@ -512,7 +512,7 @@ impl Engine {
                     stash: Vec::new(),
                     outbox: Vec::new(),
                     resume_blocked: None,
-                    heartbeats: Vec::new(),
+                    wakeups: Vec::new(),
                     ci_notices: Vec::new(),
                     watches: Vec::new(),
                     findings: Vec::new(),
@@ -1498,7 +1498,7 @@ impl Actor {
                     match crate::schedule::wake_ups(db, &armed_in, end.at_ms) {
                         Ok(mut wake_ups) => {
                             wake_ups.extend((going_on.then(|| turn.owes(session))).map(
-                                |reports| crate::schedule::WakeUp {
+                                |reports| crate::schedule::ArmedWakeup {
                                     due_ms: end.at_ms
                                         + crate::report::WAKE_UP_WAIT.as_millis() as i64,
                                     reports,

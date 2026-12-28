@@ -5,7 +5,7 @@
 use anyhow::{Result, anyhow, bail};
 use chasm_model::SessionId;
 use chasm_protocol::{
-    Action, Created, FetchBody, FetchError, FetchReq, Heartbeat, HeartbeatCadence, HeartbeatEnd,
+    Action, Created, FetchBody, FetchError, FetchReq, Wakeup, WakeupCadence, WakeupEnd,
 };
 use chrono::{DateTime, Local, NaiveDateTime, NaiveTime, TimeZone};
 use clap::{ArgGroup, Subcommand};
@@ -16,7 +16,7 @@ use super::{Ctx, me, parse_duration, prompt};
 use chasm_core::clock::now_ms;
 
 #[derive(Subcommand)]
-pub enum HeartbeatCmd {
+pub enum WakeupCmd {
     /// Wake an agent with a prompt, once (--in, --at), every so often
     /// (--every) or at clock times (--cron). Run inside an agent, it wakes
     /// that agent. The prompt is sent once the agent is idle and nothing
@@ -70,7 +70,8 @@ pub enum HeartbeatCmd {
     /// End a heartbeat or cancel a wake-up, by ID or name; a wake already
     /// sent isn't undone
     Rm {
-        heartbeat: String,
+        #[arg(id = "heartbeat")]
+        wakeup: String,
         #[arg(long)]
         agent: Option<String>,
     },
@@ -84,9 +85,9 @@ fn target(ctx: &Ctx<'_>, agent: Option<&str>) -> Result<SessionId> {
     }
 }
 
-pub fn run(ctx: &mut Ctx<'_>, cmd: HeartbeatCmd) -> Result<()> {
+pub fn run(ctx: &mut Ctx<'_>, cmd: WakeupCmd) -> Result<()> {
     match cmd {
-        HeartbeatCmd::Add {
+        WakeupCmd::Add {
             prompt: text,
             file,
             every,
@@ -102,22 +103,22 @@ pub fn run(ctx: &mut Ctx<'_>, cmd: HeartbeatCmd) -> Result<()> {
             let text = prompt(text, file)?;
             let now = now_ms();
             let cadence = match (every, cron, inside, at) {
-                (Some(every), ..) => HeartbeatCadence::Every {
+                (Some(every), ..) => WakeupCadence::Every {
                     every_ms: millis(every)?,
                 },
-                (None, Some(cron), ..) => HeartbeatCadence::Cron { cron },
-                (None, None, Some(inside), _) => HeartbeatCadence::At {
+                (None, Some(cron), ..) => WakeupCadence::Cron { cron },
+                (None, None, Some(inside), _) => WakeupCadence::At {
                     at_ms: now.saturating_add(i64::try_from(millis(inside)?)?),
                 },
                 (None, None, None, Some(at)) => {
                     let now = Local.timestamp_millis_opt(now).single();
-                    HeartbeatCadence::At {
+                    WakeupCadence::At {
                         at_ms: parse_at(&at, now.unwrap_or_else(Local::now))?,
                     }
                 }
                 (None, None, None, None) => bail!("say when: --every, --cron, --in or --at"),
             };
-            let created = ctx.act(Action::AddHeartbeat {
+            let created = ctx.act(Action::AddWakeup {
                 session,
                 prompt: text,
                 name,
@@ -126,7 +127,7 @@ pub fn run(ctx: &mut Ctx<'_>, cmd: HeartbeatCmd) -> Result<()> {
                 max_runs,
                 from: me(),
             })?;
-            let Some(Created::Heartbeat { id }) = created else {
+            let Some(Created::Wakeup { id }) = created else {
                 bail!("chasmd didn't say what it made");
             };
             match (cadence.repeat(), cadence) {
@@ -134,7 +135,7 @@ pub fn run(ctx: &mut Ctx<'_>, cmd: HeartbeatCmd) -> Result<()> {
                     // chasmd's own first slot: it keeps the clock, in its
                     // time zone. The heartbeat exists whether or not that
                     // can be read back.
-                    let first = heartbeats(ctx, session)
+                    let first = wakeups(ctx, session)
                         .ok()
                         .into_iter()
                         .flatten()
@@ -149,15 +150,15 @@ pub fn run(ctx: &mut Ctx<'_>, cmd: HeartbeatCmd) -> Result<()> {
                         None => println!("heartbeat {id}: {}", repeat.text()),
                     }
                 }
-                (None, HeartbeatCadence::At { at_ms }) => {
+                (None, WakeupCadence::At { at_ms }) => {
                     println!("wake-up {id}: at {}", clock(at_ms, now));
                 }
                 (None, _) => {}
             }
         }
-        HeartbeatCmd::List { agent, all, json } => {
+        WakeupCmd::List { agent, all, json } => {
             let session = target(ctx, agent.as_deref())?;
-            let mut beats = heartbeats(ctx, session)?;
+            let mut beats = wakeups(ctx, session)?;
             if !all {
                 beats.retain(|b| b.ended.is_none());
             }
@@ -173,30 +174,30 @@ pub fn run(ctx: &mut Ctx<'_>, cmd: HeartbeatCmd) -> Result<()> {
                 }
             }
         }
-        HeartbeatCmd::Rm { heartbeat, agent } => {
+        WakeupCmd::Rm { wakeup, agent } => {
             let session = target(ctx, agent.as_deref())?;
             // The daemon ends a heartbeat by its ID alone; a name is
             // resolved here, to the live one that has it now.
-            let beats = heartbeats(ctx, session)?;
-            let id = resolve(&beats, &heartbeat)
-                .ok_or_else(|| anyhow!("no live heartbeat {heartbeat}"))?
+            let beats = wakeups(ctx, session)?;
+            let id = resolve(&beats, &wakeup)
+                .ok_or_else(|| anyhow!("no live heartbeat {wakeup}"))?
                 .to_owned();
-            ctx.act(Action::RemoveHeartbeat {
+            ctx.act(Action::RemoveWakeup {
                 session,
-                heartbeat: id,
+                wakeup: id,
             })
             .map_err(|e| match e.to_string().starts_with("not found") {
-                true => anyhow!("no live heartbeat {heartbeat}"),
+                true => anyhow!("no live heartbeat {wakeup}"),
                 false => e,
             })?;
-            println!("removed {heartbeat}");
+            println!("removed {wakeup}");
         }
     }
     Ok(())
 }
 
 /// The ID of the live heartbeat `which` names, by ID or name.
-fn resolve<'a>(beats: &'a [Heartbeat], which: &str) -> Option<&'a str> {
+fn resolve<'a>(beats: &'a [Wakeup], which: &str) -> Option<&'a str> {
     // An ID that names a heartbeat settles it, ended or not: it never falls
     // through to a live heartbeat that came to carry it as a name.
     if let Some(by_id) = beats.iter().find(|b| b.id == which) {
@@ -208,9 +209,9 @@ fn resolve<'a>(beats: &'a [Heartbeat], which: &str) -> Option<&'a str> {
         .map(|b| b.id.as_str())
 }
 
-fn heartbeats(ctx: &mut Ctx<'_>, session: SessionId) -> Result<Vec<Heartbeat>> {
-    match ctx.chasmd.fetch(FetchReq::Heartbeats { session })? {
-        Ok(FetchBody::Heartbeats { heartbeats }) => Ok(heartbeats),
+fn wakeups(ctx: &mut Ctx<'_>, session: SessionId) -> Result<Vec<Wakeup>> {
+    match ctx.chasmd.fetch(FetchReq::Wakeups { session })? {
+        Ok(FetchBody::Wakeups { wakeups }) => Ok(wakeups),
         Ok(other) => bail!(crate::unexpected("fetch result", other)),
         Err(FetchError::NotFound {}) => bail!("no session {session}"),
         Err(e) => bail!("cannot list heartbeats: {e:?}"),
@@ -236,10 +237,10 @@ pub(super) fn clock(ms: i64, now: i64) -> String {
     }
 }
 
-fn line(beat: &Heartbeat, now: i64) -> String {
+fn line(beat: &Wakeup, now: i64) -> String {
     let when = match (&beat.cadence, beat.cadence.repeat()) {
         (_, Some(repeat)) => repeat.text(),
-        (HeartbeatCadence::At { at_ms }, None) => format!("once at {}", clock(*at_ms, now)),
+        (WakeupCadence::At { at_ms }, None) => format!("once at {}", clock(*at_ms, now)),
         (_, None) => String::new(),
     };
     let mut out = format!(
@@ -250,12 +251,12 @@ fn line(beat: &Heartbeat, now: i64) -> String {
     match beat.ended {
         Some((why, at)) => {
             let why = match why {
-                HeartbeatEnd::Fired {} => "fired",
-                HeartbeatEnd::Removed {} => "removed",
-                HeartbeatEnd::Expired {} => "expired",
-                HeartbeatEnd::MaxRuns {} => "max runs",
-                HeartbeatEnd::Archived {} => "agent archived",
-                HeartbeatEnd::FolderGone {} => "folder gone",
+                WakeupEnd::Fired {} => "fired",
+                WakeupEnd::Removed {} => "removed",
+                WakeupEnd::Expired {} => "expired",
+                WakeupEnd::MaxRuns {} => "max runs",
+                WakeupEnd::Archived {} => "agent archived",
+                WakeupEnd::FolderGone {} => "folder gone",
             };
             out += &format!("  ended: {why} at {}", clock(at, now));
         }
@@ -341,13 +342,13 @@ fn local_after<T: Ord + Copy>(times: chrono::LocalResult<T>, now: T) -> Option<T
 #[cfg(test)]
 mod tests {
     #[test]
-    fn a_name_resolves_to_the_live_heartbeat_that_has_it() {
+    fn a_name_resolves_to_the_live_wakeup_that_has_it() {
         use super::*;
-        let beat = |id: &str, name: Option<&str>, ended: bool| Heartbeat {
+        let beat = |id: &str, name: Option<&str>, ended: bool| Wakeup {
             id: id.into(),
             name: name.map(str::to_owned),
             prompt: "p".into(),
-            cadence: HeartbeatCadence::Every { every_ms: 60_000 },
+            cadence: WakeupCadence::Every { every_ms: 60_000 },
             created_ms: 0,
             next_ms: None,
             pending_ms: None,
@@ -355,7 +356,7 @@ mod tests {
             max_runs: None,
             expires_ms: None,
             last_coalesced_ms: None,
-            ended: ended.then_some((chasm_protocol::HeartbeatEnd::Removed {}, 1)),
+            ended: ended.then_some((chasm_protocol::WakeupEnd::Removed {}, 1)),
             wake: None,
         };
         let beats = [
@@ -383,12 +384,12 @@ mod tests {
         #[derive(Parser)]
         struct Cli {
             #[command(subcommand)]
-            cmd: HeartbeatCmd,
+            cmd: WakeupCmd,
         }
         let parse = |args: &[&str]| {
             Cli::try_parse_from([&["chasm", "add", "check"], args].concat()).map(|c| c.cmd)
         };
-        let Ok(HeartbeatCmd::Add { cron, max_runs, .. }) =
+        let Ok(WakeupCmd::Add { cron, max_runs, .. }) =
             parse(&["--cron", "0 9 * * 1-5", "--max-runs", "3"])
         else {
             panic!("--cron parses");

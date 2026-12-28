@@ -1,11 +1,11 @@
-//! Heartbeats in the chat: the header's marks and their popover (`.hbm`,
+//! Wake-ups in the chat: the header's marks and their popover (`.hbm`,
 //! `.hbpop`), the row where the agent set a wake-up (`.wakeset`), and how
-//! a prompt a heartbeat sent reads.
+//! a prompt a wake-up sent reads.
 
 use chasm_model::{
     ChasmSource, ItemBody, LiveState, PromptSource, ScopeId, ToolKind, ToolOutcome, TurnState,
 };
-use chasm_protocol::{Action, Heartbeat, HeartbeatCadence, HeartbeatEnd, WakeState};
+use chasm_protocol::{Action, WakeState, Wakeup, WakeupCadence, WakeupEnd};
 use chasm_ui::menu::anchored_menu;
 use chasm_ui::tip::Beside as _;
 use chrono::{Local, TimeZone};
@@ -47,9 +47,9 @@ pub(crate) fn wake_up_set(body: &ItemBody) -> Option<&str> {
     })
 }
 
-/// A prompt a heartbeat sent, in the parts it is drawn in: the line that
+/// A prompt a wake-up sent, in the parts it is drawn in: the line that
 /// says which wake it is, the agent's own prompt, and the closing line that
-/// says how to remove the heartbeat, if it has one.
+/// says how to remove the wake-up, if it has one.
 pub(crate) fn wake_parts(text: &str) -> (&str, &str, Option<&str>) {
     let (head, rest) = text.split_once('\n').unwrap_or((text, ""));
     match rest.rsplit_once('\n') {
@@ -96,7 +96,7 @@ fn day(ms: i64, now: i64) -> String {
     }
 }
 
-/// How often a heartbeat repeats: "Every day", "Every 2 hours",
+/// How often a wake-up repeats: "Every day", "Every 2 hours",
 /// "Every 10 min".
 fn cadence(every_ms: u64) -> String {
     let secs = every_ms / 1000;
@@ -112,7 +112,7 @@ fn cadence(every_ms: u64) -> String {
     }
 }
 
-/// How many times a heartbeat has run, of how many it may.
+/// How many times a wake-up has run, of how many it may.
 fn runs(runs: u32, max: Option<u32>) -> String {
     match (runs, max) {
         (n, Some(max)) => format!("{n} of {max} runs"),
@@ -137,14 +137,14 @@ fn waits_for(live: &LiveState, now: i64) -> &'static str {
     }
 }
 
-/// When the heartbeat next wakes the agent: now if a wake is due.
-fn next(beat: &Heartbeat) -> i64 {
+/// When the wake-up next wakes the agent: now if a wake is due.
+fn next(beat: &Wakeup) -> i64 {
     beat.pending_ms.or(beat.next_ms).unwrap_or(i64::MAX)
 }
 
-/// The live wake-ups, then the live repeating heartbeats, each by when
+/// The live wake-ups that wake once, then the repeating ones, each by when
 /// they wake next.
-pub(crate) fn live(beats: &[Heartbeat]) -> (Vec<&Heartbeat>, Vec<&Heartbeat>) {
+pub(crate) fn live(beats: &[Wakeup]) -> (Vec<&Wakeup>, Vec<&Wakeup>) {
     let (mut wakes, mut repeats): (Vec<_>, Vec<_>) = (beats.iter())
         .filter(|b| b.ended.is_none())
         .partition(|b| b.cadence.once());
@@ -206,16 +206,16 @@ fn note(text: String, tone: gpui::Rgba, glyph: bool) -> Div {
 }
 
 impl ChatView {
-    /// The session's heartbeats the live snapshot lists, newest ended last.
-    fn heartbeats<'a>(&self, cx: &'a App) -> &'a [Heartbeat] {
-        self.live_ref(cx).map_or(&[], |l| l.heartbeats.as_slice())
+    /// The session's wake-ups the live snapshot lists, newest ended last.
+    fn wakeups<'a>(&self, cx: &'a App) -> &'a [Wakeup] {
+        self.live_ref(cx).map_or(&[], |l| l.wakeups.as_slice())
     }
 
     /// The header's marks: the time of the next wake-up, and how many
-    /// heartbeats repeat. Either opens the popover that lists them all.
-    pub fn heartbeat_marks(&self, me: WeakEntity<Self>, cx: &App) -> Vec<AnyElement> {
+    /// wake-ups repeat. Either opens the popover that lists them all.
+    pub fn wakeup_marks(&self, me: WeakEntity<Self>, cx: &App) -> Vec<AnyElement> {
         let now = crate::times::now_ms();
-        let (wakes, repeats) = live(self.heartbeats(cx));
+        let (wakes, repeats) = live(self.wakeups(cx));
         let mark = |id: String, glyph: Icon, label: String, tip: String| {
             let me = me.clone();
             div()
@@ -235,15 +235,15 @@ impl ChatView {
                 .on_hover({
                     let me = me.clone();
                     move |hovered, _, cx| {
-                        me.update(cx, |this, _| this.heartbeat_mark_hovered = *hovered)
+                        me.update(cx, |this, _| this.wakeup_mark_hovered = *hovered)
                             .ok();
                     }
                 })
                 .tooltip_beside(move |_, cx| crate::tooltip::text(tip.clone(), cx))
                 .on_click(move |_, _, cx| {
                     me.update(cx, |this, cx| {
-                        this.heartbeat_menu = !this.heartbeat_menu;
-                        this.heartbeat_prompts_open.clear();
+                        this.wakeup_menu = !this.wakeup_menu;
+                        this.wakeup_prompts_open.clear();
                         this.watches.menu = false;
                         cx.notify();
                     })
@@ -300,14 +300,14 @@ impl ChatView {
     }
 
     /// The popover under the header's marks, while it is open: wake-ups
-    /// above heartbeats, each with its prompt and a button that ends it.
-    pub fn heartbeat_popover(&self, me: WeakEntity<Self>, cx: &App) -> Option<AnyElement> {
-        if !self.heartbeat_menu {
+    /// above wake-ups, each with its prompt and a button that ends it.
+    pub fn wakeup_popover(&self, me: WeakEntity<Self>, cx: &App) -> Option<AnyElement> {
+        if !self.wakeup_menu {
             return None;
         }
         let now = crate::times::now_ms();
         let live_state = &self.live_ref(cx)?.state;
-        let (wakes, repeats) = live(self.heartbeats(cx));
+        let (wakes, repeats) = live(self.wakeups(cx));
         if wakes.is_empty() && repeats.is_empty() {
             return None;
         }
@@ -328,12 +328,12 @@ impl ChatView {
             button(ElementId::Name(key), label)
                 .tooltip_beside(move |_, cx| crate::tooltip::text(tip, cx))
                 .on_click(move |_, _, cx| {
-                    me.update(cx, |this, cx| this.end_heartbeat(&id, cx)).ok();
+                    me.update(cx, |this, cx| this.end_wakeup(&id, cx)).ok();
                 })
         };
         // A long prompt opens in full on a click, and closes on another.
-        let text = |beat: &Heartbeat| {
-            let open = self.heartbeat_prompts_open.contains(&beat.id);
+        let text = |beat: &Wakeup| {
+            let open = self.wakeup_prompts_open.contains(&beat.id);
             let body = prompt(&beat.prompt, open);
             if !long(&beat.prompt) {
                 return body.into_any_element();
@@ -345,8 +345,8 @@ impl ChatView {
                 .hover(|s| s.text_color(style::text2()))
                 .on_click(move |_, _, cx| {
                     me.update(cx, |this, cx| {
-                        if !this.heartbeat_prompts_open.remove(&id) {
-                            this.heartbeat_prompts_open.insert(id.clone());
+                        if !this.wakeup_prompts_open.remove(&id) {
+                            this.wakeup_prompts_open.insert(id.clone());
                         }
                         cx.notify();
                     })
@@ -449,9 +449,9 @@ impl ChatView {
                     rows.push(rule().into_any_element());
                 }
                 let mut schedule = match &beat.cadence {
-                    HeartbeatCadence::Every { every_ms } => cadence(*every_ms),
-                    HeartbeatCadence::At { at_ms } => clock(*at_ms, now),
-                    HeartbeatCadence::Cron { cron } => {
+                    WakeupCadence::Every { every_ms } => cadence(*every_ms),
+                    WakeupCadence::At { at_ms } => clock(*at_ms, now),
+                    WakeupCadence::Cron { cron } => {
                         chasm_protocol::Repeat::Cron { cron: cron.clone() }.words()
                     }
                 };
@@ -531,9 +531,9 @@ impl ChatView {
             .on_mouse_down_out(move |_, _, cx| {
                 dismiss
                     .update(cx, |this, cx| {
-                        if !this.heartbeat_mark_hovered {
-                            this.heartbeat_menu = false;
-                            this.heartbeat_prompts_open.clear();
+                        if !this.wakeup_mark_hovered {
+                            this.wakeup_menu = false;
+                            this.wakeup_prompts_open.clear();
                             cx.notify();
                         }
                     })
@@ -563,11 +563,11 @@ impl ChatView {
         )
     }
 
-    /// Ends the heartbeat `id`: cancels a wake-up, stops a heartbeat.
-    fn end_heartbeat(&mut self, id: &str, cx: &mut Context<Self>) {
-        let action = Action::RemoveHeartbeat {
+    /// Ends the wake-up `id`.
+    fn end_wakeup(&mut self, id: &str, cx: &mut Context<Self>) {
+        let action = Action::RemoveWakeup {
             session: self.session,
-            heartbeat: id.to_owned(),
+            wakeup: id.to_owned(),
         };
         self.hub.update(cx, |hub, _| hub.act(action));
         // Emptied, the popover has nothing to show; the snapshot that says
@@ -575,7 +575,7 @@ impl ChatView {
         cx.notify();
     }
 
-    /// Whether the transcript shows the turn that heartbeat `id`'s wake
+    /// Whether the transcript shows the turn that wake-up `id`'s wake
     /// prompt started.
     fn wake_started(&self, id: &str, cx: &App) -> bool {
         let Some(view) = self.view(self.hub.read(cx), &ScopeId::Main {}) else {
@@ -586,7 +586,7 @@ impl ChatView {
                 &row.item.body,
                 ItemBody::UserMessage {
                     source: Some(PromptSource::Chasm {
-                        reason: ChasmSource::Heartbeat { id: beat, .. },
+                        reason: ChasmSource::Wakeup { id: beat, .. },
                     }),
                     ..
                 } if beat == id
@@ -599,8 +599,8 @@ impl ChatView {
     /// cancelled. `None` while the snapshot doesn't list it.
     pub(super) fn wake_up_row(&self, id: &str, cx: &mut Context<Self>) -> Option<AnyElement> {
         let now = crate::times::now_ms();
-        let beat = self.heartbeats(cx).iter().find(|b| b.id == id)?.clone();
-        let HeartbeatCadence::At { at_ms } = beat.cadence.clone() else {
+        let beat = self.wakeups(cx).iter().find(|b| b.id == id)?.clone();
+        let WakeupCadence::At { at_ms } = beat.cadence.clone() else {
             return None;
         };
         let over = beat.ended.is_some();
@@ -608,10 +608,10 @@ impl ChatView {
         // it starts is the agent waking.
         let started = self.wake_started(&beat.id, cx);
         let state = match beat.ended {
-            Some((HeartbeatEnd::Fired {}, at)) if started => {
+            Some((WakeupEnd::Fired {}, at)) if started => {
                 format!("Woke the agent at {}", clock(at, now))
             }
-            Some((HeartbeatEnd::Fired {}, _)) => match beat.wake {
+            Some((WakeupEnd::Fired {}, _)) => match beat.wake {
                 Some(WakeState::Queued {}) => format!(
                     "Due at {} · waiting for the current turn",
                     clock(at_ms, now)
@@ -624,14 +624,14 @@ impl ChatView {
                     clock(at_ms, now)
                 ),
             },
-            Some((HeartbeatEnd::Removed {}, at)) => format!("Cancelled at {}", clock(at, now)),
-            Some((HeartbeatEnd::Archived {}, at)) => {
+            Some((WakeupEnd::Removed {}, at)) => format!("Cancelled at {}", clock(at, now)),
+            Some((WakeupEnd::Archived {}, at)) => {
                 format!(
                     "Never woke the agent: it was archived at {}",
                     clock(at, now)
                 )
             }
-            Some((HeartbeatEnd::FolderGone {}, _)) => {
+            Some((WakeupEnd::FolderGone {}, _)) => {
                 "Never woke the agent: the chat's folder is gone".to_owned()
             }
             Some((_, at)) => format!("Ended at {}", clock(at, now)),
@@ -662,7 +662,7 @@ impl ChatView {
                 .text_color(style::accent())
                 .cursor_pointer()
                 .on_click(move |_, _, cx| {
-                    me.update(cx, |this, cx| this.end_heartbeat(&id, cx)).ok();
+                    me.update(cx, |this, cx| this.end_wakeup(&id, cx)).ok();
                 })
                 .child("Cancel")
         };

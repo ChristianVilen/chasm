@@ -245,18 +245,18 @@ pub struct SessionSummary {
 /// stays as it is meanwhile. What is paused isn't armed.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Armed {
-    /// The wake-ups set, which each wake the agent once.
+    /// The wake-ups that wake the agent once.
     #[serde(default, skip_serializing_if = "is_default")]
     pub wake_ups: u32,
     /// When the first of them is due.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub wake_at_ms: Option<i64>,
-    /// The recurring heartbeats.
-    #[serde(default, skip_serializing_if = "is_default")]
-    pub heartbeats: u32,
-    /// How often the only heartbeat repeats.
+    /// The repeating wake-ups.
+    #[serde(rename = "heartbeats", default, skip_serializing_if = "is_default")]
+    pub repeating: u32,
+    /// How often the only repeating wake-up does.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub repeat: Option<crate::HeartbeatCadence>,
+    pub repeat: Option<crate::WakeupCadence>,
     /// It watches CI.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub ci: bool,

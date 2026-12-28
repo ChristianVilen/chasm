@@ -689,9 +689,8 @@ impl SessionPub {
     fn live_snapshot(&mut self, live: &LiveState, db: &Connection) -> Option<LiveSnapshot> {
         self.control_unpublished = false;
         let control = self.control.as_ref()?;
-        let mut heartbeats = control.heartbeats.clone();
-        if let Err(e) =
-            crate::schedule::started(db, &self.session.to_string(), &mut heartbeats, live)
+        let mut wakeups = control.wakeups.clone();
+        if let Err(e) = crate::schedule::started(db, &self.session.to_string(), &mut wakeups, live)
         {
             eprintln!("chasmd: session {}: {e}", self.session);
         }
@@ -704,7 +703,7 @@ impl SessionPub {
             stash: control.stash.clone(),
             outbox: self.outbox.clone()?,
             resume_blocked: control.resume_blocked.clone(),
-            heartbeats,
+            wakeups,
             ci_notices: control.ci_notices.clone(),
             watches: control.watches.clone(),
             automations: control.automations.clone(),
@@ -2093,7 +2092,7 @@ mod tests {
             stash: Vec::new(),
             outbox: Vec::new(),
             resume_blocked: None,
-            heartbeats: Vec::new(),
+            wakeups: Vec::new(),
             ci_notices: Vec::new(),
             watches: Vec::new(),
             findings: Vec::new(),

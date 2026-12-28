@@ -1,19 +1,19 @@
-//! Heartbeats: prompts chasm sends a session on a clock, by wall-clock time.
+//! Wake-ups: prompts chasm sends a session on a clock, by wall-clock time.
 //!
-//! A heartbeat wakes one session, once (a wake-up, `HeartbeatCadence::At`),
+//! A wake-up wakes one session, once (`WakeupCadence::At`),
 //! every so often or at the clock times of a cron expression. A deadline
 //! thread keeps the time: due times are Unix milliseconds, since a
 //! monotonic clock doesn't advance while the Mac sleeps. It looks every
-//! [`TICK`] and sooner when a heartbeat is added or removed or the next one
+//! [`TICK`] and sooner when a wake-up is added or removed or the next one
 //! falls due. A look after a sleep (a wall-clock
 //! jump the monotonic clock didn't make, [`Clock`]) waits [`AFTER_SLEEP`]
 //! of awake time before anything fires, so the network is back first.
 //!
-//! A slot that falls due makes the heartbeat's wake **pending**
+//! A slot that falls due makes the wake-up's wake **pending**
 //! (`pending_ms`), outside the `prompts` queue. A pending wake is admitted
 //! once its session is ready: no turn, no prompt queued or on its way, no
 //! open request, no rate limit still in force. Admission is one
-//! transaction that checks the heartbeat is still live and unexpired,
+//! transaction that checks the wake-up is still live and unexpired,
 //! queues the prompt as chasm's ([`crate::command::queue_system_prompt`])
 //! and counts the run. So a wake never piles up behind a long turn, a
 //! removal or expiry cancels it before it reaches the queue, and it never
@@ -25,7 +25,7 @@
 //! automations ([`crate::automation::clock`]); the thread sleeps until the
 //! soonest of them is due.
 //!
-//! A heartbeat ends when a wake-up fires, on `RemoveHeartbeat`, at its
+//! A wake-up ends when one that wakes once fires, on `RemoveWakeup`, at its
 //! expiry or `max_runs`, or when its session is archived. One an archive
 //! ended keeps when it was due (`held_ms`), and restoring the session brings
 //! it back ([`restore_session`]).
@@ -38,7 +38,7 @@ use std::time::{Duration, Instant};
 use chasm_model::{
     ActionId, ChasmSource, LiveState, PromptSource, RunState, SessionId, TurnId, TurnState,
 };
-use chasm_protocol::{Heartbeat, HeartbeatCadence, HeartbeatEnd, Repeat, WakeState};
+use chasm_protocol::{Repeat, WakeState, Wakeup, WakeupCadence, WakeupEnd};
 use chrono::{DateTime, Local, TimeZone};
 use rusqlite::{Connection, OptionalExtension, Row, TransactionBehavior, params};
 
@@ -166,7 +166,7 @@ impl Zone {
     }
 }
 
-/// Recomputes, as of `now`, when each live cron heartbeat and cron watch
+/// Recomputes, as of `now`, when each live cron wake-up and cron watch
 /// next falls due, for the local time zone in force. A slot due already is
 /// left to fire. The sessions whose schedules moved.
 pub(crate) fn rezone(db: &mut Connection, now: i64) -> rusqlite::Result<Vec<String>> {
@@ -346,7 +346,7 @@ pub fn pass(shared: &Arc<Shared>, now: i64) -> Result<Duration, String> {
         shared.engine().control_changed(session);
     }
     // A session deleted outright (discarded, its history deleted) takes its
-    // heartbeats with it.
+    // wake-ups with it.
     shared
         .db()
         .execute(
@@ -394,12 +394,12 @@ pub fn pass(shared: &Arc<Shared>, now: i64) -> Result<Duration, String> {
     Ok(until.min(tick))
 }
 
-fn parse_cadence(text: &str) -> rusqlite::Result<HeartbeatCadence> {
+fn parse_cadence(text: &str) -> rusqlite::Result<WakeupCadence> {
     serde_json::from_str(text).map_err(|e| rusqlite::Error::ToSqlConversionFailure(Box::new(e)))
 }
 
-/// Ends the heartbeats that expired, and makes pending wakes of the slots
-/// that fell due, as of `now`: the sessions whose heartbeats changed.
+/// Ends the wake-ups that expired, and makes pending wakes of the slots
+/// that fell due, as of `now`: the sessions whose wake-ups changed.
 fn fall_due(db: &mut Connection, now: i64) -> rusqlite::Result<Vec<String>> {
     let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
     let mut touched: Vec<String> = {
@@ -499,7 +499,7 @@ pub(crate) fn ready(
     })
 }
 
-/// Admits the pending wake of heartbeat `id` if its session is ready:
+/// Admits the pending wake of wake-up `id` if its session is ready:
 /// whether it did.
 fn admit(shared: &Arc<Shared>, id: &str, session: &str, now: i64) -> Result<bool, String> {
     let sql = |e: rusqlite::Error| e.to_string();
@@ -537,7 +537,7 @@ fn admit(shared: &Arc<Shared>, id: &str, session: &str, now: i64) -> Result<bool
             return Ok(false);
         }
         if beat.expires_ms.is_some_and(|at| at <= now) {
-            end(&tx, id, HeartbeatEnd::Expired {}, now).map_err(sql)?;
+            end(&tx, id, WakeupEnd::Expired {}, now).map_err(sql)?;
             tx.commit().map_err(sql)?;
             shared.engine().control_changed(session);
             return Ok(false);
@@ -554,7 +554,7 @@ fn admit(shared: &Arc<Shared>, id: &str, session: &str, now: i64) -> Result<bool
             .and_then(|r| serde_json::from_str(&r).ok())
             .unwrap_or_default();
         let source = PromptSource::Chasm {
-            reason: ChasmSource::Heartbeat {
+            reason: ChasmSource::Wakeup {
                 id: beat.id.clone(),
                 name: beat.name.clone(),
                 once,
@@ -580,7 +580,7 @@ fn admit(shared: &Arc<Shared>, id: &str, session: &str, now: i64) -> Result<bool
         .map_err(sql)?;
         if queued.is_err() {
             // Retry after a stop or once the harness is available.
-            // Archiving the session ends the heartbeat.
+            // Archiving the session ends the wake-up.
             return Ok(false);
         }
         tx.execute(
@@ -589,9 +589,9 @@ fn admit(shared: &Arc<Shared>, id: &str, session: &str, now: i64) -> Result<bool
         )
         .map_err(sql)?;
         if once {
-            end(&tx, id, HeartbeatEnd::Fired {}, now).map_err(sql)?;
+            end(&tx, id, WakeupEnd::Fired {}, now).map_err(sql)?;
         } else if beat.max_runs.is_some_and(|max| run >= max) {
-            end(&tx, id, HeartbeatEnd::MaxRuns {}, now).map_err(sql)?;
+            end(&tx, id, WakeupEnd::MaxRuns {}, now).map_err(sql)?;
         }
         tx.commit().map_err(sql)?;
     }
@@ -601,31 +601,31 @@ fn admit(shared: &Arc<Shared>, id: &str, session: &str, now: i64) -> Result<bool
     Ok(true)
 }
 
-fn end_text(end: HeartbeatEnd) -> &'static str {
+fn end_text(end: WakeupEnd) -> &'static str {
     match end {
-        HeartbeatEnd::Fired {} => "fired",
-        HeartbeatEnd::Removed {} => "removed",
-        HeartbeatEnd::Expired {} => "expired",
-        HeartbeatEnd::MaxRuns {} => "max_runs",
-        HeartbeatEnd::Archived {} => "archived",
-        HeartbeatEnd::FolderGone {} => "folder_gone",
+        WakeupEnd::Fired {} => "fired",
+        WakeupEnd::Removed {} => "removed",
+        WakeupEnd::Expired {} => "expired",
+        WakeupEnd::MaxRuns {} => "max_runs",
+        WakeupEnd::Archived {} => "archived",
+        WakeupEnd::FolderGone {} => "folder_gone",
     }
 }
 
-fn parse_end(text: &str) -> Option<HeartbeatEnd> {
+fn parse_end(text: &str) -> Option<WakeupEnd> {
     Some(match text {
-        "fired" => HeartbeatEnd::Fired {},
-        "removed" => HeartbeatEnd::Removed {},
-        "expired" => HeartbeatEnd::Expired {},
-        "max_runs" => HeartbeatEnd::MaxRuns {},
-        "archived" => HeartbeatEnd::Archived {},
-        "folder_gone" => HeartbeatEnd::FolderGone {},
+        "fired" => WakeupEnd::Fired {},
+        "removed" => WakeupEnd::Removed {},
+        "expired" => WakeupEnd::Expired {},
+        "max_runs" => WakeupEnd::MaxRuns {},
+        "archived" => WakeupEnd::Archived {},
+        "folder_gone" => WakeupEnd::FolderGone {},
         _ => return None,
     })
 }
 
-/// Ends heartbeat `id`, dropping its pending wake.
-fn end(tx: &Connection, id: &str, why: HeartbeatEnd, now: i64) -> rusqlite::Result<()> {
+/// Ends wake-up `id`, dropping its pending wake.
+fn end(tx: &Connection, id: &str, why: WakeupEnd, now: i64) -> rusqlite::Result<()> {
     tx.execute(
         "UPDATE schedules SET ended = ?2, ended_ms = ?3, pending_ms = NULL, next_ms = NULL \
          WHERE id = ?1 AND ended IS NULL",
@@ -634,8 +634,8 @@ fn end(tx: &Connection, id: &str, why: HeartbeatEnd, now: i64) -> rusqlite::Resu
     .map(drop)
 }
 
-/// Ends every live heartbeat of `session`, which is archived, for
-/// [`restore_session`] to bring back: how many wake-ups and how many
+/// Ends every live wake-up of `session`, which is archived, for
+/// [`restore_session`] to bring back: how many that wake once and how many
 /// recurring ones.
 pub(crate) fn hold_session(
     tx: &Connection,
@@ -656,7 +656,7 @@ pub(crate) fn hold_session(
     Ok((once, ended.len() as u32 - once))
 }
 
-/// Brings back the heartbeats the archive of `session` ended, as of `now`:
+/// Brings back the wake-ups the archive of `session` ended, as of `now`:
 /// how many wake-ups fell due meanwhile, which fire at once. A recurring one
 /// goes on from its next slot. With the session's folder `gone`, no agent
 /// can be woken there, so they end for that instead.
@@ -670,7 +670,7 @@ pub(crate) fn restore_session(
     if gone {
         tx.execute(
             &format!("UPDATE schedules SET ended = ?2, ended_ms = ?3, held_ms = NULL WHERE {HELD}"),
-            params![session, end_text(HeartbeatEnd::FolderGone {}), now],
+            params![session, end_text(WakeupEnd::FolderGone {}), now],
         )?;
         return Ok(0);
     }
@@ -700,7 +700,7 @@ pub(crate) fn restore_session(
     Ok(overdue)
 }
 
-/// Gives `to` the live heartbeats of `from`, whose conversation it carries
+/// Gives `to` the live wake-ups of `from`, whose conversation it carries
 /// on.
 pub(crate) fn move_session(tx: &Connection, from: &str, to: &str) -> rusqlite::Result<()> {
     tx.execute(
@@ -711,7 +711,7 @@ pub(crate) fn move_session(tx: &Connection, from: &str, to: &str) -> rusqlite::R
     .map(drop)
 }
 
-/// Deletes heartbeats that ended before `cutoff`, but not those that come
+/// Deletes wake-ups that ended before `cutoff`, but not those that come
 /// back when their session is restored.
 pub(crate) fn prune(tx: &Connection, cutoff: i64) -> rusqlite::Result<usize> {
     tx.execute(
@@ -724,10 +724,10 @@ pub(crate) fn prune(tx: &Connection, cutoff: i64) -> rusqlite::Result<usize> {
 const COLUMNS: &str = "id, name, prompt, cadence, created_ms, next_ms, pending_ms, runs, \
                        max_runs, expires_ms, last_coalesced_ms, ended, ended_ms";
 
-fn from_row(r: &Row) -> rusqlite::Result<Heartbeat> {
+fn from_row(r: &Row) -> rusqlite::Result<Wakeup> {
     let ended: Option<String> = r.get(11)?;
     let ended_ms: Option<i64> = r.get(12)?;
-    Ok(Heartbeat {
+    Ok(Wakeup {
         id: r.get(0)?,
         name: r.get(1)?,
         prompt: r.get(2)?,
@@ -744,7 +744,7 @@ fn from_row(r: &Row) -> rusqlite::Result<Heartbeat> {
     })
 }
 
-fn load(db: &Connection, id: &str) -> rusqlite::Result<Option<Heartbeat>> {
+fn load(db: &Connection, id: &str) -> rusqlite::Result<Option<Wakeup>> {
     db.query_row(
         &format!("SELECT {COLUMNS} FROM schedules WHERE id = ?1"),
         [id],
@@ -753,14 +753,14 @@ fn load(db: &Connection, id: &str) -> rusqlite::Result<Option<Heartbeat>> {
     .optional()
 }
 
-/// The heartbeats of `session`: live ones by next slot, then ended ones,
+/// The wake-ups of `session`: live ones by next slot, then ended ones,
 /// latest first.
-pub(crate) fn list(db: &Connection, session: &str) -> rusqlite::Result<Vec<Heartbeat>> {
+pub(crate) fn list(db: &Connection, session: &str) -> rusqlite::Result<Vec<Wakeup>> {
     let mut stmt = db.prepare(&format!(
         "SELECT {COLUMNS} FROM schedules WHERE kind = 'heartbeat' AND session_id = ?1 \
          ORDER BY ended IS NOT NULL, COALESCE(next_ms, pending_ms, 0), ended_ms DESC, id"
     ))?;
-    let mut beats: Vec<Heartbeat> = stmt
+    let mut beats: Vec<Wakeup> = stmt
         .query_map([session], from_row)?
         .collect::<Result<_, _>>()?;
     for beat in beats.iter_mut().filter(|b| b.runs > 0) {
@@ -775,7 +775,7 @@ pub(crate) fn list(db: &Connection, session: &str) -> rusqlite::Result<Vec<Heart
 pub(crate) fn started(
     db: &Connection,
     session: &str,
-    beats: &mut [Heartbeat],
+    beats: &mut [Wakeup],
     live: &chasm_model::LiveState,
 ) -> rusqlite::Result<()> {
     let latest = crate::command::turn_key(live.last_turn);
@@ -803,7 +803,7 @@ pub(crate) fn started(
     Ok(())
 }
 
-/// How far the latest wake prompt of heartbeat `id` has got, before it
+/// How far the latest wake prompt of wake-up `id` has got, before it
 /// starts a turn: a prompt whose write failed or was never made is no
 /// longer on its way. Whether a written one has started its turn is
 /// [`started`]'s to say.
@@ -828,27 +828,27 @@ fn wake_state(db: &Connection, session: &str, id: &str) -> rusqlite::Result<Opti
     })
 }
 
-/// The most live heartbeats a live snapshot carries.
+/// The most live wake-ups a live snapshot carries.
 const SNAPSHOT_LIVE: usize = 50;
-/// The most ended heartbeats a live snapshot carries.
+/// The most ended wake-ups a live snapshot carries.
 const SNAPSHOT_ENDED: usize = 20;
 /// The longest prompt a live snapshot carries, in characters; a longer one
-/// is cut and ends in [`CUT`], and its whole is in `FetchReq::Heartbeats`.
+/// is cut and ends in [`CUT`], and its whole is in `FetchReq::Wakeups`.
 const SNAPSHOT_PROMPT: usize = 400;
 const CUT: char = '\u{2026}';
 
-/// What a live snapshot shows of `session`'s heartbeats: the first
+/// What a live snapshot shows of `session`'s wake-ups: the first
 /// [`SNAPSHOT_LIVE`] live ones and the latest [`SNAPSHOT_ENDED`] that ended,
 /// their prompts cut to [`SNAPSHOT_PROMPT`] characters, so that however many
 /// a session has, the snapshot stays far from the frame limit.
-pub(crate) fn recent(db: &Connection, session: &str) -> rusqlite::Result<Vec<Heartbeat>> {
+pub(crate) fn recent(db: &Connection, session: &str) -> rusqlite::Result<Vec<Wakeup>> {
     Ok(capped(list(db, session)?))
 }
 
-fn capped(mut beats: Vec<Heartbeat>) -> Vec<Heartbeat> {
+fn capped(mut beats: Vec<Wakeup>) -> Vec<Wakeup> {
     let live = beats.iter().take_while(|b| b.ended.is_none()).count();
     let ended = (beats.len() - live).min(SNAPSHOT_ENDED);
-    let mut kept: Vec<Heartbeat> = beats.drain(..live.min(SNAPSHOT_LIVE)).collect();
+    let mut kept: Vec<Wakeup> = beats.drain(..live.min(SNAPSHOT_LIVE)).collect();
     kept.extend(
         beats
             .into_iter()
@@ -864,12 +864,12 @@ fn capped(mut beats: Vec<Heartbeat>) -> Vec<Heartbeat> {
     kept
 }
 
-/// A heartbeat to add: what it sends, what it is called, how often it
+/// A wake-up to add: what it sends, what it is called, how often it
 /// fires and when it ends.
-pub(crate) struct NewHeartbeat<'a> {
+pub(crate) struct NewWakeup<'a> {
     pub prompt: &'a str,
     pub name: Option<&'a str>,
-    pub cadence: HeartbeatCadence,
+    pub cadence: WakeupCadence,
     pub expires_in_ms: Option<u64>,
     pub max_runs: Option<u32>,
 }
@@ -893,7 +893,7 @@ pub(crate) fn armed_in(session: SessionId, turn: TurnId) -> String {
 
 /// A wake-up armed in a turn, carrying its reports.
 #[derive(Clone, Debug, PartialEq)]
-pub(crate) struct WakeUp {
+pub(crate) struct ArmedWakeup {
     /// When it is due, or fired.
     pub due_ms: i64,
     pub reports: Vec<(ActionId, SessionId)>,
@@ -905,7 +905,7 @@ pub(crate) fn wake_ups(
     db: &Connection,
     armed_in: &str,
     since_ms: i64,
-) -> rusqlite::Result<Vec<WakeUp>> {
+) -> rusqlite::Result<Vec<ArmedWakeup>> {
     let mut stmt = db.prepare(
         "SELECT COALESCE(pending_ms, next_ms, ended_ms), reports FROM schedules \
          WHERE armed_in = ?1 AND kind = 'heartbeat' \
@@ -922,28 +922,28 @@ pub(crate) fn wake_ups(
         let Ok(reports) = serde_json::from_str(&reports) else {
             continue;
         };
-        wake_ups.push(WakeUp { due_ms, reports });
+        wake_ups.push(ArmedWakeup { due_ms, reports });
     }
     Ok(wake_ups)
 }
 
-/// Adds a heartbeat to `session` in `tx`: its ID, or why it can't be.
+/// Adds a wake-up to `session` in `tx`: its ID, or why it can't be.
 /// `carry` is for a wake-up only.
 pub(crate) fn add(
     tx: &Connection,
     session: &str,
-    heartbeat: NewHeartbeat<'_>,
+    wakeup: NewWakeup<'_>,
     created_by: Option<SessionId>,
     carry: Option<&Carry>,
     now: i64,
 ) -> rusqlite::Result<Result<String, String>> {
-    let NewHeartbeat {
+    let NewWakeup {
         prompt,
         name,
         cadence,
         expires_in_ms,
         max_runs,
-    } = heartbeat;
+    } = wakeup;
     if prompt.trim().is_empty() {
         return Ok(Err("the prompt is empty".into()));
     }
@@ -974,10 +974,10 @@ pub(crate) fn add(
         }
     }
     let (cadence, next) = match cadence {
-        HeartbeatCadence::Every { every_ms } if every_ms < MIN_EVERY_MS => {
+        WakeupCadence::Every { every_ms } if every_ms < MIN_EVERY_MS => {
             return Ok(Err("an interval is at least 1 minute".into()));
         }
-        HeartbeatCadence::Every { every_ms } => {
+        WakeupCadence::Every { every_ms } => {
             let Some(next) = i64::try_from(every_ms)
                 .ok()
                 .and_then(|every| now.checked_add(every))
@@ -986,7 +986,7 @@ pub(crate) fn add(
             };
             (cadence, next)
         }
-        HeartbeatCadence::Cron { cron } => {
+        WakeupCadence::Cron { cron } => {
             let cron = match normal_cron(&cron) {
                 Ok(cron) => cron,
                 Err(e) => return Ok(Err(e)),
@@ -995,12 +995,12 @@ pub(crate) fn add(
             let Some(next) = next_slot(&repeat, now, now) else {
                 return Ok(Err("the cron expression never matches".into()));
             };
-            (HeartbeatCadence::Cron { cron }, next)
+            (WakeupCadence::Cron { cron }, next)
         }
-        HeartbeatCadence::At { at_ms } if at_ms <= now => {
+        WakeupCadence::At { at_ms } if at_ms <= now => {
             return Ok(Err("that time has passed: give a later one".into()));
         }
-        HeartbeatCadence::At { at_ms } => (cadence, at_ms),
+        WakeupCadence::At { at_ms } => (cadence, at_ms),
     };
     if max_runs == Some(0) || expires_in_ms == Some(0) {
         return Ok(Err("a limit is at least 1".into()));
@@ -1055,9 +1055,9 @@ pub(crate) fn add(
     Ok(Err("cannot find a free ID".into()))
 }
 
-/// Ends the live heartbeat `id` of `session`: whether there was one. Only
-/// the ID names a heartbeat here: a name can come to belong to another one
-/// once the first has ended, so a client that knows a heartbeat by name
+/// Ends the live wake-up `id` of `session`: whether there was one. Only
+/// the ID names a wake-up here: a name can come to belong to another one
+/// once the first has ended, so a client that knows a wake-up by name
 /// resolves it to its ID when it asks.
 pub(crate) fn remove(tx: &Connection, session: &str, id: &str, now: i64) -> rusqlite::Result<bool> {
     let live: bool = tx.query_row(
@@ -1067,16 +1067,16 @@ pub(crate) fn remove(tx: &Connection, session: &str, id: &str, now: i64) -> rusq
         |r| r.get(0),
     )?;
     if live {
-        end(tx, id, HeartbeatEnd::Removed {}, now)?;
+        end(tx, id, WakeupEnd::Removed {}, now)?;
     }
     Ok(live)
 }
 
-/// Ends every live heartbeat of `session` for `why`.
+/// Ends every live wake-up of `session` for `why`.
 pub(crate) fn end_all(
     tx: &Connection,
     session: &str,
-    why: HeartbeatEnd,
+    why: WakeupEnd,
     now: i64,
 ) -> rusqlite::Result<()> {
     tx.execute(
@@ -1099,7 +1099,7 @@ pub(crate) fn local(ms: i64, now: i64) -> String {
 }
 
 /// The prompt a wake sends: `run` is this wake's number.
-fn wake_text(beat: &Heartbeat, run: u32, now: i64) -> String {
+fn wake_text(beat: &Wakeup, run: u32, now: i64) -> String {
     let Some(repeat) = beat.cadence.repeat() else {
         return format!(
             "Wake-up you set at {}:\n{}",
@@ -1116,7 +1116,7 @@ fn wake_text(beat: &Heartbeat, run: u32, now: i64) -> String {
         facts.push(format!("until {}", local(at, now)));
     }
     let remove_key = beat.name.as_deref().unwrap_or(&beat.id);
-    chasm_model::envelope::heartbeat_text(
+    chasm_model::envelope::wakeup_text(
         beat.name.as_deref(),
         remove_key,
         &facts.join(", "),
@@ -1132,12 +1132,12 @@ mod tests {
         next_slot(&Repeat::Every { every_ms }, anchor_ms, after_ms).unwrap()
     }
 
-    fn shown(id: usize, prompt: &str, ended: bool) -> Heartbeat {
-        Heartbeat {
+    fn shown(id: usize, prompt: &str, ended: bool) -> Wakeup {
+        Wakeup {
             id: format!("b{id}"),
             prompt: prompt.to_owned(),
-            ended: ended.then_some((HeartbeatEnd::Removed {}, 1)),
-            ..beat(HeartbeatCadence::Every { every_ms: 60_000 })
+            ended: ended.then_some((WakeupEnd::Removed {}, 1)),
+            ..beat(WakeupCadence::Every { every_ms: 60_000 })
         }
     }
 
@@ -1181,8 +1181,8 @@ mod tests {
     const S: &str = "01HZY3J9Q4K8M2N5P7R9T1V3W5";
     const MIN: i64 = 60_000;
 
-    fn arm(db: &Connection, cadence: HeartbeatCadence, expires_in_ms: Option<u64>) -> String {
-        let beat = NewHeartbeat {
+    fn arm(db: &Connection, cadence: WakeupCadence, expires_in_ms: Option<u64>) -> String {
+        let beat = NewWakeup {
             prompt: "p",
             name: None,
             cadence,
@@ -1192,25 +1192,25 @@ mod tests {
         add(db, S, beat, None, None, 0).unwrap().unwrap()
     }
 
-    fn get(db: &Connection, id: &str) -> Heartbeat {
+    fn get(db: &Connection, id: &str) -> Wakeup {
         load(db, id).unwrap().unwrap()
     }
 
     #[test]
     fn a_restore_brings_back_what_the_archive_ended_and_only_that() {
         let (_dir, mut db) = with_session();
-        let every = HeartbeatCadence::Every { every_ms: 600_000 };
+        let every = WakeupCadence::Every { every_ms: 600_000 };
         let removed = arm(&db, every.clone(), None);
         assert!(remove(&db, S, &removed, 1).unwrap());
-        let soon = arm(&db, HeartbeatCadence::At { at_ms: 5 * MIN }, None);
-        let later = arm(&db, HeartbeatCadence::At { at_ms: 90 * MIN }, None);
+        let soon = arm(&db, WakeupCadence::At { at_ms: 5 * MIN }, None);
+        let later = arm(&db, WakeupCadence::At { at_ms: 90 * MIN }, None);
         let beat = arm(&db, every.clone(), None);
         let expiring = arm(&db, every, Some(20 * MIN as u64));
 
         assert_eq!(hold_session(&db, S, MIN).unwrap(), (2, 2));
         for id in [&soon, &later, &beat, &expiring] {
             let ended = get(&db, id).ended;
-            assert_eq!(ended, Some((HeartbeatEnd::Archived {}, MIN)));
+            assert_eq!(ended, Some((WakeupEnd::Archived {}, MIN)));
         }
         // Nothing fires meanwhile, nor is it pruned with what ended.
         assert!(fall_due(&mut db, 61 * MIN).unwrap().is_empty());
@@ -1227,27 +1227,24 @@ mod tests {
         let beat = get(&db, &beat);
         assert_eq!((beat.pending_ms, beat.next_ms), (None, Some(70 * MIN)));
         let expired = get(&db, &expiring).ended;
-        assert_eq!(expired, Some((HeartbeatEnd::Expired {}, now)));
+        assert_eq!(expired, Some((WakeupEnd::Expired {}, now)));
 
         // Brought back once: the next restore finds what the next archive
         // ended.
         assert!(remove(&db, S, &beat.id, now).unwrap());
         assert_eq!(hold_session(&db, S, now).unwrap(), (2, 0));
         restore_session(&db, S, false, now).unwrap();
-        assert_eq!(
-            get(&db, &beat.id).ended,
-            Some((HeartbeatEnd::Removed {}, now))
-        );
+        assert_eq!(get(&db, &beat.id).ended, Some((WakeupEnd::Removed {}, now)));
     }
 
     #[test]
-    fn heartbeats_end_with_the_reason_when_their_folder_is_gone() {
+    fn wakeups_end_with_the_reason_when_their_folder_is_gone() {
         let (_dir, mut db) = with_session();
-        let id = arm(&db, HeartbeatCadence::At { at_ms: 5 * MIN }, None);
+        let id = arm(&db, WakeupCadence::At { at_ms: 5 * MIN }, None);
         hold_session(&db, S, MIN).unwrap();
         assert_eq!(restore_session(&db, S, true, 9 * MIN).unwrap(), 0);
         assert!(fall_due(&mut db, 9 * MIN).unwrap().is_empty());
-        let gone = Some((HeartbeatEnd::FolderGone {}, 9 * MIN));
+        let gone = Some((WakeupEnd::FolderGone {}, 9 * MIN));
         assert_eq!(get(&db, &id).ended, gone);
         // It isn't tried again.
         restore_session(&db, S, false, 9 * MIN).unwrap();
@@ -1291,7 +1288,7 @@ mod tests {
             cron: "0 9 * * *".into(),
         };
         let new_york = next_slot(&cron, 0, now).unwrap();
-        let beat = |id: &str, cadence: &HeartbeatCadence, next: i64| {
+        let beat = |id: &str, cadence: &WakeupCadence, next: i64| {
             db.execute(
                 "INSERT INTO schedules (id, kind, session_id, prompt, cadence, created_ms, \
                  anchor_ms, next_ms) VALUES (?1, 'heartbeat', ?2, 'p', ?3, 0, 0, ?4)",
@@ -1299,14 +1296,14 @@ mod tests {
             )
             .unwrap();
         };
-        let daily = HeartbeatCadence::Cron {
+        let daily = WakeupCadence::Cron {
             cron: "0 9 * * *".into(),
         };
         beat("cron", &daily, new_york);
         beat("due", &daily, now - 1);
         beat(
             "every",
-            &HeartbeatCadence::Every {
+            &WakeupCadence::Every {
                 every_ms: 3_600_000,
             },
             now + 5,
@@ -1422,8 +1419,8 @@ mod tests {
         assert_eq!(soonest([Err("a".into()), Err("b".into())]), TICK);
     }
 
-    fn beat(cadence: HeartbeatCadence) -> Heartbeat {
-        Heartbeat {
+    fn beat(cadence: WakeupCadence) -> Wakeup {
+        Wakeup {
             id: "k3x9ab".into(),
             name: None,
             prompt: "Check CI.".into(),

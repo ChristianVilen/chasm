@@ -1320,7 +1320,7 @@ pub(crate) fn archive_and_close(
     crate::worktree::withdrawn(shared, &withdrawn);
     for session in &archived {
         shared.publish(GlobalMsg::Disposition(*session));
-        // Archiving ended its heartbeats.
+        // Archiving ended its wake-ups.
         shared.engine().control_changed(&session.to_string());
         shared.engine().look(&session.to_string());
     }

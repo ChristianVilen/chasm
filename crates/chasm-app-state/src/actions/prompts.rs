@@ -543,7 +543,7 @@ mod tests {
             stash: Vec::new(),
             outbox: Vec::new(),
             resume_blocked: None,
-            heartbeats: Vec::new(),
+            wakeups: Vec::new(),
             ci_notices: Vec::new(),
             watches: Vec::new(),
             findings: Vec::new(),

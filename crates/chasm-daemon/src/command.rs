@@ -185,7 +185,7 @@ struct Effects {
     retired: Vec<SessionId>,
     /// A project's last harness changed.
     projects: bool,
-    /// A heartbeat was added or removed: the deadline thread looks again.
+    /// A wake-up was added or removed: the deadline thread looks again.
     schedule: bool,
     /// A rewind recorded, or begun if its files go back first.
     rewound: Option<(ActionId, bool)>,
@@ -371,9 +371,9 @@ enum Prep {
     ProjectIcon(Result<Option<chasm_protocol::ProjectIcon>, Rejection>),
     ProjectWork(project_close::Owners),
     CloseProject(project_close::PreparedClose),
-    /// The reports an `AddHeartbeat`'s wake-up carries on from the turn
+    /// The reports an `AddWakeup`'s wake-up carries on from the turn
     /// that armed it, if it carries any.
-    AddHeartbeat(Option<crate::schedule::Carry>),
+    AddWakeup(Option<crate::schedule::Carry>),
     /// An `AddWatch`'s spec, its programs and model found.
     AddWatch(Box<Result<chasm_protocol::WatchSpec, Rejection>>),
     /// What a `SetModel` or `SetEffort` the user picked is judged by, unless
@@ -421,10 +421,10 @@ impl Prep {
         *prepared
     }
 
-    /// What an `AddHeartbeat`'s wake-up carries on, if anything.
+    /// What an `AddWakeup`'s wake-up carries on, if anything.
     fn carry(self) -> Option<crate::schedule::Carry> {
         match self {
-            Prep::AddHeartbeat(carry) => carry,
+            Prep::AddWakeup(carry) => carry,
             _ => None,
         }
     }
@@ -753,13 +753,13 @@ fn prepare(shared: &Shared, action_id: ActionId, action: &Action) -> Result<Prep
         }
         // A wake-up an agent arms for itself, as it ends a turn other
         // agents wait on, carries their reports on.
-        Action::AddHeartbeat {
+        Action::AddWakeup {
             session,
-            cadence: chasm_protocol::HeartbeatCadence::At { .. },
+            cadence: chasm_protocol::WakeupCadence::At { .. },
             from: Some(from),
             ..
         } if from == session => {
-            prepared.kind = Prep::AddHeartbeat(crate::report::carry(shared, *session));
+            prepared.kind = Prep::AddWakeup(crate::report::carry(shared, *session));
         }
         Action::AddWatch {
             session, proposal, ..
@@ -1917,7 +1917,7 @@ fn decide(
         | Action::RemoveQueued { .. }
         | Action::RestoreQueued { .. }
         | Action::MoveQueued { .. } => composer::decide(env, fx, prepared, action)?,
-        Action::AddHeartbeat { .. } | Action::RemoveHeartbeat { .. } => {
+        Action::AddWakeup { .. } | Action::RemoveWakeup { .. } => {
             schedule::decide(env, fx, prepared, action)?
         }
         Action::AddWatch { .. }

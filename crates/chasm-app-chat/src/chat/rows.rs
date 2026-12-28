@@ -441,7 +441,7 @@ impl ChatView {
                 self.status_item_card(&item.id, file, cx)
             }
             ItemBody::ToolCall { .. } => {
-                match super::heartbeats::wake_up_set(&item.body)
+                match super::wakeups::wake_up_set(&item.body)
                     .and_then(|id| self.wake_up_row(id, cx))
                 {
                     Some(row) => row,

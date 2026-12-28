@@ -125,8 +125,8 @@ fn usage_limit(
         })
     })?;
     // One too far off to have a date never comes.
-    let next = (limit.resets_at_ms)
-        .filter(|&at| at > now && !super::heartbeats::clock(at, now).is_empty());
+    let next =
+        (limit.resets_at_ms).filter(|&at| at > now && !super::wakeups::clock(at, now).is_empty());
     Some((limit, next))
 }
 
