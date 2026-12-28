@@ -7,14 +7,15 @@
 //! in [`ToChat`] until the chat shows and has its draft from chasmd.
 //!
 //! Text is sent only to a chat on screen, as a message of its own that
-//! leaves the draft alone, and the terminal keeps the keys. The selection
-//! goes once chasmd took the message.
+//! leaves the draft alone, and the terminal keeps the keys. It steers a
+//! running turn or is queued as the composer's Enter would have it. The
+//! selection goes once chasmd took the message.
 
 use std::rc::Rc;
 
 use chasm_model::{Attachment, SessionId, TerminalId, TerminalSource};
+use chasm_protocol::ActResult;
 use chasm_protocol::layout::Node;
-use chasm_protocol::{ActResult, SendMode};
 use chasm_terminal_view::Missing;
 use gpui::{
     App, AppContext as _, AsyncApp, Context, Entity, Focusable as _, SharedString, Task,
@@ -372,12 +373,13 @@ impl Shell {
         if let Some(why) = chat.read(cx).refuses_message(cx) {
             return Err(why);
         }
-        let queued = chat.read(cx).queues_message(cx);
+        let mode = chat.read(cx).enter_mode(cx);
         let id = self.actions.update(cx, |actions, cx| {
             let (what, files) = (Busy::Output(session), vec![file]);
-            actions.send_prompt(what, String::new(), files, SendMode::Queue, cx)
+            actions.send_prompt(what, String::new(), files, mode, cx)
         });
         let id = id.ok_or_else(|| self.away(cx))?;
+        let queued = chat.read(cx).queues(id, cx);
         let (answer, answered) = async_channel::bounded(1);
         let me = cx.weak_entity();
         self.hub.update(cx, |hub, _| {

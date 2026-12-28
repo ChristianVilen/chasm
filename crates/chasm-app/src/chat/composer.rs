@@ -377,6 +377,15 @@ impl Turn {
             }),
         }
     }
+
+    /// How a prompt meant to go as `mode` is sent: a steer needs a turn to
+    /// land in; without one it is a prompt.
+    fn send_mode(&self, mode: SendMode) -> SendMode {
+        match (mode, self.running) {
+            (SendMode::Steer, None) => SendMode::Queue,
+            (mode, _) => mode,
+        }
+    }
 }
 
 /// What a step of the composer's undo history did to the draft's chips.
@@ -653,10 +662,19 @@ impl ChatView {
         Some(format!("{}.", crate::actions::capitalized(&why)))
     }
 
-    /// Whether a message sent now waits: behind a turn, a prompt on its way
-    /// or the worktree's setup.
-    pub(crate) fn queues_message(&self, cx: &App) -> bool {
-        self.show_follow_up(&Turn::of(self.live_ref(cx))) || self.setup_row().is_some()
+    /// How the composer's Enter sends a prompt now.
+    pub(crate) fn enter_mode(&self, cx: &App) -> SendMode {
+        Turn::of(self.live_ref(cx)).send_mode(keymap::prompt_keys(cx).mode)
+    }
+
+    /// Whether the prompt `id`, just sent, waits in the queue rather than
+    /// going to the agent now.
+    pub(crate) fn queues(&self, id: chasm_model::ActionId, cx: &App) -> bool {
+        self.live_ref(cx).is_some_and(|live| {
+            let prompts = &self.actions.read(cx).prompts;
+            let going = prompts.transcript(self.session, live, self.gate());
+            !going.iter().any(|p| p.id == id)
+        })
     }
 
     /// Opens, updates or closes the completion menu for the word at the
@@ -2284,11 +2302,7 @@ impl ChatView {
             self.follow_sent(cx);
             return;
         }
-        // A steer needs a turn to land in; without one it is a prompt.
-        let mode = match (mode, turn.running) {
-            (SendMode::Steer, None) => SendMode::Queue,
-            (mode, _) => mode,
-        };
+        let mode = turn.send_mode(mode);
         let session = self.session;
         if self.actions.update(cx, |a, cx| a.send(session, mode, cx)) {
             // Sent images are drawn as they went; their marks are done.

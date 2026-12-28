@@ -34,7 +34,9 @@ If a command is still running in a popup, the popup stays open and the chip is a
 To send the text without writing anything, select it and press `⌘↩` (`Ctrl+Alt+Enter` on Linux and Windows), or right-click and choose **Send to 'Fix login'**. It goes to the chat as a message of its own:
 
 - What you've typed or attached in that chat's draft stays there and isn't sent.
-- An idle agent starts on it. If the agent is working, the message is queued. A short notice names the chat and says which.
+- An idle agent starts on it. If the agent is working, the message does what `Enter` does in that chat: it steers the running turn, or is queued if you've set `Enter` to `send` under `keys.composer` in [Configuration](/configuration/).
+- If the agent is waiting for an answer or an approval, the message doesn't answer or deny it, and the request stays open.
+- A short notice names the chat and says whether the message was sent or queued.
 - The terminal keeps the keyboard, and the selection is cleared once the message is sent. If it can't be sent, the selection stays and Chasm says why.
 
 It's only sent to a chat you can see: one beside the terminal in its tab, or under its popup. If there are several, it's the one you used last. If there's none, for example while the terminal is zoomed, the key does what **Add to 'Fix login'** does, and the menu doesn't offer **Send to**.

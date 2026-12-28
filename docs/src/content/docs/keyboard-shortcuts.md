@@ -209,7 +209,7 @@ To use other keys, bind `terminal-page-up`, `terminal-page-down`, `terminal-top`
 | --- | --- | --- |
 | Send the selected text to the chat beside the terminal | `⌘↩` | `Ctrl+Alt+Enter` |
 
-- The text goes as a message of its own, and the chat's draft stays as it is. It's queued if the agent is working. See [Send output to an agent](/terminals/#send-it-at-once).
+- The text goes as a message of its own, and the chat's draft stays as it is. If the agent is working, it steers the running turn, or is queued if you've [set `Enter` to queue](/terminals/#send-it-at-once). See [Send output to an agent](/terminals/#send-it-at-once).
 - It works while a terminal has focus and text is selected in it. Otherwise the key keeps its meaning: without a selection it goes to the program, and in a prompt `⌘↩` sends the prompt.
 
 To use another key, bind `terminal-send-to-chat` under `keys.direct` in [Configuration](/configuration/).
