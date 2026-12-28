@@ -2585,10 +2585,16 @@ impl ChatView {
         } else if sync.superseded() {
             Some(hint_text("Restart Chasm to send", style::accent()))
         } else if sync.offline() {
-            Some(hint_text(
-                "Offline: the draft is saved once chasmd is back",
-                style::wait(),
-            ))
+            let hub = self.hub.read(cx);
+            let server = crate::hosts::HostRegistry::try_global(cx);
+            let says = match server.filter(|_| !hub.host().is_local()) {
+                Some(hosts) => {
+                    let name = hosts.read(cx).host_display_name(hub.host());
+                    format!("{name} isn’t connected: the draft is saved once it is back")
+                }
+                None => "Offline: the draft is saved once Chasm reconnects".to_owned(),
+            };
+            Some(hint_text(says, style::wait()))
         } else if answering.is_some() {
             None
         } else if editing {
