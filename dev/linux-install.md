@@ -58,11 +58,12 @@ Open **chasm** from the applications menu or run `~/.local/lib/chasm/chasm-app`.
 Add `~/.local/bin` to your shell's PATH
 if needed, then run `chasm ctl channel` to see the channel and its paths.
 
-From a source checkout, `just install` builds the release binaries first.
-It also needs WebKitGTK 4.1 and GTK 3's development files
+From a source checkout, `just install` first builds the release binaries from
+a copy of the checkout, uncommitted changes included, in `chasm-install` in
+its git directory. It also needs WebKitGTK 4.1 and GTK 3's development files
 (`libwebkit2gtk-4.1-dev` and `libgtk-3-dev` on Ubuntu). Use
-`just install --no-build` to install existing binaries from
-`target/release` with the page helper built for that `chasm-app`.
+`just install --no-build` to install the binaries built last, by an install
+or in `target/release`, with the page helper built for that `chasm-app`.
 With [cargo-about](https://github.com/EmbarkStudios/cargo-about) 0.9.3
 installed, the installation also gets `THIRD_PARTY_LICENSES`, the notices of
 the crates Chasm uses. Without it, the installer warns and leaves that file

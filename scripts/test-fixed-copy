@@ -1,0 +1,84 @@
+#!/usr/bin/env bash
+# Test the copy of the checkout that scripts/install builds from, in a
+# throwaway repository.
+set -euo pipefail
+# Not the repository of a git hook this runs in.
+while IFS= read -r name; do unset "$name"; done < <(git rev-parse --local-env-vars)
+# shellcheck source=scripts/lib/fixed-copy.sh
+source "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/lib/fixed-copy.sh"
+
+tmp="$(cd "$(mktemp -d)" && pwd -P)"
+trap 'rm -rf "$tmp"' EXIT
+fail() {
+  echo "test-fixed-copy: $*" >&2
+  exit 1
+}
+commit() { git -C "$1" -c user.name=t -c user.email=t@t -c core.hooksPath=/dev/null commit -qm "$2"; }
+
+git init -q "$tmp/main"
+printf 'target\nignored\n' >"$tmp/main/.gitignore"
+echo one >"$tmp/main/changed"
+echo same >"$tmp/main/same"
+echo gone >"$tmp/main/gone"
+git -C "$tmp/main" add -A
+commit "$tmp/main" first
+git -C "$tmp/main" worktree add -q "$tmp/linked"
+
+for root in "$tmp/main" "$tmp/linked"; do
+  # Staged, unstaged, untracked, deleted and ignored.
+  echo staged >"$root/changed"
+  git -C "$root" add changed
+  echo unstaged >"$root/changed"
+  echo new >"$root/new file"
+  rm "$root/gone"
+  echo x >"$root/ignored"
+  state() { git -C "$root" status --porcelain; git -C "$root" ls-files -s; git -C "$root" count-objects; }
+  before="$(state)"
+  take_fixed_copy "$root"
+  copy=$fixed_copy
+  exec 9>&-
+  [[ "$(state)" == "$before" ]] || fail "taking a copy changed $root"
+  diff -r -x .git -x ignored "$root" "$copy" || fail "the copy differs"
+  [[ "$fixed_copy_time" == "$(git -C "$root" log -1 --format=%ct)" ]] || fail "wrong commit time"
+
+  # An unchanged file keeps its time, a damaged copy is put right, and the
+  # build's target stays.
+  touch -t 202001010000 "$copy/same"
+  mkdir "$copy/target"
+  echo built >"$copy/target/built"
+  take_fixed_copy "$root"
+  exec 9>&-
+  touch "$tmp/taken"
+  echo broken >"$copy/changed"
+  rm "$copy/new file"
+  echo stray >"$copy/stray"
+  echo garbage >"$(dirname "$copy")/index"
+  touch "$(dirname "$copy")/index.lock"
+  take_fixed_copy "$root"
+  exec 9>&-
+  diff -r -x .git -x ignored -x target "$root" "$copy" || fail "the copy wasn't repaired"
+  [[ -f "$copy/target/built" ]] || fail "the target directory was removed"
+  touch "$tmp/taken"
+  sleep 1
+  echo two >"$root/changed"
+  take_fixed_copy "$root"
+  exec 9>&-
+  [[ "$(cat "$copy/changed")" == two ]] || fail "a later change is missing"
+  [[ "$copy/changed" -nt "$tmp/taken" && "$tmp/taken" -nt "$copy/same" ]] ||
+    fail "the wrong files were written again"
+
+  # While git updates the checkout, taking a copy waits.
+  lock="$(git -C "$root" rev-parse --absolute-git-dir)/index.lock"
+  touch "$lock"
+  (
+    echo three >"$root/changed"
+    sleep 1
+    echo four >"$root/same"
+    rm "$lock"
+  ) &
+  take_fixed_copy "$root"
+  exec 9>&-
+  wait
+  [[ "$(cat "$copy/changed" "$copy/same")" == $'three\nfour' ]] || fail "took a half-updated checkout"
+done
+[[ "$(git -C "$tmp/main" worktree list | wc -l)" -eq 2 ]] || fail "the copy is listed as a worktree"

@@ -5,7 +5,7 @@ set -euo pipefail
 usage() {
   if [[ $(uname -s) == Linux ]]; then
     "$root/scripts/install-linux" --help
-    echo "scripts/install builds from source. Pass --no-build to use target/release."
+    echo "scripts/install builds a copy of the checkout. Pass --no-build to use the binaries built last."
     return
   fi
   cat <<'USAGE'
@@ -14,7 +14,9 @@ Usage: scripts/install [--channel CHANNEL] [--dest DIR] [--bin-dir DIR]
        scripts/install --uninstall [--channel CHANNEL] [--dest DIR]
                        [--bin-dir DIR]
 
-Builds the release bundle with scripts/package straight into DIR, which
+Copies the checkout, uncommitted changes included, into its git directory
+(chasm-install), so that a merge into it during the build does no harm.
+Builds the release bundle there with scripts/package straight into DIR, which
 replaces an installed one in one rename, so running sessions keep going,
 and registers it with LaunchServices, so Finder and the Dock see its
 current Info.plist and icon. Then, with the installed bundle's chasm, it installs or refreshes the
@@ -37,7 +39,8 @@ channel's data (`chasm ctl channel` prints where) stays.
   --channel CHANNEL  default stable
   --dest DIR         default ~/Applications
   --bin-dir DIR      default ~/.local/bin
-  --no-build         use the binaries already in target/release
+  --no-build         use the binaries built last, by an install or in
+                     target/release
   --no-symbols       leave the debug symbols out of the bundle: about
                      270 MB smaller, but panic backtraces name only
                      functions, not file:line (the panic's own location
@@ -76,6 +79,29 @@ while (($#)); do
   esac
   shift
 done
+
+# Sets `from` to the directory to build and install from. Build in it, so that
+# rustup reads its rust-toolchain.toml.
+choose_source() {
+  from="$root"
+  # Sources outside a repository are built in place.
+  [[ -e "$root/.git" ]] || return 0
+  # shellcheck source=scripts/lib/fixed-copy.sh
+  source "$root/scripts/lib/fixed-copy.sh"
+  if $build; then
+    take_fixed_copy "$root"
+    # The builds name target/, and mbx leaves a named directory alone. Without
+    # the name it makes target/ a link into its cache, which it prunes.
+    (cd "$fixed_copy" && env -u CARGO_TARGET_DIR cargo metadata --no-deps \
+      --format-version 1 >/dev/null 9>&-)
+  else
+    find_fixed_copy "$root"
+    [[ "$fixed_copy/target/release/chasm" -nt "$root/target/release/chasm" ]] || return 0
+  fi
+  from="$fixed_copy"
+  export CHASM_BUILD_SEQ="${CHASM_BUILD_SEQ:-$fixed_copy_time}"
+}
+
 if [[ $(uname -s) == Linux ]]; then
   $symbols || die "--no-symbols applies only to macOS bundles"
   if $uninstall && ! $build; then usage >&2; exit 2; fi
@@ -84,15 +110,16 @@ if [[ $(uname -s) == Linux ]]; then
   if $uninstall; then
     exec "$root/scripts/install-linux" --uninstall "${args[@]}"
   fi
+  choose_source
   if $build; then
-    export CARGO_TARGET_DIR="$root/target"
-    export CHASM_BUILD_SEQ="${CHASM_BUILD_SEQ:-$(git -C "$root" log -1 --format=%ct)}"
+    export CARGO_TARGET_DIR="$from/target"
+    export CHASM_BUILD_SEQ="${CHASM_BUILD_SEQ:-$(git -C "$from" log -1 --format=%ct)}"
     # Keep GPUI features out of the daemon build.
-    cargo build --manifest-path "$root/Cargo.toml" --release --locked -p chasm -p chasm-daemon -p chasm-shim
+    (cd "$from" && cargo build --release --locked -p chasm -p chasm-daemon -p chasm-shim 9>&-)
     # The installation needs the WebKit page helper built with the app.
-    CHASM_REQUIRE_WEBKIT=1 cargo build --manifest-path "$root/Cargo.toml" --release --locked -p chasm-app
+    (cd "$from" && CHASM_REQUIRE_WEBKIT=1 cargo build --release --locked -p chasm-app 9>&-)
   fi
-  exec "$root/scripts/install-linux" --from-checkout "${args[@]}"
+  exec "$from/scripts/install-linux" --from-checkout "${args[@]}"
 fi
 dest=${dest:-"$HOME/Applications"}
 # shellcheck source=scripts/release-bundle
@@ -169,7 +196,9 @@ fi
 package=(--channel "$channel" --out "$dest")
 $build || package+=(--no-build)
 $symbols || package+=(--no-symbols)
-"$root/scripts/package" "${package[@]}" >/dev/null
+choose_source
+(cd "$from" && scripts/package "${package[@]}" >/dev/null 9>&-)
+exec 9>&-
 # LaunchServices caches a bundle's Info.plist, including its icon; a bundle
 # swapped in at the same path keeps the old entry until it is registered.
 /System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister \
