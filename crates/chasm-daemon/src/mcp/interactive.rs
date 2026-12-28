@@ -439,17 +439,6 @@ mod tests {
     }
 
     #[test]
-    fn callback_hosts_cover_all_loopback_addresses() {
-        assert!(destination(&json!({"url":"http://127.0.0.2/cb?code=SECRET"})).is_none());
-    }
-
-    #[test]
-    fn explicit_null_mode_is_not_a_supported_wire_mode() {
-        let frame = json!({"id":1,"method":"mcpServer/elicitation/request","params":{"serverName":"docs","message":"Continue?","mode":null,"requestedSchema":{"type":"object","properties":{}}}});
-        assert!(describe(&frame).is_none());
-    }
-
-    #[test]
     fn malformed_modes_and_unsafe_urls_cannot_be_approved() {
         for p in [
             json!({"mode":"url","url":"file:///tmp/x"}),

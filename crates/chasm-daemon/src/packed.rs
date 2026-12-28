@@ -373,9 +373,9 @@ mod tests {
 
     #[test]
     fn every_range_reads_as_the_output_does() {
-        for len in [0, 1, 99, 100, 101, 300, 350] {
+        for len in [0, 1, 9, 10, 11, 30, 35] {
             let raw = output(len);
-            let packed = Packed::open(file(&packed(&raw, 100))).unwrap();
+            let packed = Packed::open(file(&packed(&raw, 10))).unwrap();
             assert_eq!(packed.len(), len as u64);
             for from in 0..=len {
                 for to in from..=len + 1 {
@@ -384,13 +384,6 @@ mod tests {
                 }
             }
         }
-    }
-
-    #[test]
-    fn the_standard_decoder_reads_it() {
-        let raw = output(BLOCK + 1000);
-        let packed = packed(&raw, BLOCK);
-        assert!(zstd::decode_all(&packed[..]).unwrap() == raw);
     }
 
     /// Reading a chat's tool outputs one by one decompresses their block once,

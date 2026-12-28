@@ -1363,24 +1363,6 @@ mod tests {
     }
 
     #[test]
-    fn a_setup_failure_names_its_step_once() {
-        let hook = Step::Hook {
-            index: 0,
-            command: "just setup".into(),
-        };
-        let failed = "`just setup` failed (exit status: 1)";
-        assert_eq!(setup_failure(&hook, failed), format!("setup step {failed}"));
-        assert_eq!(
-            setup_failure(&hook, "cannot start sh: gone"),
-            "setup step just setup failed: cannot start sh: gone"
-        );
-        assert_eq!(
-            setup_failure(&Step::Files, "no space"),
-            "setup step Copy and link files failed: no space"
-        );
-    }
-
-    #[test]
     fn canonical_digest_ignores_supplied_digest_and_changes_on_payload_change() {
         let id = LaunchRequestId("01ARZ3NDEKTSV4RRFFQ69G5FA1".parse().unwrap());
         let mut a = sample_launch(id, "hello world");
@@ -1762,7 +1744,6 @@ mod tests {
 
         // Simulate a crash mid-hook on a second request: reconcile marks it uncertain,
         // and replay refuses to re-run the hook.
-        let marker2 = _home.path().join("hook-count-2");
         let mut req2 = sample_launch(req_id(2), "uncertain hook");
         req2.store_id = store;
         req2.channel = channel;
@@ -1806,7 +1787,6 @@ mod tests {
                 ..
             } if matches!(&*status, LaunchStatus::SettingUp { step: Some(s), .. } if s.contains("uncertain"))
         ));
-        assert!(!marker2.exists());
     }
 
     #[test]

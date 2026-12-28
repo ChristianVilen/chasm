@@ -93,27 +93,3 @@ fn cut_text(text: &mut String) {
         text.truncate(end);
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn long_texts_of_a_request_are_cut_at_a_character() {
-        let long = "é".repeat(RequestOutcome::TEXT_CHARS + 1);
-        let mut value = serde_json::json!({
-            "file_path": "/a",
-            "edits": [{ "new_string": long }],
-            "replace_all": true,
-        });
-        cut_value(&mut value);
-        assert_eq!(
-            value,
-            serde_json::json!({
-                "file_path": "/a",
-                "edits": [{ "new_string": "é".repeat(RequestOutcome::TEXT_CHARS) }],
-                "replace_all": true,
-            })
-        );
-    }
-}

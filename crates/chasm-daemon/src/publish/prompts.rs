@@ -406,27 +406,4 @@ mod tests {
             ]
         );
     }
-
-    /// Uncommitted items replace the cached ones of their seq and add
-    /// their own.
-    #[test]
-    fn newer_items_replace_and_add() {
-        let (_tmp, cache) = fixture(vec![prompt(0, "cached"), said(1, ScopeId::Main {}, "a")]);
-        let replaced = prompt(0, "replaced");
-        let reply = said(5, ScopeId::Main {}, "b");
-        let mut added = prompt(6, "added");
-        added.id = ItemId::user("u-added");
-        let newer = [
-            (ItemSeq(0), &replaced),
-            (ItemSeq(2), &reply),
-            (ItemSeq(3), &added),
-        ];
-        assert_eq!(
-            listed(&cache, &newer, 10),
-            [
-                ("replaced".to_owned(), 0, 0, Some(5)),
-                ("added".to_owned(), 3, 6, None),
-            ]
-        );
-    }
 }

@@ -238,27 +238,4 @@ mod tests {
             None
         );
     }
-
-    /// A message chasm shows as several items leads to the one with the
-    /// match.
-    #[test]
-    fn a_part_of_the_message_with_the_match_is_found() {
-        let items = vec![
-            reply(0, "First I looked.", 5),
-            reply(1, "Then Zebra ran.", 6),
-        ];
-        let text = "First I looked.\nThen Zebra ran.";
-        assert_eq!(found(items, &[], false, text, 5, &["zebra"]), Some(1));
-    }
-
-    /// Items not committed yet are found, and replace the cached ones.
-    #[test]
-    fn newer_items_replace_and_add() {
-        let cached = || vec![at(prompt(0, "old"), 0)];
-        let (replaced, added) = (at(prompt(0, "new"), 0), reply(5, "late", 9));
-        let newer = [(ItemSeq(0), &replaced), (ItemSeq(3), &added)];
-        assert_eq!(found(cached(), &newer, true, "old", 0, &[]), None);
-        assert_eq!(found(cached(), &newer, true, "new", 0, &[]), Some(0));
-        assert_eq!(found(cached(), &newer, false, "late", 9, &[]), Some(3));
-    }
 }

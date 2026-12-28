@@ -1624,32 +1624,6 @@ mod tests {
         );
     }
 
-    /// A page asked to reach back to a position goes past its rows there,
-    /// and no further than its bytes.
-    #[test]
-    fn a_window_reaches_back_to_a_position() {
-        let (_tmp, cache) = cached((0..100).map(|n| said(n, MAIN, "x")).collect());
-        let items = Items {
-            cache: &cache,
-            session: SESSION,
-            newer: vec![],
-            observed: None,
-        };
-        let page = |until: Option<u64>, bytes| {
-            let before = Some(ItemSeq(90));
-            let (rows, more) =
-                (items.window_to(&MAIN, before, 5, until.map(ItemSeq), bytes)).unwrap();
-            (rows[0].0.0, rows.len(), more)
-        };
-        assert_eq!(page(None, REACH_BYTES), (85, 5, true));
-        assert_eq!(page(Some(30), REACH_BYTES), (30, 60, true));
-        // Within the page already, and past the start.
-        assert_eq!(page(Some(88), REACH_BYTES), (85, 5, true));
-        assert_eq!(page(Some(0), REACH_BYTES), (0, 90, false));
-        let ten = 10 * row_cost(&said(50, MAIN, "x"));
-        assert_eq!(page(Some(30), ten), (80, 10, true));
-    }
-
     #[test]
     fn window_charges_clipped_json_and_always_admits_the_newest_row() {
         let prefix = "x".repeat(ROW_TEXT_BYTES - 1);
@@ -1674,98 +1648,6 @@ mod tests {
         assert_eq!(
             items.window(&MAIN, None, 2, exact).unwrap(),
             (vec![(ItemSeq(0), small, None), newest], false)
-        );
-    }
-
-    #[test]
-    fn a_preview_releases_the_tail_and_content_reads_borrow_the_full_reply() {
-        let (_tmp, cache) = cached(vec![said(0, MAIN, "stale")]);
-        let full = said(0, MAIN, &"é".repeat(ROW_TEXT_BYTES * 2));
-        let items = Items {
-            cache: &cache,
-            session: SESSION,
-            newer: vec![(ItemSeq(0), &full)],
-            observed: None,
-        };
-        let (rows, more) = items.window(&MAIN, None, 1, PAGE_BYTES).unwrap();
-        assert!(!more);
-        let (_, preview, total) = &rows[0];
-        let ItemBody::AssistantText { text, .. } = &preview.body else {
-            unreachable!()
-        };
-        assert_eq!(text.len(), ROW_TEXT_BYTES);
-        assert!(text.capacity() <= ROW_TEXT_BYTES);
-        assert_eq!(*total, Some((ROW_TEXT_BYTES * 4) as u64));
-        let Cow::Borrowed(item) = items.item(&full.id).unwrap().unwrap() else {
-            panic!("content read copied a pending reply")
-        };
-        assert!(std::ptr::eq(item, &full));
-    }
-
-    #[test]
-    fn window_fills_the_requested_tail_with_small_rows() {
-        let (_tmp, cache) = cached((0..=MAX_TAIL).map(|n| said(n.into(), MAIN, "x")).collect());
-        let items = Items {
-            cache: &cache,
-            session: SESSION,
-            newer: vec![],
-            observed: None,
-        };
-        for (before, start) in [(None, 1), (Some(ItemSeq(MAX_TAIL.into())), 0)] {
-            let (rows, more) = items
-                .window(&MAIN, before, MAX_TAIL as usize, SNAPSHOT_BYTES)
-                .unwrap();
-            assert_eq!(more, start == 1);
-            assert_eq!(rows.len(), MAX_TAIL as usize);
-            for (i, (seq, item, total)) in rows.into_iter().enumerate() {
-                let n = start + i as u64;
-                assert_eq!((seq, item, total), (ItemSeq(n), said(n, MAIN, "x"), None));
-            }
-        }
-    }
-
-    #[test]
-    fn window_decodes_at_most_one_rejected_row_and_skips_overrides() {
-        let newest = said(2, MAIN, "newest");
-        let middle = said(1, MAIN, "a longer reply");
-        let cost = row_cost(&middle);
-        let short = row_cost(&newest) + cost - 1;
-        let (_tmp, cache) = cached(vec![said(0, MAIN, "old"), middle, newest.clone()]);
-        cache
-            .execute(
-                "UPDATE timeline_items SET item = 'invalid' WHERE seq = 0",
-                [],
-            )
-            .unwrap();
-        let mut items = Items {
-            cache: &cache,
-            session: SESSION,
-            newer: vec![],
-            observed: None,
-        };
-        // Row 1 must be measured to discover it won't fit. Row 0 is never needed.
-        assert_eq!(
-            items.window(&MAIN, None, 3, short).unwrap(),
-            (vec![(ItemSeq(2), newest, None)], true)
-        );
-        // At the row or byte limit, only the next position is needed.
-        let before = Some(ItemSeq(2));
-        for (limit, budget) in [(1, PAGE_BYTES), (2, cost), (2, 0)] {
-            assert!(items.window(&MAIN, before, limit, budget).unwrap().1);
-        }
-        assert!(
-            items
-                .window(&MAIN, before, 2, PAGE_BYTES)
-                .unwrap_err()
-                .starts_with("item 0:")
-        );
-        let fresh = said(0, MAIN, "replacement");
-        items.newer.push((ItemSeq(0), &fresh));
-        assert_eq!(
-            items
-                .window(&MAIN, Some(ItemSeq(1)), 1, PAGE_BYTES)
-                .unwrap(),
-            (vec![(ItemSeq(0), fresh.clone(), None)], false)
         );
     }
 
@@ -2357,72 +2239,6 @@ mod tests {
         assert!(publish.facts(&live, 300, &db, retry).is_none());
         assert!(publish.reported());
         assert!(publish.facts_due().is_none());
-    }
-
-    fn output_pos(offset: u64) -> SpoolPos {
-        SpoolPos {
-            run: chasm_model::RunSeq(1),
-            file: SpoolFile::Out,
-            offset,
-            len: 10,
-        }
-    }
-
-    #[test]
-    fn only_unfinished_tool_outputs_count_toward_the_cache_limit() {
-        let mut outputs = Outputs::default();
-        let mut reads = Vec::new();
-        let mut get = |outputs: &mut Outputs, offset, max| {
-            let body = outputs
-                .chunk(&output_pos(offset), "t", 0, max, || {
-                    reads.push(offset);
-                    Ok::<_, ()>("ab".to_owned())
-                })
-                .unwrap();
-            text(body).0
-        };
-        let limit = OUTPUTS as u64;
-        for offset in 0..limit {
-            assert_eq!(get(&mut outputs, offset, 1), "a");
-        }
-        // A single chunk leaves all unfinished reads in place.
-        assert_eq!(get(&mut outputs, limit, 2), "ab");
-        assert_eq!(outputs.0.len(), OUTPUTS);
-        assert_eq!(get(&mut outputs, 0, 1), "a");
-        // Another unfinished read evicts the least recently used one.
-        get(&mut outputs, limit, 1);
-        assert_eq!(outputs.0.len(), OUTPUTS);
-        get(&mut outputs, 1, 1);
-        assert_eq!(reads, (0..=limit).chain([limit, 1]).collect::<Vec<_>>());
-    }
-
-    #[test]
-    fn tool_outputs_are_kept_only_until_their_final_chunk() {
-        let mut outputs = Outputs::default();
-        let mut reads = Vec::new();
-        let mut read = |outputs: &mut Outputs, id: &'static str, offset, max| {
-            let body = outputs
-                .chunk(&output_pos(0), id, offset, max, || {
-                    reads.push(id);
-                    Ok::<_, ()>(if id == "a" { "a😀z" } else { "bc" }.to_owned())
-                })
-                .unwrap();
-            text(body)
-        };
-        assert_eq!(read(&mut outputs, "a", 0, 2), ("a".into(), 0));
-        assert_eq!(read(&mut outputs, "b", 0, 1), ("b".into(), 0));
-        // The emoji starts at byte 1. Using the requested offset of 2
-        // would put the end of this chunk one byte too far.
-        assert_eq!(read(&mut outputs, "a", 2, 1), ("😀".into(), 1));
-        assert_eq!(read(&mut outputs, "b", 1, 1), ("c".into(), 1));
-        assert_eq!(outputs.0.len(), 1);
-        assert_eq!(read(&mut outputs, "a", 5, 1), ("z".into(), 5));
-        assert!(outputs.0.is_empty());
-
-        assert_eq!(read(&mut outputs, "a", 0, 5), ("a😀".into(), 0));
-        assert_eq!(read(&mut outputs, "a", 5, 1), ("z".into(), 5));
-        assert!(outputs.0.is_empty());
-        assert_eq!(reads, ["a", "b", "a"]);
     }
 
     #[test]

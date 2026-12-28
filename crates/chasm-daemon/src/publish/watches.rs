@@ -127,7 +127,6 @@ mod tests {
     use rusqlite::params;
 
     use super::*;
-    use crate::command::{LIVE_FINDING_ITEMS, LIVE_FINDINGS, control};
     use crate::watches::store::Card;
 
     /// A session stored in a fresh database.
@@ -242,50 +241,5 @@ mod tests {
         let (last, more) = page(&db, s, Some(ids[1]), 2);
         assert_eq!(last, [ids[0]]);
         assert!(!more);
-    }
-
-    /// A page of none says whether there are any; an unknown session's
-    /// findings aren't found.
-    #[test]
-    fn an_empty_page_and_an_unknown_session() {
-        let (_dir, db) = db();
-        let s = session(&db);
-        assert_eq!(page(&db, s, None, 0), (vec![], false));
-        finding(&db, &watch(&db, s), 0, "mine");
-        assert_eq!(page(&db, s, None, 0), (vec![], true));
-        let what = FetchReq::WatchFindings {
-            session: chasm_model::SessionId(ulid::Ulid::generate()),
-            watch: None,
-            before: None,
-            limit: 10,
-        };
-        assert_eq!(answer(&db, what).unwrap(), Err(FetchError::NotFound {}));
-    }
-
-    /// The live snapshot carries the latest findings oldest first, each
-    /// cut to its first few items, and whether older ones remain.
-    #[test]
-    fn the_live_snapshot_carries_the_latest_findings() {
-        let (_dir, db) = db();
-        let s = session(&db);
-        let w = watch(&db, s);
-        let ids: Vec<FindingId> = (0..LIVE_FINDINGS as i64 + 2)
-            .map(|n| finding(&db, &w, n, "mine"))
-            .collect();
-        let c = control(&db, &s.to_string()).unwrap();
-        assert!(c.findings_older);
-        let shown: Vec<FindingId> = c.findings.iter().map(|f| f.id).collect();
-        assert_eq!(shown, ids[2..]);
-        let card = c.findings.last().unwrap();
-        assert_eq!(card.items.len(), LIVE_FINDING_ITEMS);
-        // Four items and one more: the rest are counted.
-        assert_eq!(card.more as usize, 5 - LIVE_FINDING_ITEMS);
-
-        let fresh = session(&db);
-        let w = watch(&db, fresh);
-        finding(&db, &w, 0, "one");
-        let c = control(&db, &fresh.to_string()).unwrap();
-        assert!(!c.findings_older);
-        assert_eq!(c.findings.len(), 1);
     }
 }

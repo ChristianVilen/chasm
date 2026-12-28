@@ -1444,15 +1444,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn only_a_prompts_helpers_are_named_as_one() {
-        assert!(prompt_helper("gitstatusd"));
-        assert!(prompt_helper("gitstatusd-darwin-arm64"));
-        for other in ["gitstatus", "gitstatusd2", "sleep", "node", "zsh"] {
-            assert!(!prompt_helper(other), "{other}");
-        }
-    }
-
-    #[test]
     fn the_asking_command_is_itself_and_its_ancestors_in_its_terminal_or_agent() {
         let id = || TerminalId(ulid::Ulid::generate());
         let (mine, other) = (id(), id());

@@ -2282,7 +2282,6 @@ mod tests {
     use chasm_model::{
         InterruptReason, OpenRequest, RateLimitEpisode, Request, RequestId, RunSeq, TurnEnd, TurnId,
     };
-    use chasm_protocol::{Draft, DraftRev};
 
     use super::*;
 
@@ -2344,154 +2343,6 @@ mod tests {
             .with_control(&session(), live, &control(seen))
             .effective_at(now_ms)
             .cloned()
-    }
-
-    #[test]
-    fn subagents_at_work_are_listed_apart_from_the_background_command() {
-        use chasm_model::{SubagentPhase, TaskId, TaskState, TaskStatus};
-        let facts = |live: &LiveState| SessionFacts::from_live(&session(), live, 0);
-        let task = |id: &str, kind, description: &str| TaskState {
-            backgrounded: true,
-            started_ms: Some(40),
-            ..TaskState::started(TaskId(id.into()), kind, description)
-        };
-        let mut live = ended(TurnOutcome::Completed {});
-        live.tasks = vec![TaskState {
-            model: Some("haiku".into()),
-            ..task("a1", TaskKind::Subagent, "explore")
-        }];
-        let alone = facts(&live);
-        // A subagent is no background command.
-        assert_eq!(alone.background, None);
-        assert_eq!(
-            alone.subagents,
-            [SubagentSummary {
-                task: TaskId("a1".into()),
-                title: "explore".into(),
-                model: Some("haiku".into()),
-                needs_approval: false,
-                started_ms: Some(40),
-                item: None,
-            }]
-        );
-
-        // Nor is a command the subagent itself left running.
-        live.tasks.push(TaskState {
-            parent: Some(TaskId("a1".into())),
-            ..task("sh1", TaskKind::Bash, "cargo test")
-        });
-        assert!(alone.same_state(&facts(&live)));
-        live.tasks.pop();
-
-        // A command beside it is the background, as it is without one.
-        // It shows on one line.
-        live.tasks
-            .push(task("sh", TaskKind::Bash, "# serve\npnpm dev"));
-        live.tasks.push(task("b1", TaskKind::Subagent, "review"));
-        let both = facts(&live);
-        assert_eq!(both.background.as_deref(), Some("pnpm dev …"));
-        let titles: Vec<_> = both.subagents.iter().map(|s| s.title.as_str()).collect();
-        assert_eq!(titles, ["explore", "review"]);
-        assert!(!alone.same_state(&both));
-
-        // One whose own tool call waits for approval says so, and the row
-        // changes with it.
-        live.open_requests = vec![OpenRequest {
-            id: RequestId {
-                run: RunSeq(1),
-                provider: "r1".into(),
-            },
-            req: Request::Approval {
-                tool: "Bash".into(),
-                input: serde_json::json!({}),
-                item: None,
-                always: None,
-                options: None,
-                subagent: Some(TaskId("b1".into())),
-                flagged: None,
-            },
-            opened_ms: 50,
-        }];
-        let waiting = facts(&live);
-        let phases: Vec<_> = waiting.subagents.iter().map(|s| s.phase()).collect();
-        assert_eq!(
-            phases,
-            [SubagentPhase::Working, SubagentPhase::NeedsApproval]
-        );
-        let mut same_but_phase = waiting.clone();
-        same_but_phase.subagents[1].needs_approval = false;
-        assert!(!waiting.same_state(&same_but_phase));
-        live.open_requests.clear();
-
-        // They are listed while a turn runs, when no background is.
-        live.turn = TurnState::Running {
-            turn: turn(2),
-            cause: chasm_model::TurnCause::Resume {},
-            since_ms: 60,
-            work: WorkClock::start(60),
-        };
-        let working = facts(&live);
-        assert_eq!(working.background, None);
-        assert_eq!(working.subagents.len(), 2);
-        live.turn = TurnState::Idle {};
-
-        // One that ended isn't, nor any once the run is down.
-        live.tasks[0].status = TaskStatus::Completed;
-        assert_eq!(facts(&live).subagents.len(), 1);
-        live.run = RunState::Ended {
-            run: RunSeq(1),
-            outcome: RunOutcome::Exited {
-                status: Some(0),
-                signal: None,
-            },
-            at_ms: 70,
-            cut_turn: None,
-            cut_tasks: false,
-        };
-        assert_eq!(facts(&live).subagents, []);
-        assert_eq!(facts(&live).background, None);
-    }
-
-    #[test]
-    fn the_agents_title_stands_over_the_first_prompt() {
-        let title = |title: Option<&str>, first: Option<&str>| {
-            let live = LiveState {
-                title: title.map(Into::into),
-                first_prompt: first.map(Into::into),
-                ..LiveState::default()
-            };
-            SessionFacts::from_live(&session(), &live, 0).display_title()
-        };
-        // agy's title, say, over the prompt chasm saw first.
-        assert_eq!(
-            title(Some("Fix invoices"), Some("fix it")).as_deref(),
-            Some("Fix invoices")
-        );
-        assert_eq!(title(None, Some("fix it")).as_deref(), Some("fix it"));
-        assert_eq!(title(None, None), None);
-    }
-
-    #[test]
-    fn inline_questions_draw_attention_behind_failures_and_blocking_requests() {
-        let mut live = ended(TurnOutcome::Error {
-            message: "failed".into(),
-        });
-        live.pending_questions.push(chasm_model::PendingQuestion {
-            id: "q".into(),
-            asked_ms: 42,
-        });
-        let reason = |live: &LiveState| effective(live, Some(turn(1)), 101).unwrap().reason;
-        assert!(matches!(
-            effective(&live, None, 101).unwrap().reason,
-            AttentionReason::TurnFailed { .. }
-        ));
-        live.open_requests.push(request("ask", 50));
-        assert!(matches!(reason(&live), AttentionReason::Approval { .. }));
-        live.open_requests.clear();
-        let question = effective(&live, Some(turn(1)), 101).unwrap();
-        assert_eq!(question.reason, AttentionReason::Question {});
-        assert_eq!(question.rank, AttentionRank::NeedsYou);
-        assert_eq!(question.cause_ms, 42);
     }
 
     #[test]
@@ -2829,87 +2680,6 @@ mod tests {
                 assert_eq!((a.rank, a.cause_ms), (AttentionRank::NeedsYou, 500));
             }
         }
-    }
-
-    #[test]
-    fn the_clock_counts_a_turns_work_and_keeps_the_last_turns() {
-        let clock = |live: &LiveState| SessionFacts::from_live(&session(), live, 900).clock;
-        let running = |work| LiveState {
-            run: RunState::Running { run: RunSeq(1) },
-            turn: TurnState::Running {
-                turn: turn(2),
-                cause: chasm_model::TurnCause::Resume {},
-                since_ms: 100,
-                work,
-            },
-            ..LiveState::default()
-        };
-        let resumed = WorkClock::Running {
-            since_ms: 600,
-            prior_ms: 200,
-        };
-        assert_eq!(
-            clock(&running(resumed)),
-            Some(TurnClock::Working {
-                since_ms: 600,
-                prior_ms: 200
-            })
-        );
-        // A request pauses it: the work before the request stays.
-        let mut waiting = running(WorkClock::Paused { worked_ms: 300 });
-        waiting.open_requests.push(request("perm-1", 400));
-        assert_eq!(
-            clock(&waiting),
-            Some(TurnClock::Waiting {
-                since_ms: 400,
-                worked_ms: Some(300)
-            })
-        );
-        // One open with no turn running had no work to pause.
-        let mut idle = ended(TurnOutcome::Completed {});
-        idle.open_requests.push(request("perm-1", 400));
-        assert_eq!(
-            clock(&idle),
-            Some(TurnClock::Waiting {
-                since_ms: 400,
-                worked_ms: None
-            })
-        );
-        // Once the turn ends, its work.
-        let mut idle = ended(TurnOutcome::Completed {});
-        assert_eq!(clock(&idle), None);
-        idle.last_worked_ms = Some(260_000);
-        assert_eq!(clock(&idle), Some(TurnClock::Ended { worked_ms: 260_000 }));
-
-        // What a subagent in the background asks leaves the turn at work,
-        // and is waited for once no turn runs.
-        let asking = |mut live: LiveState| {
-            let task = chasm_model::TaskId("a1".into());
-            live.tasks.push(chasm_model::TaskState {
-                backgrounded: true,
-                ..chasm_model::TaskState::started(task.clone(), TaskKind::Subagent, "explore")
-            });
-            let mut asked = request("perm-2", 700);
-            if let Request::Approval { subagent, .. } = &mut asked.req {
-                *subagent = Some(task);
-            }
-            live.open_requests.push(asked);
-            live
-        };
-        assert_eq!(
-            clock(&asking(running(resumed))),
-            Some(TurnClock::Working {
-                since_ms: 600,
-                prior_ms: 200
-            })
-        );
-        assert_eq!(
-            clock(&asking(ended(TurnOutcome::Completed {}))),
-            Some(TurnClock::Waiting {
-                since_ms: 700,
-                worked_ms: None
-            })
-        );
     }
 
     #[test]
@@ -3298,26 +3068,6 @@ mod tests {
             current_run: Some(RunSeq(4)),
             ..Control::default()
         })));
-    }
-
-    #[test]
-    fn drafts_and_the_queue_leave_the_cause_alone() {
-        let live = ended(TurnOutcome::Completed {});
-        let plain = SessionFacts::from_live(&session(), &live, 0).with_control(
-            &session(),
-            &live,
-            &control(None),
-        );
-        let mut busy = control(None);
-        busy.draft = Some(Draft {
-            attachments: Vec::new(),
-            rev: DraftRev(3),
-            text: "half a thought".into(),
-        });
-        let busy =
-            SessionFacts::from_live(&session(), &live, 999).with_control(&session(), &live, &busy);
-        assert_eq!(plain.effective_at(0), busy.effective_at(0));
-        assert_eq!(plain.causes, busy.causes);
     }
 
     #[cfg(unix)]

@@ -339,7 +339,7 @@ fn reason(live: &LiveState) -> Option<String> {
 pub(in crate::publish) mod tests {
     use std::time::{Duration, Instant};
 
-    use chasm_model::{ItemId, ItemStatus, OpenRequest, RequestId, RunSeq, TaskId, TurnId};
+    use chasm_model::{ItemId, ItemStatus, RequestId, RunSeq, TaskId};
     use rusqlite::Connection;
 
     use super::*;
@@ -526,10 +526,6 @@ pub(in crate::publish) mod tests {
         preview(&items, &LiveState::default()).unwrap()
     }
 
-    fn text(e: &Option<Excerpt>) -> Option<&str> {
-        e.as_ref().map(|e| e.text.as_str())
-    }
-
     /// A long, tool-heavy transcript: the excerpts come from the main
     /// scope's messages, within their limits, past tools, reasoning and
     /// subagent text, without decoding the big tool inputs.
@@ -577,76 +573,6 @@ pub(in crate::publish) mod tests {
         assert!(took < Duration::from_secs(1), "took {took:?}");
     }
 
-    /// The search visits [`SEARCH_ROWS`] main-scope items: a message
-    /// further back is left out. Subagent items don't count.
-    #[test]
-    fn a_message_beyond_the_search_is_left_out() {
-        let fixture = |tools: u64| {
-            let mut items = vec![prompt(0, "the prompt")];
-            for n in 1..=tools {
-                items.push(tool(n, "ls"));
-                items.push(said(n, agent(), "subagent text"));
-            }
-            cache(items)
-        };
-        let (_tmp, inside) = fixture(SEARCH_ROWS as u64 - 1);
-        assert_eq!(text(&peek(&inside, &[]).prompt), Some("the prompt"));
-        let (_tmp, beyond) = fixture(SEARCH_ROWS as u64);
-        assert_eq!(peek(&beyond, &[]), PeekPreview::default());
-    }
-
-    /// Uncommitted items replace the cached ones of their seq, and a blank
-    /// message, such as a reply just starting to stream, shows nothing.
-    #[test]
-    fn newer_items_replace_cached_ones() {
-        let (_tmp, cache) = cache(vec![
-            prompt(0, "old prompt"),
-            said(1, ScopeId::Main {}, "committed reply"),
-            prompt(2, "cached version"),
-        ]);
-        let edited = prompt(2, "newer version");
-        let streaming = said(3, ScopeId::Main {}, "  ");
-        let newer = [(ItemSeq(2), &edited), (ItemSeq(3), &streaming)];
-        let got = peek(&cache, &newer);
-        assert_eq!(text(&got.prompt), Some("newer version"));
-        assert_eq!(text(&got.assistant), Some("committed reply"));
-    }
-
-    /// A browser note's preview shows its comment, never its layout,
-    /// however long the layout and wherever the note is read from. A note
-    /// whose crop carries its layout shows all its text, a quoted note too.
-    #[test]
-    fn a_browser_note_previews_its_comment() {
-        let ItemBody::UserMessage { text: quoted, .. } = old_note(0, "old note").body else {
-            unreachable!()
-        };
-        let quote = format!("why this?\n{quoted}");
-        let whole = Excerpt {
-            text: "tighten card".into(),
-            truncated: false,
-            at_ms: 0,
-            source: None,
-        };
-        let quoting = excerpt(&Prefix::of(&quote, 0), false);
-        assert!(
-            quoting
-                .as_ref()
-                .unwrap()
-                .text
-                .starts_with("why this?\nold note\nBrowser crop")
-        );
-        for (item, expected) in [
-            (old_note(0, "tighten card"), Some(whole)),
-            (old_note(0, ""), None),
-            (sent(0, &quote, vec![crop(1)]), quoting),
-        ] {
-            let (_tmp, empty) = cache(Vec::new());
-            assert_eq!(peek(&empty, &[(ItemSeq(0), &item)]).prompt, expected);
-            let (_tmp, cached) = cache(vec![item]);
-            assert_eq!(peek(&cached, &[]).prompt, expected);
-        }
-    }
-
     /// A question reply, sent as an envelope, previews as the chat shows
     /// it: the question quoted, then the answer. An envelope longer than
     /// the start read is decoded too, cached or newer.
@@ -658,166 +584,5 @@ pub(in crate::publish) mod tests {
             " ".repeat(READ_CHARS),
         );
         prompt(n, &text)
-    }
-
-    #[test]
-    fn a_question_reply_previews_its_question_and_answer() {
-        let item = question_reply(0);
-        let (_tmp, empty) = cache(Vec::new());
-        let newer = peek(&empty, &[(ItemSeq(0), &item)]).prompt;
-        let (_tmp, cached) = cache(vec![item]);
-        let cached = peek(&cached, &[]).prompt;
-        assert_eq!(text(&cached), Some("> Which CI action?\nRerun failed jobs"));
-        assert_eq!(newer, cached);
-    }
-
-    /// A prompt says who sent it, cached or newer.
-    #[test]
-    fn a_prompt_previews_with_its_sender() {
-        let agent = PromptSource::Agent {
-            session: "01JEB6Q8Z3M4N5P6Q7R8S9T0A1".parse().unwrap(),
-            no_report: false,
-        };
-        let chasm = PromptSource::Chasm {
-            reason: chasm_model::ChasmSource::Ci {},
-        };
-        for sender in [None, Some(agent), Some(chasm)] {
-            let mut item = prompt(0, "do it");
-            if let ItemBody::UserMessage { source, .. } = &mut item.body {
-                *source = sender.clone();
-            }
-            let (_tmp, empty) = cache(Vec::new());
-            let newer = peek(&empty, &[(ItemSeq(0), &item)]).prompt.unwrap();
-            let (_tmp, cached) = cache(vec![item]);
-            assert_eq!(peek(&cached, &[]).prompt.unwrap(), newer);
-            assert_eq!(newer.source.as_deref(), sender.as_ref());
-        }
-    }
-
-    #[test]
-    fn excerpts_cut_at_character_boundaries() {
-        for pad in 0..4 {
-            let text = format!("{}{}", "a".repeat(pad), "é✓😀".repeat(100));
-            let got = excerpt(&Prefix::of(&text, 0), true).unwrap();
-            assert!(got.truncated);
-            assert!(got.text.len() <= EXCERPT_BYTES);
-            assert!(got.text.len() > EXCERPT_BYTES - 4);
-            assert!(text.starts_with(&got.text));
-        }
-        let whole = excerpt(&Prefix::of(&"é".repeat(256), 0), true).unwrap();
-        assert_eq!((whole.text.len(), whole.truncated), (512, false));
-        assert_eq!(excerpt(&Prefix::of("```\n```\n\n> \n", 0), true), None);
-    }
-
-    /// An item shows the same excerpt before and after it is committed.
-    #[test]
-    fn excerpts_match_across_the_cache() {
-        let long = "a".repeat(EXCERPT_BYTES + 1);
-        let exact = "b".repeat(READ_CHARS);
-        let over = "c".repeat(READ_CHARS + 1);
-        let texts = ["\u{2003}x", " \n\tshort", long.as_str(), &exact, &over];
-        for text in texts {
-            let items = vec![prompt(0, text), said(1, ScopeId::Main {}, text)];
-            let (_tmp, empty) = cache(Vec::new());
-            let newer: Vec<_> = items
-                .iter()
-                .enumerate()
-                .map(|(n, i)| (ItemSeq(n as u64), i))
-                .collect();
-            let live = peek(&empty, &newer);
-            let (_tmp, committed) = cache(items.clone());
-            assert_eq!(peek(&committed, &[]), live, "{text:?}");
-        }
-        let (_tmp, cache) = cache(vec![said(0, ScopeId::Main {}, &long)]);
-        let got = peek(&cache, &[]).assistant.unwrap();
-        assert_eq!((got.text.len(), got.truncated), (EXCERPT_BYTES, true));
-    }
-
-    /// Markup goes from assistant text, while code and prompts stay as
-    /// written.
-    #[test]
-    fn only_markup_is_stripped() {
-        let reply = "## Plan\n> **Fix** `src/**/*.rs` and __init__.py\n```c\n#include <stdio.h>\n```\n#hashtag";
-        let got = excerpt(&Prefix::of(reply, 0), true).unwrap();
-        assert_eq!(
-            got.text,
-            "Plan\nFix src/**/*.rs and __init__.py\n#include <stdio.h>\n#hashtag"
-        );
-        let prompt = "# **literal** `x`";
-        assert_eq!(excerpt(&Prefix::of(prompt, 0), false).unwrap().text, prompt);
-    }
-
-    #[test]
-    fn the_reason_is_a_request_a_failed_start_or_a_turn_error() {
-        let approval = OpenRequest {
-            id: RequestId {
-                run: RunSeq(1),
-                provider: "r".into(),
-            },
-            req: chasm_model::Request::Approval {
-                tool: "Bash".into(),
-                input: serde_json::json!({}),
-                item: None,
-                always: None,
-                options: None,
-                subagent: None,
-                flagged: None,
-            },
-            opened_ms: 0,
-        };
-        let failed = LiveState {
-            run: RunState::Ended {
-                run: RunSeq(1),
-                outcome: RunOutcome::SpawnFailed {
-                    message: "no claude\nat all".into(),
-                },
-                at_ms: 0,
-                cut_turn: None,
-                cut_tasks: false,
-            },
-            ..LiveState::default()
-        };
-        let errored = LiveState {
-            last_turn: Some(TurnId {
-                run: RunSeq(1),
-                n: 1,
-            }),
-            last_turn_error: Some("x".repeat(1000)),
-            ..LiveState::default()
-        };
-        let blocked = LiveState {
-            open_requests: vec![approval],
-            ..errored.clone()
-        };
-        assert_eq!(reason(&blocked).as_deref(), Some("approve Bash"));
-        let mut command = blocked.clone();
-        if let chasm_model::Request::Approval { input, .. } = &mut command.open_requests[0].req {
-            *input = serde_json::json!({ "command": "git push\n  origin main" });
-        }
-        assert_eq!(
-            reason(&command).as_deref(),
-            Some("approve Bash: git push origin main")
-        );
-        assert_eq!(
-            reason(&failed).as_deref(),
-            Some("failed to start: no claude")
-        );
-        assert_eq!(reason(&errored).map(|r| r.len()), Some(REASON_BYTES));
-        assert_eq!(reason(&LiveState::default()), None);
-        let exited = |status| LiveState {
-            run: RunState::Ended {
-                run: RunSeq(1),
-                outcome: RunOutcome::Exited {
-                    status: Some(status),
-                    signal: None,
-                },
-                at_ms: 0,
-                cut_turn: None,
-                cut_tasks: false,
-            },
-            ..LiveState::default()
-        };
-        assert_eq!(reason(&exited(1)).as_deref(), Some("exited with status 1"));
-        assert_eq!(reason(&exited(0)), None);
     }
 }

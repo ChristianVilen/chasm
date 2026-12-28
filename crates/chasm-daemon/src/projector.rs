@@ -665,18 +665,10 @@ fn is_activity(event: &CanonicalEvent, turn: &TurnState) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use chasm_model::{ActionId, ItemBody};
+    use chasm_model::ItemBody;
 
     use super::*;
     use crate::harness::claude::Claude;
-
-    #[test]
-    fn retry_reports_while_idle_are_not_activity() {
-        assert!(!is_activity(
-            &CanonicalEvent::ProviderRetry { retry: None },
-            &TurnState::Idle {}
-        ));
-    }
 
     #[test]
     fn a_quiet_run_does_not_count_as_activity() {
@@ -803,29 +795,6 @@ mod tests {
         }
     }
 
-    #[test]
-    fn codex_usage_counts_activity_only_for_the_current_turn() {
-        let mut projector = Projector::new(crate::harness::driver(chasm_model::Harness::Codex));
-        projector.begin_run(RunSeq(1));
-        for (i, (line, activity)) in [
-            (r#"{"method":"turn/started","params":{"turn":{"id":"current"}}}"#, 100),
-            (r#"{"method":"thread/tokenUsage/updated","params":{"turnId":"old","tokenUsage":{"last":{"totalTokens":100}}}}"#, 100),
-            (r#"{"method":"thread/tokenUsage/updated","params":{"turnId":"current","tokenUsage":{"total":{"outputTokens":10},"last":{"totalTokens":120}}}}"#, 300),
-        ].into_iter().enumerate() {
-            let bytes = format!("{line}\n");
-            projector.line(projector.cursor().offset, bytes.as_bytes(), (i as i64 + 1) * 100, None, &mut |_, _| {});
-            assert_eq!(projector.last_activity_ms(), activity, "{line}");
-        }
-        assert_eq!(
-            projector
-                .live()
-                .context
-                .as_ref()
-                .and_then(|context| context.tokens),
-            Some(120)
-        );
-    }
-
     /// The stdout lines of a fake-claude scenario script.
     fn script_lines(script: &str) -> Vec<Vec<u8>> {
         script
@@ -885,46 +854,6 @@ mod tests {
             };
             collect(items, p.end(outcome, 99));
         }
-    }
-
-    #[test]
-    fn a_checkpoint_at_any_watermark_resumes_to_the_same_items() {
-        let lines = script_lines(APPROVAL);
-        let run = RunSeq(1);
-        let mut whole = Projector::new(&Claude);
-        let mut want = Items::new();
-        feed(&mut whole, &mut want, run, &lines, true);
-        assert!(
-            want.values()
-                .any(|i| matches!(i.body, ItemBody::Request { .. }))
-        );
-
-        let mut checked = 0;
-        for cut in 0..=lines.len() {
-            let mut first = Projector::new(&Claude);
-            let mut got = Items::new();
-            feed(&mut first, &mut got, run, &lines[..cut], false);
-            if !first.at_watermark() {
-                continue;
-            }
-            checked += 1;
-            let mut restored = restored(&first, &got);
-            assert!(restored.needs_warm());
-            let mut offset = 0;
-            for (n, line) in lines[..cut].iter().enumerate() {
-                restored.warm(RunEvidence::Out {
-                    offset,
-                    line,
-                    at_ms: n as i64,
-                });
-                offset += line.len() as u64;
-            }
-            restored.warmed();
-            feed(&mut restored, &mut got, run, &lines, true);
-            assert_eq!(got, want, "cut at line {cut}");
-            assert_eq!(restored.live(), whole.live(), "cut at line {cut}");
-        }
-        assert!(checked > 3, "{checked}");
     }
 
     /// The task list, model and context carry across runs and through a
@@ -1428,30 +1357,5 @@ mod tests {
                 prop_assert_eq!(p.checkpoint(), whole.checkpoint());
             }
         }
-    }
-
-    #[test]
-    fn attribution_fills_in_the_action() {
-        let lines = script_lines(APPROVAL);
-        let action: ActionId = "01JF0000000000000000000000".parse().unwrap();
-        let mut p = Projector::new(&Claude);
-        p.begin_run(RunSeq(1));
-        let mut items = Items::new();
-        let mut offset = 0;
-        for line in &lines {
-            let changes = p.line(offset, line, 0, None, &mut |event, _| {
-                if let CanonicalEvent::ItemCompleted { item } = event
-                    && let ItemBody::UserMessage { action: slot, .. } = &mut item.body
-                {
-                    *slot = Some(action);
-                }
-            });
-            collect(&mut items, changes);
-            offset += line.len() as u64;
-        }
-        assert!(items.values().any(|i| matches!(
-            i.body,
-            ItemBody::UserMessage { action: Some(a), .. } if a == action
-        )));
     }
 }

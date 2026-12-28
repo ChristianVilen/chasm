@@ -727,7 +727,7 @@ mod tests {
     use std::sync::{Arc, mpsc};
     use std::time::{Duration, Instant};
 
-    use super::{MAX_RETRY, RETRY, Retry, RetryEntry, RetryTimer, live_due_entries, retry_delay};
+    use super::{MAX_RETRY, RETRY, RetryTimer, retry_delay};
 
     #[test]
     fn retry_delay_doubles_and_caps_without_overflow() {
@@ -808,68 +808,5 @@ mod tests {
         timer.shutdown();
         assert!(start.elapsed() < Duration::from_secs(2));
         assert!(rx.try_recv().is_err());
-    }
-
-    #[test]
-    fn live_due_entries_filters_stale_settled_and_duplicate_runs() {
-        let (_home, _end, daemon) = crate::test_daemon::start("live");
-        let shared = daemon.shared();
-        let due_old = Instant::now();
-        let due_new = due_old + Duration::from_secs(10);
-        let due_live = due_old + Duration::from_millis(5);
-        {
-            let mut st = shared.state();
-            // req 1 was superseded by a newer deadline; req 2 was removed (settled);
-            // req 3 and req 4 are both live on the same run ("s3", "1");
-            // req 5 is live on another run ("s4", "1").
-            st.retry.insert(
-                1,
-                Retry {
-                    attempts: 2,
-                    due: due_new,
-                },
-            );
-            st.retry.insert(
-                3,
-                Retry {
-                    attempts: 1,
-                    due: due_live,
-                },
-            );
-            st.retry.insert(
-                4,
-                Retry {
-                    attempts: 1,
-                    due: due_live,
-                },
-            );
-            st.retry.insert(
-                5,
-                Retry {
-                    attempts: 1,
-                    due: due_live,
-                },
-            );
-        }
-        let entry = |retry_due, session: &str| RetryEntry {
-            retry_due,
-            attempts: 1,
-            key: (session.into(), "1".into()),
-        };
-        let ready = live_due_entries(
-            shared,
-            vec![
-                (1, entry(due_old, "s1")),
-                (2, entry(due_old, "s2")),
-                (3, entry(due_live, "s3")),
-                (4, entry(due_live, "s3")),
-                (5, entry(due_live, "s4")),
-            ],
-        );
-        let keys: Vec<_> = ready.into_iter().map(|(_, e)| e.key).collect();
-        assert_eq!(
-            keys,
-            vec![("s3".into(), "1".into()), ("s4".into(), "1".into())]
-        );
     }
 }

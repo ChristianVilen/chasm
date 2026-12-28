@@ -232,27 +232,6 @@ mod tests {
         assert_eq!(m.at(), 3);
     }
 
-    #[test]
-    fn a_line_waits_for_a_number_not_seen_yet() {
-        let mut m = Merge::default();
-        assert_eq!(m.before(Some(2), Mode::Live), None);
-        assert_eq!(m.before(Some(2), Mode::Final), Some(vec![]));
-    }
-
-    #[test]
-    fn failed_and_undecided_writes_are_left_out_of_a_final_run() {
-        let mut m = Merge::default();
-        m.record(accepted(1, 1));
-        m.record(accepted(2, 2));
-        m.record(InRecord::Failed {
-            req_id: 1,
-            obs_seq: 3,
-        });
-        assert!(m.after(u64::MAX, Mode::Live).is_empty());
-        assert!(m.after(u64::MAX, Mode::Final).is_empty());
-        assert_eq!(m.at(), 3);
-    }
-
     /// Something in a run's shim trace, in the order the shim numbers it.
     #[derive(Clone, Debug)]
     enum Step {

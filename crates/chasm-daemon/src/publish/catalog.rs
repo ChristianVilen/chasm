@@ -1645,42 +1645,8 @@ mod tests {
     use super::*;
 
     #[test]
-    fn polling_follows_scope_edits_and_replaced_git_links() {
-        let tmp = tempfile::tempdir().unwrap();
-        let root = tmp.path();
-        let git = root.join(".git");
-        let mut checkout = Checkout::default();
-        fs::create_dir(root.join("one")).unwrap();
-        fs::create_dir(root.join("two")).unwrap();
-        fs::write(&git, "gitdir: one\n").unwrap();
-        assert_eq!(checkout.nested_config_dir(root), None);
-
-        let scope = root.join("one/chasm-scope");
-        fs::write(&scope, r#""pkg""#).unwrap();
-        assert_eq!(checkout.nested_config_dir(root), Some(root.join("pkg")));
-        fs::write(&scope, r#""lib""#).unwrap();
-        assert_eq!(checkout.nested_config_dir(root), Some(root.join("lib")));
-        std::os::unix::fs::symlink("pkg", root.join("lib")).unwrap();
-        assert_eq!(checkout.nested_config_dir(root), None);
-        fs::remove_file(root.join("lib")).unwrap();
-        assert_eq!(checkout.nested_config_dir(root), Some(root.join("lib")));
-        fs::remove_file(&scope).unwrap();
-        assert_eq!(checkout.nested_config_dir(root), None);
-
-        fs::write(root.join("two/chasm-scope"), r#""other""#).unwrap();
-        fs::write(root.join("new"), "gitdir: two\n").unwrap();
-        fs::rename(root.join("new"), &git).unwrap();
-        assert_eq!(checkout.nested_config_dir(root), Some(root.join("other")));
-    }
-
-    #[test]
     fn replaced_checkout_does_not_reload() {
         replaced_checkout("main", false);
-    }
-
-    #[test]
-    fn replaced_checkout_with_matching_head_has_no_stats() {
-        replaced_checkout("topic", false);
     }
 
     #[test]

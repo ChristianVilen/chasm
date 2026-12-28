@@ -1232,7 +1232,6 @@ dependencies = [
  "chasm-url-router",
  "chasm-worktree",
  "chrono",
- "emojis",
  "libc",
  "memchr",
  "notify",

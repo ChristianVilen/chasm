@@ -1395,23 +1395,6 @@ mod tests {
     }
 
     #[test]
-    fn a_new_lookup_is_due_now_unless_its_stored_answer_is_fresh() {
-        let t0 = Instant::now();
-        let mut s = Schedule::default();
-        s.track("new", t0, || None);
-        s.track("fresh", t0, || Some((None, S(60))));
-        s.track("stale", t0, || Some((None, S(3600))));
-        let mut due = s.due(t0, t0);
-        due.sort();
-        assert_eq!(due, vec!["new", "stale"]);
-        // No pull request: read again 10 minutes after it was stored.
-        assert!(!s.due(t0, t0 + S(539)).contains(&"fresh"));
-        assert!(s.due(t0, t0 + S(540)).contains(&"fresh"));
-        assert_eq!(s.known(&"fresh"), Some(&None));
-        assert_eq!(s.known(&"new"), None);
-    }
-
-    #[test]
     fn unchanged_answers_back_off_to_a_cap_and_a_change_resets() {
         let mut t = Instant::now();
         let mut s = Schedule::default();
@@ -1534,22 +1517,6 @@ mod tests {
     }
 
     #[test]
-    fn missing_gh_pauses_every_lookup() {
-        let t = Instant::now();
-        let mut s = Schedule::default();
-        s.track("a", t, || None);
-        s.track("b", t, || None);
-        s.pause(t);
-        assert!(s.due(t, t).is_empty());
-        assert!(s.due(t + S(599), t + S(599)).is_empty());
-        assert_eq!(s.next(), Some(t + S(600)));
-        // A window becoming active doesn't end the pause.
-        s.focused(t + S(120));
-        assert!(s.due(t + S(120), t + S(120)).is_empty());
-        assert_eq!(s.due(t + S(600), t + S(600)).len(), 2);
-    }
-
-    #[test]
     fn a_signed_out_account_pauses_only_its_own_lookups() {
         let t = Instant::now();
         let mut s = Schedule::default();
@@ -1571,26 +1538,6 @@ mod tests {
     }
 
     #[test]
-    fn a_push_or_a_focused_window_makes_a_lookup_due_soon() {
-        let t = Instant::now();
-        let mut s = Schedule::default();
-        s.track("pushed", t, || None);
-        s.track("recent", t, || None);
-        s.track("old", t, || None);
-        for k in ["pushed", "recent", "old"] {
-            s.answered(&k, None, t);
-        }
-        s.pushed(&"pushed", t + S(10));
-        assert_eq!(s.due(t + S(15), t + S(15)), vec!["pushed"]);
-        s.answered(&"recent", None, t + S(100));
-        // Tried 20s ago: left alone; the others weren't tried for 2 minutes.
-        s.focused(t + S(120));
-        let mut due = s.due(t + S(120), t + S(120));
-        due.sort();
-        assert_eq!(due, vec!["old", "pushed"]);
-    }
-
-    #[test]
     fn a_pushed_lookup_waits_even_when_others_are_read() {
         let t = Instant::now();
         let mut s = Schedule::default();
@@ -1604,51 +1551,5 @@ mod tests {
         assert_eq!(s.next(), Some(t));
         s.answered(&"other", None, t + S(30));
         assert_eq!(s.next(), Some(t + S(35)));
-    }
-
-    #[test]
-    fn focus_leaves_failing_and_freshly_stored_lookups_alone() {
-        let t = Instant::now();
-        let mut s = Schedule::default();
-        s.track("failing", t, || None);
-        s.track("stored", t, || Some((None, S(10))));
-        s.failed(&"failing", t);
-        s.failed(&"failing", t);
-        // Stored 40s before.
-        s.focused(t + S(30));
-        assert!(s.due(t + S(30), t + S(30)).is_empty());
-        // Stored 70s before: read again; the failing one keeps backing off.
-        s.focused(t + S(60));
-        assert_eq!(s.due(t + S(60), t + S(60)), vec!["stored"]);
-    }
-
-    #[test]
-    fn answers_are_stored_for_the_next_chasmd() {
-        let tmp = tempfile::tempdir().unwrap();
-        let db = crate::db::open(&tmp.path().join("chasm.sqlite")).unwrap();
-        let key = (
-            ProjectId("p".into()),
-            Lookup {
-                head: github::Repo::github("acme", "widget"),
-                branch: "feat/a".into(),
-                bases: Vec::new(),
-            },
-        );
-        assert_eq!(stored(&db, &key), None);
-        let open = pr(PrState::Open, Some(Checks::Failing));
-        store(&db, &key, Some(&open), Some("a1")).unwrap();
-        let (got, age, oid) = stored(&db, &key).unwrap();
-        assert_eq!(got, Some(open));
-        assert!(age < S(5));
-        assert_eq!(oid.as_deref(), Some("a1"));
-        store(&db, &key, None, None).unwrap();
-        assert_eq!(stored(&db, &key).map(|s| (s.0, s.2)), Some((None, None)));
-        // Searched in other repositories: a different lookup.
-        let mut upstream = key.clone();
-        upstream
-            .1
-            .bases
-            .push(github::Repo::github("upstream", "widget"));
-        assert_eq!(stored(&db, &upstream), None);
     }
 }

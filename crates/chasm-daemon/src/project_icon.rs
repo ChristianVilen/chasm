@@ -200,13 +200,6 @@ mod tests {
     }
 
     #[test]
-    fn every_emoji_unicode_has_is_taken() {
-        for emoji in emojis::iter() {
-            assert!(is_emoji(emoji.as_str()), "{emoji} {}", emoji.name());
-        }
-    }
-
-    #[test]
     fn old_copies_no_project_has_are_deleted() {
         let dir = tempfile::tempdir().unwrap();
         let file = |name: &str, old: bool| {

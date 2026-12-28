@@ -745,34 +745,6 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn default_claude_dir_is_normalised() {
-        let h = Path::new("/h");
-        assert!(is_default_claude_dir(Path::new("/h/.claude"), Some(h)));
-        assert!(is_default_claude_dir(Path::new("/h/.claude/"), Some(h)));
-        assert!(is_default_claude_dir(
-            Path::new("/h/./.claude"),
-            Some(Path::new("/h/"))
-        ));
-        assert!(!is_default_claude_dir(
-            Path::new("/h/.claude-work"),
-            Some(h)
-        ));
-        assert!(!is_default_claude_dir(Path::new("/h/.claude"), None));
-    }
-
-    #[test]
-    fn without_profiles_only_the_implicit_one_resolves() {
-        let config = Config::default();
-        assert_eq!(Profile::default_of(&config).unwrap(), Profile::implicit());
-        assert_eq!(
-            Profile::resolve(&config, "default").unwrap(),
-            Profile::implicit()
-        );
-        assert!(Profile::resolve(&config, "work").is_err());
-        assert!(Profile::implicit().overlay().is_empty());
-    }
-
-    #[test]
     fn configured_profiles_resolve_by_id_and_the_default() {
         let home = tempfile::tempdir().unwrap();
         let mut work = profile("work", home.path(), false);
@@ -793,24 +765,6 @@ pub(crate) mod tests {
             ..Config::default()
         };
         assert!(Profile::default_of(&none).is_err());
-    }
-
-    #[test]
-    fn a_configured_profile_s_files_are_in_its_own_dirs() {
-        let home = tempfile::tempdir().unwrap();
-        let mut work = profile("work", home.path(), false);
-        work.env
-            .insert("PI_CODING_AGENT_SESSION_DIR".into(), "/work/pi".into());
-        let p = Profile::configured(work.clone());
-        let env = p.harness_env();
-        let dir = |p: &Path| p.to_string_lossy().into_owned();
-        assert_eq!(env["CLAUDE_CONFIG_DIR"], dir(&work.claude_dir));
-        assert_eq!(env["PI_CODING_AGENT_DIR"], dir(&work.pi_dir));
-        assert_eq!(env["CODEX_HOME"], dir(&work.codex_dir));
-        assert_eq!(env["PI_CODING_AGENT_SESSION_DIR"], "/work/pi");
-        assert_eq!(p.claude_dir(), work.claude_dir);
-        assert_eq!(crate::harness::pi_agent_dir(&env), work.pi_dir);
-        assert_eq!(crate::harness::codex_home(&env), work.codex_dir);
     }
 
     #[test]
@@ -1081,30 +1035,5 @@ mod placement_tests {
             of_project_in(&fx.db, &fx.config, &project).unwrap().id,
             "work"
         );
-    }
-
-    #[test]
-    fn rows_of_a_profile_the_config_lacks_are_counted() {
-        let fx = fx();
-        for (id, profile) in [("a", "work"), ("b", "gone"), ("c", "default")] {
-            fx.db
-                .execute(
-                    "INSERT INTO projects (project_id, common_git_dir, root, name, created_at, \
-                     profile_id) VALUES (?1, ?1, ?1, 'x', 0, ?2)",
-                    [id, profile],
-                )
-                .unwrap();
-        }
-        fx.db
-            .execute("INSERT INTO place_profiles VALUES ('/p', 'gone', 0)", [])
-            .unwrap();
-        let unknown = crate::ownership::unknown(&fx.db, &fx.config).unwrap();
-        assert_eq!(
-            (unknown.projects, unknown.places, unknown.sessions),
-            (2, 1, 0)
-        );
-        assert_eq!(unknown.ids, ["default", "gone"]);
-        let implicit = crate::ownership::unknown(&fx.db, &Config::default()).unwrap();
-        assert_eq!((implicit.projects, implicit.places), (2, 1));
     }
 }

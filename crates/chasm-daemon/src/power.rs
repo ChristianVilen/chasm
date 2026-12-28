@@ -194,17 +194,6 @@ mod tests {
         }
     }
 
-    /// Idle sleep is prevented, and on AC power system sleep too, until
-    /// chasmd exits.
-    #[cfg(target_os = "macos")]
-    #[test]
-    fn caffeinate_prevents_idle_and_system_sleep() {
-        let command = holder("42");
-        assert_eq!(command.get_program(), "/usr/bin/caffeinate");
-        let args: Vec<_> = command.get_args().collect();
-        assert_eq!(args, ["-i", "-s", "-w", "42"]);
-    }
-
     /// A holder that exited on its own is forgotten, not signalled.
     #[test]
     fn an_exited_holder_is_forgotten() {

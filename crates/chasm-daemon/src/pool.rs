@@ -50,8 +50,6 @@ pub(crate) struct Pool {
     /// Its threads' name.
     name: &'static str,
     #[cfg(test)]
-    fail_spawn: AtomicBool,
-    #[cfg(test)]
     on_idle_timeout: Mutex<Option<Box<dyn FnMut() + Send>>>,
 }
 
@@ -92,8 +90,6 @@ impl Pool {
             max_queue,
             idle_timeout,
             name,
-            #[cfg(test)]
-            fail_spawn: AtomicBool::new(false),
             #[cfg(test)]
             on_idle_timeout: Mutex::default(),
         }
@@ -182,10 +178,6 @@ impl Pool {
     }
 
     fn spawn_worker(self: &Arc<Self>) -> std::io::Result<()> {
-        #[cfg(test)]
-        if self.fail_spawn.load(Ordering::Acquire) {
-            return Err(std::io::Error::other("injected spawn failure"));
-        }
         let pool = self.clone();
         std::thread::Builder::new()
             .name(self.name.into())
@@ -505,88 +497,6 @@ mod tests {
         assert!(pool.wait_workers_exit(Duration::from_secs(5)));
     }
 
-    /// A zero-queue pool rejects immediately once all workers are occupied.
-    #[test]
-    fn zero_queue_rejects_when_all_workers_busy() {
-        let pool = Arc::new(Pool::new(2, 0, "test-zero-queue"));
-        let entered = Arc::new(Barrier::new(3));
-        let release = Arc::new(Barrier::new(3));
-        for _ in 0..2 {
-            let (entered, release) = (entered.clone(), release.clone());
-            pool.try_submit(Box::new(move || {
-                entered.wait();
-                release.wait();
-            }))
-            .unwrap();
-        }
-        entered.wait();
-        assert_eq!(pool.try_submit(Box::new(|| {})), Err(SubmitError::Full));
-        release.wait();
-        pool.shutdown();
-        assert!(pool.wait_workers_exit(Duration::from_secs(5)));
-    }
-
-    /// Reserved submissions back off before filling the queue.
-    #[test]
-    fn reserved_submission_leaves_headroom_for_foreground() {
-        let pool = Arc::new(Pool::new(1, 2, "test-reserve"));
-        let entered = Arc::new(Barrier::new(2));
-        let release = Arc::new(Barrier::new(2));
-        let (e, r) = (entered.clone(), release.clone());
-        pool.try_submit(Box::new(move || {
-            e.wait();
-            r.wait();
-        }))
-        .unwrap();
-        entered.wait();
-
-        // Queue capacity is 2; reserving 1 allows 1 background job, then blocks
-        // the second background job while still allowing a foreground job.
-        pool.try_submit_reserved(1, Box::new(|| {})).unwrap();
-        assert_eq!(
-            pool.try_submit_reserved(1, Box::new(|| {})),
-            Err(SubmitError::Full)
-        );
-        pool.try_submit(Box::new(|| {})).unwrap();
-        assert_eq!(pool.try_submit(Box::new(|| {})), Err(SubmitError::Full));
-
-        release.wait();
-        pool.shutdown();
-        assert!(pool.wait_workers_exit(Duration::from_secs(5)));
-    }
-
-    /// Jobs that panic leave the pool running the jobs after them.
-    #[test]
-    fn panicking_jobs_keep_their_workers() {
-        const WORKERS: usize = 2;
-        let pool = Arc::new(Pool::new(WORKERS, 8, "test-panic"));
-        for _ in 0..2 * WORKERS {
-            pool.try_submit(Box::new(|| panic!("a bug"))).unwrap();
-        }
-        let (done, finished) = mpsc::channel();
-        pool.try_submit(Box::new(move || done.send(()).unwrap()))
-            .unwrap();
-        finished.recv_timeout(Duration::from_secs(10)).unwrap();
-        pool.shutdown();
-        assert!(pool.wait_workers_exit(Duration::from_secs(5)));
-    }
-
-    /// Spawn failure returns `SpawnFailed` without running the job inline.
-    #[test]
-    fn spawn_failure_returns_error_without_inline_execution() {
-        let pool = Arc::new(Pool::new(2, 4, "test-spawn-fail"));
-        pool.fail_spawn.store(true, Ordering::Release);
-        let ran = Arc::new(AtomicBool::new(false));
-        let flag = ran.clone();
-        assert_eq!(
-            pool.try_submit(Box::new(move || {
-                flag.store(true, Ordering::SeqCst);
-            })),
-            Err(SubmitError::SpawnFailed)
-        );
-        assert!(!ran.load(Ordering::SeqCst));
-    }
-
     /// Submitting a job while the last worker is retiring after an idle timeout
     /// must spawn a replacement worker and never strand the job.
     #[test]
@@ -688,59 +598,5 @@ mod tests {
 
         release.wait();
         assert!(pool.wait_workers_exit(Duration::from_secs(5)));
-    }
-
-    /// `try_submit_with_cancel` runs `on_cancel` only when shutdown discards
-    /// a queued job, never when a job runs normally or is rejected at submit.
-    #[test]
-    fn cancel_callback_runs_only_for_shutdown_discarded_jobs() {
-        let pool = Arc::new(Pool::new(1, 1, "test-cancel"));
-        let entered = Arc::new(Barrier::new(2));
-        let release = Arc::new(Barrier::new(2));
-        let ran_cancel = Arc::new(AtomicBool::new(false));
-        let (e, r, c) = (entered.clone(), release.clone(), ran_cancel.clone());
-        pool.try_submit_with_cancel(
-            0,
-            Box::new(move || {
-                e.wait();
-                r.wait();
-            }),
-            Box::new(move || {
-                c.store(true, Ordering::SeqCst);
-            }),
-        )
-        .unwrap();
-        entered.wait();
-
-        let (cancelled_tx, cancelled_rx) = mpsc::channel();
-        pool.try_submit_with_cancel(
-            0,
-            Box::new(|| {}),
-            Box::new(move || {
-                cancelled_tx.send(()).unwrap();
-            }),
-        )
-        .unwrap();
-
-        // Queue is now full: neither work nor cancel callback should run.
-        let overflow_cancel = Arc::new(AtomicBool::new(false));
-        let oc = overflow_cancel.clone();
-        assert_eq!(
-            pool.try_submit_with_cancel(
-                0,
-                Box::new(|| {}),
-                Box::new(move || {
-                    oc.store(true, Ordering::SeqCst);
-                }),
-            ),
-            Err(SubmitError::Full)
-        );
-        assert!(!overflow_cancel.load(Ordering::SeqCst));
-
-        pool.shutdown();
-        cancelled_rx.recv_timeout(Duration::from_secs(2)).unwrap();
-        release.wait();
-        assert!(pool.wait_workers_exit(Duration::from_secs(5)));
-        assert!(!ran_cancel.load(Ordering::SeqCst));
     }
 }

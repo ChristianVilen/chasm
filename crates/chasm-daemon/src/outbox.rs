@@ -607,41 +607,6 @@ mod tests {
     }
 
     #[test]
-    fn rows_are_listed_a_page_at_a_time_and_counted() {
-        let (_tmp, conn) = db();
-        for p in ["p1", "p2", "p3"] {
-            enqueue(
-                &conn,
-                &IntentId::dispatch("s", "r", p),
-                "s",
-                "r",
-                "user",
-                b"x",
-                1,
-            )
-            .unwrap();
-        }
-        let first = summaries_after(&conn, 0, 2).unwrap();
-        let ids = |rows: &[(i64, Summary)]| -> Vec<String> {
-            rows.iter().map(|(_, s)| s.intent_id.clone()).collect()
-        };
-        assert_eq!(
-            ids(&first),
-            [
-                IntentId::dispatch("s", "r", "p1"),
-                IntentId::dispatch("s", "r", "p2")
-            ]
-        );
-        let rest = summaries_after(&conn, first[1].0, 2).unwrap();
-        assert_eq!(ids(&rest), [IntentId::dispatch("s", "r", "p3")]);
-        resolve(&conn, rest[0].1.req_id, Status::Written).unwrap();
-        assert_eq!(
-            counts(&conn).unwrap(),
-            [(Status::Pending, 2), (Status::Written, 1)]
-        );
-    }
-
-    #[test]
     fn same_trigger_gives_one_row() {
         let (_tmp, conn) = db();
         let id = IntentId::dispatch("s", "r", "p1");

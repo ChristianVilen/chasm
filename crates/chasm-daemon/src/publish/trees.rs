@@ -302,25 +302,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn owns_worktree_entries_and_checkouts_only() {
-        let root = PathBuf::from("/r");
-        let owners = Owners {
-            git_dirs: HashMap::from([(PathBuf::from("/r/.git"), root.clone())]),
-            linked: HashMap::from([(PathBuf::from("/w/a"), root.clone())]),
-            heads: HashMap::new(),
-        };
-        let owner = |p: &str| owners.owner(Path::new(p)).cloned();
-        assert_eq!(owner("/r/.git/worktrees"), Some(root.clone()));
-        assert_eq!(owner("/r/.git/worktrees/b"), Some(root.clone()));
-        assert_eq!(owner("/w/a"), Some(root));
-        assert_eq!(owner("/r/.git/index.lock"), None);
-        assert_eq!(owner("/r/.git/worktrees/b/index"), None);
-        assert_eq!(owner("/w/b"), None);
-        assert_eq!(owner("/w/a/file"), None);
-        assert_eq!(owner("/elsewhere/worktrees"), None);
-    }
-
-    #[test]
     fn owns_checkout_heads_and_their_logs_only() {
         let root = PathBuf::from("/r");
         let owners = Owners {

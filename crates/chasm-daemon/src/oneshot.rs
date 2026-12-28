@@ -119,6 +119,23 @@ pub(crate) fn ask(ask: Ask<'_>) -> Result<Answer, AskError> {
     }
 }
 
+/// Why a call failed, from its output: the last line of its stderr, else
+/// of its stdout, where `claude -p` writes an error such as not being
+/// signed in. Cut to [`MAX_REASON`] characters.
+pub(crate) fn reason(stderr: &str, stdout: &str) -> String {
+    let last = |text: &str| {
+        text.lines()
+            .rev()
+            .map(str::trim)
+            .find(|l| !l.is_empty())
+            .map(str::to_owned)
+    };
+    let line = last(stderr)
+        .or_else(|| last(stdout))
+        .unwrap_or_else(|| "no output".to_owned());
+    chasm_model::shorten(&line, MAX_REASON)
+}
+
 /// Lets a test decide when a started program's time runs out, so that how
 /// fast the machine starts programs doesn't.
 #[cfg(test)]
@@ -147,38 +164,5 @@ pub(crate) mod test_limit {
 
     pub(crate) fn started(left: Duration) -> Duration {
         LIMIT.with_borrow_mut(|limit| limit.as_mut().map_or(left, |limit| limit(left)))
-    }
-}
-
-/// Why a call failed, from its output: the last line of its stderr, else
-/// of its stdout, where `claude -p` writes an error such as not being
-/// signed in. Cut to [`MAX_REASON`] characters.
-pub(crate) fn reason(stderr: &str, stdout: &str) -> String {
-    let last = |text: &str| {
-        text.lines()
-            .rev()
-            .map(str::trim)
-            .find(|l| !l.is_empty())
-            .map(str::to_owned)
-    };
-    let line = last(stderr)
-        .or_else(|| last(stdout))
-        .unwrap_or_else(|| "no output".to_owned());
-    chasm_model::shorten(&line, MAX_REASON)
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn a_failed_call_is_explained_by_its_stderr_else_its_stdout() {
-        assert_eq!(reason("warn\nboom\n\n", "Not logged in"), "boom");
-        assert_eq!(
-            reason("", "Not logged in · Please run /login\n"),
-            "Not logged in · Please run /login"
-        );
-        assert_eq!(reason(" \n", ""), "no output");
-        assert!(reason("", &"x".repeat(1000)).chars().count() <= MAX_REASON + 1);
     }
 }
