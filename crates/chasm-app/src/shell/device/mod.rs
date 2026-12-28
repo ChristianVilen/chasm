@@ -44,6 +44,7 @@ mod text;
 mod timeline;
 mod unasked;
 mod view;
+mod waiting;
 mod way;
 #[cfg(all(test, unix))]
 mod way_tests;
@@ -148,6 +149,8 @@ enum DeviceEvent {
     Source(String, Option<u32>),
     /// The note on what was inspected is in the chat.
     NoteSent,
+    /// Dropped files wait for the device.
+    Waits,
 }
 
 /// The most read of a screenshot's file.
@@ -322,7 +325,7 @@ impl DevicePane {
             this.frames.leave(cx);
         })
         .detach();
-        Self {
+        let mut pane = Self {
             paths,
             worktree,
             focus,
@@ -365,7 +368,9 @@ impl DevicePane {
             ticks: None,
             _draws: draws,
             _subscriptions: subscriptions,
-        }
+        };
+        pane.read_waiting(cx);
+        pane
     }
 
     fn set_lease(&mut self, lease: Lease, cx: &mut Context<Self>) {
@@ -440,6 +445,10 @@ impl DevicePane {
 
     fn disconnect(&mut self, cx: &App) {
         self.way.leave();
+        // The device that is opened next may well do what this one couldn't.
+        if self.by_hand.refused.reopens {
+            self.by_hand.refused = Default::default();
+        }
         self.menu = None;
         self.by_hand.link.open = false;
         self.link = None;

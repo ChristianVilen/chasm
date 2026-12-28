@@ -31,7 +31,7 @@ use super::timeline::Room;
 use super::way::Says;
 use super::{
     CloseLink, DeviceEvent, DevicePane, KEY_CONTEXT, LINK_CONTEXT, Leave, Menu, OpenLink, Shot,
-    by_hand::{self, Row},
+    by_hand::{self, Row, Takes},
 };
 use crate::chat::ui;
 use crate::dev_control::maybe_target;
@@ -659,6 +659,24 @@ impl DevicePane {
                     }),
             )
             .children(menu.map(|menu| div().absolute().bottom_0().right_0().child(menu)))
+    }
+
+    /// That dropped files wait for the device.
+    fn waiting_row(&self) -> Option<Div> {
+        let told = self.waiting_says()?;
+        let full = told.says.clone();
+        Some(
+            strip_row()
+                .debug_selector(|| "device-waiting".into())
+                .child(
+                    div()
+                        .id("device-waiting")
+                        .flex_1()
+                        .min_w_0()
+                        .tooltip_beside(move |_, cx| crate::tooltip::text(full.clone(), cx))
+                        .child(on_two_lines(told, style::text2())),
+                ),
+        )
     }
 
     /// What came of something that the line under the device has no room to
@@ -1366,9 +1384,10 @@ impl DevicePane {
     /// does nothing.
     fn drop_card(&self) -> Option<Div> {
         let over = self.by_hand.over.as_ref()?;
-        let says = match self.photos_blocked() {
-            Some(why) => why.to_owned(),
-            None => over.offers(),
+        let says = match self.takes_photos() {
+            Takes::No(why) => why.to_owned(),
+            Takes::Later if !over.is_empty() => format!("{} when it's ready", over.offers()),
+            Takes::Now | Takes::Later => over.offers(),
         };
         let card = div()
             .debug_selector(|| "device-drop".into())
@@ -1546,7 +1565,7 @@ impl DevicePane {
         let outlined = self.outlined();
         let over = self.by_hand.over.is_some();
         let takes = (self.by_hand.over.as_ref()).is_some_and(|over| !over.is_empty())
-            && self.photos_blocked().is_none();
+            && !matches!(self.takes_photos(), Takes::No(_));
         let kept = self.kept.as_ref().map(|kept| kept.picture.clone());
         let (past, now) = match back {
             true => (Some(self.past_painter()), None),
@@ -2118,6 +2137,7 @@ impl Render for DevicePane {
             .children(self.saving_row(cx))
             .children(self.notice_row(Row::Saved, cx))
             .children(self.notice_row(Row::Refused, cx))
+            .children(self.waiting_row())
             .children(news)
             .child(match back {
                 true => self.past_strip(cx),

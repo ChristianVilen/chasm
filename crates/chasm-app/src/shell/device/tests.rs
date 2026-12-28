@@ -889,7 +889,7 @@ fn drops(names: &[&str], cx: &mut VisualTestContext) {
 }
 
 #[gpui::test]
-fn files_are_added_only_to_a_device_that_shows_what_it_is_at(cx: &mut TestAppContext) {
+fn files_dropped_on_a_device_that_is_inspected_are_added_at_once(cx: &mut TestAppContext) {
     let shim = Shim::start();
     let (pane, cx) = mount(&shim.paths, cx);
     go_live(&pane, cx);
@@ -910,14 +910,48 @@ fn files_are_added_only_to_a_device_that_shows_what_it_is_at(cx: &mut TestAppCon
     cx.update(|window, cx| {
         pane.update(cx, |p, cx| p.toggle_inspecting(window, cx));
     });
-    let before = says(cx);
     drops(&["/nowhere/a.png"], cx);
-    let refused = pane.read_with(cx, |p, _| p.by_hand.refused.told.clone());
-    assert!(
-        refused.is_some_and(|told| told.failed),
-        "it is said in the pane"
-    );
-    assert_eq!(says(cx), before, "and nothing is begun");
+    let told = |cx: &mut VisualTestContext| {
+        pane.read_with(cx, |p, _| {
+            (p.by_hand.refused.told.as_ref()).is_some_and(|t| t.says.contains("couldn't be"))
+        })
+    };
+    wait("what became of it, said in the pane", cx, told);
+    assert!(pane.read_with(cx, |p, _| p.inspecting() || p.inspector.soon));
+}
+
+#[gpui::test]
+fn files_dropped_while_a_device_starts_wait_for_it_each_once(cx: &mut TestAppContext) {
+    let shim = Shim::start();
+    let (pane, cx) = mount(&shim.paths, cx);
+    pane.update(cx, |p, cx| {
+        p.set_lease(Lease::Held(Card::busy("Starting")), cx)
+    });
+    let from = tempfile::tempdir().unwrap();
+    let [a, b] = ["a.png", "b.png"].map(|name| {
+        let at = from.path().join(name);
+        std::fs::write(&at, name).unwrap();
+        at.to_str().unwrap().to_owned()
+    });
+    let kept = || {
+        let batches = super::waiting::of(&shim.paths.data_dir, &worktree());
+        let files = batches.into_iter().flat_map(|batch| batch.files);
+        files
+            .map(|(from, _)| from.to_str().unwrap().to_owned())
+            .collect::<Vec<_>>()
+    };
+    drops(&[&a], cx);
+    wait("the first", cx, |_| kept().len() == 1);
+    drops(&[&a, &b], cx);
+    wait("the second", cx, |_| kept().len() == 2);
+    assert_eq!(kept(), [a, b]);
+    assert!(cx.debug_bounds("device-waiting").is_some());
+    // Another pane of it, as after the app quit, knows of them.
+    pane.update(cx, |p, cx| {
+        p.by_hand.waiting.clear();
+        p.read_waiting(cx);
+        assert_eq!(p.by_hand.waiting.len(), 2);
+    });
 }
 
 /// The user has the keys elsewhere, as in the chat.

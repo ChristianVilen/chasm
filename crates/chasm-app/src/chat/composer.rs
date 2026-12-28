@@ -3567,12 +3567,10 @@ fn foot(
                 .overflow_hidden()
                 .children(attach)
                 .children(mcp)
-                .children(
-                    live.and_then(|l| {
-                        let percent = squeeze < Squeeze::NoPercent;
-                        meta::context_ring(&l.state, l.usage.as_ref(), harness, inert, percent)
-                    }),
-                )
+                .children(live.and_then(|l| {
+                    let percent = squeeze < Squeeze::NoPercent;
+                    meta::context_ring(&l.state, l.usage.as_ref(), harness, inert, percent)
+                }))
                 .children(hint),
         )
         .child(action)

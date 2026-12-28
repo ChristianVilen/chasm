@@ -1125,8 +1125,11 @@ impl Shell {
         })
         .detach();
         if let Some(devices) = &devices {
-            cx.observe(devices.cell(), |this, _, cx| this.devices_changed(cx))
-                .detach();
+            cx.observe_in(devices.cell(), window, |this, _, window, cx| {
+                this.devices_changed(cx);
+                this.settle_photos(window, cx)
+            })
+            .detach();
         }
         if is_local {
             // What the app is asked to open is opened in a frame.
@@ -1244,6 +1247,7 @@ impl Shell {
             cx.observe(&relaunch, |_, _, cx| cx.notify()).detach();
         }
         let actions_shown = ActionsShown::of(actions.read(cx));
+        let devices = device::Devices::new(devices, &paths.data_dir);
         let mut shell = Self {
             host,
             actions,
@@ -1319,7 +1323,7 @@ impl Shell {
             place_to_open: None,
             browser_divider: Default::default(),
             beside_max: None,
-            devices: device::Devices::new(devices),
+            devices,
             closing: HashMap::new(),
             leaving: Default::default(),
             gone: Default::default(),

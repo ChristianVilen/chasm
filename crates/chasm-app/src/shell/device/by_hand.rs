@@ -20,7 +20,9 @@ use gpui::{
 };
 
 use super::inspect::{NoAnswer, ask};
+use super::lease::Tone;
 use super::phase::Phase;
+use super::waiting::{Batch, Why};
 use super::{DeviceEvent, DevicePane};
 use crate::style;
 
@@ -37,15 +39,19 @@ const BAD: Duration = Duration::from_secs(10);
 /// How long a saved video is told of: there is a button to reach.
 const SAVED: Duration = Duration::from_secs(10);
 
+/// What is said of a device that is too old for what was asked.
+const REOPEN_TO_USE: &str = "Reopen the device to use what's new in this Chasm";
+
 /// What the names of folders with copies of dropped files begin with.
 const COPIES: &str = "dropped-";
 /// How old such a folder is that nothing reads anymore: chasmd may still be
 /// at the files of an app that quit.
-const OLD: Duration = Duration::from_secs(60 * 60);
+pub(super) const OLD: Duration = Duration::from_secs(60 * 60);
 
 /// Removes the copies of dropped files that an app left as it quit before
 /// they were added.
-pub(crate) fn remove_old_copies(runtime_dir: &Path) {
+pub(crate) fn remove_old_copies(runtime_dir: &Path, data_dir: &Path) {
+    super::waiting::remove_old(data_dir);
     let is_old = |entry: &std::fs::DirEntry| {
         let changed = entry.metadata().and_then(|about| about.modified());
         changed.is_ok_and(|at| at.elapsed().is_ok_and(|age| age > OLD))
@@ -117,6 +123,11 @@ pub(super) struct ByHand {
     told: Option<Told>,
     clears: Option<Task<()>>,
     next: u64,
+    /// The files that wait for the device to be ready, by where they were
+    /// dropped from.
+    pub waiting: Vec<PathBuf>,
+    /// Those of them that are being copied.
+    saving: Vec<PathBuf>,
     /// The files that are held over the pane, by what they are.
     pub over: Option<Dropped>,
     pub saved: Notice,
@@ -150,6 +161,8 @@ impl ByHand {
             told: None,
             clears: None,
             next: 1,
+            waiting: Vec::new(),
+            saving: Vec::new(),
             over: None,
             saved: Notice::default(),
             refused: Notice::default(),
@@ -236,7 +249,7 @@ fn counted(photos: usize, videos: usize) -> String {
     both.into_iter().flatten().collect::<Vec<_>>().join(" and ")
 }
 
-fn name(path: &Path) -> String {
+pub(super) fn name(path: &Path) -> String {
     let name = path.file_name().unwrap_or(path.as_os_str());
     name.to_string_lossy().into_owned()
 }
@@ -301,8 +314,18 @@ fn outcome(
     let failed = added.is_none() || !left.is_empty() || !unread.is_empty();
     let why = why.filter(|_| added.is_none()).map(|why| why.to_string());
     let missing: Vec<_> = [left, unread, &dropped.others].concat();
+    // What a close cut off may be most of many.
+    let cut = closed && added.is_some() && left.len() > 2;
     let shorter = match &why {
         _ if missing.is_empty() => Vec::new(),
+        _ if cut && unread.is_empty() && dropped.others.is_empty() => vec![
+            format!(
+                "Added {}. {} not added",
+                counted(photos, videos),
+                left.len()
+            )
+            .into(),
+        ],
         Some(why) if dropped.others.is_empty() => vec![why.clone().into()],
         Some(why) => {
             let others = listed(&dropped.others, 2);
@@ -328,6 +351,12 @@ fn outcome(
         }
     };
     let left = why.or_else(|| {
+        if cut {
+            return Some(format!(
+                "{} others couldn't be added: the device closed",
+                left.len()
+            ));
+        }
         let left = of_each(left, "couldn't be added", "couldn't be added")?;
         Some(match closed {
             true => format!("{left}: the device closed"),
@@ -362,7 +391,7 @@ fn may_be_added(answer: &Answer) -> bool {
 /// Copies `files` into `dir`, each by its name. chasmd may not be allowed to
 /// read where they are, as the Desktop, while the user gave them to the app.
 /// Returns the copies, and the names of those that couldn't be read.
-fn copies(files: &[PathBuf], dir: &Path) -> (Vec<String>, Vec<String>) {
+pub(super) fn copies(files: &[PathBuf], dir: &Path) -> (Vec<String>, Vec<String>) {
     let (mut copied, mut left) = (Vec::new(), Vec::new());
     for (at, file) in files.iter().enumerate() {
         let name = name(file);
@@ -436,6 +465,20 @@ fn to_set(setting: DeviceSetting) -> DeviceVerb {
 }
 
 type Answer = Result<Box<DeviceReport>, NoAnswer>;
+
+/// The files for chasmd to add, the names of those that couldn't be read, and
+/// what to do with the copies, told whether chasmd may be at them still.
+type Prepared = (Vec<String>, Vec<String>, Box<dyn FnOnce(bool)>);
+
+/// What becomes of photos that are dropped on the pane.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Takes {
+    Now,
+    /// Once the device is ready.
+    Later,
+    /// And why.
+    No(&'static str),
+}
 
 impl DevicePane {
     /// Has chasmd do each of `verbs` as the user's own doing, whatever becomes
@@ -536,10 +579,12 @@ impl DevicePane {
     /// Says that the open device is too old for what was asked, until the
     /// user reopens it or closes the row.
     fn offer_reopen(&mut self, cx: &mut Context<Self>) {
+        // All of it on two lines rather than less on one, so it is its own
+        // first stand-in.
         let told = Told {
-            says: DEVICE_OLDER.into(),
-            shorter: vec!["Opened by an older Chasm".into()],
-            failed: true,
+            says: REOPEN_TO_USE.into(),
+            shorter: vec![REOPEN_TO_USE.into(), "Reopen to use this".into()],
+            failed: false,
         };
         self.post(Row::Refused, told, None, cx);
         self.by_hand.refused.reopens = true;
@@ -832,18 +877,13 @@ impl DevicePane {
 
     // Photos
 
-    /// Why no photos can be added now.
-    pub(super) fn photos_blocked(&self) -> Option<&'static str> {
-        if matches!(self.phase(), Phase::Coming(_) | Phase::Stale) {
-            Some("Photos can be added once the device is ready")
-        } else if !self.phase().is_live() {
-            Some("Open the device to add photos to it")
-        } else if self.looking_back() {
-            Some("Go back to live to add photos")
-        } else if self.inspecting() || self.inspector.soon {
-            Some("Stop inspecting to add photos")
-        } else {
-            None
+    /// What becomes of photos that are dropped now.
+    pub(super) fn takes_photos(&self) -> Takes {
+        match self.phase() {
+            Phase::Live => Takes::Now,
+            Phase::Coming(card) if card.tone != Tone::Closing => Takes::Later,
+            Phase::Stale => Takes::Later,
+            _ => Takes::No("Open the device to add photos to it"),
         }
     }
 
@@ -862,7 +902,8 @@ impl DevicePane {
         if files.paths().is_empty() {
             return;
         }
-        if let Some(why) = self.photos_blocked() {
+        let takes = self.takes_photos();
+        if let Takes::No(why) = takes {
             let told = Told {
                 says: why.into(),
                 shorter: Vec::new(),
@@ -871,41 +912,204 @@ impl DevicePane {
             return self.post(Row::Refused, told, Some(BAD), cx);
         }
         self.by_hand.refused = Notice::default();
-        let dropped = Dropped::of(files.paths());
-        if dropped.is_empty() {
-            return self.say_by_hand(outcome(&dropped, &[], &[], None, false), cx);
+        let mut dropped = Dropped::of(files.paths());
+        if takes == Takes::Later {
+            let others = std::mem::take(&mut dropped.others);
+            if !others.is_empty() {
+                let none = Dropped {
+                    others,
+                    ..Dropped::default()
+                };
+                self.tell_photos(outcome(&none, &[], &[], None, false), false, cx);
+            }
+            return self.keep_waiting(dropped, cx);
         }
+        if dropped.is_empty() {
+            let told = outcome(&dropped, &[], &[], None, false);
+            return self.tell_photos(told, false, cx);
+        }
+        let runtime_dir = self.paths.runtime_dir.clone();
+        let files = [&dropped.photos[..], &dropped.videos[..]].concat();
+        self.add_photos(dropped, cx, move || {
+            let dir = tempfile::Builder::new()
+                .prefix(COPIES)
+                .tempdir_in(&runtime_dir)
+                .map_err(|e| format!("no room for the copies: {e}"))?;
+            let (files, unread) = copies(&files, dir.path());
+            let keep: Box<dyn FnOnce(bool)> = Box::new(move |read_still| {
+                if read_still {
+                    let _ = dir.keep();
+                }
+            });
+            Ok((files, unread, keep))
+        });
+    }
+
+    /// Has the files of `dropped` wait for the device to be ready, each once.
+    fn keep_waiting(&mut self, dropped: Dropped, cx: &mut Context<Self>) {
+        let mut files = Vec::new();
+        for file in [dropped.photos, dropped.videos].concat() {
+            if !self.by_hand.waiting.contains(&file) {
+                self.by_hand.waiting.push(file.clone());
+                self.by_hand.saving.push(file.clone());
+                files.push(file);
+            }
+        }
+        if files.is_empty() {
+            return;
+        }
+        let (data_dir, worktree) = (self.paths.data_dir.clone(), self.worktree.clone());
+        let saved = cx.background_spawn({
+            let files = files.clone();
+            async move { Batch::save(&data_dir, worktree, &files) }
+        });
+        cx.spawn(async move |this, cx| {
+            let unread = saved.await;
+            let _ = this.update(cx, |this, cx| {
+                this.by_hand.saving.retain(|file| !files.contains(file));
+                this.read_waiting(cx);
+                if let Some(said) = of_each(&unread, "couldn't be read", "couldn't be read") {
+                    let told = Told {
+                        says: said.into(),
+                        shorter: Vec::new(),
+                        failed: true,
+                    };
+                    this.tell_photos(told, false, cx);
+                }
+                cx.emit(DeviceEvent::Waits);
+            });
+        })
+        .detach();
+    }
+
+    /// Takes up what waits, by what is kept of it.
+    pub(super) fn read_waiting(&mut self, cx: &mut Context<Self>) {
+        let kept = super::waiting::of(&self.paths.data_dir, &self.worktree);
+        let kept = kept.into_iter().flat_map(|batch| batch.files);
+        let mut waiting = self.by_hand.saving.clone();
+        waiting.extend(kept.map(|(from, _)| from));
+        self.by_hand.waiting = waiting;
+        cx.notify();
+    }
+
+    /// What the pane says while photos wait.
+    pub(super) fn waiting_says(&self) -> Option<Told> {
+        let waiting = Dropped::of(&self.by_hand.waiting);
+        if waiting.is_empty() {
+            return None;
+        }
+        let what = waiting.what();
+        let says = SharedString::from(format!("{what} will be added when the device is ready"));
+        Some(Told {
+            says: says.clone(),
+            shorter: vec![
+                says,
+                format!("{what} will be added when ready").into(),
+                format!("{what} when ready").into(),
+            ],
+            failed: false,
+        })
+    }
+
+    /// Takes `batches` from among those that wait, those that no one else
+    /// has, and tells what they hold.
+    fn claim(&mut self, mut batches: Vec<Batch>, cx: &mut Context<Self>) -> (Vec<Batch>, Dropped) {
+        batches.retain(Batch::claim);
+        self.read_waiting(cx);
+        let mut seen = Vec::new();
+        for (from, _) in batches.iter().flat_map(|batch| &batch.files) {
+            if !seen.contains(from) {
+                seen.push(from.clone());
+            }
+        }
+        (batches, Dropped::of(&seen))
+    }
+
+    /// Adds what waited for the device.
+    pub(super) fn add_waiting(&mut self, batches: Vec<Batch>, cx: &mut Context<Self>) {
+        let (batches, dropped) = self.claim(batches, cx);
+        if dropped.is_empty() {
+            return;
+        }
+        self.add_photos(dropped, cx, move || {
+            let mut seen = Vec::new();
+            let mut files = Vec::new();
+            let mut videos = Vec::new();
+            for (from, copy) in batches.iter().flat_map(|batch| &batch.files) {
+                if !seen.contains(&from) {
+                    seen.push(from);
+                    let copy = copy.to_string_lossy().into_owned();
+                    match DeviceMedia::of(&copy) {
+                        Some(DeviceMedia::Video) => videos.push(copy),
+                        _ => files.push(copy),
+                    }
+                }
+            }
+            files.append(&mut videos);
+            let keep: Box<dyn FnOnce(bool)> = Box::new(move |read_still| {
+                if !read_still {
+                    batches.iter().for_each(Batch::remove);
+                }
+            });
+            Ok((files, Vec::new(), keep))
+        });
+    }
+
+    /// Says that what waited for the device isn't added.
+    pub(super) fn give_up_waiting(
+        &mut self,
+        batches: Vec<Batch>,
+        why: Why,
+        cx: &mut Context<Self>,
+    ) {
+        let (batches, dropped) = self.claim(batches, cx);
+        batches.iter().for_each(Batch::remove);
+        if dropped.is_empty() {
+            return;
+        }
+        let not = match dropped.photos.len() + dropped.videos.len() {
+            1 => "wasn't added",
+            _ => "weren't added",
+        };
+        let because = match why {
+            Why::Closed => "the device closed",
+            Why::NotStarted => "the device didn't start",
+        };
+        let what = dropped.what();
+        let says = SharedString::from(format!("{what} {not}: {because}"));
+        let told = Told {
+            says: says.clone(),
+            shorter: vec![says, format!("{what} {not}").into()],
+            failed: true,
+        };
+        self.tell_photos(told, true, cx);
+    }
+
+    /// Has chasmd add the files that `prepare` makes ready for it, and says
+    /// what came of `dropped`.
+    fn add_photos(
+        &mut self,
+        dropped: Dropped,
+        cx: &mut Context<Self>,
+        prepare: impl FnOnce() -> Result<Prepared, String> + Send + 'static,
+    ) {
         let id = self.begin_doing(format!("Adding {} to Photos…", dropped.what()), cx);
         // Those before it, and one of an agent's, may have to end first.
         self.by_hand.adding += 1;
         let patience = ADDS * (self.by_hand.adding + 1);
         let (paths, worktree) = (self.paths.clone(), self.worktree.clone());
-        let files = [&dropped.photos[..], &dropped.videos[..]].concat();
         let added = cx.background_spawn(async move {
-            let dir = tempfile::Builder::new()
-                .prefix(COPIES)
-                .tempdir_in(&paths.runtime_dir);
-            let dir = match dir {
-                Ok(dir) => dir,
-                Err(e) => {
-                    return (
-                        Some(Err(NoAnswer::Refused(format!(
-                            "no room for the copies: {e}"
-                        )))),
-                        Vec::new(),
-                    );
-                }
+            let (files, unread, done) = match prepare() {
+                Ok(prepared) => prepared,
+                Err(why) => return (Some(Err(NoAnswer::Refused(why))), Vec::new()),
             };
-            let (files, unread) = copies(&files, dir.path());
             let answer = (!files.is_empty()).then(|| {
                 let verb = to_set(DeviceSetting::AddPhotos { files });
                 ask(&paths, worktree, true, verb, patience)
             });
-            if let Some(Err(NoAnswer::Lost(_))) = answer {
-                // What chasmd began goes on, and reads them. They are
-                // removed later ([`remove_old_copies`]).
-                let _ = dir.keep();
-            }
+            // What chasmd began goes on, and reads them. They are removed
+            // later ([`remove_old_copies`]).
+            done(matches!(answer, Some(Err(NoAnswer::Lost(_)))));
             (answer, unread)
         });
         cx.spawn(async move |this, cx| {
@@ -913,20 +1117,48 @@ impl DevicePane {
             let _ = this.update(cx, |this, cx| {
                 this.by_hand.adding -= 1;
                 this.end_doing(id, cx);
-                let told = this.told_photos(dropped, added);
-                this.say_by_hand(told, cx);
+                let (told, closed) = this.told_photos(dropped, added);
+                this.tell_photos(told, closed, cx);
             });
         })
         .detach();
     }
 
-    /// What came of `dropped`, by chasmd's answer if it was asked, and the
-    /// names of those that couldn't be read.
+    /// Says what came of dropped files in the line under the device, or in a
+    /// row of the pane where that isn't there: it looks back, inspects, or
+    /// the device `closed`, as which it stays until it is read.
+    fn tell_photos(&mut self, told: Told, closed: bool, cx: &mut Context<Self>) {
+        cx.notify();
+        if told.says.contains(DEVICE_OLDER) && self.shown && self.phase().is_live() {
+            return self.offer_reopen(cx);
+        }
+        if !closed && self.tells_by_hand() {
+            return self.say_by_hand(told, cx);
+        }
+        if !self.shown {
+            cx.emit(match told.failed {
+                true => DeviceEvent::GaveUp(told.says.clone()),
+                false => DeviceEvent::Done(told.says.clone()),
+            });
+            if !told.failed {
+                return;
+            }
+        }
+        let lasts = match (told.failed, closed) {
+            (true, true) => None,
+            (true, false) => Some(BAD),
+            (false, _) => Some(GOOD),
+        };
+        self.post(Row::Refused, told, lasts, cx);
+    }
+
+    /// What came of `dropped`, by chasmd's answer if it was asked and the
+    /// names of those that couldn't be read, and whether the device closed.
     fn told_photos(
         &self,
         mut dropped: Dropped,
         (answer, unread): (Option<Answer>, Vec<String>),
-    ) -> Told {
+    ) -> (Told, bool) {
         for unread in &unread {
             let files = [&mut dropped.photos, &mut dropped.videos];
             for files in files {
@@ -937,17 +1169,21 @@ impl DevicePane {
             }
         }
         let what = format!("{} couldn't be added to Photos", dropped.what());
+        let closed = matches!(&answer, Some(Ok(report))
+            if report.outcome == DeviceOutcome::NoDevice
+                && (!self.phase().is_live() || report.message.contains("closed")));
         if (answer.as_ref()).is_some_and(may_be_added) {
             let may_be = Some(dropped.may_be_in().into());
             let none = Dropped::default();
             let others = std::mem::take(&mut dropped.others);
             let mut told = outcome(&Dropped { others, ..none }, &[], &unread, may_be, false);
             (told.shorter).push("Look in Photos before adding again".into());
-            return told;
+            return (told, !self.phase().is_live());
         }
-        let why = (answer.as_ref()).and_then(|answer| self.why_not(answer, &what));
-        let closed =
-            matches!(&answer, Some(Ok(report)) if report.outcome == DeviceOutcome::NoDevice);
+        let why = match closed {
+            true => Some(format!("{what}: the device closed").into()),
+            false => (answer.as_ref()).and_then(|answer| self.why_not(answer, &what)),
+        };
         let mut left = match answer {
             Some(Ok(report)) => report.left_out,
             _ => Vec::new(),
@@ -956,7 +1192,7 @@ impl DevicePane {
             let files = dropped.photos.iter().chain(&dropped.videos);
             left = files.map(|file| name(file)).collect();
         }
-        outcome(&dropped, &left, &unread, why, closed)
+        (outcome(&dropped, &left, &unread, why, closed), closed)
     }
 }
 
@@ -1082,7 +1318,7 @@ mod tests {
         let old = make("dropped-old", OLD * 2);
         let new = make("dropped-new", Duration::ZERO);
         let other = make("other", OLD * 2);
-        remove_old_copies(dir.path());
+        remove_old_copies(dir.path(), dir.path());
         assert_eq!([old, new, other].map(|at| at.exists()), [false, true, true]);
     }
 }
