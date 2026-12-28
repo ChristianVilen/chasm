@@ -161,6 +161,29 @@ fn going_to_a_half_written_comment_shows_its_scope(cx: &mut TestAppContext) {
     assert_eq!(under_line(&view, cx).as_deref(), Some("1: old"));
 }
 
+/// The panel shows another worktree and then this one again, as it shows it
+/// after a start: a click on another line brings the comment into view, and
+/// what is typed goes on where it ended.
+#[gpui::test]
+fn a_half_written_comment_brought_back_is_written_on(cx: &mut TestAppContext) {
+    let (view, cx) = half_written(&[" top", " kept", "+new"], 1, cx);
+    for path in ["/other", &worktree().path] {
+        view.update(cx, |view, cx| {
+            let to = WorktreeRef {
+                path: path.into(),
+                ..worktree()
+            };
+            view.set_target(Some(to), Some(recipient(false)), cx);
+        });
+    }
+    listed_files(&view, &["a.txt"], cx);
+    view.update_in(cx, |view, window, cx| view.nudge(window, cx));
+    cx.simulate_input("!");
+    view.read_with(cx, |view, cx| {
+        assert_eq!(view.editor.read(cx).text(), "half a thought!");
+    });
+}
+
 #[test]
 fn a_comment_kept_by_an_earlier_version_is_read() {
     let kept = r#"{"path":"a.txt","anchor":{"side":null,"first":[null,1],"last":[null,1],

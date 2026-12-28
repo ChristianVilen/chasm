@@ -112,11 +112,20 @@ impl ChangesView {
         if had || back.is_some() {
             self.refocus = true;
             let text = back.as_ref().map_or("", |(_, text)| text.as_str());
-            self.editor.update(cx, |e, cx| e.set_text(text, cx));
+            self.write_on(text, cx);
         }
         self.drafting = back.map(|(drafting, _)| drafting);
         // Its files may have changed unseen.
         self.draft_behind = true;
+    }
+
+    /// Puts `text` in the box to be written on, with the cursor after it.
+    pub(super) fn write_on(&self, text: &str, cx: &mut Context<Self>) {
+        self.editor.update(cx, |e, cx| {
+            e.set_text(text, cx);
+            let end = e.text().len();
+            e.select_range(end..end, cx);
+        });
     }
 
     /// The scope shown is the one `drafting` was written in.

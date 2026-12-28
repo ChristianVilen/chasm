@@ -255,8 +255,7 @@ impl ChangesView {
         let Some(comment) = self.pending().iter().find(|c| c.id == id).cloned() else {
             return;
         };
-        self.editor
-            .update(cx, |e, cx| e.set_text(&comment.text, cx));
+        self.write_on(&comment.text, cx);
         let here = match self.patches.get(&comment.path) {
             Some(Patch::Ready { prepared, .. }) => {
                 (self.comment_at(&comment, prepared).filter(|p| !p.stale))
