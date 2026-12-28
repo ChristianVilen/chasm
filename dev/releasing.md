@@ -83,10 +83,12 @@ keychain of the Mac it runs on:
   private key. macOS may ask the first time whether `codesign` may use the
   key: choose Always Allow.
 - The App Store Connect API key, saved once as the notary profile
-  `chasm-notary`:
+  `chasm-notary` in the login keychain. Without `--keychain` it would go to one
+  that can't be read while the screen is locked:
 
   ```sh
   xcrun notarytool store-credentials chasm-notary \
+    --keychain ~/Library/Keychains/login.keychain-db \
     --key AuthKey_<ID>.p8 --key-id <ID> --issuer <ISSUER_ID>
   ```
 

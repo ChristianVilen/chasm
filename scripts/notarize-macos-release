@@ -24,11 +24,15 @@ afterwards:
   ASC_ISSUER_ID  its issuer ID
   ASC_KEY_P8     the private key, the contents of AuthKey_<ID>.p8
 
-On a Mac with none of them set it uses the keychain profile "chasm-notary",
-which this makes once, from the API key's file:
+On a Mac with none of them set it uses the profile "chasm-notary" in the login
+keychain, which this makes once, from the API key's file:
 
   xcrun notarytool store-credentials chasm-notary \
+    --keychain ~/Library/Keychains/login.keychain-db \
     --key AuthKey_<ID>.p8 --key-id <ID> --issuer <ISSUER_ID>
+
+Without --keychain it would go to a keychain that can't be read while the
+screen is locked.
 
   --check  only check that Apple accepts the credentials
 USAGE
@@ -54,7 +58,8 @@ work="$(mktemp -d "${RUNNER_TEMP:-${TMPDIR:-/tmp}}/chasm-notarization.XXXXXX")"
 trap 'rm -rf "$work"' EXIT
 key="$work/key.p8"
 if [[ "${GITHUB_ACTIONS:-}" != true && -z "${ASC_KEY_ID:-}${ASC_ISSUER_ID:-}${ASC_KEY_P8:-}" ]]; then
-  credentials=(--keychain-profile "$profile")
+  credentials=(--keychain-profile "$profile"
+    --keychain "$HOME/Library/Keychains/login.keychain-db")
 else
   for name in ASC_KEY_ID ASC_ISSUER_ID ASC_KEY_P8; do
     [[ -n "${!name:-}" ]] || die "$name is not set"
