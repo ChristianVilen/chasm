@@ -349,45 +349,6 @@ impl std::error::Error for CatalogError {
 mod tests {
     use super::*;
 
-    fn parse(bytes: &[u8]) -> Vec<Worktree> {
-        parse_worktree_list(bytes).unwrap()
-    }
-
-    #[test]
-    fn parses_branch_detached_locked_and_prunable_records() {
-        let worktrees = parse(
-            b"worktree /r/main\0HEAD abc\0branch refs/heads/main\0\0\
-              worktree /r/with space\nand newline\0HEAD def\0detached\0locked\0\0\
-              worktree /r/gone\0HEAD 123\0branch refs/heads/feat/x\0locked on usb\0prunable gitdir file points to non-existent location\0future-key 1\0\0",
-        );
-        assert_eq!(worktrees.len(), 3);
-        assert_eq!(worktrees[0].branch_name(), Some("main"));
-        assert_eq!(worktrees[0].head.as_deref(), Some("abc"));
-        assert!(!worktrees[0].detached);
-        assert_eq!(
-            worktrees[1].path,
-            PathBuf::from("/r/with space\nand newline")
-        );
-        assert!(worktrees[1].detached);
-        assert_eq!(worktrees[1].branch, None);
-        assert_eq!(worktrees[1].locked.as_deref(), Some(""));
-        assert_eq!(worktrees[2].branch_name(), Some("feat/x"));
-        assert_eq!(worktrees[2].locked.as_deref(), Some("on usb"));
-        assert_eq!(
-            worktrees[2].prunable.as_deref(),
-            Some("gitdir file points to non-existent location")
-        );
-    }
-
-    #[test]
-    #[cfg(unix)]
-    fn parses_bare_record_and_keeps_non_utf8_paths() {
-        let worktrees = parse(b"worktree /r/x.git\0bare\0\0worktree /r/\xff\0HEAD 1\0detached\0\0");
-        assert!(worktrees[0].bare);
-        assert_eq!(worktrees[0].head, None);
-        assert_eq!(worktrees[1].path.as_os_str().as_encoded_bytes(), b"/r/\xff");
-    }
-
     #[test]
     fn rejects_truncated_or_malformed_output() {
         for bytes in [

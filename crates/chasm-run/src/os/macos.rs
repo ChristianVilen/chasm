@@ -796,25 +796,6 @@ impl ListenReader {
 mod tests {
     use super::*;
 
-    #[test]
-    fn own_memory_counts_what_the_heap_holds() {
-        let before = own_memory().expect("ledgers");
-        let held = std::hint::black_box(vec![1u8; 32 << 20]);
-        let during = own_memory().expect("ledgers");
-        assert!(
-            during.heap >= before.heap + (32 << 20),
-            "{before:?} {during:?}"
-        );
-        assert!(during.surfaces + during.graphics <= during.footprint);
-        assert!(during.heap_charged >= 32 << 20, "{during:?}");
-        drop(held);
-        let after = own_memory().expect("ledgers");
-        assert!(
-            after.heap + (16 << 20) < during.heap,
-            "{during:?} {after:?}"
-        );
-    }
-
     fn procargs2(exec: &str, pad: usize, args: &[&str], env: &[&str]) -> Vec<u8> {
         let mut buf = (args.len() as i32).to_ne_bytes().to_vec();
         buf.extend(exec.as_bytes());

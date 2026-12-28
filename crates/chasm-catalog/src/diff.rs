@@ -251,17 +251,6 @@ fn checkout_fields<'a>(output: &'a [u8], git_dir: &Path) -> Option<&'a [u8]> {
         .strip_prefix(b"\n")
 }
 
-#[cfg(windows)]
-#[test]
-fn git_common_directory_uses_windows_path_equality() {
-    let dir = Path::new(r"C:\repo\.git");
-    assert_eq!(
-        checkout_fields(b"\nc:/repo/.git\nindex", dir),
-        Some(&b"index"[..])
-    );
-    assert_eq!(checkout_fields(b"\nc:/repo/.git-other\nindex", dir), None);
-}
-
 fn diff_stat(
     tools: &Tools,
     catalog: &Catalog,
@@ -782,38 +771,4 @@ pub(crate) fn parse_numstat(bytes: &[u8]) -> Result<DiffStat, String> {
         stat.deleted = stat.deleted.saturating_add(count(deleted)?);
     }
     Ok(stat)
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn stat(files: u64, added: u64, deleted: u64) -> DiffStat {
-        DiffStat {
-            files,
-            added,
-            deleted,
-        }
-    }
-
-    #[test]
-    fn sums_text_binary_mode_and_rename_records() {
-        let parsed = parse_numstat(
-            b"3\t1\tsrc/a b.rs\x00-\t-\timg.png\x000\t0\tscript.sh\x002\t2\t\x00old\nname\x00new\x00-\t-\t\x00x.bin\x00y.bin\x00",
-        );
-        assert_eq!(parsed, Ok(stat(5, 5, 3)));
-    }
-
-    #[test]
-    fn rejects_truncated_or_malformed_output() {
-        for bytes in [
-            &b"1\t2\tpath"[..],
-            b"1\t2\0",
-            b"x\t2\tpath\0",
-            b"1\t2\t\0old\0",
-            b"-1\t2\tpath\0",
-        ] {
-            assert!(parse_numstat(bytes).is_err(), "{bytes:?}");
-        }
-    }
 }

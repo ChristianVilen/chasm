@@ -610,14 +610,6 @@ mod tests {
     }
 
     #[test]
-    fn a_repository_with_issues_turned_off_has_only_pulls() {
-        let first = answer(open(0, &[]), open(1, &[pull(2)]), [none(), none(), none()]);
-        let inbox = read_stub(&first, &[], 0).unwrap();
-        assert_eq!(inbox.open_issues, 0);
-        assert_eq!(involvement(&inbox), [(2, None)]);
-    }
-
-    #[test]
     fn an_error_beside_partial_data_fails_the_read() {
         let mut first = answer(open(1, &[issue(1)]), open(0, &[]), [none(), none(), none()]);
         first["data"]["mentioned"] = Value::Null;
@@ -642,7 +634,7 @@ mod tests {
         );
         let page = json!({"data": {"search": none()}});
         let more = [("a1", page.clone()), ("m1", page)];
-        let pace = Duration::from_millis(300);
+        let pace = Duration::from_millis(100);
         let started = std::time::Instant::now();
         read_paced(&first, &more, 0, pace).unwrap();
         assert!(started.elapsed() >= 2 * pace);

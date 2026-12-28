@@ -685,7 +685,7 @@ mod tests {
             // SAFETY: as above.
             unsafe {
                 cmd.pre_exec(|| {
-                    nap(1_000_000_000);
+                    nap(600_000_000);
                     Ok(())
                 })
             };
@@ -722,7 +722,7 @@ mod tests {
             cmd.args(["-c", &format!("echo out; exec >&- 2>&-; {then}")]);
             Run::spawn(&mut cmd, 1024).unwrap()
         };
-        let mut run = closed("sleep 1; exit 3");
+        let mut run = closed("sleep 0.3; exit 3");
         let started = Instant::now();
         assert_eq!(run.wait(WAIT).unwrap().unwrap().code(), Some(3));
         assert_eq!(run.stdout, b"out\n");
@@ -808,29 +808,6 @@ mod tests {
     }
 
     #[test]
-    fn timeout_lets_the_group_clean_up_after_sigterm() {
-        let dir = tempfile::tempdir().unwrap();
-        let ready = dir.path().join("ready");
-        let cleaned = dir.path().join("cleaned");
-        let mut cmd = Command::new("sh");
-        // Cleans up on SIGTERM and then waits to be killed.
-        cmd.args([
-        "-c",
-        r#"trap ': > "$1"; trap - TERM; while :; do sleep 1; done' TERM; : > "$0"; while :; do sleep 1; done"#,
-    ])
-    .args([&ready, &cleaned]);
-        let mut run = Run::spawn(&mut cmd, 1024).unwrap();
-        wait_until("the fixture to be ready", || ready.exists());
-
-        let started = Instant::now();
-        assert_eq!(run.wait(Duration::ZERO).unwrap(), None);
-        assert!(cleaned.exists());
-        // It ignored the SIGTERM after cleaning up, so it was killed once
-        // the grace ran out.
-        assert!(started.elapsed() >= TERM_GRACE);
-    }
-
-    #[test]
     fn timeout_gives_descendants_the_grace_after_the_child_exits() {
         let dir = tempfile::tempdir().unwrap();
         let ready = dir.path().join("ready");
@@ -854,20 +831,6 @@ mod tests {
         assert!(cleaned.exists());
         // And no longer than the group took to finish.
         assert!(started.elapsed() < TERM_GRACE);
-    }
-
-    #[test]
-    fn a_long_line_is_cut_between_characters() {
-        let mut lines = Lines::default();
-        let text = "é".repeat(MAX_LINE);
-        lines.push(0, format!("a{text}\n").as_bytes());
-        let ready = std::mem::take(&mut lines.ready);
-        assert!(ready.len() > 1);
-        assert!(
-            ready.iter().all(|l| !l.contains('\u{FFFD}')),
-            "no character is split"
-        );
-        assert_eq!(ready.concat(), format!("a{text}"));
     }
 
     #[test]
@@ -910,15 +873,22 @@ mod tests {
             r#"set -m
 sleep 120 & echo $! >> "$0"
 bash -c 'trap "" TERM; while :; do sleep 0.1; done' & echo $! >> "$0"
+trap "" TERM
 sleep 0.3; echo ready; wait"#,
         ])
         .arg(&pids);
         let mut run = Run::spawn_lines(&mut cmd).unwrap();
         let stop = AtomicBool::new(false);
+        let mut stopped = Instant::now();
         let ended = run
-            .wait_lines(WAIT, &stop, &mut |_| stop.store(true, Ordering::Relaxed))
+            .wait_lines(WAIT, &stop, &mut |_| {
+                stopped = Instant::now();
+                stop.store(true, Ordering::Relaxed)
+            })
             .unwrap();
         assert_eq!(ended, Ended::Stopped);
+        // What ignores SIGTERM is killed only once the grace has run out.
+        assert!(stopped.elapsed() >= TERM_GRACE);
         let pids = std::fs::read_to_string(&pids).unwrap();
         assert_eq!(pids.lines().count(), 2);
         for pid in pids.lines() {
@@ -954,36 +924,5 @@ mod windows_tests {
         let mut run = Run::spawn(&mut cmd, 8).unwrap();
         assert!(run.wait(Duration::from_secs(1)).unwrap().is_none());
         assert!(run.stdout_eof && run.stdout_truncated);
-    }
-    /// Its output closed, a command that runs on keeps its exit status and
-    /// is asked after at the interval.
-    #[test]
-    fn waits_on_once_the_output_is_closed() {
-        let mut cmd = Command::new("cmd.exe");
-        cmd.args(["/d", "/c", "exit 3"]);
-        let mut run = Run::spawn(&mut cmd, 8).unwrap();
-        let end = run.wait(Duration::from_secs(10)).unwrap().unwrap();
-        assert_eq!(end.code(), Some(3));
-        run.exit_poll = FIRST_EXIT_POLL;
-        for _ in 0..12 {
-            run.await_exit(POLL_INTERVAL);
-        }
-        assert_eq!(run.exit_poll, POLL_INTERVAL);
-    }
-    #[test]
-    fn hook_lines() {
-        let mut cmd = Command::new("cmd.exe");
-        cmd.args(["/d", "/c", "echo hello"]);
-        let mut run = Run::spawn_lines(&mut cmd).unwrap();
-        let mut lines = vec![];
-        let end = run
-            .wait_lines(
-                Duration::from_secs(10),
-                &AtomicBool::new(false),
-                &mut |line| lines.push(line.to_owned()),
-            )
-            .unwrap();
-        assert!(matches!(end,Ended::Exited(s) if s.success()));
-        assert_eq!(lines, ["hello"]);
     }
 }

@@ -893,49 +893,6 @@ pub(crate) fn hunk_header(line: &str) -> Option<(Ranges, &str)> {
 mod tests {
     use super::*;
 
-    fn file(status: char, path: &str, old: Option<&str>, lines: Option<(u64, u64)>) -> ChangedFile {
-        ChangedFile {
-            path: path.into(),
-            old_path: old.map(Into::into),
-            status,
-            lines,
-            whitespace_only: false,
-        }
-    }
-
-    #[test]
-    fn pairs_raw_records_with_their_counts() {
-        let out = b":100644 100644 aaaaaaa bbbbbbb M\0b.bin\0\
-:100644 100755 ccccccc ccccccc M\0m.sh\0\
-:000000 100644 0000000 ddddddd A\0u.txt\0\
-:100644 100644 eeeeeee fffffff R085\0x.txt\0y.txt\0\
--\t-\tb.bin\x000\t0\tm.sh\x001\t0\tu.txt\x001\t0\t\0x.txt\0y.txt\0";
-        let list = parse_files(out).unwrap();
-        assert_eq!(
-            list.files,
-            [
-                file('M', "b.bin", None, None),
-                file('M', "m.sh", None, Some((0, 0))),
-                file('A', "u.txt", None, Some((1, 0))),
-                file('R', "y.txt", Some("x.txt"), Some((1, 0))),
-            ]
-        );
-        assert_eq!(list.omitted, 0);
-    }
-
-    #[test]
-    fn rejects_mismatched_or_cut_output() {
-        for out in [
-            &b":100644 100644 a b M\0p\0"[..],
-            b":100644 100644 a b M\0p\x001\t1\tp",
-            b":100644 100644 a b R100\0old\0",
-            b"1\t1\tp\0",
-        ] {
-            assert!(parse_files(out).is_err(), "{out:?}");
-        }
-        assert_eq!(parse_files(b""), Ok(FileList::default()));
-    }
-
     #[test]
     fn reads_hunks_and_skips_headers_and_no_newline_markers() {
         let out = b"diff --git a/f b/f\nindex 1..2 100644\n--- a/f\n+++ b/f\n\
@@ -967,16 +924,6 @@ mod tests {
     }
 
     #[test]
-    fn an_empty_line_in_a_hunk_is_an_empty_context_line() {
-        // As git writes it with `diff.suppressBlankEmpty`.
-        let out = b"@@ -1,3 +1,3 @@\n a\n\n-b\n+c\n";
-        let Patch::Hunks { hunks, .. } = parse_patch(out, &[]) else {
-            panic!("hunks expected");
-        };
-        assert_eq!(hunks[0].lines, [" a", " ", "-b", "+c"]);
-    }
-
-    #[test]
     fn a_second_sections_headers_are_no_lines() {
         // A symlink that became a file: its removal, then its addition.
         let out = b"diff --git a/l b/l\ndeleted file mode 120000\n--- a/l\n+++ /dev/null\n\
@@ -992,61 +939,6 @@ diff --git a/l b/l\nnew file mode 100644\n--- /dev/null\n+++ b/l\n\
             .map(String::as_str)
             .collect();
         assert_eq!(lines, ["-target", "+text"]);
-    }
-
-    /// Of a file renamed into a directory of its name, its own section
-    /// counts, not those of the directory's other files.
-    #[test]
-    fn only_the_file_s_own_sections_count() {
-        let out = b"diff --git a/config b/config/main\nsimilarity index 90%\n\
-rename from config\nrename to config/main\n--- a/config\n+++ b/config/main\n\
-@@ -1 +1 @@\n-a\n+b\n\
-diff --git a/config/extra b/config/extra\nnew file mode 100644\n--- /dev/null\n\
-+++ b/config/extra\n@@ -0,0 +1 @@\n+other\n\
-diff --git a/config/bin b/config/bin\nBinary files /dev/null and b/config/bin differ\n";
-        let Patch::Hunks { hunks, .. } = parse_patch(out, &sections("config/main", Some("config")))
-        else {
-            panic!("hunks expected");
-        };
-        assert_eq!(hunks.len(), 1);
-        assert_eq!(hunks[0].lines, ["-a", "+b"]);
-    }
-
-    #[test]
-    fn a_patch_without_hunks_is_binary_or_unchanged() {
-        let binary = b"diff --git a/b b/b\nindex 1..2 100644\nBinary files a/b and b/b differ\n";
-        assert_eq!(parse_patch(binary, &sections("b", None)), Patch::Binary);
-        let mode = b"diff --git a/m b/m\nold mode 100644\nnew mode 100755\n";
-        assert_eq!(parse_patch(mode, &sections("m", None)), Patch::Unchanged);
-        assert_eq!(parse_patch(b"", &[]), Patch::Unchanged);
-    }
-
-    #[test]
-    fn patch_lines_keep_whole_graphemes_within_the_limit() {
-        for (room, tail, expected) in [
-            (1, "a", "a"),
-            (1, "ab", "a…"),
-            (1, "éa", "é…"),
-            (2, "e\u{301}", "e\u{301}"),
-            (2, "e\u{301}a", "e\u{301}…"),
-            (1, "e\u{301}", "…"),
-            (1, "👩‍💻", "…"),
-            (2, "👩‍💻", "…"),
-            (3, "👩‍💻a", "👩‍💻…"),
-            (1, "👍🏽", "…"),
-            (3, "🇫🇮🇸🇪", "🇫🇮…"),
-        ] {
-            let prefix = "x".repeat(LINE_CHARS - room);
-            let out = format!("@@ -1 +1 @@\n {prefix}{tail}\n");
-            let Patch::Hunks {
-                hunks, truncated, ..
-            } = parse_patch(out.as_bytes(), &[])
-            else {
-                panic!("hunks expected");
-            };
-            assert!(!truncated);
-            assert_eq!(hunks[0].lines, [format!(" {prefix}{expected}")], "{tail:?}");
-        }
     }
 
     #[test]

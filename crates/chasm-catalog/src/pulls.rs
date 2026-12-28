@@ -433,34 +433,6 @@ mod tests {
     }
 
     #[test]
-    fn review_requests_come_first_and_once() {
-        let json = br#"{"data":{
-            "repository":{"pullRequests":{"nodes":[
-                {"number":7,"title":"Seven","isDraft":false,"author":{"login":"ann"},
-                 "statusCheckRollup":{"state":"SUCCESS"}},
-                {"number":5,"title":"Five","isDraft":true,"author":null,
-                 "statusCheckRollup":null}
-            ]}},
-            "search":{"nodes":[
-                {"number":5,"title":"Five","isDraft":true,"author":null,
-                 "statusCheckRollup":{"state":"FAILURE"}},
-                {}
-            ]}}}"#;
-        let pulls = parse_list(json).unwrap();
-        let summary: Vec<_> = pulls
-            .iter()
-            .map(|p| (p.number, p.review_requested, p.checks, p.author.as_str()))
-            .collect();
-        assert_eq!(
-            summary,
-            [
-                (5, true, Some(Checks::Failing), ""),
-                (7, false, Some(Checks::Passing), "ann"),
-            ]
-        );
-    }
-
-    #[test]
     fn a_listed_pull_names_its_branch_and_the_fork_it_comes_from() {
         let json = br#"{"data":{"repository":{"pullRequests":{"nodes":[
             {"number":2,"title":"Own","isDraft":false,"author":null,

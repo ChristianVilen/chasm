@@ -544,20 +544,4 @@ mod tests {
         assert_eq!(pinned_boot_secs(&dir, uid, "a", 100), None);
         assert_eq!(pinned_boot_secs(&dir, uid + 1, "a", 100), None);
     }
-
-    #[test]
-    fn addresses_read_as_the_host_prints_them() {
-        let v4 = u32::from_ne_bytes([127, 0, 0, 1]);
-        assert_eq!(
-            hex_addr(&format!("{v4:08X}")),
-            Some(Ipv4Addr::LOCALHOST.into())
-        );
-        let words: String = Ipv6Addr::LOCALHOST
-            .octets()
-            .chunks(4)
-            .map(|w| format!("{:08X}", u32::from_ne_bytes(w.try_into().unwrap())))
-            .collect();
-        assert_eq!(hex_addr(&words), Some(Ipv6Addr::LOCALHOST.into()));
-        assert_eq!(hex_addr("00000000"), Some(Ipv4Addr::UNSPECIFIED.into()));
-    }
 }

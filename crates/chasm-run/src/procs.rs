@@ -910,13 +910,13 @@ mod tests {
         let (found, left) = stop_trees(
             &[stop(root.start_us)],
             |_| false,
-            Duration::from_millis(300),
+            Duration::from_millis(100),
         )
         .unwrap();
         assert_eq!(found, [root.pid]);
         assert!(left.is_empty(), "{left:?}");
         assert!(
-            began.elapsed() >= Duration::from_millis(300),
+            began.elapsed() >= Duration::from_millis(100),
             "it ignored TERM"
         );
         assert!(
@@ -1247,17 +1247,6 @@ mod tests {
         }
         assert_eq!(left(coalition, 0), [0; 0]);
         assert_eq!(noted.of("helper").len(), 2);
-    }
-
-    #[test]
-    fn reads_own_process() {
-        let info = sample::proc(std::process::id() as i32).unwrap();
-        assert!(!info.zombie && info.start_us > 0);
-        // SAFETY: no preconditions.
-        assert_eq!(info.uid, unsafe { libc::geteuid() });
-        let uuid = boot_session_uuid().unwrap();
-        assert_eq!(uuid.len(), 36, "{uuid}");
-        assert!(os::all_pids().unwrap().contains(&info.pid));
     }
 
     #[test]

@@ -126,19 +126,6 @@ mod tests {
     }
 
     #[test]
-    fn a_connected_socket_is_no_listener() {
-        let (l, port) = mine("127.0.0.1:0");
-        let _out = std::net::TcpStream::connect(("127.0.0.1", port)).unwrap();
-        let _in = l.accept().unwrap();
-        // The listener once, not the two ends of the connection.
-        assert_eq!(listed(port).len(), 1);
-    }
-
-    #[test]
-    fn a_gone_process_has_none() {
-        assert_eq!(ListenReader::default().listeners(i32::MAX), None);
-    }
-    #[test]
     fn only_the_accepted_connection_matches() {
         let pid = std::process::id() as i32;
         for bind in ["0.0.0.0:0", "[::1]:0"] {

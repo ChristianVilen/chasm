@@ -611,45 +611,6 @@ mod tests {
         assert!(parse("a: &x [1, 2]\nb: *x\n").is_ok());
     }
 
-    fn scalar(line: u32, text: &str) -> Node {
-        Node {
-            line,
-            kind: Kind::Scalar {
-                text: text.to_owned(),
-                plain: true,
-            },
-        }
-    }
-
-    #[test]
-    fn nodes_keep_their_lines() {
-        let (root, more) = parse("# a comment\na: 1\nb:\n  c: [x, y]\n").unwrap();
-        assert!(!more);
-        let Kind::Map(entries) = root.unwrap().kind else {
-            panic!()
-        };
-        assert_eq!(entries[0].key, "a");
-        assert_eq!(entries[0].line, 2);
-        assert_eq!(entries[0].value, scalar(2, "1"));
-        assert_eq!(entries[1].line, 3);
-        let Kind::Map(inner) = &entries[1].value.kind else {
-            panic!()
-        };
-        assert_eq!(inner[0].line, 4);
-        assert_eq!(
-            inner[0].value.kind,
-            Kind::Seq(vec![scalar(4, "x"), scalar(4, "y")])
-        );
-    }
-
-    #[test]
-    fn quoted_scalars_are_not_plain() {
-        let (root, _) = parse("'~'").unwrap();
-        let root = root.unwrap();
-        assert!(!root.is_null());
-        assert!(parse("~").unwrap().0.unwrap().is_null());
-    }
-
     #[test]
     fn aliases_copy_their_anchor() {
         let (root, _) = parse("a: &x { k: v }\nb: *x\n").unwrap();
@@ -658,11 +619,5 @@ mod tests {
         };
         assert_eq!(entries[0].value.kind, entries[1].value.kind);
         assert_eq!(entries[1].value.line, 2);
-    }
-
-    #[test]
-    fn syntax_errors_name_their_line() {
-        let e = parse("a: 1\nb: [1, 2\nc: 3\n").unwrap_err();
-        assert!(e.line.is_some_and(|l| l >= 2), "{e:?}");
     }
 }

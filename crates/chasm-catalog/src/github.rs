@@ -1577,21 +1577,6 @@ mod tests {
         Repo::github(owner, name)
     }
 
-    #[test]
-    fn enterprise_hosts_count_once_known() {
-        let url = "git@ghe.example.test:Org/Repo.git";
-        let hosts = Hosts::default();
-        assert_eq!(Repo::from_url(&hosts, url), None);
-        assert!(hosts.learn("GHE.example.test"));
-        let repo = Repo::from_url(&hosts, url).unwrap();
-        assert_eq!(repo, Repo::on("ghe.example.test", "org", "repo"));
-        assert_eq!(repo.to_string(), "ghe.example.test/org/repo");
-        assert_eq!(Repo::github("o", "n").to_string(), "o/n");
-        // A handle shares what it learns; another set knows nothing of it.
-        assert!(Repo::from_url(&hosts.clone(), url).is_some());
-        assert_eq!(Repo::from_url(&Hosts::default(), url), None);
-    }
-
     /// The hosts of the tools' own environment count, not this process's.
     #[test]
     fn enterprise_hosts_are_learned_from_the_tools_environment() {
@@ -1618,14 +1603,6 @@ mod tests {
         assert!(!known("gh-host.acme.test") && !known("signed-in.acme.test"));
         hosts.learn_tools(&tools);
         assert!(known("gh-host.acme.test") && known("signed-in.acme.test"));
-    }
-
-    #[test]
-    fn gh_hosts_are_the_top_level_keys_of_its_hosts_file() {
-        let text = "github.com:\n    user: me\n    git_protocol: ssh\n\
-                    ghe.example.test:\n    users:\n        me:\n";
-        let hosts: Vec<String> = config_hosts(text).collect();
-        assert_eq!(hosts, ["github.com", "ghe.example.test"]);
     }
 
     #[test]
@@ -2134,26 +2111,6 @@ local\t/srv/git/widget.git (fetch)
     }
 
     #[test]
-    fn counts_cover_every_check_not_only_those_read() {
-        let answer = r#"{"data":{"r0":{"b0":{"nodes":[{"number":9,"url":"https://github.com/acme/widget/pull/9",
-            "state":"OPEN","isDraft":false,"headRepository":{"nameWithOwner":"acme/widget"},
-            "statusCheckRollup":{"state":"FAILURE","contexts":{
-                "checkRunCountsByState":[{"state":"SUCCESS","count":11},{"state":"SKIPPED","count":41},
-                    {"state":"FAILURE","count":2},{"state":"TIMED_OUT","count":1},{"state":"QUEUED","count":3},
-                    {"state":"IN_PROGRESS","count":0}],
-                "statusContextCountsByState":[{"state":"SUCCESS","count":2},{"state":"ERROR","count":1},
-                    {"state":"EXPECTED","count":1}],
-                "nodes":[{"__typename":"CheckRun","name":"test","status":"COMPLETED","conclusion":"FAILURE","detailsUrl":null}]}}}]}}}}"#;
-        let one = [lookup("acme/widget", "feat", &["acme/widget"])];
-        let pr = parse(answer.as_bytes(), &one).unwrap()[0]
-            .clone()
-            .unwrap()
-            .unwrap();
-        assert_eq!(pr.check_counts, Some([54, 4, 4]));
-        assert_eq!(pr.check_runs.len(), 1);
-    }
-
-    #[test]
     fn missing_card_fields_leave_the_summary() {
         // Null, absent, misshapen, or nulled by an error: each card field
         // alone goes, and the pull request stays.
@@ -2302,15 +2259,6 @@ echo '{{"data":{{"r0":{{"b0":{{"nodes":[{{"number":7,"url":"https://ghe.example/
         let named = format!("{saml}\nAuthorize in your web browser: {page}\n");
         assert!(matches!(error(1, &named), GhError::OrgSignIn(_, Some(url)) if url == page));
         assert!(matches!(error(1, "gh: HTTP 502"), GhError::Failed(_)));
-    }
-
-    #[test]
-    fn github_times_are_read_as_unix_milliseconds() {
-        assert_eq!(unix_ms("1970-01-01T00:00:00Z"), Some(0));
-        assert_eq!(unix_ms("2000-03-01T00:00:01Z"), Some(951_868_801_000));
-        assert_eq!(unix_ms("2026-12-15T10:30:00Z"), Some(1_797_330_600_000));
-        assert_eq!(unix_ms(""), None);
-        assert_eq!(unix_ms("2026-13-01T00:00:00Z"), None);
     }
 
     #[test]

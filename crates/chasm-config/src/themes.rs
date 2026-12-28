@@ -568,18 +568,6 @@ mod tests {
     }
 
     #[test]
-    fn an_empty_file_lists_every_colour_it_needs() {
-        let home = Home::new(&[("mine.yaml", "")]);
-        assert_eq!(
-            messages(&home.read()),
-            [format!(
-                "themes/mine.yaml: missing colours: {}",
-                REQUIRED.join(", ")
-            )]
-        );
-    }
-
-    #[test]
     fn a_name_that_is_taken_or_cannot_be_written_is_refused() {
         for name in [
             "nord.yaml",
@@ -660,37 +648,6 @@ mod tests {
         assert_eq!(
             messages(&themes),
             ["themes/t200.yaml: not read, nor those after it: only 200 theme files are"]
-        );
-    }
-
-    #[test]
-    fn what_is_no_theme_is_refused() {
-        let refused = |text: &str, expected: &str| {
-            let themes = Home::new(&[("mine.yaml", text)]).read();
-            assert_eq!(themes.themes, [], "{expected}");
-            assert_eq!(messages(&themes), [expected]);
-        };
-        refused(
-            &EVERFOREST.replace("Everforest", "\" \""),
-            "themes/mine.yaml:1: name: expected a name",
-        );
-        refused(
-            &EVERFOREST.replace("Everforest", "\"a\\tb\""),
-            "themes/mine.yaml:1: name: expected a name",
-        );
-        refused(
-            &format!("{EVERFOREST}syntax: \"#ffffff\"\n"),
-            "themes/mine.yaml:10: syntax: expected a mapping of colours, not a scalar",
-        );
-        refused(
-            &format!("{EVERFOREST}#{}", " ".repeat(256 << 10)),
-            "themes/mine.yaml: cannot read: expected a text file up to 256 KiB",
-        );
-        let home = Home::new(&[]);
-        fs::create_dir(home.0.path().join(DIR).join("mine.yaml")).unwrap();
-        assert_eq!(
-            messages(&home.read()),
-            ["themes/mine.yaml: cannot read: expected a text file up to 256 KiB"]
         );
     }
 

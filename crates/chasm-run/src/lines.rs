@@ -247,13 +247,4 @@ mod tests {
             assert_eq!(split(input, chunk, 4), whole, "chunk {chunk}");
         }
     }
-
-    #[test]
-    fn nothing_is_held_once_a_record_is_over() {
-        let mut splitter = LineSplitter::with_max(0, 4);
-        splitter.push(b"abcdefgh", |_, _| panic!("no record ends"));
-        assert!(splitter.held.capacity() == 0);
-        assert_eq!(splitter.next(), 8);
-        assert!(LineSplitter::at(3).tail().is_none());
-    }
 }

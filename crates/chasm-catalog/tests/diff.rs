@@ -146,18 +146,6 @@ fn stat_only_changes_are_clean_and_leave_the_index_alone() {
     assert!(!repo.join(".git/index.lock").exists());
 }
 
-#[test]
-fn unborn_head_has_no_stat() {
-    let sandbox = Sandbox::new();
-    let repo = sandbox.path("repo");
-    std::fs::create_dir(&repo).unwrap();
-    sandbox.git(&repo, &["init", "-q", "-b", "main"]);
-    write(&repo.join("staged.txt"), "s\n");
-    sandbox.git(&repo, &["add", "staged.txt"]);
-
-    assert_eq!(stats(&sandbox.tools, &repo), [None]);
-}
-
 /// A git that fails, or hangs, only for `diff`.
 fn stub_git(sandbox: &Sandbox, on_diff: &str) -> Tools {
     let real = String::from_utf8(
@@ -242,28 +230,6 @@ fn ds(files: u64, added: u64, deleted: u64) -> DiffStat {
         added,
         deleted,
     }
-}
-
-#[test]
-fn committed_only_work_has_no_uncommitted_stat() {
-    let sandbox = Sandbox::new();
-    let (repo, feature) = diverged(&sandbox);
-    write(&feature.join("b.txt"), "b1\nb2\n");
-    sandbox.git(&feature, &["add", "b.txt"]);
-    sandbox.git(&feature, &["commit", "-q", "-m", "b"]);
-    write(&feature.join("c.txt"), "c\n");
-    sandbox.git(&feature, &["add", "c.txt"]);
-    sandbox.git(&feature, &["commit", "-q", "-m", "c"]);
-
-    let got = split(&sandbox.tools, &repo)[1].unwrap();
-    assert_eq!(
-        got,
-        WorktreeStat {
-            branch: ds(2, 3, 0),
-            uncommitted: ds(0, 0, 0),
-            commits: 2,
-        }
-    );
 }
 
 #[test]

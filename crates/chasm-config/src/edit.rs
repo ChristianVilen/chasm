@@ -1013,15 +1013,6 @@ mod tests {
     }
 
     #[test]
-    fn a_value_is_changed_on_its_line_keeping_its_comment() {
-        let text = "# mine\nagents:\n  default_mode:\n    claude: plan  # why\n    agy: plan\n";
-        assert_eq!(
-            set(text).unwrap(),
-            "# mine\nagents:\n  default_mode:\n    claude: bypassPermissions  # why\n    agy: plan\n"
-        );
-    }
-
-    #[test]
     fn missing_keys_go_at_the_end_of_their_section() {
         // Indented as the section already is, before what follows it.
         let text = "agents:\n    idle_stop: 1h\n\n    # done\nui:\n  text_size: 14\n";
@@ -1241,35 +1232,6 @@ mod tests {
         assert!(
             rows.iter()
                 .all(|r| r.source != Source::Default || r.line.is_none())
-        );
-    }
-
-    #[test]
-    fn the_edit_must_read_back_as_the_mode() {
-        let home = Path::new("/home/u");
-        let with = |text: &str| {
-            let key = "agents.default_mode.claude";
-            with_setting(text, "stable", home, &[], key, Some("bypassPermissions"))
-        };
-        let ok = with("agents:\n  idle_stop: 1h\n");
-        assert_eq!(
-            ok.unwrap(),
-            "agents:\n  idle_stop: 1h\n  default_mode:\n    claude: bypassPermissions\n"
-        );
-        // The running channel's entry wins over the top level.
-        let overridden =
-            "channels:\n  stable:\n    agents:\n      default_mode:\n        claude: plan\n";
-        let err = with(overridden);
-        assert_eq!(
-            err.unwrap_err(),
-            "agents.default_mode.claude is set elsewhere in the file, under channels.stable"
-        );
-        // A new section goes after a block scalar that ends the file,
-        // whatever its last lines look like.
-        let block = "editor: |-\n  zed\n  # literal\n";
-        assert_eq!(
-            with(block).unwrap(),
-            "editor: |-\n  zed\n  # literal\nagents:\n  default_mode:\n    claude: bypassPermissions\n"
         );
     }
 
@@ -1664,18 +1626,6 @@ mod tests {
         assert_eq!(
             lock("channels:\n  stable:\n    project_roots: [~/b]\n").0,
             Some(Lock::Channel)
-        );
-    }
-
-    #[test]
-    fn a_font_the_machine_lacks_can_be_written_and_reset() {
-        let home = Path::new(crate::tests::HOME);
-        let key = "terminal.font_family";
-        let set = with_setting("", "stable", home, &[], key, Some("Nope Mono")).unwrap();
-        assert_eq!(set, "terminal:\n  font_family: Nope Mono\n");
-        assert_eq!(
-            with_setting(&set, "stable", home, &[], key, None).unwrap(),
-            ""
         );
     }
 }

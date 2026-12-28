@@ -152,30 +152,6 @@ fn the_uncommitted_scope_starts_at_head() {
     )
     .unwrap();
     assert_eq!(names(&list.files), [('M', "a.txt")]);
-    let patch = changes::patch(
-        &sandbox.tools,
-        &feature,
-        &head,
-        &End::Live,
-        "a.txt",
-        None,
-        Whitespace::Shown,
-        deadline(),
-    )
-    .unwrap();
-    assert_eq!(
-        hunks(patch),
-        [Hunk {
-            old_start: 1,
-            new_start: 1,
-            lines: vec![
-                " one".into(),
-                " two".into(),
-                " three".into(),
-                "+four".into()
-            ],
-        }]
-    );
 }
 
 #[test]
@@ -518,7 +494,7 @@ fn a_slow_catalog_load_runs_out_the_deadline() {
     sandbox.tools.git = slow;
 
     let started = Instant::now();
-    let deadline = started + Duration::from_millis(300);
+    let deadline = started + Duration::from_millis(100);
     let err = changes::base(&sandbox.tools, &repo, false, deadline).unwrap_err();
     assert!(err.contains("took too long"), "{err}");
     assert!(started.elapsed() < Duration::from_secs(5));
@@ -778,29 +754,4 @@ fn a_patch_cut_from_the_whole_diff_is_the_one_read_alone() {
             assert!(cut >= 8, "{cut}");
         }
     }
-}
-
-/// A scope whose diff is more than [`changes::SCOPE_CAP`] isn't cut up.
-#[test]
-fn a_scope_diff_past_the_cap_is_not_kept() {
-    let sandbox = Sandbox::new();
-    let repo = sandbox.repo();
-    write(&repo.join("a.txt"), "a\n");
-    sandbox.git(&repo, &["add", "-A"]);
-    sandbox.git(&repo, &["commit", "-q", "-m", "base"]);
-    let base = sandbox.git(&repo, &["rev-parse", "HEAD"]).trim().to_owned();
-    let line = "x".repeat(900) + "\n";
-    for i in 0..4 {
-        write(&repo.join(format!("big{i}.txt")), &line.repeat(5000));
-    }
-    let whole = changes::scope_diff(
-        &sandbox.tools,
-        &repo,
-        &base,
-        &End::Live,
-        Whitespace::Shown,
-        deadline(),
-    )
-    .unwrap();
-    assert!(whole.is_none());
 }

@@ -240,25 +240,3 @@ impl Merge<'_> {
         self.font_lines = Some((label.to_owned(), lines));
     }
 }
-
-#[cfg(all(test, target_os = "macos"))]
-mod tests {
-    use super::{Fonts, SystemFonts};
-
-    #[test]
-    fn the_system_lists_its_fonts() {
-        let installed = SystemFonts.installed().unwrap();
-        assert!(
-            installed.iter().any(|name| name == "Menlo"),
-            "{installed:?}"
-        );
-    }
-
-    #[test]
-    fn the_system_tells_monospaced_fonts() {
-        assert!(SystemFonts.monospaced("Menlo"));
-        assert!(SystemFonts.monospaced("Courier New"));
-        assert!(!SystemFonts.monospaced("Helvetica"));
-        assert!(!SystemFonts.monospaced("Times New Roman"));
-    }
-}

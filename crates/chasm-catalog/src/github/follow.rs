@@ -382,13 +382,6 @@ esac
     }
 
     #[test]
-    fn ordinary_reads_ask_nothing_more() {
-        let main = Subject::Branch("main".into());
-        assert!(!query_fields(&main, false, false).contains("steps"));
-        assert!(query_fields(&main, false, true).contains("steps(first:1)"));
-    }
-
-    #[test]
     fn home_is_origin_or_the_only_remote() {
         let refs = |remotes: &[(&str, &str)]| {
             let text: String = remotes

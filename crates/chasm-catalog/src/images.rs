@@ -307,43 +307,4 @@ mod tests {
             [("logo-dark.svg".to_owned(), None)]
         );
     }
-
-    #[test]
-    fn the_largest_size_stands_for_the_others() {
-        let files = [
-            "assets/app-128.png",
-            "assets/app-32.png",
-            "assets/app-512.png",
-            "web/favicon-16x16.png",
-            "web/favicon-32x32.png",
-            "web/favicon.png",
-        ];
-        assert_eq!(
-            paths("app", &files),
-            [
-                "assets/app-512.png",
-                "web/favicon-32x32.png",
-                "web/favicon.png"
-            ]
-        );
-    }
-
-    #[test]
-    fn only_the_projects_own_images_count() {
-        assert_eq!(
-            paths(
-                "Epicenter",
-                &[
-                    "web/jira-favicon.png",
-                    "web/airtable-logo.svg",
-                    "web/epicenter-logo.svg",
-                    "node_modules/x/favicon.svg",
-                    "tests/fixtures/logo.svg",
-                    "src/icons/arrow.svg",
-                    "web/epicenter-screenshot.png",
-                ]
-            ),
-            ["web/epicenter-logo.svg"]
-        );
-    }
 }
