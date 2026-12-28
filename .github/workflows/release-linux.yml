@@ -4,12 +4,15 @@
 # while the others still run. A run that succeeds starts release.yml at the
 # tag, which publishes once every platform's run has succeeded. For a dry
 # run release.yml calls this workflow instead. Started by hand it builds
-# this platform alone and starts nothing.
+# this platform alone and starts nothing, and so does a push to a
+# release-vX.Y.Z branch, whose result scripts/release-checks requires before
+# the tag.
 name: Release Linux
 
 on:
   push:
     tags: ['v*']
+    branches: ['release-v*']
   workflow_call:
   workflow_dispatch:
 
@@ -175,7 +178,7 @@ jobs:
   # knows it by its name.
   start-publication:
     needs: [build, check-arm64]
-    if: github.event_name == 'push'
+    if: github.event_name == 'push' && github.ref_type == 'tag'
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:

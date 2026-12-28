@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
-"""Follows CI for a release candidate's commit, runs the local equivalents of
-its jobs when they are called for, and gives one verdict.
+"""Follows CI and the trial Linux release build for a release candidate's
+commit, runs the local equivalents of CI's jobs when they are called for, and
+gives one verdict.
 
     scripts/release-checks start SHA [--checkout DIR] [--retry-local]
     scripts/release-checks status SHA [--checkout DIR] [--json]
@@ -40,8 +41,8 @@ When a local pass counts
                "reason": "..."}]}
 
 lib/ci_runs.py describes the hosted states. A job GitHub doesn't list yet is
-`queued` with a null URL. When it can't tell (GitHub doesn't answer, or CI's
-jobs aren't the ones in CHECKS), `status` prints no JSON, says why on stderr
+`queued` with a null URL. When it can't tell (GitHub doesn't answer, or the
+workflows' jobs aren't the ones in CHECKS), `status` prints no JSON, says why on stderr
 and exits with 2.
 """
 
@@ -64,6 +65,13 @@ from ci_runs import GhError
 
 WORKFLOW = "ci.yml"
 
+# The workflow that builds the Linux release, and its jobs that must pass, by
+# their names here. Only its runs on a release-vX.Y.Z branch count: they build
+# version X.Y.Z, and so check the upgrade from the latest release.
+TRIAL = "release-linux.yml"
+TRIAL_BRANCH = r"release-v\d+\.\d+\.\d+$"
+TRIAL_JOBS = {"build": "Linux release build", "check-arm64": "Linux release on arm64"}
+
 # How long a hosted job must have waited for a runner before a local pass can
 # stand in for it. GitHub cancels a job that got none after the same time.
 LIMIT_S = 15 * 60
@@ -83,7 +91,7 @@ def on_worker(recipe):
     return {"where": WORKER, "env": {"RROUTE": "1"}, "commands": [["just", recipe]]}
 
 
-# CI's jobs and their local equivalents, None for a job without one. Each
+# The hosted jobs and their local equivalents, None for a job without one. Each
 # place runs one check at a time, in this order. `lint_by` names the checks
 # whose clippy-darwin does the job's lint step, which must have passed too.
 CHECKS = {
@@ -103,6 +111,7 @@ CHECKS = {
         "lint_by": ["Full checks", "Desktop app (Linux)"]},
     "Public shell fixtures (ubuntu-latest)": None,
     "Windows workspace": None,
+    **dict.fromkeys(TRIAL_JOBS.values()),
 }
 
 # Statuses that mean the command didn't get to check anything: the worker
@@ -114,7 +123,7 @@ EXIT = {"pass": 0, "fail": 1, "wait": 75}
 # RELEASE_CHECKS_POLL_S is for the tests.
 POLL_S = float(os.environ.get("RELEASE_CHECKS_POLL_S") or 30)
 WATCH_S = min(5, POLL_S)
-# How many polls in a row may fail, or find no CI run, before giving up.
+# How many polls in a row may fail, or lack a workflow's run, before giving up.
 PATIENCE = 40
 
 
@@ -134,13 +143,13 @@ def git(checkout, *args):
 
 # Hosted jobs
 
-def workflow_jobs(text):
-    """The names of the jobs in ci.yml, whose layout it relies on. Anything
-    it doesn't understand is an error."""
+def workflow_jobs(text, workflow=WORKFLOW):
+    """The names of the jobs in a workflow file, whose layout it relies on.
+    Anything it doesn't understand is an error."""
     _, found, body = text.partition("\njobs:\n")
     blocks = re.split(r"(?m)^  ([\w-]+):[ ]*$", body)[1:]
     if not found or not blocks:
-        raise CheckError(f"can't find the jobs in {WORKFLOW}")
+        raise CheckError(f"can't find the jobs in {workflow}")
     names = []
     for job, block in zip(blocks[::2], blocks[1::2]):
         name = re.search(r"(?m)^    name: (.+)$", block)
@@ -148,14 +157,14 @@ def workflow_jobs(text):
         if re.search(r"(?m)^      matrix:", block):
             axes = re.findall(r"(?m)^        ([\w-]+): *(.*)$", matrix_lines(block))
             if len(axes) != 1 or not re.fullmatch(r"\[.+\]", axes[0][1]):
-                raise CheckError(f"can't read the matrix of {WORKFLOW}'s {job}")
+                raise CheckError(f"can't read the matrix of {workflow}'s {job}")
             axis, values = axes[0]
             expanded = [re.sub(r"\$\{\{ *matrix\." + axis + r" *\}\}", v.strip(), name)
                         for v in values[1:-1].split(",")]
         else:
             expanded = [name]
         if any("${{" in n for n in expanded) or len(set(expanded)) != len(expanded):
-            raise CheckError(f"can't tell the name of {WORKFLOW}'s {job}")
+            raise CheckError(f"can't tell the name of {workflow}'s {job}")
         names += expanded
     return names
 
@@ -166,13 +175,19 @@ def matrix_lines(block):
 
 
 def check_table(checkout, sha):
-    """Fails unless CHECKS has exactly the jobs of the commit's ci.yml."""
+    """Fails unless CHECKS has exactly the jobs of the commit's ci.yml, and
+    its release-linux.yml has those of TRIAL_JOBS."""
     text = git(checkout, "show", f"{sha}:.github/workflows/{WORKFLOW}")
     jobs = set(workflow_jobs(text))
-    if jobs != set(CHECKS):
+    known = set(CHECKS) - set(TRIAL_JOBS.values())
+    if jobs != known:
         raise CheckError(
             f"{WORKFLOW} at {sha[:9]} and CHECKS in scripts/release-checks name "
-            f"different jobs: {', '.join(sorted(jobs ^ set(CHECKS)))}")
+            f"different jobs: {', '.join(sorted(jobs ^ known))}")
+    trial = workflow_jobs(git(checkout, "show", f"{sha}:.github/workflows/{TRIAL}"), TRIAL)
+    if gone := set(TRIAL_JOBS) - set(trial):
+        raise CheckError(f"{TRIAL} at {sha[:9]} lacks the job {min(gone)!r}, "
+                         "which TRIAL_JOBS in scripts/release-checks names")
 
 
 # Which of a job's states on several runs of the same commit decides. A
@@ -181,24 +196,35 @@ def check_table(checkout, sha):
 RANK = ["failed", "unresolved", "passed", "running", "queued", "never_ran", "cancelled"]
 
 
-def hosted_jobs(runs):
-    """CI's jobs by name, None for one GitHub doesn't list yet."""
+def read_trial(run_id, checkout):
+    """A run of TRIAL with only the jobs of TRIAL_JOBS, under their names here."""
+    run = ci_runs.read_run(run_id, checkout)
+    run["jobs"] = [job | {"name": TRIAL_JOBS[job["name"]]}
+                   for job in run["jobs"] if job["name"] in TRIAL_JOBS]
+    return run
+
+
+def hosted_jobs(runs, trials):
+    """The hosted jobs by name, None for one GitHub doesn't list yet. `trials`
+    are the runs of TRIAL, `runs` those of CI."""
     hosted = dict.fromkeys(CHECKS)
 
     def rank(job):
         unresolved = job["state"] not in ("passed", "failed") and job["failed_attempts"]
         return RANK.index("unresolved" if unresolved else job["state"])
 
-    for run in runs:
+    for run in [*runs, *trials]:
         for job in run["jobs"]:
             name = job["name"]
             if name not in CHECKS:
                 raise CheckError(f"CI ran a job CHECKS doesn't know: {name!r} ({run['url']})")
             if hosted[name] is None or rank(job) < rank(hosted[name]):
                 hosted[name] = job
-    missing = [name for name, job in hosted.items() if job is None]
-    if missing and runs and all(run["completed"] for run in runs):
-        raise CheckError(f"CI finished without the job {missing[0]!r} ({runs[0]['url']})")
+    for title, of_it in (("CI", runs), (TRIAL, trials)):
+        missing = [name for name, job in hosted.items()
+                   if job is None and (name in TRIAL_JOBS.values()) == (title == TRIAL)]
+        if missing and of_it and all(run["completed"] for run in of_it):
+            raise CheckError(f"{title} finished without the job {missing[0]!r} ({of_it[0]['url']})")
     return hosted
 
 
@@ -406,9 +432,14 @@ class Snapshot:
     """What GitHub and the local results say now."""
 
     def __init__(self, checkout, sha, store):
-        ids = ci_runs.runs_of_commit(WORKFLOW, sha, checkout)
-        self.runs = [ci_runs.read_run(run, checkout) for run in ids]
-        self.hosted = hosted_jobs(self.runs)
+        ci = [ci_runs.read_run(run, checkout)
+              for run in ci_runs.runs_of_commit(WORKFLOW, sha, checkout)]
+        trials = [read_trial(run, checkout)
+                  for run in ci_runs.runs_of_commit(TRIAL, sha, checkout, TRIAL_BRANCH)]
+        self.runs = [*ci, *trials]
+        # The workflow GitHub has no run of yet, if any.
+        self.lacks = WORKFLOW if not ci else TRIAL if not trials else None
+        self.hosted = hosted_jobs(ci, trials)
         self.local = {name: store.local(name) for name in CHECKS}
         self.report = make_report(sha, self.runs, self.hosted, self.local)
         self.verdict = self.report["verdict"]
@@ -423,14 +454,14 @@ class Snapshot:
 
     def unsettled(self):
         """Whether something may still change by itself."""
-        return (not self.runs or not all(run["completed"] for run in self.runs)
+        return (bool(self.lacks) or not all(run["completed"] for run in self.runs)
                 or bool(self.startable)
                 or any(job["state"] == "running" for job in self.local.values()))
 
 
 def snapshots(checkout, sha, store):
-    """A Snapshot per poll. Gives up when GitHub stays unreadable or has no
-    run for the commit."""
+    """A Snapshot per poll. Gives up when GitHub stays unreadable or lacks a
+    workflow's run for the commit."""
     failures = empty = 0
     while True:
         try:
@@ -442,10 +473,11 @@ def snapshots(checkout, sha, store):
                 raise
         else:
             failures = 0
-            empty = 0 if snapshot.runs else empty + 1
+            empty = empty + 1 if snapshot.lacks else 0
             yield snapshot
             if empty >= PATIENCE:
-                raise CheckError(f"GitHub has no {WORKFLOW} run for {sha}; is it pushed?")
+                raise CheckError(f"GitHub has no {snapshot.lacks} run for {sha}; "
+                                 "is it pushed to a release-vX.Y.Z branch?")
         time.sleep(POLL_S)
 
 

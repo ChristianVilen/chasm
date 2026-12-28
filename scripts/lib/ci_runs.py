@@ -29,6 +29,7 @@ understood, so a caller never takes a partial answer for the whole.
 """
 
 import json
+import re
 import subprocess
 import time
 from datetime import datetime
@@ -163,13 +164,15 @@ def read_run(run_id, cwd=None, now=None):
     return result
 
 
-def runs_of_commit(workflow, sha, cwd=None):
-    """The IDs of `workflow`'s runs on exactly the tree of `sha`. A pull
-    request's runs test a merge with its base, so they don't count."""
+def runs_of_commit(workflow, sha, cwd=None, branch=""):
+    """The IDs of `workflow`'s runs on exactly the tree of `sha`, for a branch
+    or tag whose name matches the pattern `branch`. A pull request's runs test
+    a merge with its base, so they don't count."""
     path = (f"repos/{{owner}}/{{repo}}/actions/workflows/{workflow}/runs"
             f"?head_sha={sha}&per_page=100")
     try:
         return [run["id"] for run in _listing(path, "workflow_runs", cwd)
-                if run["event"] != "pull_request" and run["head_sha"] == sha]
+                if run["event"] != "pull_request" and run["head_sha"] == sha
+                and re.match(branch, run["head_branch"] or "")]
     except (KeyError, TypeError) as error:
         raise GhError(f"unexpected list of runs: {error!r}") from error

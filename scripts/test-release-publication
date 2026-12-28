@@ -626,6 +626,8 @@ class Version(unittest.TestCase):
         return done.stdout if done.returncode else dict(x.split("=") for x in out.read_text().splitlines())
 
     def test_values(self):
+        self.assertEqual(self.version("refs/heads/release-v0.3.0"),
+                         {"version": "0.3.0", "build_seq": "1700000000", "publish": "false"})
         for ref, publish in ((f"refs/tags/{TAG}", "true"), (f"refs/tags/{TAG}-rc.1", "false"),
                              ("refs/heads/main", "false")):
             self.assertEqual(self.version(ref), {"version": VERSION, "build_seq": "1700000000", "publish": publish})

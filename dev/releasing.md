@@ -235,9 +235,9 @@ git switch --detach vX.Y.Z^
 ```
 
 Push it to the release branch and wait for
-[its checks](#checks-before-tagging), as before the first cut. For a failure in
-a platform's release build, which CI doesn't run, try that build too, such as
-`gh workflow run release-linux.yml --ref release-vX.Y.Z`. Then remove the old
+[its checks](#checks-before-tagging), as before the first cut. They include the
+Linux release build, but not the Windows one: after a failure there, try it with
+`gh workflow run release-windows.yml --ref release-vX.Y.Z`. Then remove the old
 tag, on GitHub too, as `just release` and `just release-macos-build` refuse a
 tag that exists there:
 
@@ -251,7 +251,10 @@ since the release commit is a new one.
 
 ### Checks before tagging
 
-CI on the pushed commit gates the tag. Hosted runners can take a while to
+CI on the pushed commit and a trial build of the Linux release gate the tag.
+The push to `release-vX.Y.Z` starts both. The trial runs `release-linux.yml` as
+the tag would, with version X.Y.Z, so it also checks the upgrade from the
+latest release. It takes about 45 minutes and publishes nothing. Hosted runners can take a while to
 start, macOS ones especially, so once the commit is pushed, follow it from the
 release checkout, which must be clean and stay on that commit:
 
@@ -267,8 +270,9 @@ again to watch, or to continue after a restart of the Mac. `status SHA` (with
 `stop SHA` ends the local checks. It only reads from GitHub.
 
 `CHECKS` in `scripts/release-checks` lists CI's jobs and the commands that
-stand in for each. A job added to or renamed in `ci.yml` needs the same change
-there; until then there is no verdict.
+stand in for each, and `TRIAL_JOBS` the trial's. A job added to or renamed in
+`ci.yml`, or renamed in `release-linux.yml`, needs the same change there; until
+then there is no verdict.
 
 - **On the Linux worker**, the equivalents of the Linux jobs start with CI.
 - **On the Mac**, a macOS job's equivalent starts once the job has waited two
@@ -287,8 +291,8 @@ as their `clippy-darwin` covers the job's lint step.
 A local pass doesn't override a job that ran and failed, even one that fails
 later: rerun a failure that looks transient once with `gh run rerun RUN
 --failed`, and fix anything else. If its rerun gets no runner, the failure
-stands. The ubuntu shell fixtures and the Windows workspace have no local
-equivalent; wait for them.
+stands. The ubuntu shell fixtures, the Windows workspace and the trial Linux
+release have no local equivalent; wait for them.
 
 A local result is worth nothing if the checkout moved or had uncommitted
 changes while the check ran, or if the check was interrupted. `start` runs

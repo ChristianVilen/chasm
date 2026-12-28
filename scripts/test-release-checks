@@ -16,6 +16,7 @@ from datetime import datetime, timezone
 from importlib.machinery import SourceFileLoader
 from importlib.util import module_from_spec, spec_from_loader
 from pathlib import Path
+from unittest import mock
 
 sys.dont_write_bytecode = True
 SCRIPTS = Path(__file__).resolve().parent
@@ -30,6 +31,8 @@ FULL, LINUX = "Full checks", "Desktop app (Linux)"
 SHELL, APP = "Public shell fixtures (macos-latest)", "Desktop app"
 UBUNTU, WINDOWS = "Public shell fixtures (ubuntu-latest)", "Windows workspace"
 CI_YML = (SCRIPTS.parent / ".github/workflows/ci.yml").read_text()
+TRIAL_YML = (SCRIPTS.parent / ".github/workflows/release-linux.yml").read_text()
+BUILD, ARM64 = rc.TRIAL_JOBS.values()
 
 
 def fixture(run_id):
@@ -69,12 +72,24 @@ def run_of(*attempts, completed=False, run_id=1):
             "completed": completed, "jobs": ci_runs.read_jobs(attempts)}
 
 
-def report(runs, **local):
+def trial(build="passed", arm64="passed"):
+    """The jobs of release-linux.yml on a release branch."""
+    skipped = raw("start-publication", "never_ran", 0) | {"conclusion": "skipped"}
+    return [raw("build", build), raw("check-arm64", arm64), skipped]
+
+
+def trial_run(*args, completed=True):
+    run = run_of(trial(*args), completed=completed, run_id=9)
+    with mock.patch.object(ci_runs, "read_run", return_value=run):
+        return rc.read_trial(9, None)
+
+
+def report(runs, trials=None, **local):
     names = {"full": FULL, "linux": LINUX, "shell": SHELL, "app": APP}
     locals_ = {n: {"state": "none", "log": None, "note": None} for n in rc.CHECKS}
     for key, state in local.items():
         locals_[names[key]]["state"] = state
-    hosted = rc.hosted_jobs(runs)
+    hosted = rc.hosted_jobs(runs, [trial_run()] if trials is None else trials)
     result = rc.make_report("sha", runs, hosted, locals_)
     result["by_name"] = {job["name"]: job for job in result["jobs"]}
     result["start"] = rc.called_for(hosted, locals_)
@@ -124,7 +139,8 @@ class Reader(unittest.TestCase):
 
 class Table(unittest.TestCase):
     def test_has_the_jobs_of_ci(self):
-        self.assertEqual(set(rc.workflow_jobs(CI_YML)), set(rc.CHECKS))
+        self.assertEqual({*rc.workflow_jobs(CI_YML), BUILD, ARM64}, set(rc.CHECKS))
+        self.assertLessEqual(set(rc.TRIAL_JOBS), set(rc.workflow_jobs(TRIAL_YML)))
 
     def test_unreadable_workflows(self):
         name = "name: Public shell fixtures (${{ matrix.os }})"
@@ -238,6 +254,15 @@ class Verdict(unittest.TestCase):
         cancelled = run_of(attempt(app=("never_ran", 60)), completed=True, run_id=4)
         self.check(report([cancelled, good]), "pass")
 
+    def test_the_trial_release(self):
+        ci = [run_of(attempt(), completed=True)]
+        self.check(report(ci), "pass", BUILD, "hosted")
+        self.check(report(ci, []), "wait", BUILD, None, "doesn't list")
+        self.check(report(ci, [trial_run("running")]), "wait", BUILD, None, "running")
+        self.check(report(ci, [trial_run("failed", "never_ran")]), "fail", BUILD, None, "failed")
+        self.check(report(ci, [trial_run("passed", "failed")]), "fail", ARM64, None, "failed")
+        self.check(report(ci, [trial_run("never_ran")]), "wait", BUILD, None, "rerun it")
+
     def test_unlisted_and_unknown_jobs(self):
         self.check(report([]), "wait")
         some = attempt()[:-1]
@@ -256,9 +281,10 @@ if sys.argv[1:4] != ["api", "--method", "GET"] or len(sys.argv) != 5:
     sys.exit(f"stand-in gh: unexpected {sys.argv[1:]}")
 if (state / "down").exists():
     sys.exit("HTTP 502")
-run = json.loads((state / "run.json").read_text())
 path = sys.argv[4]
-if "/workflows/ci.yml/runs?" in path:
+trial = "/release-linux.yml/" in path or "/runs/9" in path
+run = json.loads((state / ("trial.json" if trial else "run.json")).read_text())
+if "/runs?" in path:
     print(json.dumps({"total_count": 1, "workflow_runs": [run["run"]]}))
 elif found := re.search(r"/attempts/([0-9]+)/jobs", path):
     jobs = run["attempts"][int(found[1]) - 1]
@@ -296,6 +322,7 @@ class EndToEnd(unittest.TestCase):
             self.write(self.repo / "scripts" / script, STAND_IN)
         (self.repo / "scripts/test-linux-install").write_text("")
         (self.repo / ".github/workflows/ci.yml").write_text(CI_YML)
+        (self.repo / ".github/workflows/release-linux.yml").write_text(TRIAL_YML)
         self.env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")} | {
             "PATH": f"{bin_}:{os.environ['PATH']}", "GH_STATE": str(self.state),
             "RELEASE_CHECKS_POLL_S": "0.2", "CHASM_SESSION": "leaked",
@@ -318,13 +345,18 @@ class EndToEnd(unittest.TestCase):
         self.git("commit", "-q", "--allow-empty", "-m", "x")
         return self.git("rev-parse", "HEAD")
 
-    def hosted(self, *attempts, completed=True):
-        run = {"id": 1, "run_attempt": len(attempts), "event": "push", "head_sha": self.sha,
+    def hosted(self, *attempts, completed=True, trial_branch="release-v0.2.0"):
+        self.answer("trial.json", 9, [trial()], True, trial_branch)
+        self.answer("run.json", 1, attempts, completed, "release-v0.2.0")
+
+    def answer(self, name, run_id, attempts, completed, branch):
+        run = {"id": run_id, "run_attempt": len(attempts), "event": "push",
+               "head_sha": self.sha, "head_branch": branch,
                "status": "completed" if completed else "in_progress",
-               "html_url": "https://example.com/run/1"}
+               "html_url": f"https://example.com/run/{run_id}"}
         part = self.state / "part"
         part.write_text(json.dumps({"run": run, "attempts": attempts}))
-        part.replace(self.state / "run.json")
+        part.replace(self.state / name)
 
     def command(self, *args):
         return [sys.executable, "-I", str(SCRIPT), *args[:1], self.sha, *args[1:]]
@@ -468,6 +500,13 @@ class EndToEnd(unittest.TestCase):
             self.git("reset", "-q", "--soft", self.sha)
             (self.state / "go").touch()
         self.assertIn("moved", self.spoil(away_and_back))
+
+    def test_a_trial_of_another_version_does_not_count(self):
+        self.hosted(attempt())
+        self.assertEqual(self.status()[0], "pass")
+        self.hosted(attempt(), trial_branch="main")
+        verdict, jobs = self.status()
+        self.assertEqual((verdict, jobs[BUILD]["accepted_by"]), ("wait", None))
 
     def test_a_renamed_job(self):
         jobs = attempt()

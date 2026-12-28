@@ -9,7 +9,8 @@ Usage: scripts/release-version
 For the release workflows. Reads the checked-out commit and GITHUB_REF, and
 writes to GITHUB_OUTPUT (or prints, without it):
 
-  version    the workspace version, X.Y.Z
+  version    the workspace version, X.Y.Z; on a release-vX.Y.Z branch, that
+             version, which `just release` hasn't set yet
   build_seq  the commit's time, which orders builds
   publish    true for a vX.Y.Z tag; false for a tag with a `-` and a branch
 
@@ -48,6 +49,10 @@ if [[ "$ref" == refs/tags/* ]]; then
   [[ "$tag" == v* && "${base%%-*}" == "$version" ]] ||
     fail "tag $tag doesn't match the workspace version $version"
   [[ "$tag" == *-* ]] || publish=true
+elif [[ "$ref" =~ ^refs/heads/release-v([0-9]+\.[0-9]+\.[0-9]+)$ ]]; then
+  # As the release it is a trial for, or the upgrade from the latest release
+  # would be one to the same version, which isn't checked.
+  version=${BASH_REMATCH[1]}
 fi
 if ! grep -Eq "^## v${version//./\\.} \([0-9]{4}-[0-9]{2}-[0-9]{2}\)$" <<<"$changelog"; then
   [[ "$publish" == false ]] ||
