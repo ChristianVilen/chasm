@@ -7,6 +7,9 @@ use super::*;
 #[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub(super) struct Drafting {
     pub(super) path: String,
+    /// See [`Comment::old_path`].
+    #[serde(default)]
+    pub(super) old_path: Option<String>,
     pub(super) anchor: Anchor,
     /// The line the pick started on, which a shift-press extends from.
     pub(super) press: (Option<u32>, Option<u32>),
@@ -66,6 +69,26 @@ impl Drafting {
             .map_or(anchor.first, |line| (line.old, line.new));
         Some((anchor, press))
     }
+}
+
+/// Which of `files` is the one at `path`, which was at `old` before it was
+/// renamed: it can have been renamed since, or back.
+fn file_now<'a>(
+    files: &'a [ChangedFile],
+    path: &str,
+    old: Option<&str>,
+) -> Option<&'a ChangedFile> {
+    let renamed = |f: &&ChangedFile| {
+        let from = f.old_path.as_deref().filter(|_| f.status == 'R');
+        from.is_some_and(|from| from == path || Some(from) == old)
+    };
+    (files.iter().find(|f| f.path == path))
+        .or_else(|| files.iter().find(renamed))
+        .or_else(|| {
+            files
+                .iter()
+                .find(|f| Some(f.path.as_str()) == old && f.status != 'D')
+        })
 }
 
 /// The scope shows the files as they are now, whose lines have the same
@@ -326,6 +349,34 @@ impl ChangesView {
         for comment in list.into_iter().flatten() {
             if let Some(at) = followed.iter().position(|c| c.id == comment.id) {
                 *comment = followed.swap_remove(at);
+            }
+        }
+    }
+
+    /// The comments, saved and being written, on files listed under another
+    /// path go along to it.
+    pub(super) fn rename_comments(&mut self) {
+        if settled(&self.scope) {
+            return;
+        }
+        let Listing::Ready(Changes { files, .. }) = &self.listing else {
+            return;
+        };
+        let moves = |home: &Option<ChangeScope>| !home.as_ref().is_some_and(settled);
+        let saved = (self.worktree.as_ref()).and_then(|w| self.comments.get_mut(w));
+        let saved = (saved.into_iter().flatten())
+            .filter(|c| moves(&c.home))
+            .map(|c| (&mut c.path, &mut c.old_path));
+        let writing = (self.drafting.iter_mut())
+            .filter(|d| moves(&d.home))
+            .map(|d| (&mut d.path, &mut d.old_path));
+        for (path, old) in saved.chain(writing) {
+            let Some(file) = file_now(files, path, old.as_deref()) else {
+                continue;
+            };
+            path.clone_from(&file.path);
+            if file.status == 'R' {
+                old.clone_from(&file.old_path);
             }
         }
     }

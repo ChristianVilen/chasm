@@ -202,8 +202,11 @@ impl ChangesView {
         if !keep {
             self.editor.update(cx, |e, cx| e.set_text("", cx));
         }
+        let file = self.files().iter().find(|f| f.path == pick.path);
+        let old_path = file.and_then(|f| f.old_path.clone().filter(|_| f.status == 'R'));
         self.redraft(Drafting {
             path: pick.path,
+            old_path,
             anchor,
             press,
             edit,
@@ -273,6 +276,7 @@ impl ChangesView {
             home,
             lost,
             path: comment.path,
+            old_path: comment.old_path,
             press: anchor.first,
             anchor,
             edit: Some(id),
@@ -291,6 +295,7 @@ impl ChangesView {
             id: drafting.edit.unwrap_or(self.next_id + 1),
             scope: drafting.scope.clone(),
             path: drafting.path.clone(),
+            old_path: drafting.old_path.clone(),
             anchor: drafting.anchor.clone(),
             text,
             home: drafting.home.clone(),

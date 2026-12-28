@@ -1407,6 +1407,7 @@ impl ChangesView {
         self.wanted.clear();
         self.listing = Listing::Ready(changes);
         self.reindex(&was, &renamed);
+        self.rename_comments();
         let at = |path: &str| self.files().iter().position(|f| f.path == path);
         let (selected, went_to) = (
             path.as_deref().and_then(at),

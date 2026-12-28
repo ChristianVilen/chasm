@@ -61,6 +61,7 @@ pub(crate) fn save_comment(view: &Entity<ChangesView>, text: &str, cx: &mut Visu
             id: view.next_id,
             scope: "the branch's changes".into(),
             path: "a.txt".into(),
+            old_path: None,
             anchor: Anchor {
                 side: None,
                 first: (None, None),

@@ -272,3 +272,74 @@ fn a_comment_kept_by_an_earlier_version_is_read() {
     let drafting: Drafting = serde_json::from_str(kept).unwrap();
     assert_eq!((drafting.home, drafting.lost), (None, false));
 }
+
+/// Lists `path`, whose path was `old` at the start of the changes, in
+/// `scope`, and answers its patch.
+pub(super) fn show_renamed(
+    view: &Entity<ChangesView>,
+    scope: ChangeScope,
+    (path, old): (&str, Option<&str>),
+    lines: &[&str],
+    cx: &mut VisualTestContext,
+) {
+    view.update(cx, |view, cx| view.set_scope(scope, cx));
+    let file = ChangedFile {
+        path: path.into(),
+        old_path: old.map(Into::into),
+        status: if old.is_some() { 'R' } else { 'M' },
+        lines: Some((1, 1)),
+        whitespace_only: false,
+    };
+    let changes = Changes {
+        files: vec![file],
+        live: true,
+        ..Changes::default()
+    };
+    let req = listing(view, cx).expect("the list asked for");
+    answer(view, req, Ok(FetchBody::Changes { changes }), cx);
+    show_what_is_read(view, cx);
+    patched_at(view, 0, lines, cx);
+}
+
+/// Comments and one being written go with their file as it is renamed, once
+/// more, and back, in whichever view that is found out.
+#[gpui::test]
+fn comments_go_with_a_renamed_file_and_back(cx: &mut TestAppContext) {
+    let (view, cx) = half_written(&[" top", "+mine", "+end"], 1, cx);
+    view.update_in(cx, |view, window, cx| view.add_comment(window, cx));
+    show(&view, BRANCH, &[" top", "+mine", "+end"], cx);
+    write(&view, 2, "half a thought", cx);
+    let (was, moved) = ([" top", "+mine", "+end"], [" top", "+new", "+mine", "+end"]);
+    let (first, renamed) = (("a.txt", None), |to| (to, Some("a.txt")));
+    let steps: [(_, _, &[&str]); 5] = [
+        (BRANCH, renamed("b.txt"), &was),
+        (BRANCH, renamed("c.txt"), &moved),
+        (BRANCH, first, &moved),
+        (UNCOMMITTED, renamed("b.txt"), &was),
+        // Undone there, which lists nothing then.
+        (BRANCH, first, &was),
+    ];
+    for (n, (scope, file, lines)) in steps.into_iter().enumerate() {
+        if n == 4 {
+            view.update(cx, |view, cx| view.set_scope(UNCOMMITTED, cx));
+            listed_files(&view, &[], cx);
+        }
+        show_renamed(&view, scope, file, lines, cx);
+        view.read_with(cx, |view, _| {
+            let comment = &view.pending()[0];
+            let at = lines.iter().position(|l| *l == "+mine").unwrap() + 1;
+            assert_eq!(comment.place(), format!("{}:{at}", file.0), "{n}");
+            assert_eq!(view.comment_away(comment), None, "{n}");
+            assert!(view.items.contains(&Item::Card(0, comment.id)), "{n}");
+            let drafting = view.drafting.as_ref().unwrap();
+            assert_eq!((drafting.path.as_str(), drafting.lost), (file.0, false));
+        });
+    }
+    // In a commit, that is no news of the files as they are now.
+    let commit = ChangeScope::Commits {
+        first: "1".into(),
+        last: "1".into(),
+    };
+    show_renamed(&view, commit, ("d.txt", Some("a.txt")), &was, cx);
+    view.read_with(cx, |view, _| assert_eq!(view.pending()[0].path, "a.txt"));
+}

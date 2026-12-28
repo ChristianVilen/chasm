@@ -15,6 +15,10 @@ pub struct Comment {
     /// changes", "the changes of the turn “…”".
     pub scope: String,
     pub path: String,
+    /// The path its file was renamed from, by which it is known should it be
+    /// renamed again or back.
+    #[serde(default)]
+    pub old_path: Option<String>,
     pub anchor: Anchor,
     pub text: String,
     /// The scope its lines are of, which tells a line of a commit from the
@@ -102,6 +106,7 @@ mod tests {
             id: 0,
             scope: scope.into(),
             path: path.into(),
+            old_path: None,
             anchor: Anchor {
                 side: None,
                 first: (None, None),
