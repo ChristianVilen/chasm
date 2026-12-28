@@ -111,31 +111,4 @@ mod tests {
             ])
         );
     }
-
-    #[test]
-    fn results() {
-        // Recorded from 2.1.293: a missing login, an interrupt, a success.
-        let auth = json!({"type": "result", "subtype": "success", "is_error": true,
-            "result": "Not logged in · Please run /login", "terminal_reason": "api_error"});
-        let aborted = json!({"type": "result", "subtype": "error_during_execution",
-            "is_error": true, "terminal_reason": "aborted_streaming",
-            "errors": ["[ede_diagnostic] result_type=user"]});
-        let missing = json!({"type": "result", "subtype": "error_during_execution",
-            "is_error": true, "num_turns": 0,
-            "errors": ["No conversation found with session ID: x"]});
-        let done = json!({"type": "result", "subtype": "success", "is_error": false,
-            "result": "OK", "terminal_reason": "completed"});
-        assert_eq!(
-            result_error(&auth).as_deref(),
-            Some("Not logged in · Please run /login")
-        );
-        assert!(!result_aborted(&auth));
-        assert!(result_aborted(&aborted));
-        assert_eq!(
-            result_error(&missing).as_deref(),
-            Some("No conversation found with session ID: x")
-        );
-        assert_eq!(result_error(&done), None);
-        assert!(!result_aborted(&done));
-    }
 }

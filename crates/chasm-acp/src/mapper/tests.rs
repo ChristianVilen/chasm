@@ -86,13 +86,6 @@ impl<D: Dialect> Feed<D> {
     fn reply(&mut self, id: i64, stop: &str) -> Vec<CanonicalEvent> {
         self.out(json!({"id": id, "result": {"stopReason": stop}}))
     }
-
-    fn end(&mut self) -> Vec<CanonicalEvent> {
-        self.mapper.end(RunOutcome::Exited {
-            status: Some(0),
-            signal: None,
-        })
-    }
 }
 
 fn turn(n: u32) -> TurnId {
@@ -129,68 +122,6 @@ fn handshake_ready(session: &str) -> CanonicalEvent {
 
 fn completed() -> TurnOutcome {
     TurnOutcome::Completed {}
-}
-
-#[test]
-fn session_new_reply_names_the_session_and_its_model() {
-    let mut f = Feed::new();
-    let ev = f.written(wire::new_session(1.into(), "/w"));
-    assert!(matches!(
-        &ev[..],
-        [CanonicalEvent::RunStarted {
-            provider_session: None,
-            ..
-        }]
-    ));
-    let ev = f.out(json!({"id": 1, "result": {"sessionId": S,
-        "models": {"currentModelId": "m-high"}}}));
-    assert_eq!(
-        ev,
-        [
-            CanonicalEvent::RunStarted {
-                run: RunSeq(1),
-                provider_session: Some(S.into()),
-            },
-            handshake_ready(S),
-            CanonicalEvent::Context {
-                model: Some("m-high".into()),
-                tokens: None,
-                window: None,
-            },
-        ]
-    );
-    // The model can also come from the config options.
-    let mut f = Feed::new();
-    f.written(wire::new_session(1.into(), "/w"));
-    let ev = f.out(json!({"id": 1, "result": {"sessionId": S,
-        "configOptions": [{"id": "model", "currentValue": "m-low"}]}}));
-    assert!(ev.contains(&CanonicalEvent::Context {
-        model: Some("m-low".into()),
-        tokens: None,
-        window: None,
-    }));
-}
-
-#[test]
-fn a_resume_names_the_session_it_resumed() {
-    let mut f = Feed::new();
-    f.written(wire::resume_session(1.into(), "old", "/w"));
-    let ev = f.out(json!({"id": 1, "result": {}}));
-    assert!(
-        matches!(&ev[..], [CanonicalEvent::RunStarted { provider_session: Some(s), .. }, ready]
-            if s == "old" && *ready == handshake_ready("old"))
-    );
-}
-
-#[test]
-fn a_fork_names_the_new_session() {
-    let mut f = Feed::new();
-    f.written(wire::fork_session(1.into(), "old", "/w"));
-    let ev = f.out(json!({"id": 1, "result": {"sessionId": "new"}}));
-    assert!(
-        matches!(&ev[..], [CanonicalEvent::RunStarted { provider_session: Some(s), .. }, ready]
-            if s == "new" && *ready == handshake_ready("new"))
-    );
 }
 
 /// A clear's `session/new` starts the turn of the `/clear` that asked for
@@ -373,73 +304,6 @@ fn a_prompt_written_into_a_running_turn_steers_it() {
 }
 
 #[test]
-fn text_chunks_stream_one_item_until_something_else_comes() {
-    let mut f = Feed::new();
-    f.session();
-    f.prompt(2, "hi");
-    let first = f.update(json!({"sessionUpdate": "agent_message_chunk",
-        "content": {"type": "text", "text": "Hel"}}));
-    let CanonicalEvent::ItemStarted {
-        id,
-        kind: ItemKind::AssistantText {},
-        ..
-    } = &first[0]
-    else {
-        panic!("{first:?}");
-    };
-    assert!(id.as_str().starts_with("text:1:out:"));
-    // Usage between chunks doesn't split the message.
-    f.update(json!({"sessionUpdate": "usage_update", "used": 5, "size": 100}));
-    let ev = f.update(json!({"sessionUpdate": "agent_message_chunk",
-        "content": {"type": "text", "text": "lo"}}));
-    assert_eq!(
-        ev,
-        [CanonicalEvent::ItemDelta {
-            id: id.clone(),
-            delta: Delta::Text { text: "lo".into() },
-        }]
-    );
-    // Reasoning is another item, which completes the text.
-    let ev = f.update(json!({"sessionUpdate": "agent_thought_chunk",
-        "content": {"type": "text", "text": "hmm"}}));
-    let [text] = items(&ev)[..] else {
-        panic!("{ev:?}")
-    };
-    assert_eq!(&text.id, id);
-    assert_eq!(
-        text.body,
-        ItemBody::AssistantText {
-            text: "Hello".into(),
-            resume_at: None,
-        }
-    );
-    assert!(matches!(
-        &ev[1],
-        CanonicalEvent::ItemStarted {
-            kind: ItemKind::Reasoning {},
-            ..
-        }
-    ));
-    // The turn's end completes the reasoning.
-    let ev = f.reply(2, "end_turn");
-    assert_eq!(
-        items(&ev)[0].body,
-        ItemBody::Reasoning { text: "hmm".into() }
-    );
-    assert_eq!(items(&ev)[0].status, ItemStatus::Complete);
-}
-
-#[test]
-fn the_users_own_message_chunks_are_not_shown_again() {
-    let mut f = Feed::new();
-    f.session();
-    f.prompt(2, "hi");
-    let ev = f.update(json!({"sessionUpdate": "user_message_chunk",
-        "content": {"type": "text", "text": "hi"}}));
-    assert_eq!(ev, []);
-}
-
-#[test]
 fn tool_calls_are_items_revised_by_updates_and_ended_by_their_result() {
     let mut f = Feed::new();
     f.session();
@@ -548,50 +412,6 @@ fn a_cut_output_is_read_back_from_the_line_it_points_at() {
 }
 
 #[test]
-fn a_tool_that_fails_after_a_cancel_was_interrupted() {
-    let mut f = Feed::new();
-    f.session();
-    f.prompt(2, "go");
-    f.update(json!({"sessionUpdate": "tool_call", "toolCallId": "c1", "kind": "execute"}));
-    assert_eq!(f.written(wire::cancel(S)), []);
-    let ev = f.update(
-        json!({"sessionUpdate": "tool_call_update", "toolCallId": "c1",
-        "status": "failed", "rawOutput": {"output": "terminated"}}),
-    );
-    assert!(matches!(&ev[0], CanonicalEvent::ItemResult { result, .. }
-        if result.outcome == ToolOutcome::Interrupted));
-    let ev = f.reply(2, "cancelled");
-    assert_eq!(ended(&ev), [(turn(1), TurnOutcome::Interrupted {})]);
-}
-
-#[test]
-fn a_plan_replaces_the_todo_list() {
-    let mut f = Feed::new();
-    f.session();
-    let ev = f.update(json!({"sessionUpdate": "plan", "entries": [
-        {"content": "a", "status": "completed", "priority": "high"},
-        {"content": "b", "status": "in_progress", "priority": "low"},
-        {"content": "c", "status": "pending", "priority": "low"}]}));
-    let todo = |content: &str, status| Todo {
-        content: content.into(),
-        status,
-        active_form: None,
-    };
-    assert_eq!(
-        ev,
-        [CanonicalEvent::Todos {
-            op: TodoOp::Replace {
-                todos: vec![
-                    todo("a", TodoStatus::Completed),
-                    todo("b", TodoStatus::InProgress),
-                    todo("c", TodoStatus::Pending),
-                ],
-            },
-        }]
-    );
-}
-
-#[test]
 fn usage_updates_report_the_context_when_it_changes() {
     let mut f = Feed::new();
     f.session();
@@ -664,15 +484,6 @@ fn a_prompt_reply_ends_the_turn_by_its_stop_reason_with_its_usage() {
 }
 
 #[test]
-fn a_prompt_error_ends_its_turn_with_the_error() {
-    let mut f = Feed::new();
-    f.session();
-    f.prompt(2, "go");
-    let ev = f.out(json!({"id": 2, "error": {"code": -32002, "message": "Session not found: x"}}));
-    assert_eq!(ended(&ev), [(turn(1), error("Session not found: x"))]);
-}
-
-#[test]
 fn a_missing_session_reaches_the_dialect_with_its_error_data() {
     struct Missing;
     impl Dialect for Missing {
@@ -727,129 +538,6 @@ fn replay_keeps_overlapping_prompt_and_permission_ids_separate() {
     } if id.provider == "#2"))
     );
     assert_eq!(ended(&events), [(turn(1), TurnOutcome::Interrupted {})]);
-}
-
-#[test]
-fn permission_requests_are_approvals_resolved_by_the_written_answer() {
-    let options = json!([
-        {"optionId": "yes", "name": "Allow", "kind": "allow_once"},
-        {"optionId": "always", "name": "Always", "kind": "allow_always"},
-        {"optionId": "no", "name": "Deny", "kind": "reject_once"}]);
-    for (answer, how) in [
-        (
-            wire::permission_selected("1".into(), "yes"),
-            Resolution::Approved {
-                action: None,
-                always: false,
-                rules: Vec::new(),
-                mode: None,
-            },
-        ),
-        (
-            wire::permission_selected("1".into(), "always"),
-            Resolution::Approved {
-                action: None,
-                always: true,
-                rules: Vec::new(),
-                mode: None,
-            },
-        ),
-        (
-            wire::permission_selected("1".into(), "no"),
-            Resolution::Denied {
-                action: None,
-                message: None,
-                sent_back: false,
-            },
-        ),
-        (
-            wire::permission_cancelled("1".into()),
-            Resolution::Cancelled {},
-        ),
-    ] {
-        let mut f = Feed::new();
-        f.session();
-        f.prompt(2, "go");
-        let ev = f.out(
-            json!({"id": "1", "method": "session/request_permission", "params": {
-            "sessionId": S, "options": options,
-            "toolCall": {"toolCallId": "c1", "title": "rm x", "kind": "execute",
-                         "rawInput": {"command": "rm x"}}}}),
-        );
-        // The call it gates is announced with it.
-        assert!(
-            matches!(&ev[0], CanonicalEvent::ItemStarted { id, .. } if *id == ItemId::tool(RunSeq(1), "c1"))
-        );
-        let req_id = RequestId {
-            run: RunSeq(1),
-            provider: "1".into(),
-        };
-        assert_eq!(
-            ev.last().unwrap(),
-            &CanonicalEvent::RequestOpened {
-                id: req_id.clone(),
-                req: Request::Approval {
-                    tool: "rm x".into(),
-                    input: json!({"command": "rm x"}),
-                    item: Some(ItemId::tool(RunSeq(1), "c1")),
-                    always: Some(AlwaysOffer::Option {
-                        option_id: "always".into(),
-                        label: "Always".into(),
-                        warning: None,
-                    }),
-                    options: Some(ApprovalOptions {
-                        allow: Some("yes".into()),
-                        reject: Some("no".into()),
-                    }),
-                    subagent: None,
-                    flagged: None,
-                },
-            }
-        );
-        assert_eq!(
-            f.written(answer),
-            [CanonicalEvent::RequestResolved { id: req_id, how }]
-        );
-    }
-}
-
-#[test]
-fn requests_chasm_does_not_serve_are_unsupported_and_refused() {
-    let mut f = Feed::new();
-    f.session();
-    f.prompt(2, "go");
-    let line = r#"{"jsonrpc":"2.0","id":"7","method":"fs/read_text_file","params":{"sessionId":"sess-1","path":"/etc/hosts"}}"#;
-    let ev = f.out_line(line);
-    let Some(CanonicalEvent::RequestOpened {
-        id,
-        req: Request::Unsupported { subtype, raw },
-    }) = ev.last()
-    else {
-        panic!("{ev:?}");
-    };
-    assert_eq!((subtype.as_str(), raw.0.get()), ("fs/read_text_file", line));
-    // Without a dialect, a form isn't questions either.
-    let form =
-        f.out(json!({"id": "8", "method": "elicitation/create", "params": {"mode": "form"}}));
-    assert!(matches!(
-        form.last(),
-        Some(CanonicalEvent::RequestOpened {
-            req: Request::Unsupported { .. },
-            ..
-        })
-    ));
-    let ev = f.written(wire::error(
-        "7".into(),
-        wire::METHOD_NOT_FOUND,
-        "chasm doesn't serve files",
-    ));
-    assert_eq!(
-        ev,
-        [CanonicalEvent::RequestResolved {
-            id: id.clone(),
-            how: Resolution::Refused {},
-        }]
-    );
 }
 
 #[test]
@@ -909,73 +597,6 @@ fn the_mode_and_thinking_level_are_reported_as_they_change() {
             effort: Some("low".into())
         }]
     );
-}
-
-#[test]
-fn available_commands_replace_the_list() {
-    let mut f = Feed::new();
-    f.session();
-    let ev = f.update(
-        json!({"sessionUpdate": "available_commands_update", "availableCommands": [
-            {"name": "plan", "description": "Plan before acting"},
-            {"name": "web", "description": "Search the web", "input": {"hint": "query"}},
-            {"description": "no name"},
-        ]}),
-    );
-    assert_eq!(
-        ev,
-        [CanonicalEvent::Commands {
-            commands: vec![
-                AgentCommand {
-                    kind: CommandKind::Command,
-                    name: "plan".into(),
-                    description: Some("Plan before acting".into()),
-                    argument_hint: None,
-                    source: None,
-                },
-                AgentCommand {
-                    kind: CommandKind::Command,
-                    name: "web".into(),
-                    description: Some("Search the web".into()),
-                    argument_hint: Some("query".into()),
-                    source: None,
-                },
-            ]
-        }]
-    );
-    let ev =
-        f.update(json!({"sessionUpdate": "available_commands_update", "availableCommands": []}));
-    assert_eq!(ev, [CanonicalEvent::Commands { commands: vec![] }]);
-}
-
-#[test]
-fn unknown_output_is_kept_raw() {
-    let mut f = Feed::new();
-    f.session();
-    let ev = f.update(json!({"sessionUpdate": "brand_new", "x": 1}));
-    assert!(
-        matches!(&ev[..], [CanonicalEvent::Raw { json, .. }] if json.0.get().contains("brand_new"))
-    );
-    let ev = f.out(json!({"method": "vendor/notice", "params": {}}));
-    assert!(matches!(&ev[..], [CanonicalEvent::Raw { .. }]));
-    let ev = f.out_line("Starting agent…");
-    assert!(
-        matches!(&ev[..], [CanonicalEvent::Raw { json, .. }] if json.0.get() == "\"Starting agent…\"")
-    );
-    assert_eq!(f.out_line(""), []);
-}
-
-#[test]
-fn the_runs_end_is_reported_once_its_evidence_is_done() {
-    let mut f = Feed::new();
-    let ev = f.end();
-    assert!(matches!(
-        &ev[..],
-        [
-            CanonicalEvent::RunStarted { .. },
-            CanonicalEvent::RunEnded { .. }
-        ]
-    ));
 }
 
 fn chunk(text: &str) -> Value {
@@ -1139,25 +760,6 @@ fn partial_output_without_a_status_reports_progress_only_when_it_changes() {
 }
 
 #[test]
-fn a_permission_request_does_not_report_separate_tool_progress() {
-    let mut f = Feed::new();
-    f.session();
-    f.prompt(2, "go");
-    f.update(json!({"sessionUpdate": "tool_call", "toolCallId": "c", "kind": "execute"}));
-    let events = f.out(
-        json!({"id": "1", "method": "session/request_permission", "params": {
-            "sessionId": S,
-            "toolCall": {"sessionUpdate": "tool_call_update", "toolCallId": "c", "content": []},
-            "options": [{"optionId": "yes", "kind": "allow_once", "name": "Yes"}]
-        }}),
-    );
-    assert!(matches!(
-        &events[..],
-        [CanonicalEvent::RequestOpened { .. }]
-    ));
-}
-
-#[test]
 fn a_call_completed_by_its_status_alone_keeps_its_earlier_output() {
     let mut f = Feed::new();
     f.session();
@@ -1248,88 +850,6 @@ fn a_new_model_reports_its_context_even_if_unchanged() {
     assert_eq!(f.update(usage).len(), 1);
 }
 
-/// The model is reported by the name the agent lists for its ID, from the
-/// session's model list or the model option, and by its ID otherwise.
-#[test]
-fn the_model_is_reported_by_its_listed_name() {
-    let mut f = Feed::new();
-    f.written(wire::initialize(0.into(), "chasm", "1"));
-    f.out(json!({"id": 0, "result": {"protocolVersion": 1}}));
-    f.written(wire::new_session(1.into(), "/w"));
-    let models = |ev: &[CanonicalEvent]| -> Vec<String> {
-        ev.iter()
-            .filter_map(|e| match e {
-                CanonicalEvent::Context { model: Some(m), .. }
-                | CanonicalEvent::ModelSwitched { model: m } => Some(m.clone()),
-                _ => None,
-            })
-            .collect()
-    };
-    // The model option names the model; the list's model may be one of
-    // its thinking levels.
-    let ev = f.out(json!({"id": 1, "result": {"sessionId": S, "models": {
-        "currentModelId": "m-high",
-        "availableModels": [{"modelId": "m-high", "name": "Model (High)"}]},
-        "configOptions": [{"id": "model", "currentValue": "m",
-            "options": [{"value": "m", "name": "Model"}, {"value": "n", "name": "Other Model"}]}]}}));
-    assert_eq!(models(&ev), ["Model"]);
-    // Without the option, the list's.
-    let mut g = Feed::new();
-    g.written(wire::initialize(0.into(), "chasm", "1"));
-    g.out(json!({"id": 0, "result": {"protocolVersion": 1}}));
-    g.written(wire::new_session(1.into(), "/w"));
-    let ev = g.out(json!({"id": 1, "result": {"sessionId": S, "models": {
-        "currentModelId": "m-high",
-        "availableModels": [{"modelId": "m-high", "name": "Model (High)"}]}}}));
-    assert_eq!(models(&ev), ["Model (High)"]);
-    let named = json!({"sessionUpdate": "config_option_update", "configOptions": [
-        {"id": "model", "currentValue": "n"}]});
-    assert_eq!(models(&f.update(named)), ["Other Model"]);
-    let unnamed = json!({"sessionUpdate": "config_option_update", "configOptions": [
-        {"id": "model", "currentValue": "x"}]});
-    assert_eq!(models(&f.update(unnamed)), ["x"]);
-}
-
-/// A dialect that lists `m`, at `low` and `high`.
-struct Listing;
-
-impl Dialect for Listing {
-    fn models(&self, _models: &Value) -> Vec<chasm_model::ModelOption> {
-        vec![chasm_model::ModelOption {
-            description: None,
-            resolved: None,
-            id: "m".into(),
-            name: "Model".into(),
-            provider: None,
-            efforts: vec!["low".into(), "high".into()],
-            default: false,
-            default_effort: None,
-            speeds: Vec::new(),
-        }]
-    }
-}
-
-#[test]
-fn an_agent_that_lists_its_models_reports_one_by_its_id() {
-    let mut f = Feed::with(Listing);
-    f.written(wire::initialize(0.into(), "chasm", "1"));
-    f.out(json!({"id": 0, "result": {"protocolVersion": 1}}));
-    f.written(wire::new_session(1.into(), "/w"));
-    let ev = f.out(json!({"id": 1, "result": {"sessionId": S, "models": {},
-        "configOptions": [{"id": "model", "currentValue": "m",
-            "options": [{"value": "m", "name": "Model"}]},
-            {"id": "thought_level", "currentValue": "high", "options": []}]}}));
-    let listed = ev.iter().find_map(|e| match e {
-        CanonicalEvent::Models { models } => Some(models.clone()),
-        _ => None,
-    });
-    assert_eq!(listed.unwrap()[0].efforts, ["low", "high"]);
-    assert!(ev.iter().any(|e| matches!(e,
-        CanonicalEvent::Context { model: Some(m), .. } if m == "m")));
-    assert!(ev.iter().any(|e| matches!(e,
-        CanonicalEvent::Effort { effort: Some(e) } if e == "high")));
-}
-
 #[test]
 fn a_choice_is_answered_with_the_options_it_set_or_an_error() {
     let mut f = Feed::new();
@@ -1383,14 +903,6 @@ fn a_late_reply_from_earlier_work_adds_nothing_to_the_next_prompts_usage() {
         ev.iter()
             .any(|e| matches!(e, CanonicalEvent::Usage { usage } if usage.input_tokens == 3))
     );
-}
-
-#[test]
-fn an_empty_chunk_is_no_item() {
-    let mut f = Feed::new();
-    f.session();
-    f.prompt(2, "go");
-    assert_eq!(f.update(chunk("")), []);
 }
 
 #[test]

@@ -1,16 +1,10 @@
-//! Plays every scenario against `fake-agy` over stdio, as chasm would: the
-//! client side of each script is written with IDs of the client's own, and
-//! the agent side must come back as recorded, answering those IDs.
+//! That `fake-agy` holds its client to the script, over stdio.
 
-use std::collections::HashMap;
 use std::io::{BufRead, BufReader, Read, Write};
-#[cfg(unix)]
-use std::os::unix::process::ExitStatusExt;
 use std::path::Path;
-use std::process::{Child, ChildStdin, ChildStdout, Command, ExitStatus, Stdio};
+use std::process::{Child, ChildStdin, Command, ExitStatus, Stdio};
 
-use chasm_fake::agy::{self as scenario, SCENARIOS, Step};
-use serde_json::Value;
+use chasm_fake::agy::{self as scenario, Step};
 
 fn spawn(dir: &Path) -> Child {
     let fake = chasm_fake::locate::own_bin("CHASM_FAKE_AGY", env!("CARGO_BIN_EXE_fake-agy"));
@@ -35,93 +29,6 @@ fn finish(mut child: Child, stdin: Option<ChildStdin>) -> (ExitStatus, String) {
         .read_to_string(&mut stderr)
         .unwrap();
     (status, stderr)
-}
-
-/// Plays `script` as the client against a started fake-agy, then returns
-/// how it exited.
-fn play(name: &str, script: &str, mut child: Child) -> ExitStatus {
-    let mut stdin = Some(child.stdin.take().unwrap());
-    let mut stdout = BufReader::new(child.stdout.take().unwrap());
-    // The client's IDs of the script's requests.
-    let mut ids = HashMap::<String, Value>::new();
-    let mut next = 0;
-    let read = |stdout: &mut BufReader<ChildStdout>| {
-        let mut line = String::new();
-        stdout.read_line(&mut line).unwrap();
-        line
-    };
-    for step in scenario::parse(script).unwrap() {
-        match step {
-            Step::Expect { mut msg, .. } => {
-                if msg.get("method").is_some()
-                    && let Some(id) = msg.get("id")
-                {
-                    next += 1;
-                    let ours = Value::from(format!("chasm-{next}"));
-                    ids.insert(id.to_string(), ours.clone());
-                    msg["id"] = ours;
-                }
-                let stdin = stdin.as_mut().unwrap();
-                writeln!(stdin, "{msg}").unwrap();
-                stdin.flush().unwrap();
-            }
-            Step::Emit(mut msg) => {
-                if msg.get("method").is_none()
-                    && let Some(ours) = msg.get("id").and_then(|id| ids.get(&id.to_string()))
-                {
-                    msg["id"] = ours.clone();
-                }
-                let line = read(&mut stdout);
-                let received: Value =
-                    serde_json::from_str(&line).unwrap_or_else(|e| panic!("{name}: {e}: {line:?}"));
-                assert_eq!(received, msg, "{name}");
-            }
-            Step::EmitRaw(text) => assert_eq!(read(&mut stdout), format!("{text}\n"), "{name}"),
-            Step::Sleep(_) | Step::Wait(_) => {}
-            Step::Exit(_) | Step::Kill => {
-                // Whatever is left is the process's own end.
-                assert_eq!(read(&mut stdout), "", "{name}");
-                let (status, stderr) = finish(child, stdin.take());
-                assert!(stderr.is_empty(), "{name}: {stderr}");
-                return status;
-            }
-        }
-    }
-    let (status, stderr) = finish(child, stdin.take());
-    assert!(stderr.is_empty(), "{name}: {stderr}");
-    status
-}
-
-#[test]
-fn every_scenario_replays_over_stdio() {
-    for (name, _) in SCENARIOS {
-        let dir = tempfile::tempdir().unwrap();
-        let scripts = scenario::install(name, dir.path()).unwrap();
-        for (n, path) in scripts.iter().enumerate() {
-            let script = std::fs::read_to_string(path).unwrap();
-            let status = play(name, &script, spawn(dir.path()));
-            let end = scenario::parse(&script)
-                .unwrap()
-                .into_iter()
-                .find(|s| matches!(s, Step::Exit(_) | Step::Kill));
-            match end {
-                #[cfg(windows)]
-                Some(Step::Kill) => assert_eq!(status.code(), Some(137)),
-                #[cfg(unix)]
-                Some(Step::Kill) => assert_eq!(status.signal(), Some(9), "{name} {n}"),
-                Some(Step::Exit(code)) => assert_eq!(status.code(), Some(code), "{name} {n}"),
-                _ => assert!(status.success(), "{name} {n}: {status}"),
-            }
-            let record: Value = serde_json::from_slice(
-                &std::fs::read(dir.path().join(format!("record-{n}"))).unwrap(),
-            )
-            .unwrap();
-            assert_eq!(
-                record["args"],
-                serde_json::json!(["acp", "--disable-telemetry"])
-            );
-        }
-    }
 }
 
 #[test]

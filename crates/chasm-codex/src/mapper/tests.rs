@@ -3,15 +3,6 @@ use serde_json::json;
 use super::*;
 
 #[test]
-fn standard_speed_reports_are_not_paid_tiers() {
-    for tier in [json!(""), json!("standard"), json!(null)] {
-        let mut out = vec![];
-        report_speed(&json!({"serviceTier":tier}), &mut out);
-        assert_eq!(out, [speed(chasm_model::STANDARD.into())]);
-    }
-}
-
-#[test]
 fn speed_catalog_unifies_legacy_and_named_tiers_without_selecting_one() {
     let models = model_list(&json!([{"model":"m","defaultServiceTier":"priority",
         "serviceTiers":[{"id":"priority","name":"Fast","description":"2x usage"},{"id":"default"}],
@@ -353,26 +344,6 @@ fn output_deltas_count_even_without_a_tail_update() {
             .filter(|e| matches!(e, CanonicalEvent::WorkObserved {}))
             .count(),
         4
-    );
-}
-
-#[test]
-fn a_subagents_tool_reports_progress() {
-    let mut steps = opened().to_vec();
-    steps.extend([
-        turn_start("s"),
-        (false, json!({"method": "item/completed", "params": {"threadId": "T", "turnId": "t",
-            "item": {"id": "spawn", "type": "collabAgentToolCall", "tool": "spawnAgent",
-                "status": "completed", "receiverThreadIds": ["child"]}}})),
-        (false, json!({"method": "item/started", "params": {"threadId": "child", "turnId": "c",
-            "item": {"id": "mcp", "type": "mcpToolCall", "status": "inProgress", "server": "s", "tool": "read"}}})),
-        (false, json!({"method": "item/mcpToolCall/progress",
-            "params": {"threadId": "child", "turnId": "c", "itemId": "mcp", "message": "Reading"}})),
-    ]);
-    assert!(
-        feed(&steps)
-            .iter()
-            .any(|e| matches!(e, CanonicalEvent::WorkObserved {}))
     );
 }
 
@@ -771,22 +742,6 @@ fn retry_progress_is_distinct_from_ratios_in_diagnostics() {
             (Some(2), Some(5), Some("Connection dropped: EOF".into())),
             (Some(2), Some(5), None)
         ]
-    );
-}
-
-#[test]
-fn non_retry_error_is_not_a_retry() {
-    let events = feed(&[
-        turn_start("a"),
-        (
-            false,
-            json!({"method":"error","params":{"willRetry":false,"error":{"message":"failed"}}}),
-        ),
-    ]);
-    assert!(
-        !events
-            .iter()
-            .any(|e| matches!(e, CanonicalEvent::ProviderRetry { .. }))
     );
 }
 

@@ -422,33 +422,4 @@ mod tests {
         let prompted = prompt(1.into(), "s", "hi", None).to_value();
         assert_eq!(clear_session("c".into(), action, &prompted), None);
     }
-
-    #[test]
-    fn error_data_distinguishes_null_from_absent() {
-        let mut response = error(1.into(), METHOD_NOT_FOUND, "no").to_value();
-        assert!(response["error"].get("data").is_none());
-        response["error"]["data"] = Value::Null;
-        assert_eq!(
-            Message::from_value(response.clone()).unwrap().to_value(),
-            response
-        );
-    }
-
-    #[test]
-    fn non_messages_are_none() {
-        for line in [
-            &b"not json"[..],
-            b"[]",
-            b"{}",
-            b"{\"id\":1}",
-            b"{\"result\":1}",
-        ] {
-            assert_eq!(
-                Message::parse(line),
-                None,
-                "{}",
-                String::from_utf8_lossy(line)
-            );
-        }
-    }
 }

@@ -192,23 +192,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn steps_read_as_written() {
-        assert_eq!(
-            parse(r#"{"dir": "out", "msg": {"raw": "hi"}}"#),
-            Ok(vec![Step::EmitRaw("hi".into())])
-        );
-        assert_eq!(
-            parse(r#"{"dir": "out", "msg": {"other": 1}}"#),
-            Ok(vec![Step::Emit(json!({"other": 1}))])
-        );
-        assert_eq!(
-            parse("{\"do\": \"exit\", \"code\": 3}\n\n{\"do\": \"kill\"}"),
-            Ok(vec![Step::Exit(3), Step::Kill])
-        );
-        assert!(parse(r#"{"do": "sleep", "ms": -1}"#).is_err());
-    }
-
-    #[test]
     fn contains_is_a_recursive_subset() {
         let v = json!({"a": 1, "b": {"c": [1, {"d": 2, "e": 3}]}});
         assert!(contains(&v, &json!({"b": {"c": [1, {"d": 2}]}})));

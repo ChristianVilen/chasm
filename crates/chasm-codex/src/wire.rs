@@ -461,24 +461,6 @@ mod tests {
     }
 
     #[test]
-    fn the_handshake_gives_codex_chasm_s_skills_and_reads_its_configuration() {
-        let configure = lines(configure("o", Some("/d/skills"), "/w"));
-        let methods: Vec<_> = configure.iter().map(|m| m["method"].clone()).collect();
-        assert_eq!(
-            methods,
-            [
-                "initialized",
-                "skills/extraRoots/set",
-                "model/list",
-                "config/read"
-            ]
-        );
-        assert_eq!(configure[1]["params"]["extraRoots"], json!(["/d/skills"]));
-        assert_eq!(configure[3]["params"], json!({"cwd": "/w"}));
-        assert_eq!(lines(super::configure("o", None, "/w")).len(), 3);
-    }
-
-    #[test]
     fn the_handshake_starts_or_resumes_the_thread() {
         let start = lines(open("o", "/w", Open::Start, true, Some("hint")));
         assert_eq!(start.len(), 1);

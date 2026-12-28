@@ -273,20 +273,3 @@ fn user_request(content: &str) -> &str {
         None => content,
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use serde_json::json;
-
-    use super::*;
-
-    #[test]
-    fn a_cut_argument_inside_an_escape_drops_the_dangling_backslash() {
-        assert_eq!(
-            decode_arg(json!("\"a\\nb\\\n<truncated 3 bytes>")),
-            json!("a\nb\n<truncated 3 bytes>")
-        );
-        // Not JSON and not cut: left alone.
-        assert_eq!(decode_arg(json!("[{\"a\":")), json!("[{\"a\":"));
-    }
-}

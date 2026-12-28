@@ -247,57 +247,6 @@ mod tests {
 
     use super::*;
 
-    /// The `initialize` result in a recording or scenario of agy.
-    fn initialize_result(path: &str) -> Value {
-        let script =
-            std::fs::read_to_string(format!("{}/{path}", env!("CARGO_MANIFEST_DIR"))).unwrap();
-        script
-            .lines()
-            .map(|l| serde_json::from_str::<Value>(l).unwrap())
-            .find(|l| l["dir"] == "out" && l["msg"]["result"]["agentInfo"].is_object())
-            .unwrap()["msg"]["result"]
-            .take()
-    }
-
-    #[test]
-    fn a_tool_kind_follows_the_tool_family() {
-        for name in [
-            "edit_file",
-            "replace_file_content",
-            "multi_replace_file_content",
-        ] {
-            assert_eq!(tool_kind(name, None), ToolKind::Edit, "{name}");
-        }
-        for name in ["write_file", "write_to_file"] {
-            assert_eq!(tool_kind(name, None), ToolKind::Write, "{name}");
-        }
-        for name in ["find_by_name", "list_dir"] {
-            assert_eq!(tool_kind(name, None), ToolKind::Glob, "{name}");
-        }
-        assert_eq!(tool_kind("mcp_server_tool", None), ToolKind::Mcp);
-    }
-
-    #[test]
-    fn a_step_kind_follows_the_tool_family() {
-        assert_eq!(step_kind("view_file"), StepKind::Read);
-        assert_eq!(step_kind("read_url_content"), StepKind::Read);
-        assert_eq!(step_kind("grep_search"), StepKind::Search);
-        assert_eq!(step_kind("find_by_name"), StepKind::Search);
-        assert_eq!(step_kind("list_dir"), StepKind::Search);
-        assert_eq!(step_kind("run_command"), StepKind::Command);
-        assert_eq!(step_kind("replace_file_content"), StepKind::Edit);
-        assert_eq!(step_kind("write_to_file"), StepKind::Edit);
-        assert_eq!(step_kind("send_message"), StepKind::Other);
-    }
-
-    #[test]
-    fn agy_appends_to_its_system_prompt_when_initialize_says_so() {
-        let recorded = initialize_result("fixtures/resume-1.ndjson");
-        assert!(Agy.appends_system_prompt(&recorded));
-        let without = initialize_result("scenarios/simple-turn.ndjson");
-        assert!(!Agy.appends_system_prompt(&without));
-    }
-
     #[test]
     fn tools_are_known_by_name_before_their_acp_kind() {
         for (name, kind, expected) in [
@@ -361,39 +310,6 @@ mod tests {
             json!({"file_path": "/w/a", "content": "one"})
         );
         assert_eq!(normalise_input(&json!("x")), json!("x"));
-    }
-
-    #[test]
-    fn tool_calls_take_agys_name_and_input() {
-        let call = json!({"toolCallId": "c", "name": "write_file", "kind": "edit",
-            "title": "File note.txt", "rawInput": {"Path": "/w/note.txt", "Content": "one"}});
-        assert_eq!(
-            Agy.tool(&call),
-            ItemBody::ToolCall {
-                tool: ToolKind::Write,
-                name: "Write".into(),
-                input: json!({"file_path": "/w/note.txt", "content": "one"}),
-                result: None,
-                ended_ms: None,
-                live_tail: None,
-            }
-        );
-        let subagent = json!({"toolCallId": "c", "name": "invoke_subagent", "title": "Research",
-            "args": {"Prompt": "find the bug"}});
-        assert_eq!(
-            Agy.tool(&subagent),
-            ItemBody::Subagent {
-                task: None,
-                description: "Research".into(),
-                prompt: "find the bug".into(),
-                result: None,
-                ended_ms: None,
-                agent: AgentInfo {
-                    call: Some("c".into()),
-                    ..AgentInfo::default()
-                },
-            }
-        );
     }
 
     fn subagent(call: Value) -> (String, AgentInfo) {

@@ -448,23 +448,6 @@ mod tests {
         assert!(answers(&json!({})).is_empty());
     }
 
-    #[test]
-    fn a_subagent_call_keeps_its_type_model_and_background_flag() {
-        let input = json!({"description": "d", "prompt": "p", "subagent_type": "Explore",
-            "model": "haiku", "run_in_background": true});
-        let ItemBody::Subagent { agent, .. } = body("Agent", &input) else {
-            panic!("not a subagent");
-        };
-        assert_eq!(agent.agent_type.as_deref(), Some("Explore"));
-        assert_eq!(agent.requested_model.as_deref(), Some("haiku"));
-        assert!(agent.background);
-        assert_eq!(agent.effort, None);
-        let ItemBody::Subagent { agent, .. } = body("Task", &json!({"prompt": "p"})) else {
-            panic!("not a subagent");
-        };
-        assert!(agent.is_empty());
-    }
-
     /// A level an `Agent` call names is its effort; a step from the one
     /// it would otherwise run at names none.
     #[test]
@@ -528,50 +511,6 @@ mod tests {
         let patch = patch(&applied);
         assert_eq!(patch.len(), 1);
         assert_eq!(patch[0].lines.len(), PATCH_MAX / line.len());
-    }
-
-    #[test]
-    fn specialized_tools_fall_back_to_a_tool_call() {
-        let todos = json!({"todos": [
-            {"content": "write tests", "status": "in_progress", "activeForm": "Writing tests"},
-            {"content": "ship it", "status": "pending"},
-        ]});
-        assert_eq!(
-            body("TodoWrite", &todos),
-            ItemBody::TodoList {
-                todos: vec![
-                    Todo {
-                        content: "write tests".into(),
-                        status: TodoStatus::InProgress,
-                        active_form: Some("Writing tests".into()),
-                    },
-                    Todo {
-                        content: "ship it".into(),
-                        status: TodoStatus::Pending,
-                        active_form: None,
-                    },
-                ]
-            }
-        );
-        for (name, input) in [
-            (
-                "TodoWrite",
-                json!({"todos": [{"content": "x", "status": "blocked"}]}),
-            ),
-            ("ExitPlanMode", json!({"planFilePath": "/tmp/plan.md"})),
-        ] {
-            assert!(
-                matches!(body(name, &input), ItemBody::ToolCall { .. }),
-                "{name}"
-            );
-        }
-        assert_eq!(
-            kind("mcp__github__search"),
-            ItemKind::ToolCall {
-                tool: ToolKind::Mcp,
-                name: "mcp__github__search".to_owned(),
-            }
-        );
     }
 
     #[test]

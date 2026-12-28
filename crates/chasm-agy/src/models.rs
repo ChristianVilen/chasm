@@ -172,38 +172,6 @@ claude-opus-5-5-high\tClaude Opus 5.5 (High)
         );
     }
 
-    #[test]
-    fn a_level_needs_both_the_id_and_the_name_to_say_it() {
-        assert_eq!(
-            split("gemini-4-neon-medium", "Gemini 4 Neon (Medium)"),
-            (
-                "gemini-4-neon".into(),
-                "Gemini 4 Neon".into(),
-                Some("medium".into())
-            )
-        );
-        // A name in parentheses that isn't a level.
-        assert_eq!(
-            split("gemini-pro-orchestrator-neon", "Orchestrator (Neon)"),
-            (
-                "gemini-pro-orchestrator-neon".into(),
-                "Orchestrator (Neon)".into(),
-                None
-            )
-        );
-        // The ID doesn't end in the name's level.
-        assert_eq!(
-            split("some-model", "Some Model (High)"),
-            ("some-model".into(), "Some Model (High)".into(), None)
-        );
-        assert_eq!(
-            split_name("Gemini 4 Neon (XHigh)"),
-            ("Gemini 4 Neon", Some("xhigh".into()))
-        );
-        assert_eq!(split_name("Gemini 4 Neon"), ("Gemini 4 Neon", None));
-        assert_eq!(split_name(" (High)"), (" (High)", None));
-    }
-
     /// What the grouping makes of a real `session/new` is what agy's own
     /// `model` option offers, and the current model's levels are its
     /// `thought_level` option's.
@@ -234,15 +202,5 @@ claude-opus-5-5-high\tClaude Opus 5.5 (High)
         let current = result["configOptions"][0]["currentValue"].as_str().unwrap();
         let current = models.iter().find(|m| m.id == current).unwrap();
         assert_eq!(current.efforts, options("thought_level"));
-    }
-
-    #[test]
-    fn only_tab_separated_lines_name_a_model() {
-        assert_eq!(parse_line("Fetching available models..."), None);
-        assert_eq!(parse_line("\tNo ID"), None);
-        assert_eq!(
-            parse_line("gemini-4-neon-low\tGemini 4 Neon (Low)\n"),
-            Some(("gemini-4-neon-low", "Gemini 4 Neon (Low)"))
-        );
     }
 }

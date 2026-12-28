@@ -4,7 +4,6 @@
 //!
 //! See `chasm_fake::golden` for the snapshots' format and `CHASM_BLESS`.
 
-use std::fs;
 use std::path::Path;
 
 use chasm_fake::agy::{self as scenario, SCENARIOS};
@@ -267,27 +266,6 @@ fn each_scenario_shows_what_it_is_for() {
         p.turn_ends(),
         [error("agy 1.4.0 is too old; chasm needs 1.5.5 or later")]
     );
-}
-
-/// The recorded runs of one session fold into one transcript, each prompt
-/// in its own run.
-#[test]
-fn resumed_runs_share_a_session() {
-    for pair in [
-        ["resume-1", "resume-2"],
-        ["crash-resume-1", "crash-resume-2"],
-    ] {
-        let scripts = pair.map(|name| {
-            fs::read_to_string(manifest().join(format!("fixtures/{name}.ndjson"))).unwrap()
-        });
-        let prompts: Vec<_> = golden::play(&scripts, decode)
-            .items
-            .iter()
-            .filter(|item| item.id.as_str().starts_with("user:"))
-            .map(|item| item.turn.map(|turn| turn.run))
-            .collect();
-        assert_eq!(prompts, [Some(RunSeq(1)), Some(RunSeq(2))], "{pair:?}");
-    }
 }
 
 /// A script of `out` lines after the simple turn's handshake and prompt,

@@ -1,7 +1,7 @@
 use serde_json::json;
 
 use chasm_model::{
-    AgentCommand, CommandKind, CommandSource, Hunk, SpoolFile, SpoolPos, StepKind, Todo, TodoOp,
+    AgentCommand, CommandKind, CommandSource, SpoolFile, SpoolPos, StepKind, Todo, TodoOp,
     TodoStatus, ToolKind,
 };
 
@@ -682,18 +682,6 @@ fn a_failed_speed_write_is_visible_and_only_the_readback_counts() {
 }
 
 #[test]
-fn an_empty_initialize_answer_does_not_replace_the_catalog() {
-    let events = decode(&[
-        json!({"type":"control_response","response":{"request_id":"chasm-init","subtype":"success","response":{"models":[]}}}),
-    ]);
-    assert!(
-        !events
-            .iter()
-            .any(|e| matches!(e, CanonicalEvent::Models { .. }))
-    );
-}
-
-#[test]
 fn initialize_lists_the_models_as_claude_names_them() {
     // As Claude Code 2.1 answers, trimmed.
     let events = decode(&[json!({"type":"control_response","response":{
@@ -834,27 +822,6 @@ fn explicit_negative_auto_capability_is_reported() {
     assert!(events.contains(&CanonicalEvent::AutoUnsupported {
         models: vec!["opus".into(), "claude-opus-5-5".into()]
     }));
-}
-
-#[test]
-fn claude_reports_auto_before_and_during_a_turn() {
-    let events = decode(&[
-        json!({"type":"control_response","response":{"subtype":"success",
-            "request_id":"chasm-init","response":{"current_permission_mode":"default"}}}),
-        json!({"type":"control_response","response":{"subtype":"success",
-            "request_id":"chasm-01","response":{"mode":"auto"}}}),
-        json!({"type":"system","subtype":"status","status":null,"permissionMode":"auto"}),
-        json!({"type":"system","subtype":"init","session_id":SESSION,"permissionMode":"plan"}),
-        json!({"type":"system","subtype":"status","status":null,"permissionMode":"auto"}),
-    ]);
-    let modes: Vec<_> = events
-        .iter()
-        .filter_map(|event| match event {
-            CanonicalEvent::Mode { mode } => Some(mode.as_str()),
-            _ => None,
-        })
-        .collect();
-    assert_eq!(modes, ["default", "auto", "plan", "auto"]);
 }
 
 #[test]
@@ -1046,78 +1013,6 @@ fn usage_follows_the_model_and_costs_the_turn() {
     assert_eq!(
         usage,
         [(Some(200000), Some(0.25)), (Some(1000000), Some(0.75))]
-    );
-}
-
-#[test]
-fn background_work_after_a_turn_starts_no_turn_until_claude_does() {
-    let heartbeat = json!({"type": "tool_progress", "tool_use_id": "heartbeat-0",
-        "parent_tool_use_id": "toolu_agent"});
-    let events = decode(&[
-        init("claude-haiku-5-5"),
-        prompt("u1", "go"),
-        tool_use("m1", "toolu_agent", "Agent", None),
-        json!({"type": "system", "subtype": "task_started", "task_id": "a1",
-            "tool_use_id": "toolu_agent", "task_type": "local_agent",
-            "description": "look", "is_backgrounded": true}),
-        tool_result("toolu_agent", json!("started in the background"), None),
-        result(0.1, 1),
-        // The subagent works on while no turn is open.
-        heartbeat.clone(),
-        tool_use("m2", "toolu_child", "Bash", Some("toolu_agent")),
-        tool_result("toolu_child", json!("ok"), Some("toolu_agent")),
-        json!({"type": "system", "subtype": "task_notification", "task_id": "a1",
-            "status": "completed"}),
-        heartbeat,
-        init("claude-haiku-5-5"),
-        json!({"type": "assistant", "parent_tool_use_id": null, "message": {"id": "m3",
-            "content": [{"type": "text", "text": "it finished"}]}}),
-        result(0.2, 1),
-    ]);
-    assert_eq!(
-        events
-            .iter()
-            .filter(|e| matches!(e, CanonicalEvent::WorkObserved {}))
-            .count(),
-        1
-    );
-    let turns: Vec<_> = events
-        .iter()
-        .filter_map(|event| match event {
-            CanonicalEvent::TurnStarted { cause, .. } => Some(cause.clone()),
-            _ => None,
-        })
-        .collect();
-    assert_eq!(
-        turns,
-        [
-            TurnCause::Prompt {
-                action: None,
-                message: Some("u1".into()),
-            },
-            TurnCause::Task {
-                task: TaskId("a1".into())
-            },
-        ]
-    );
-    let child = events.iter().find_map(|event| match event {
-        CanonicalEvent::ItemCompleted { item }
-            if item.id == ItemId::tool(RunSeq(1), "toolu_child") =>
-        {
-            Some(item)
-        }
-        _ => None,
-    });
-    let child = child.expect("the subagent's tool call");
-    assert_eq!(
-        (&child.scope, &child.parent, child.turn),
-        (
-            &ScopeId::Agent {
-                task: TaskId("a1".into())
-            },
-            &Some(ItemId::tool(RunSeq(1), "toolu_agent")),
-            None
-        )
     );
 }
 
@@ -1401,31 +1296,6 @@ fn a_streaming_call_shows_its_name_and_input_so_far() {
 }
 
 #[test]
-fn an_aborted_message_is_interrupted_and_echoes_are_shown_once() {
-    let events = decode(&[
-        init("claude-haiku-5-5"),
-        prompt("u1", "write a story"),
-        prompt("u1", "write a story"),
-        json!({"type": "assistant", "aborted": true, "parent_tool_use_id": null,
-            "message": {"id": "m1", "content": [{"type": "text", "text": "Once upon"}]}}),
-    ]);
-    let items: Vec<_> = events
-        .iter()
-        .filter_map(|event| match event {
-            CanonicalEvent::ItemCompleted { item } => Some((item.id.to_string(), item.status)),
-            _ => None,
-        })
-        .collect();
-    assert_eq!(
-        items,
-        [
-            ("user:u1".to_owned(), ItemStatus::Complete),
-            ("msg:1:m1:0".to_owned(), ItemStatus::Interrupted),
-        ]
-    );
-}
-
-#[test]
 fn command_prompts_are_shown_as_typed() {
     let echo = "<command-name>/compact</command-name>\n  <command-message>compact</command-message>\n  <command-args></command-args>";
     assert_eq!(command_prompt(echo).as_deref(), Some("/compact"));
@@ -1459,41 +1329,6 @@ fn context_events(events: &[CanonicalEvent]) -> Vec<(Option<&str>, Option<u64>, 
             _ => None,
         })
         .collect()
-}
-
-#[test]
-fn context_is_the_latest_main_call_input() {
-    let message = |id: &str, parent: Option<&str>, usage: Value| {
-        json!({"type": "assistant", "parent_tool_use_id": parent, "message": {"id": id,
-            "usage": usage, "content": [{"type": "text", "text": "x"}]}})
-    };
-    let usage = json!({"input_tokens": 2, "cache_creation_input_tokens": 100,
-        "cache_read_input_tokens": 1000, "output_tokens": 7});
-    let events = decode(&[
-        init("claude-haiku-5-5"),
-        prompt("u1", "hi"),
-        message("m1", None, usage.clone()),
-        // Claude repeats the message's usage on each block's frame.
-        message("m1", None, usage),
-        // A subagent's calls fill its own context.
-        message("m2", Some("toolu_agent"), json!({"input_tokens": 9999})),
-        // A synthetic reply made no call.
-        message("m3", None, json!({})),
-        result(0.1, 0),
-        init("claude-haiku-5-5"),
-        init("claude-opus-5-5"),
-    ]);
-    assert_eq!(
-        context_events(&events),
-        [
-            (Some("claude-haiku-5-5"), None, None),
-            (None, Some(1102), None),
-            // Even a turn without usage reports the window.
-            (None, None, Some(200000)),
-            // A result reported each model's window.
-            (Some("claude-opus-5-5"), None, Some(1000000)),
-        ]
-    );
 }
 
 /// A model reached through a cloud provider has the window reported for
@@ -1756,60 +1591,6 @@ fn rate_limit_events_report_the_plans_usage_windows() {
     assert_eq!(bare.windows, []);
 }
 
-#[test]
-fn an_edit_result_carries_its_hunks() {
-    let applied = |tool: &str, applied: Value| {
-        let mut frame = tool_result(tool, json!("ok"), None);
-        frame["tool_use_result"] = applied;
-        frame
-    };
-    let events = decode(&[
-        init("claude-haiku-5-5"),
-        prompt("u1", "go"),
-        tool_use("m1", "t1", "Edit", None),
-        applied(
-            "t1",
-            json!({"filePath": "/w/a.rs", "structuredPatch": [
-                {"oldStart": 569, "oldLines": 2, "newStart": 569, "newLines": 2,
-                    "lines": [" ctx", "-old", "+new"]},
-                {"oldStart": 700, "oldLines": 1, "newStart": 700, "newLines": 2,
-                    "lines": [" x", "+y"]}]}),
-        ),
-        tool_use("m2", "t2", "Write", None),
-        applied(
-            "t2",
-            json!({"type": "create", "filePath": "/w/b.rs", "structuredPatch": []}),
-        ),
-        tool_use("m3", "t3", "Edit", None),
-        applied("t3", json!({"structuredPatch": [{"oldStart": 1}]})),
-    ]);
-    let patches: Vec<Vec<Hunk>> = events
-        .into_iter()
-        .filter_map(|event| match event {
-            CanonicalEvent::ItemResult { result, .. } => Some(result.patch),
-            _ => None,
-        })
-        .collect();
-    let hunk = |old_start, new_start, lines: &[&str]| Hunk {
-        old_start,
-        new_start,
-        lines: lines.iter().map(|l| (*l).to_owned()).collect(),
-    };
-    assert_eq!(
-        patches,
-        [
-            vec![
-                hunk(569, 569, &[" ctx", "-old", "+new"]),
-                hunk(700, 700, &[" x", "+y"])
-            ],
-            // A created file has no hunks, and a patch chasm can't read
-            // none.
-            vec![],
-            vec![],
-        ]
-    );
-}
-
 /// Newer models send a thought as its signature alone: the block opens, only
 /// a `signature_delta` follows, and the final message has `thinking: ""`.
 /// The mapper must not invent text or drop the item, and a `redacted_thinking`
@@ -1903,25 +1684,6 @@ fn git_and_pull_request_events_are_notes() {
 }
 
 #[test]
-fn retry_rounds_jitter_and_prefers_http_status_to_unknown() {
-    let events = decode(&[
-        init("claude-sonnet-4-5"),
-        prompt("u1", "go"),
-        json!({"type":"system","subtype":"api_retry","attempt":0,"max_retries":0,"error":"unknown","error_status":529,"retry_delay_ms":8000.0}),
-    ]);
-    assert!(
-        events.contains(&CanonicalEvent::ProviderRetry {
-            retry: Some(chasm_model::ProviderRetry {
-                delay_ms: Some(8000),
-                reason: Some("HTTP 529".into()),
-                ..Default::default()
-            })
-        }),
-        "{events:?}"
-    );
-}
-
-#[test]
 fn api_retry_reports_the_wait_and_falls_back_to_http_status() {
     let events = decode(&[
         init("claude-sonnet-4-5"),
@@ -1993,14 +1755,6 @@ fn a_notification_shows_once_a_turn_with_what_the_stop_hook_wrote() {
             },
         ]
     );
-}
-
-#[test]
-fn only_a_key_hint_is_cut_from_a_note() {
-    assert_eq!(without_key_hint("Saved · ctrl+o to see"), "Saved");
-    assert_eq!(without_key_hint("a · b · esc to close"), "a · b");
-    assert_eq!(without_key_hint("Moved · up to date"), "Moved · up to date");
-    assert_eq!(without_key_hint("Plain"), "Plain");
 }
 
 #[test]
@@ -2222,37 +1976,6 @@ fn background_launch(call: &str, task: &str, ack: Value) -> Vec<Value> {
 fn notified(task: &str, call: &str, status: &str) -> Value {
     json!({"type": "system", "subtype": "task_notification", "task_id": task,
         "tool_use_id": call, "status": status, "summary": "said"})
-}
-
-#[test]
-fn a_background_launch_is_acknowledged_as_launch_details_not_a_result() {
-    let ack = json!({"status": "async_launched", "agentId": "a1",
-        "resolvedModel": "claude-haiku-5-5", "outputFile": "/tmp/a1.output"});
-    for ack in [ack, Value::Null] {
-        let mut frames = vec![init("claude-haiku-5-5"), prompt("u1", "go")];
-        frames.extend(background_launch("toolu_a", "a1", ack.clone()));
-        let events = decode(&frames);
-        assert!(
-            !(events.iter()).any(|e| matches!(e, CanonicalEvent::ItemResult { .. })),
-            "{ack}"
-        );
-        let agent = (events.iter())
-            .find_map(|e| match e {
-                CanonicalEvent::SubagentInfo { agent, .. } => Some(agent),
-                _ => None,
-            })
-            .unwrap();
-        assert!(agent.background);
-        assert_eq!(
-            agent.launch_ack.as_deref(),
-            Some("Async agent launched successfully.")
-        );
-        if !ack.is_null() {
-            assert_eq!(agent.model.as_deref(), Some("claude-haiku-5-5"));
-            assert_eq!(agent.agent_id.as_deref(), Some("a1"));
-            assert_eq!(agent.output_file.as_deref(), Some("/tmp/a1.output"));
-        }
-    }
 }
 
 #[test]

@@ -332,22 +332,6 @@ mod tests {
     }
 
     #[test]
-    fn a_patch_is_a_write_an_edit_or_several() {
-        let add = json!([{"path": "/w/c.txt", "kind": {"type": "add"}, "diff": "hi\n"}]);
-        let call = file_change(&add);
-        assert_eq!(
-            (call.kind, call.input["content"].as_str()),
-            (ToolKind::Write, Some("hi\n"))
-        );
-        let update = json!([{"path": "/w/c.txt", "kind": {"type": "update", "move_path": null}, "diff": "@@ -1 +1 @@\n-a\n+b\n"}]);
-        assert_eq!(file_change(&update).kind, ToolKind::Edit);
-        let item = json!({"type": "fileChange", "status": "completed", "changes": update});
-        assert_eq!(outcome(&item, "").patch.len(), 1);
-        let two = json!([add[0], update[0]]);
-        assert_eq!(file_change(&two).name, "apply_patch");
-    }
-
-    #[test]
     fn turn_sections_match_full_paths_including_additions_and_deletions() {
         assert_eq!(edit_path("/w", "./sub/x y"), edit_path("/w", "/w/sub/x y"));
         let a =

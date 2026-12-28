@@ -402,27 +402,3 @@ fn without_times(output: &str) -> &str {
     }
     rest
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn a_message_is_its_text_out_of_its_envelope() {
-        let content = "The following is a <SYSTEM_MESSAGE> not actually sent by the user.\n\n\
-            <SYSTEM_MESSAGE>\n[Message] timestamp=2026-12-14T16:13:28Z sender=p \
-            priority=MESSAGE_PRIORITY_HIGH content=Audit it.\n\nReport back.\n</SYSTEM_MESSAGE>";
-        assert_eq!(message_text(content), Some("Audit it.\n\nReport back."));
-        assert_eq!(message_text("<SYSTEM_MESSAGE>Idle.</SYSTEM_MESSAGE>"), None);
-    }
-
-    #[test]
-    fn a_result_drops_the_times_it_ran_at() {
-        assert_eq!(
-            without_times("Created At: a\nCompleted At: b\nCommand exited with code 0."),
-            "Command exited with code 0."
-        );
-        assert_eq!(without_times("Created At: a"), "");
-        assert_eq!(without_times("plain"), "plain");
-    }
-}

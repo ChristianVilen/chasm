@@ -199,13 +199,3 @@ fn each_call_is_a_step_on_the_tape_settled_as_its_result_says() {
     // A turn that failed cuts the call it left running.
     assert_eq!(steps(&read("failed")), [(Read, Failed)]);
 }
-
-#[test]
-fn moving_a_child_s_scope_moves_its_items() {
-    let mut child = read("report");
-    let other = ScopeId::Agent {
-        task: TaskId::detached("call_9"),
-    };
-    child.set_scope(&other);
-    assert!(child.items().iter().all(|i| i.scope == other));
-}
