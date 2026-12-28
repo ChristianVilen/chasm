@@ -5,6 +5,7 @@
 mod actions;
 mod afterimage;
 mod app_window;
+mod attachments;
 #[cfg(target_os = "linux")]
 mod background;
 mod bindings;
@@ -16,6 +17,7 @@ mod chat;
 mod chooser;
 mod cleanup;
 mod close_project;
+mod closing;
 #[cfg(all(target_os = "macos", any(debug_assertions, feature = "dev-control")))]
 mod demo_clipboard;
 mod dev_control;
@@ -24,6 +26,9 @@ mod file_picker;
 mod file_search;
 mod file_search_window;
 mod files;
+#[cfg(test)]
+mod fixtures;
+mod found_message;
 mod harness;
 mod history;
 mod history_hit;
@@ -39,6 +44,7 @@ mod linux;
 #[cfg(target_os = "macos")]
 mod macos;
 mod markdown_demo;
+mod mentions;
 mod menu_bar;
 mod notifications;
 mod open_folder;
@@ -47,6 +53,7 @@ mod open_links;
 mod opened_files;
 mod palette;
 mod pickers;
+mod prefill;
 mod prompt;
 mod rebase_busy;
 mod reconnect;

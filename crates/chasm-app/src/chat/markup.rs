@@ -1687,8 +1687,7 @@ impl ChatView {
             let mut made = task.await;
             // The tile shows the old picture until it has the new one.
             if let Ok(made) = &made
-                && let Some(preview) =
-                    cx.update(|cx| super::attachments::importing::preview(made, cx))
+                && let Some(preview) = cx.update(|cx| super::attachments::preview(made, cx))
             {
                 preview.await;
             }

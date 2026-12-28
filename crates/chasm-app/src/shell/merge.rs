@@ -381,9 +381,9 @@ pub(crate) fn conflicted(label: &str, into: &str, conflicts: &[String]) -> Strin
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::fixtures::{project, worktree};
     use crate::prefix::Cmd;
     use crate::shell::sidebar_view::tests::{index_events, mount, rows};
-    use crate::sidebar::model::tests::{project, worktree};
     use chasm_protocol::{FetchBody, FetchReq};
     use gpui::{TestAppContext, VisualTestContext};
 
@@ -755,7 +755,7 @@ mod tests {
         let hub = cx.update(|_, cx| SyncHub::global(cx));
         let workspace = crate::shell::tests::workspace_events(cx, 0, vec![]);
         let mut rows = shared_rows();
-        let mut agent = crate::sidebar::model::tests::session(1, "/w/1", Some("p"), status);
+        let mut agent = crate::fixtures::session(1, "/w/1", Some("p"), status);
         if let Row::Session(s) = &mut agent {
             s.worktree = Some(w1());
         }

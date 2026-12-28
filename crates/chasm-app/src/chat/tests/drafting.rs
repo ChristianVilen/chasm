@@ -172,7 +172,7 @@ fn a_long_paste_is_a_chip_unless_pasted_as_text(cx: &mut TestAppContext) {
     let (chat, mut cx) = asked(cx, live(1, ""));
     let cx = &mut cx;
     let (_home, _paths) = store(cx);
-    let long = "a line of a long paste\n".repeat(attachments::LARGE_PASTE / 10);
+    let long = "a line of a long paste\n".repeat(crate::attachments::LARGE_PASTE / 10);
     let paste = |keys: &str, cx: &mut VisualTestContext| {
         let item = gpui::ClipboardItem::new_string(long.clone());
         cx.update(|_, cx| cx.set_global(chasm_editor::ClipboardOverride(Some(item))));

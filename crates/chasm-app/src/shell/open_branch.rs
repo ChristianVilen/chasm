@@ -414,7 +414,7 @@ mod tests {
     use super::super::sidebar_view::tests::{index_events, mount};
     use super::super::tests::{ack, id, index_delta, last_acted, workspace_events};
     use super::*;
-    use crate::sidebar::model::tests::{self as model_tests, project, worktree};
+    use crate::fixtures::{self as model_tests, project, worktree};
 
     fn at(path: &str) -> WorktreeRef {
         WorktreeRef {

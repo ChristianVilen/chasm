@@ -7,7 +7,7 @@ use super::super::tests::{ack, id, last_acted, serve_chats, workspace_events_for
 use super::super::*;
 use super::Destination;
 use crate::chooser::{Chooser, Target};
-use crate::sidebar::model::tests::{of, profile_row, project, session, terminal, worktree};
+use crate::fixtures::{of, profile_row, project, session, terminal, worktree};
 
 fn start(cx: &mut TestAppContext) -> (Entity<Shell>, VisualTestContext) {
     cx.update(chasm_ui::theme::init);

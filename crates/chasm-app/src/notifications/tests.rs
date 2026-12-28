@@ -13,7 +13,7 @@ use chasm_protocol::{
 use gpui::TestAppContext;
 
 use super::*;
-use crate::sidebar::model::tests::{id, project, session, terminal};
+use crate::fixtures::{id, project, session, terminal};
 use crate::sync::SyncHub;
 
 struct Fixture {

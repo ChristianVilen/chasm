@@ -68,6 +68,9 @@ pub struct SyncHub {
     pub older_asked: Vec<Option<chasm_protocol::TimelinePos>>,
     #[cfg(test)]
     status_focus: Vec<chasm_model::status_bar::Focus>,
+    /// It is [`Self::new_offline`]'s.
+    #[cfg(test)]
+    offline: bool,
     /// Every action sent, for tests to read.
     #[cfg(test)]
     acted: Vec<(ActionId, Action)>,
@@ -151,7 +154,7 @@ impl SyncHub {
         let stages = Stages::new(&paths.data_dir);
         let connector = ChannelConnector::new(paths, true);
         #[cfg(feature = "demo-capture")]
-        let connector = crate::launch_demo::Held::new(connector);
+        let connector = super::demo::Held::new(connector);
         Self::start(HostId::Local, channel, connector, false, Some(stages), cx)
     }
 
@@ -190,10 +193,7 @@ impl SyncHub {
         cx.new(|cx| Self::new(host, client, Some((events, stages)), channel, cx))
     }
 
-    /// A hub for `host` that never connects. It hears nothing from its
-    /// client, so no background thread wakes a test's deterministic
-    /// scheduler.
-    #[cfg(test)]
+    /// A hub for `host` that never connects.
     pub fn new_offline(host: HostId, channel: String, cx: &mut App) -> Entity<Self> {
         let config = Config {
             channel: channel.clone(),
@@ -202,23 +202,21 @@ impl SyncHub {
             build_seq: chasm_build::BUILD_SEQ,
         };
         let connector = || Err(std::io::Error::other("offline"));
-        // Dropping the events stops the client.
-        let (client, _) = Client::start(config, connector);
-        cx.new(|cx| Self::new(host, client, None, channel, cx))
-    }
-
-    /// A hub for `host` that never connects, without requiring a test build.
-    #[cfg(not(test))]
-    pub fn new_offline(host: HostId, channel: String, cx: &mut App) -> Entity<Self> {
-        let config = Config {
-            channel: channel.clone(),
-            kind: ClientKind::App,
-            build_id: chasm_build::BUILD_ID.to_owned(),
-            build_seq: chasm_build::BUILD_SEQ,
+        // Dropping the events stops a started client, so that in a test no
+        // background thread wakes the deterministic scheduler.
+        let (client, _) = match cx.is_test() {
+            true => Client::start(config, connector),
+            false => Client::start_paused(config, connector),
         };
-        let connector = || Err(std::io::Error::other("offline"));
-        let (client, _) = Client::start_paused(config, connector);
-        cx.new(|cx| Self::new(host, client, None, channel, cx))
+        cx.new(|cx| {
+            let hub = Self::new(host, client, None, channel, cx);
+            #[cfg(test)]
+            let hub = Self {
+                offline: true,
+                ..hub
+            };
+            hub
+        })
     }
 
     /// A hub that never connects, installed as the local entry in
@@ -272,7 +270,7 @@ impl SyncHub {
                     while let Some(event) = events.recv() {
                         if let Some(stages) = &mut stages {
                             #[cfg(feature = "demo-capture")]
-                            crate::launch_demo::hold_event(&event);
+                            super::demo::hold_event(&event);
                             stages.note(&event);
                         }
                         if tx.send_blocking(event).is_err() {
@@ -325,6 +323,8 @@ impl SyncHub {
             older_asked: Vec::new(),
             #[cfg(test)]
             status_focus: Vec::new(),
+            #[cfg(test)]
+            offline: false,
             #[cfg(test)]
             acted: Vec::new(),
             #[cfg(test)]
@@ -669,13 +669,14 @@ impl SyncHub {
 
     /// Actions chasmd hasn't acknowledged, oldest first.
     pub fn pending(&self) -> Vec<(ActionId, Action)> {
-        // An offline hub's client is stopped, and keeps none.
+        // A test's offline hub has a stopped client, which keeps none.
         #[cfg(test)]
-        return (self.acted.iter())
-            .filter(|(id, _)| !self.acked.contains(id))
-            .cloned()
-            .collect();
-        #[cfg(not(test))]
+        if self.offline {
+            return (self.acted.iter())
+                .filter(|(id, _)| !self.acked.contains(id))
+                .cloned()
+                .collect();
+        }
         self.client.pending()
     }
 

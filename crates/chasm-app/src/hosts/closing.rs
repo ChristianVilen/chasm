@@ -53,8 +53,7 @@ impl HostRegistry {
         // remote hosts (if any) to flush or hold.
         let superseded = SyncHub::try_global(cx).is_some_and(|h| h.read(cx).state().superseded());
         if superseded {
-            let views = crate::shell::typed_in(window, cx);
-            match crate::kept::save_closing(views, cx) {
+            match crate::closing::save_closing(window, cx) {
                 Ok(()) => entries.retain(|(h, _)| !h.id().is_local()),
                 Err(err) => eprintln!("chasm-app: keep unsaved drafts: {err}"),
             }
@@ -85,7 +84,7 @@ impl HostRegistry {
         if !any_connected {
             let approved = Self::decide_close(&entries, &all_handles, cx);
             if approved {
-                crate::shell::leave_typed(window, cx);
+                crate::closing::leave_typed(window, cx);
             }
             return approved;
         }
@@ -143,7 +142,7 @@ impl HostRegistry {
             });
             if approved {
                 let _ = handle.update(cx, |_, window, cx| {
-                    crate::shell::leave_typed(window, cx);
+                    crate::closing::leave_typed(window, cx);
                     window.remove_window();
                 });
             }
@@ -197,7 +196,7 @@ impl HostRegistry {
                     .update(cx, |a, cx| a.set_close_hold(Some(msg.clone()), cx));
             }
         }
-        crate::app_window::held(cx);
+        crate::closing::held(cx);
         false
     }
 }

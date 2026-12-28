@@ -20,9 +20,18 @@ use super::types::{
     CheckResult, InstallReceipt, InstallationStatus, Preflight, ServerRunner, SetupError,
     SetupTarget, VerifiedServer, Versions, classify_protocol_skew, may_uninstall,
 };
-use super::{
-    INSTALL_TIMEOUT, MAX_CMD_OUTPUT, PREFLIGHT_TIMEOUT, SERVICE_POLL, SERVICE_START_TIMEOUT,
-};
+
+/// Default SSH preflight command timeout.
+pub(super) const PREFLIGHT_TIMEOUT: Duration = Duration::from_secs(15);
+/// Default SSH install/service command timeout.
+pub(super) const INSTALL_TIMEOUT: Duration = Duration::from_secs(120);
+/// How long a service that was just started may take to answer. The installer
+/// waits as long (`START_TIMEOUT` in `scripts/install-linux`).
+pub(super) const SERVICE_START_TIMEOUT: Duration = Duration::from_secs(20);
+/// Pause between two checks of a service that is starting.
+pub(super) const SERVICE_POLL: Duration = Duration::from_millis(500);
+/// Cap on captured stdout/stderr from a remote helper command.
+pub(super) const MAX_CMD_OUTPUT: u64 = 256 * 1024;
 
 /// Constant remote preflight probe script invoked via `sh -c <SCRIPT> -- <channel>`.
 /// All inputs arrive via positional parameters; no shell interpolation is used.

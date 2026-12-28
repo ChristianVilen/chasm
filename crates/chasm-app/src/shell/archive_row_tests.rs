@@ -12,8 +12,8 @@ use gpui::{
 use super::sidebar_view::tests::{index_events, mount};
 use super::tests::{ack, acted, id, index_delta, serve_chats, workspace_events};
 use super::*;
+use crate::fixtures::{project, session, worktree};
 use crate::sidebar::focus::LineKind;
-use crate::sidebar::model::tests::{project, session, worktree};
 
 fn repo() -> WorktreeRef {
     WorktreeRef {

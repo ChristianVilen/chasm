@@ -121,7 +121,7 @@ impl Shell {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::sidebar::model::tests::id;
+    use crate::fixtures::id;
 
     #[test]
     fn a_line_goes_with_the_first_word_of_it() {

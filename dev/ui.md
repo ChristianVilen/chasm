@@ -260,7 +260,7 @@ and is ignored if another version of the app wrote it. Bump `VERSION` in
 `scripts/launch-demo STATE OUT CASE...` records launches at real speed. Builds
 with the `demo-capture` feature also read `CHASM_DEMO_LAUNCH_SLOW`, which holds
 back the stages of connecting, and `CHASM_DEMO_STILL`, which reduces motion:
-see `launch_demo.rs`.
+see `launch_demo.rs` and `sync/demo.rs`.
 
 ## Toasts and banners
 

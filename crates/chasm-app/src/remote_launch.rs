@@ -35,7 +35,7 @@ use crate::hosts::{
     FailedLaunch, HostChange, HostHandle, HostId, HostRegistry, PendingLaunch, ServerId,
 };
 use crate::remote_files::{self, Upload};
-use crate::sidebar::now_ms;
+use crate::times::now_ms;
 
 /// Where the user chose to run a draft on a server.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -631,9 +631,8 @@ impl RemoteLaunchCoordinator {
         if let Some((HostId::Local, session)) = &origin {
             let local = self.registry.read(cx).local();
             let dropped = local.actions().read(cx).dropped(*session);
-            let (prompt, files) =
-                crate::chat::attachments::attach_mentioned(&launch.prompt, dropped)
-                    .map_err(|e| crate::chat::launch::sentence(&e))?;
+            let (prompt, files) = crate::attachments::attach_mentioned(&launch.prompt, dropped)
+                .map_err(|e| crate::fmt::sentence(&e))?;
             launch.prompt = prompt;
             launch.attachments.extend(files);
         }
@@ -705,7 +704,7 @@ impl RemoteLaunchCoordinator {
             )
         });
         if let Err(reason) = started {
-            let reason = crate::chat::launch::sentence(&reason);
+            let reason = crate::fmt::sentence(&reason);
             let outcome = LaunchOutcome::Refused { reason, left: None };
             self.end_unsent(&server_id, pending, outcome, cx);
         }
@@ -1790,71 +1789,10 @@ fn describe_rejection(reason: &Rejection) -> String {
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
+    use crate::fixtures::{bring_ready, make_payload};
     use crate::hosts::ServerRecord;
     use chasm_client::{ConnState, Event};
-    use chasm_model::InstanceId;
-    use chasm_protocol::{DaemonPhase, FetchBody};
-
-    fn daemon_ready_events(store_id: &str) -> Vec<Event> {
-        vec![
-            Event::Welcome {
-                instance: InstanceId(chasm_client::new_action_id().0),
-                build_id: chasm_build::BUILD_ID.to_owned(),
-                build_seq: chasm_build::BUILD_SEQ,
-                projection_epoch: 1,
-                phase: DaemonPhase::Ready {},
-                store_id: store_id.to_owned(),
-            },
-            Event::State(ConnState::Ready),
-            Event::DaemonReady,
-        ]
-    }
-
-    pub(crate) fn make_payload(
-        request_id: LaunchRequestId,
-        store_id: &str,
-        channel: &str,
-    ) -> RemoteLaunch {
-        RemoteLaunch {
-            request_id,
-            store_id: store_id.into(),
-            channel: channel.into(),
-            digest: None,
-            project: ProjectId("proj-1".into()),
-            target: chasm_protocol::LaunchTarget::NewWorktree {
-                start: None,
-                base: Some("main".into()),
-                name: Some("fix-csv".into()),
-            },
-            agent: chasm_protocol::LaunchAgent {
-                harness: chasm_model::Harness::Claude,
-                profile: None,
-                model: None,
-                effort: None,
-                mode: None,
-                approvals: Some(chasm_model::ApprovalMode::Ask),
-                tier: None,
-                confirm_tier: false,
-            },
-            prompt: "Fix CSV imports".into(),
-            attachments: Vec::new(),
-            snapshot: None,
-            trust_setup: false,
-        }
-    }
-
-    pub(crate) fn bring_ready(
-        reg: &Entity<HostRegistry>,
-        host: &HostId,
-        store_id: &str,
-        cx: &mut gpui::TestAppContext,
-    ) {
-        let hub = reg.read_with(cx, |r, _| r.entry(host).unwrap().handle().hub().clone());
-        hub.update(cx, |h, cx| {
-            h.apply_events(daemon_ready_events(store_id), cx);
-        });
-        cx.run_until_parked_with_frame();
-    }
+    use chasm_protocol::FetchBody;
 
     #[gpui::test]
     fn interrupted_launch_persists_survives_restart_and_resolves_once(

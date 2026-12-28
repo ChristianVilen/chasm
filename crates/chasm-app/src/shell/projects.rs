@@ -746,7 +746,7 @@ mod tests {
     use super::super::tests::{acted, id, last_acted};
     use super::super::worktree_tests::{Start, check_form, created, facts, sent, shown};
     use super::*;
-    use crate::sidebar::model::tests::{project, worktree};
+    use crate::fixtures::{project, worktree};
 
     /// The draft of the chat that `ask` opens in a project of `kind`.
     fn asked(

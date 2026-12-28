@@ -2483,9 +2483,9 @@ mod tests {
     use gpui::{Entity, TestAppContext, VisualTestContext};
 
     use super::*;
+    use crate::fixtures::{id, of, profile_row, session};
     use crate::shell::sidebar_view::tests::{index_events, mount};
     use crate::shell::tests::{serve_chats, workspace_events_for_profile};
-    use crate::sidebar::model::tests::{id, of, profile_row, session};
     use crate::sync::SyncHub;
 
     fn waiting(n: u8, profile: &str, rank: AttentionRank) -> Row {
@@ -2653,7 +2653,7 @@ mod tests {
 
     #[gpui::test]
     fn terminal_editor_opens_in_the_target_project_at_a_shared_path(cx: &mut TestAppContext) {
-        use crate::sidebar::model::tests::{project, worktree};
+        use crate::fixtures::{project, worktree};
 
         let (shell, mut cx) = super::super::sidebar_view::tests::mount(cx);
         let cx = &mut cx;

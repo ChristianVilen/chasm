@@ -10,12 +10,22 @@ use chasm_ui::fade::Hover;
 use chasm_ui::tip::Beside as _;
 use gpui::{Div, Pixels, Point, SharedString, Stateful, div, prelude::*};
 
+use chasm_protocol::WorktreeRef;
+
 use crate::hosts::HostId;
 use crate::icons::{Icon, icon};
 use crate::style;
 
 /// How long a copy button says "Copied".
 pub const COPIED_SHOWN: std::time::Duration = std::time::Duration::from_millis(1500);
+
+/// A menu's Discard.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub struct Discards {
+    pub worktree: WorktreeRef,
+    /// Why it can't be picked.
+    pub blocked: Option<String>,
+}
 
 /// A changed or linked file, as its menu acts on it.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
@@ -39,7 +49,7 @@ pub struct FileTarget {
     /// Always `false` for remote hosts.
     pub exists: bool,
     /// Its uncommitted changes show, which can be discarded.
-    pub discards: Option<crate::changes::Discards>,
+    pub discards: Option<Discards>,
     /// What opening it whole in the changes panel does, where that can.
     pub whole: Option<&'static str>,
 }

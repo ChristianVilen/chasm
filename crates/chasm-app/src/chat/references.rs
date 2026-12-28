@@ -634,7 +634,7 @@ fn listed(rows: &[&Reference], scoped: bool, now_ms: i64) -> Vec<Listed> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::sidebar::model::tests::{id, of, project, session, worktree};
+    use crate::fixtures::{id, of, project, session, worktree};
     use chasm_protocol::{SessionStatus, SessionSummary, WorktreeRef};
 
     const HOUR: i64 = 3_600_000;

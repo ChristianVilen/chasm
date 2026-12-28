@@ -102,8 +102,8 @@ mod tests {
     use gpui::{Entity, TestAppContext, VisualTestContext};
 
     use super::*;
+    use crate::fixtures::{id, session};
     use crate::shell::sidebar_view::tests::{index_events, mount};
-    use crate::sidebar::model::tests::{id, session};
     use crate::sync::SyncHub;
 
     /// Agent 1, at work or with its turn over, unread or not.

@@ -631,7 +631,7 @@ impl AgentRow {
 
     /// Whether it shows as at work.
     pub fn works(&self) -> bool {
-        super::agent_glyph_tone(Some(self)).0 == crate::icons::Icon::StatusRunning
+        super::glyph::agent_glyph_tone(Some(self)).0 == crate::icons::Icon::StatusRunning
     }
 
     /// Whether its agent waits for an answer: an approval, a question.
@@ -1465,153 +1465,10 @@ pub struct Target {
 #[cfg(test)]
 pub(crate) mod tests {
     use Selection::{Agent, Terminal};
-    use chasm_protocol::{DaemonRow, ProjectRow};
+    use chasm_protocol::DaemonRow;
 
     use super::*;
-
-    pub(crate) fn id(n: u8) -> SessionId {
-        format!("01JEB6Q8Z3M4N5P6Q7R8S9T0{:02}", n).parse().unwrap()
-    }
-
-    pub(crate) fn project(id: &str, name: &str, root: &str) -> Row {
-        Row::Project(ProjectRow {
-            former: Vec::new(),
-            worktrees_unread: false,
-            muted: false,
-            env_hint_hidden: false,
-            images_unread: false,
-            profile: None,
-            id: ProjectId(id.into()),
-            name: name.into(),
-            renamed: None,
-            root: root.into(),
-            common_git_dir: Some(format!("{root}/.git")),
-            kind: Default::default(),
-            last_harness: None,
-            icon: None,
-            images: Vec::new(),
-            github: None,
-        })
-    }
-
-    pub(crate) fn worktree(project: &str, path: &str, branch: Option<&str>, main: bool) -> Row {
-        Row::Worktree(WorktreeRow {
-            project: ProjectId(project.into()),
-            path: path.into(),
-            branch: branch.map(Into::into),
-            head: None,
-            main,
-            base: None,
-            locked: false,
-            prunable: false,
-            diff: None,
-            uncommitted: None,
-            commits: 0,
-            committed_ms: None,
-            created_ms: None,
-            pr: None,
-            issue: None,
-            upstream: None,
-        })
-    }
-
-    pub(crate) fn session(n: u8, cwd: &str, project: Option<&str>, status: SessionStatus) -> Row {
-        Row::Session(SessionSummary {
-            parent: None,
-            role: Default::default(),
-            run_of: None,
-            profile: String::new(),
-            harness: chasm_protocol::Harness::Claude,
-            approvals: Default::default(),
-            model: None,
-            mode: None,
-            effort: None,
-            defaults: None,
-            run_approvals: None,
-            id: id(n),
-            cwd: cwd.into(),
-            project: project.map(|p| ProjectId(p.into())),
-            worktree: None,
-            title: None,
-            status,
-            clock: None,
-            effective_attention: None,
-            disposition: None,
-            stop: None,
-            usage_limit: None,
-            unseen: false,
-            completed: false,
-            last_turn_failed: false,
-            draft_preview: None,
-            queued: 0,
-            armed: None,
-            unprompted: false,
-            background: None,
-            subagents: Vec::new(),
-            open_request: None,
-            open_request_ids: Vec::new(),
-            created_ms: i64::from(n),
-            changed_ms: None,
-            last_activity_ms: 0,
-        })
-    }
-
-    pub(crate) fn of(profile: &str, row: Row) -> Row {
-        match row {
-            Row::Project(p) => Row::Project(ProjectRow {
-                profile: Some(profile.into()),
-                ..p
-            }),
-            Row::Session(s) => Row::Session(SessionSummary {
-                profile: profile.into(),
-                ..s
-            }),
-            row => row,
-        }
-    }
-
-    pub(crate) fn profile_row(id: &str, label: &str) -> ProfileRow {
-        ProfileRow {
-            id: id.into(),
-            label: label.into(),
-            color: "#7aa2f7".into(),
-            roots: Vec::new(),
-            default: false,
-            harnesses: Vec::new(),
-        }
-    }
-
-    /// The create `op` of the worktree at `path` in project `p`, at its
-    /// hook.
-    pub(crate) fn setup_row(
-        op: ActionId,
-        path: &str,
-        state: chasm_protocol::WorktreeOpState,
-    ) -> WorktreeOpRow {
-        WorktreeOpRow {
-            id: op,
-            kind: chasm_protocol::WorktreeOpKind::Create,
-            project: ProjectId("p".into()),
-            path: path.into(),
-            branch: Some("new".into()),
-            steps: vec!["Run hook".into()],
-            step: 0,
-            state,
-            attempt: op,
-            session: None,
-            moves: None,
-            stage: Some(chasm_protocol::SetupStage::Hook {}),
-            hook: None,
-            progress: None,
-            step_started_ms: 0,
-            placed: false,
-            can_continue: false,
-            log: Vec::new(),
-            log_truncated: false,
-            warning: None,
-            started_ms: 0,
-        }
-    }
+    use crate::fixtures::*;
 
     #[test]
     fn an_agent_says_the_setup_its_prompts_wait_on() {
@@ -1753,33 +1610,6 @@ pub(crate) mod tests {
         assert_eq!(titles(&work.other), [id(4)]);
         assert!(work.shell(tid(5)).is_some());
         assert_eq!(shells(&work.popups), [tid(6)]);
-    }
-
-    fn tid(n: u8) -> TerminalId {
-        format!("01JEB6Q8Z3M4N5P6Q7R8S9T1{:02}", n).parse().unwrap()
-    }
-
-    pub(crate) fn terminal(n: u8, project: &str, path: &str, kind: TerminalKind) -> Row {
-        Row::Terminal(TerminalRow {
-            id: tid(n),
-            worktree: WorktreeRef {
-                project: ProjectId(project.into()),
-                path: path.into(),
-            },
-            kind,
-            profile: None,
-            run: RunSeq(1),
-            lifecycle: TerminalLifecycle::Running {},
-            title: None,
-            // Wherever it went since.
-            cwd: Some("/somewhere/else".into()),
-            foreground: Some("zsh".into()),
-            created_ms: i64::from(n),
-            last_activity_ms: 0,
-            bell_seq: 0,
-            last_command: None,
-            command: None,
-        })
     }
 
     fn shells(rows: &[ShellRow]) -> Vec<TerminalId> {

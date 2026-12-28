@@ -3151,7 +3151,7 @@ mod tests {
 
     #[gpui::test]
     fn the_archived_filter_is_set_and_cleared_and_follows_the_archive(cx: &mut TestAppContext) {
-        use crate::sidebar::model::tests::session;
+        use crate::fixtures::session;
         use chasm_protocol::{Disposition, Row, SessionStatus};
 
         let (view, sent, mut cx) = mount_in(cx, Some("home"));

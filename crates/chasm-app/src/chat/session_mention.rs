@@ -244,7 +244,7 @@ impl Excerpts {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::sidebar::model::tests::id;
+    use crate::fixtures::id;
 
     fn whole(n: u8) -> SessionMention {
         SessionMention {

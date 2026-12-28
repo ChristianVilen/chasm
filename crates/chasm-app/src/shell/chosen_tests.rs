@@ -10,9 +10,9 @@ use super::chosen::{ActsOn, CHOSEN_HIDDEN};
 use super::sidebar_view::tests::{index_events, mount};
 use super::tests::{ack, acted, id, index_delta, workspace_events};
 use super::*;
+use crate::fixtures::{project, session, worktree};
 use crate::prefix::Cmd;
 use crate::sidebar::ChooseBy;
-use crate::sidebar::model::tests::{project, session, worktree};
 
 fn at(path: &str) -> WorktreeRef {
     WorktreeRef {

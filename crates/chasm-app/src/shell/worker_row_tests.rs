@@ -9,7 +9,7 @@ use gpui::{Bounds, Modifiers, Pixels, TestAppContext, VisualTestContext, point, 
 use super::sidebar_view::tests::{index_events, mount};
 use super::tests::{acted, workspace_events};
 use super::*;
-use crate::sidebar::model::tests::{id, project, session, worktree};
+use crate::fixtures::{id, project, session, worktree};
 
 const BRANCH: &str = "a-worker-branch-too-long-for-the-narrowest-sidebar";
 

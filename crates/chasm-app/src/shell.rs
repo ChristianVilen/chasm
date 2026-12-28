@@ -55,6 +55,8 @@ pub(crate) use device::{
 use device::{ReplaceDevice, ReplaceEvent};
 pub(crate) use relaunch::{leave_typed, typed_in};
 #[cfg(test)]
+mod closing_tests;
+#[cfg(test)]
 mod comments_recipient_tests;
 mod former;
 mod found;
@@ -1592,12 +1594,12 @@ impl Shell {
 
     /// What the app knew this server's agents waited for when it was last
     /// connected. What they wait for now is known from here on.
-    fn sum_up_away(&mut self, cx: &mut Context<Self>) -> Option<crate::reconnect::Causes> {
+    fn sum_up_away(&mut self, cx: &mut Context<Self>) -> Option<crate::hosts::Causes> {
         self.summed_up = Some(self.hub.read(cx).state().connection());
         self.note_causes(cx)
     }
 
-    fn note_causes(&mut self, cx: &mut Context<Self>) -> Option<crate::reconnect::Causes> {
+    fn note_causes(&mut self, cx: &mut Context<Self>) -> Option<crate::hosts::Causes> {
         let id = self.host.id().remote_id()?.clone();
         let causes = crate::reconnect::causes(&self.all);
         HostRegistry::try_global(cx)?.update(cx, |reg, _| reg.note_causes(&id, causes))
@@ -5978,9 +5980,7 @@ impl Shell {
     /// Whether the sidebar lists `worktree`'s project. A selection of one
     /// it doesn't is not shown and nothing acts on it.
     fn listed_in_sidebar(&self, worktree: &WorktreeRef, cx: &App) -> bool {
-        !self.workspace_loaded
-            || !self.loaded
-            || workspace::in_sidebar(&self.all_projects(cx), worktree)
+        !self.workspace_loaded || !self.loaded || self.all_projects(cx).lists(worktree)
     }
 
     /// What the main area says when the sidebar lists nothing selected:
@@ -8275,9 +8275,9 @@ pub(crate) mod tests {
     #[gpui::test]
     fn linux_banner_routes_to_the_clicked_session(cx: &mut gpui::TestAppContext) {
         use super::Selection;
+        use crate::fixtures::{id, session};
         use crate::notifications::Notifier;
         use crate::shell::sidebar_view::tests::{index_events, mount};
-        use crate::sidebar::model::tests::{id, session};
         use chasm_core::channel::{Channel, ChannelPaths};
         use chasm_ui::notify::{self, Tag};
 
@@ -8335,8 +8335,8 @@ pub(crate) mod tests {
         cx: &mut gpui::TestAppContext,
     ) {
         use super::{Action, LayoutAction, PlaceResource, ProjectId, SidebarModel, WorktreeRef};
+        use crate::fixtures::{project, session, worktree};
         use crate::shell::sidebar_view::tests::{index_events, mount};
-        use crate::sidebar::model::tests::{project, session, worktree};
         use std::rc::Rc;
 
         let (shell, mut cx) = mount(cx);
@@ -8391,8 +8391,8 @@ pub(crate) mod tests {
         cx: &mut gpui::TestAppContext,
     ) {
         use super::{ActResult, Action, Notice, ProjectId, Rejection, SidebarModel};
+        use crate::fixtures::{project, session, worktree};
         use crate::shell::sidebar_view::tests::{index_events, mount};
-        use crate::sidebar::model::tests::{project, session, worktree};
         use chasm_protocol::SessionStatus;
         use std::rc::Rc;
 
@@ -8564,7 +8564,7 @@ pub(crate) mod tests {
 
     /// Serve newly opened chats so the shell can send its next action.
     pub(super) fn serve_chats(cx: &mut VisualTestContext) {
-        serve_chats_with(cx, crate::chat::tests::live(1, ""));
+        serve_chats_with(cx, crate::fixtures::live(1, ""));
     }
 
     thread_local! {
@@ -8901,7 +8901,7 @@ pub(crate) mod tests {
     #[gpui::test]
     fn a_launch_a_server_accepts_leaves_no_card_or_draft(cx: &mut gpui::TestAppContext) {
         use crate::hosts::{HostId, HostRegistry, ServerId, ServerRecord};
-        use crate::remote_launch::{RemoteLaunchCoordinator, tests as launch_tests};
+        use crate::remote_launch::RemoteLaunchCoordinator;
         use chasm_client::Event;
         use chasm_core::channel::{Channel, ChannelPaths};
         use chasm_model::SessionId;
@@ -8927,14 +8927,14 @@ pub(crate) mod tests {
             let coord = RemoteLaunchCoordinator::init(reg.clone(), cx);
             (reg, coord)
         });
-        launch_tests::bring_ready(&reg, &host, "store-b", cx);
+        crate::fixtures::bring_ready(&reg, &host, "store-b", cx);
 
         let handle = reg.read_with(cx, |r, _| r.entry(&host).unwrap().handle());
         let (hub, actions) = (handle.hub().clone(), handle.actions().clone());
         actions.update(cx, |a, cx| a.edited(source, "build it", cx));
         let request_id = LaunchRequestId(chasm_client::new_action_id());
         coord.update(cx, |c, cx| {
-            let launch = launch_tests::make_payload(request_id, "store-b", "stable");
+            let launch = crate::fixtures::make_payload(request_id, "store-b", "stable");
             c.submit(
                 sid.clone(),
                 launch,

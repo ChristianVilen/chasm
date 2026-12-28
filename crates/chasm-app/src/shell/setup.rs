@@ -1057,7 +1057,7 @@ mod tests {
     use super::super::sidebar_view::tests::{index_events, mount};
     use super::super::tests::{ack, index_delta as deliver, last_acted, workspace_events};
     use super::*;
-    use crate::sidebar::model::tests::{project, setup_row, worktree};
+    use crate::fixtures::{project, setup_row, worktree};
     use crate::sync::SyncHub;
 
     fn op_id() -> ActionId {

@@ -608,8 +608,8 @@ mod tests {
     use gpui::{TestAppContext, VisualTestContext};
 
     use super::*;
+    use crate::fixtures::FakeForwards;
     use crate::hosts::{ServerId, ServerRecord};
-    use crate::remote_ports::tests::FakeForwards;
     use crate::sync::SyncHub;
 
     struct Fixture {

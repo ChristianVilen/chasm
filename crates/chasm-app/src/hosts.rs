@@ -31,7 +31,6 @@ use gpui::{App, AppContext as _, Context, Entity, EventEmitter, Global, Subscrip
 use serde_json::{Value, json};
 
 use crate::actions::Actions;
-use crate::reconnect::Causes;
 use crate::remote_ports::Forwards;
 use crate::servers::{ServerRunner, SshServerRunner};
 use crate::sync::{Lease, SyncHub};
@@ -46,7 +45,7 @@ mod uninstall;
 
 pub use id::{HostId, Hosted, ServerId};
 use record::ServersFile;
-pub use record::{FailedLaunch, PendingLaunch, ServerRecord};
+pub use record::{Causes, FailedLaunch, PendingLaunch, ServerRecord};
 pub(crate) use remote_update::is_outdated;
 pub use remote_update::{RemoteUpdate, RemoteUpdatePhase, UpdateHint};
 pub use uninstall::Uninstall;
@@ -1313,7 +1312,7 @@ impl HostRegistry {
         let status_changed = status != entry.last_status;
         let previous = std::mem::replace(&mut entry.last_status, status.clone());
         if previous.is_ready() && !status.is_ready() {
-            entry.went_ms = Some(crate::sidebar::now_ms());
+            entry.went_ms = Some(crate::times::now_ms());
         }
         if status_changed && let Some(forwards) = &entry.forwards {
             let mismatch = |status: &HostStatus| matches!(status, HostStatus::IdentityMismatch(_));
@@ -1389,7 +1388,7 @@ fn build_entry(
     let called = cx.subscribe(&hub, move |this, _, call: &MachineCall, cx| {
         this.relay(&from, call, cx);
     });
-    let index = (!cfg!(test)).then(|| hub.update(cx, |hub, cx| hub.acquire(Topic::Index {}, cx)));
+    let index = (!cx.is_test()).then(|| hub.update(cx, |hub, cx| hub.acquire(Topic::Index {}, cx)));
     HostEntry {
         handle: HostHandle {
             id: host_id,

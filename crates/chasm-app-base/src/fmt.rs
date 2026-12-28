@@ -68,3 +68,16 @@ pub fn bytes(n: u64) -> String {
         format!("{} GB", (mb / KIB).round())
     }
 }
+
+/// `text` with a capital and a full stop.
+pub fn sentence(text: &str) -> String {
+    let text = text.trim();
+    let mut chars = text.chars();
+    let mut said: String = chars
+        .next()
+        .map_or_else(String::new, |c| c.to_uppercase().chain(chars).collect());
+    if !said.ends_with(['.', '!', '?']) {
+        said.push('.');
+    }
+    said
+}

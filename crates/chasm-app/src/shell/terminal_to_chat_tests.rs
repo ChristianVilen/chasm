@@ -9,7 +9,7 @@ use super::super::tests::{ack, acted, id, index_delta, last_acted, serve_chats, 
 use super::super::watch_tests::serve_live;
 use super::super::*;
 use super::*;
-use crate::sidebar::model::tests::{session, terminal};
+use crate::fixtures::{session, terminal};
 
 const TERMINAL: u8 = 9;
 
@@ -530,14 +530,14 @@ fn on_a_server_the_text_goes_there_before_the_message(cx: &mut TestAppContext) {
     let (m, mut cx) = machines(&["a"], cx);
     let cx = &mut cx;
     let _home = store(cx);
-    let there = std::sync::Arc::new(crate::remote_ports::tests::FakeForwards::default());
+    let there = std::sync::Arc::new(crate::fixtures::FakeForwards::default());
     m.reg.update(cx, |reg, _| {
         reg.set_forwards(host.remote_id().unwrap(), there.clone())
     });
     m.connect(&host, super::super::machines_tests::chats(&[1]), 1, cx);
     m.go(&host, 1, cx);
     let hub = m.hub(&host, cx);
-    serve_chats_of(&hub, crate::chat::tests::live(1, ""), cx);
+    serve_chats_of(&hub, crate::fixtures::live(1, ""), cx);
     let shell = m.shell(&host, cx);
     let start = |cx: &mut VisualTestContext| {
         let (told, went) = async_channel::bounded(1);

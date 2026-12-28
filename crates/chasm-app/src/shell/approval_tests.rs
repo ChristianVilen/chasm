@@ -10,7 +10,7 @@ use super::tests::{acted, id, serve_chats, workspace_events};
 use super::watch_tests::serve_live;
 use super::*;
 use crate::chat::tests::{approval, live};
-use crate::sidebar::model::tests::{project, session, worktree};
+use crate::fixtures::{project, session, worktree};
 
 /// Agents 0 and 1 beside a terminal, in panes 1 to 3; `selected` selected.
 fn layout(rev: u64, selected: u8, zoomed: bool) -> Vec<Row> {

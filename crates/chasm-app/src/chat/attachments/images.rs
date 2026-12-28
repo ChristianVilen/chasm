@@ -14,11 +14,8 @@ use chasm_model::{Attachment, BlobId};
 use gpui::{App, Global, Image, ImageFormat, ImageFrame, RenderImage, Task, Window, prelude::*};
 use image::{AnimationDecoder, codecs::gif::GifDecoder, codecs::webp::WebPDecoder};
 
-use super::{
-    paths,
-    png_rows::{PngRows, Size, fit},
-    thumbnail_size,
-};
+use super::{paths, thumbnail_size};
+use crate::attachments::png_rows::{PngRows, Size, fit};
 use crate::style;
 
 pub(crate) mod local;

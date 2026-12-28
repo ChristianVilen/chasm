@@ -191,9 +191,9 @@ mod tests {
     use super::super::tests::{ack, id, index_delta, last_acted, serve_chats};
     use super::super::worktree_tests::workspace;
     use super::*;
+    use crate::fixtures::{project, session, setup_row, worktree};
     use crate::prefix::Cmd;
     use crate::sidebar::menu::{MenuTarget, Pick};
-    use crate::sidebar::model::tests::{project, session, setup_row, worktree};
     use crate::sync::SyncHub;
 
     fn agent(cwd: &str, status: SessionStatus) -> Row {

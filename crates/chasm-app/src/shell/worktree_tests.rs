@@ -5,7 +5,7 @@ use gpui::{TestAppContext, VisualTestContext};
 use super::sidebar_view::tests::{index_events, mount};
 use super::tests::{ack, id, last_acted, serve_chats, workspace_events_for_profile};
 use super::*;
-use crate::sidebar::model::tests::{of, profile_row, project, session, worktree};
+use crate::fixtures::{of, profile_row, project, session, worktree};
 use chasm_protocol::DaemonPhase;
 
 #[derive(Clone, Copy, PartialEq)]
@@ -503,7 +503,7 @@ fn a_launch_reply_before_the_next_frame_respects_navigation(cx: &mut TestAppCont
 
 #[gpui::test]
 fn launch_progress_consumes_the_draft_once_even_offscreen(cx: &mut TestAppContext) {
-    use crate::sidebar::model::tests::setup_row;
+    use crate::fixtures::setup_row;
     use chasm_protocol::{WorktreeOpRow, WorktreeOpState};
     let (shell, mut cx, op) = send_and_switch(cx);
     let cx = &mut cx;
@@ -749,7 +749,7 @@ fn a_profile_change_during_assignment_cancels_the_start(cx: &mut TestAppContext)
 
 #[gpui::test]
 fn an_exited_slot_gives_its_keys_to_the_new_run_unless_focus_moved(cx: &mut TestAppContext) {
-    use crate::sidebar::model::tests::terminal;
+    use crate::fixtures::terminal;
     use chasm_protocol::{
         TerminalKind, TerminalLifecycle as Life,
         layout::{Axis, Side},
@@ -848,7 +848,7 @@ fn waiting(
     chasm_protocol::TerminalRow,
     VisualTestContext,
 ) {
-    use crate::sidebar::model::tests::terminal;
+    use crate::fixtures::terminal;
     use chasm_protocol::layout::{Axis, Side};
     use chasm_protocol::{TerminalKind, TerminalLifecycle};
     cx.update(chasm_ui::theme::init);
@@ -924,7 +924,7 @@ fn what_is_typed_before_a_shell_runs_is_kept_for_it(cx: &mut TestAppContext) {
 
 #[gpui::test]
 fn a_command_that_waits_can_start_once_the_setup_failed(cx: &mut TestAppContext) {
-    use crate::sidebar::model::tests::setup_row;
+    use crate::fixtures::setup_row;
     use chasm_protocol::{WorktreeFailure, WorktreeOpRow, WorktreeOpState, WorktreeStage};
     let (shell, t, mut cx) = waiting(cx, Some("npm run dev"));
     let cx = &mut cx;
@@ -1158,7 +1158,7 @@ pub(super) fn ready_chat(cx: &mut TestAppContext) -> (Entity<Shell>, VisualTestC
 
 #[gpui::test]
 fn what_is_typed_for_a_new_terminal_is_its_own_from_the_key_press(cx: &mut TestAppContext) {
-    use crate::sidebar::model::tests::terminal;
+    use crate::fixtures::terminal;
     let (shell, mut cx) = ready_chat(cx);
     let cx = &mut cx;
     let composer = shell.read_with(cx, |s, cx| {
@@ -1289,7 +1289,7 @@ fn what_is_typed_for_a_popup_shell_is_its_own(cx: &mut TestAppContext) {
 /// Terminal 3 running in a tab beside the chat's, which shows with the
 /// keys in its composer.
 fn chat_beside_terminal(cx: &mut TestAppContext) -> (Entity<Shell>, VisualTestContext) {
-    use crate::sidebar::model::tests::terminal;
+    use crate::fixtures::terminal;
     let (shell, mut window_cx) = ready_chat(cx);
     let cx = &mut window_cx;
     let mut row = terminal(3, "p", "/repo", chasm_protocol::TerminalKind::Shell);

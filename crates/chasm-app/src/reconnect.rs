@@ -15,6 +15,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use chasm_model::SessionId;
 use chasm_protocol::{AttentionRank, AttentionReason, RemoteActivity, RemoteActivityKind};
 
+use crate::hosts::Causes;
 use crate::hosts::ServerId;
 use crate::sidebar::hosts::{
     WhileAwayKind, WhileAwayLink, WhileAwaySummary, build_while_away_headline,
@@ -160,9 +161,6 @@ impl RecoveryTracker {
         self.pending.remove(server_id);
     }
 }
-
-/// The causes for attention of a server's agents, by their IDs.
-pub type Causes = BTreeSet<String>;
 
 pub fn causes(model: &SidebarModel) -> Causes {
     (model.agents())

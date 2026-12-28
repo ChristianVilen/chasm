@@ -8,7 +8,7 @@ use crate::chat::ChatView;
 use crate::chat::approval_keys::{ApprovalReply, ReplyKeys};
 use crate::chat::find::tests::frames;
 use crate::chat::tests::{approval, asked, facts, live, running_live, session};
-use crate::sidebar::model::tests as index;
+use crate::fixtures as index;
 
 /// `session(1)`'s chat, active and typed into, and what chasmd would say
 /// of its workers.

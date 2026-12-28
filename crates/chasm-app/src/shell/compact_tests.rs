@@ -7,7 +7,7 @@ use gpui::{Bounds, Modifiers, MouseButton, Pixels, TestAppContext, VisualTestCon
 use super::sidebar_view::tests::index_events;
 use super::tests::workspace_events;
 use super::*;
-use crate::sidebar::model::tests::{id, project, session, worktree};
+use crate::fixtures::{id, project, session, worktree};
 
 fn mount(cx: &mut TestAppContext) -> (Entity<Shell>, VisualTestContext) {
     let (shell, mut window_cx) = super::sidebar_view::tests::mount(cx);

@@ -11,8 +11,8 @@ use super::sidebar_view::tests::{index_events, mount_launching};
 use super::tests::{acted, id, index_delta, workspace_events};
 use super::*;
 use crate::afterimage::{self, Stored};
+use crate::fixtures::{project, session, worktree};
 use crate::sidebar::folds::Folds;
-use crate::sidebar::model::tests::{project, session, worktree};
 
 fn titled(n: u8, title: &str) -> Row {
     let Row::Session(mut s) = session(n, "/p", Some("p"), SessionStatus::Idle {}) else {

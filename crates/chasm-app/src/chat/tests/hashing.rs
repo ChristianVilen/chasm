@@ -10,16 +10,11 @@ use chasm_protocol::{
 };
 
 use super::*;
-use crate::sidebar::model::tests::{project, worktree};
+use crate::fixtures::{project, worktree};
 
 /// `chat(n)`, titled `title`, of project acme.
 fn chat(n: u8, title: &str) -> Row {
-    let row = crate::sidebar::model::tests::session(
-        n,
-        "/code/acme",
-        Some("acme"),
-        SessionStatus::Idle {},
-    );
+    let row = crate::fixtures::session(n, "/code/acme", Some("acme"), SessionStatus::Idle {});
     let Row::Session(mut s) = row else {
         unreachable!()
     };

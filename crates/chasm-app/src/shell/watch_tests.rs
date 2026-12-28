@@ -102,7 +102,7 @@ fn watch_fetches(cx: &mut VisualTestContext) -> Vec<(chasm_protocol::FetchId, St
 fn stop_in_the_popover_stops_the_watch(cx: &mut TestAppContext) {
     let (_, mut cx) = shown(cx);
     let cx = &mut cx;
-    let mut live = crate::chat::tests::live(2, "");
+    let mut live = crate::fixtures::live(2, "");
     live.watches = vec![watch(0, "w1", WatchState::Active {})];
     serve_live(cx, 0, live, 1);
     click(
@@ -129,7 +129,7 @@ fn a_change_during_a_fetch_is_fetched_too(cx: &mut TestAppContext) {
         },
     );
     let list = |w: &WatchSummary, sub, cx: &mut VisualTestContext| {
-        let mut live = crate::chat::tests::live(2, "");
+        let mut live = crate::fixtures::live(2, "");
         live.watches = vec![w.clone()];
         serve_live(cx, 0, live, sub);
     };

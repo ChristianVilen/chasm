@@ -7,6 +7,7 @@ use gpui::{
 
 use super::*;
 use crate::actions::draft::SAVE_DELAY;
+pub(crate) use crate::fixtures::live;
 
 thread_local! {
     /// How many times each chat rendered on this thread.
@@ -269,33 +270,6 @@ fn serve_live_to(
     }
     hub.update(cx, |hub, cx| hub.apply_events(events, cx));
     cx.run_until_parked_with_frame();
-}
-
-pub(crate) fn live(rev: u64, text: &str) -> chasm_protocol::LiveSnapshot {
-    chasm_protocol::LiveSnapshot {
-        state: chasm_model::LiveState::default(),
-        usage: None,
-        draft: chasm_protocol::Draft {
-            attachments: Vec::new(),
-            rev: chasm_protocol::DraftRev(rev),
-            text: text.into(),
-        },
-        queued: Vec::new(),
-        edit: None,
-        stash: Vec::new(),
-        outbox: Vec::new(),
-        resume_blocked: None,
-        heartbeats: Vec::new(),
-        ci_notices: Vec::new(),
-        watches: Vec::new(),
-        findings: Vec::new(),
-        automations: Vec::new(),
-        findings_older: false,
-        speed: Default::default(),
-        secret: None,
-        mcp: Vec::new(),
-        catalog: None,
-    }
 }
 
 /// chasmd's snapshot of the main scope of `session(n)` holding `rows`,

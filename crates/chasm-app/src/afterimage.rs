@@ -351,7 +351,7 @@ mod tests {
     use chasm_protocol::layout::LayoutRev;
 
     use super::*;
-    use crate::sidebar::model::tests::{id, project, session, worktree};
+    use crate::fixtures::{id, project, session, worktree};
 
     fn at(path: &str) -> WorktreeRef {
         WorktreeRef {

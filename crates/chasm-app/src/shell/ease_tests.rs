@@ -10,7 +10,7 @@ use super::sidebar_toggle::tests::load_rows;
 use super::sidebar_view::tests::{EASES, index_events};
 use super::tests::theme_app_config;
 use super::*;
-use crate::sidebar::model::tests::{id, project, session, worktree};
+use crate::fixtures::{id, project, session, worktree};
 use crate::style::motion;
 
 fn agent(n: u8, path: &str) -> Row {

@@ -525,7 +525,7 @@ mod tests {
     use super::super::sidebar_view::tests::{index_events, mount};
     use super::super::tests::{ack, acted, id, workspace_events_for_profile};
     use super::*;
-    use crate::sidebar::model::tests::{of, profile_row, project, worktree};
+    use crate::fixtures::{of, profile_row, project, worktree};
 
     fn wt(project: &str, path: &str) -> WorktreeRef {
         WorktreeRef {

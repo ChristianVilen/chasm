@@ -697,7 +697,7 @@ fn what_a_device_gives_goes_to_the_chat_it_is_for(cx: &mut TestAppContext) {
 #[gpui::test]
 fn a_pane_stays_open_while_a_new_chasmd_reads_the_worktrees(cx: &mut TestAppContext) {
     use super::super::sidebar_view::tests::index_events;
-    use crate::sidebar::model::tests::{project, worktree};
+    use crate::fixtures::{project, worktree};
 
     let (shell, mut cx) = shown(cx, Start::Placed);
     let cx = &mut cx;
@@ -746,7 +746,7 @@ fn chatting(cx: &mut TestAppContext) -> (Entity<Shell>, VisualTestContext) {
 fn chat_in(kept: Option<String>, cx: &mut VisualTestContext) {
     use super::super::tests::{serve_chats, workspace_events};
     use super::super::worktree_tests::agent;
-    use crate::sidebar::model::tests::{project, worktree};
+    use crate::fixtures::{project, worktree};
     use chasm_protocol::layout::{
         Binding, LayoutRev, Node, Window, WorkspaceSelection, WorktreeLayout,
     };

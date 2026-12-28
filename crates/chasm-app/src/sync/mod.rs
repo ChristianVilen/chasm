@@ -7,6 +7,8 @@
 //! Views hold a [`Lease`] per topic; see [`leases`] for how subscriptions
 //! are shared and linger.
 
+#[cfg(feature = "demo-capture")]
+mod demo;
 mod hub;
 pub mod leases;
 pub mod stages;

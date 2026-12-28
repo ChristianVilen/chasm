@@ -18,7 +18,7 @@ use chasm_model::Attachment;
 use chasm_terminal_view::Sending;
 use gpui::{App, AppContext as _, AsyncApp, Task};
 
-use crate::chat::attachments::{self, video::import_file};
+use crate::attachments::{self, video::import_file};
 use crate::hosts::{HostId, HostRegistry, HostStatus};
 use crate::remote_ports::Forwards;
 
@@ -218,7 +218,7 @@ pub fn run_blocking<T: Send + 'static>(
     cx: &App,
 ) -> Task<Option<T>> {
     // The tests' executor waits only for what it runs itself.
-    if cfg!(test) {
+    if cx.is_test() {
         return cx.background_spawn(async move { Some(work()) });
     }
     let (done, result) = async_channel::bounded(1);

@@ -1544,7 +1544,7 @@ fn unsampled_status(a: &AgentRow, folder: bool) -> &'static str {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::resources::tests::job;
+    use crate::fixtures::job;
 
     /// A command's port 5173, on this machine or a server.
     struct Served(Option<OpenServerPort>);

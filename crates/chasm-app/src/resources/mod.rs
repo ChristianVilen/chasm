@@ -24,8 +24,7 @@ use gpui::{App, Global};
 
 use crate::fmt::bytes;
 use crate::hosts::HostId;
-use crate::sidebar::SidebarModel;
-use crate::sidebar::model::AgentRow;
+use crate::sidebar::model::{AgentRow, SidebarModel};
 
 /// CPU as a share of one core, so 400% is four cores: "<1%", "64%".
 pub fn cpu(share: f32) -> String {
@@ -934,6 +933,7 @@ pub fn idle_agents<'a>(
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
+    use crate::fixtures::{job, jobs_snapshot as snapshot};
 
     /// A small graph in a window filling a 6K display makes the renderer hold
     /// no texture of the window's size, which would take 80 MB or more.
@@ -1000,27 +1000,6 @@ pub(crate) mod tests {
 
     const MB: u64 = 1024 * 1024;
 
-    pub(crate) fn job(owner: JobOwner, role: JobRole, pid: i32, footprint: u64) -> Job {
-        Job {
-            owner,
-            worktree: None,
-            role,
-            run: None,
-            pid,
-            start_us: 1,
-            pgid: pid,
-            command: format!("cmd{pid}"),
-            procs: Vec::new(),
-            cpu: Some(1.),
-            cpu5: None,
-            footprint,
-            growing: false,
-            runaway: None,
-            dismissed: false,
-            ports: Vec::new(),
-        }
-    }
-
     fn runaway(mut j: Job, kind: RunawayKind, over: f32) -> Job {
         j.runaway = Some(chasm_protocol::Runaway {
             kind,
@@ -1030,24 +1009,9 @@ pub(crate) mod tests {
         j
     }
 
-    pub(crate) fn snapshot(jobs: Vec<Job>, pressure: Option<MemoryPressure>) -> JobsSnapshot {
-        JobsSnapshot {
-            daemon_footprint: None,
-            sampled_at_ms: 0,
-            host: chasm_protocol::Host {
-                cpus: 8,
-                memory: 16 * 1024 * MB,
-                used: None,
-                pressure,
-            },
-            jobs,
-            removed: Vec::new(),
-        }
-    }
-
     #[test]
     fn runaways_are_listed_to_stop_first_then_by_memory() {
-        let session = crate::sidebar::menu::tests::row(chasm_protocol::SessionStatus::Idle {}).id;
+        let session = crate::fixtures::agent_row(chasm_protocol::SessionStatus::Idle {}).id;
         let agent = JobOwner::Agent { session };
         let mut dismissed = runaway(
             job(JobOwner::Stray {}, JobRole::Stray {}, 5, 900 * MB),
@@ -1076,7 +1040,7 @@ pub(crate) mod tests {
 
     #[test]
     fn shared_ports_keep_named_actions_but_only_unique_ports_preview_on_loopback() {
-        let session = crate::sidebar::menu::tests::row(chasm_protocol::SessionStatus::Idle {}).id;
+        let session = crate::fixtures::agent_row(chasm_protocol::SessionStatus::Idle {}).id;
         let server = |pid, path: &str, name: Option<&str>| {
             let mut j = job(JobOwner::Agent { session }, JobRole::Command {}, pid, MB);
             j.worktree = Some(WorktreeRef {
@@ -1207,7 +1171,7 @@ pub(crate) mod tests {
 
     #[test]
     fn chips_go_to_their_agent_terminal_and_project_worst_first() {
-        let session = crate::sidebar::menu::tests::row(chasm_protocol::SessionStatus::Idle {}).id;
+        let session = crate::fixtures::agent_row(chasm_protocol::SessionStatus::Idle {}).id;
         let terminal: TerminalId = "01JEB6Q8Z3M4N5P6Q7R8S9T004".parse().unwrap();
         let other: TerminalId = "01JEB6Q8Z3M4N5P6Q7R8S9T005".parse().unwrap();
         let agent = JobOwner::Agent { session };
@@ -1276,7 +1240,7 @@ pub(crate) mod tests {
 
     #[test]
     fn only_quiet_idle_agents_are_offered_to_stop() {
-        use crate::sidebar::menu::tests::row;
+        use crate::fixtures::agent_row as row;
         use chasm_protocol::SessionStatus;
         let idle = row(SessionStatus::Idle {});
         let s = snapshot(

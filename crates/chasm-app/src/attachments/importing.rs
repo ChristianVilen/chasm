@@ -18,7 +18,7 @@ use chasm_model::{Attachment, MAX_ATTACHMENTS};
 use futures_lite::{Stream, StreamExt as _, future, stream};
 use gpui::{App, AppContext as _, Context, Task};
 
-use super::{Pending, images, open_text_read};
+use super::Pending;
 use crate::hosts::HostId;
 use crate::remote_files::{self, Upload};
 
@@ -114,7 +114,7 @@ pub(crate) fn follow<T: 'static>(
         let mut ix = 0;
         while let Some(made) = files.next().await {
             if let Ok(made) = &made
-                && let Some(preview) = cx.update(|cx| preview(made, cx))
+                && let Some(preview) = cx.update(|cx| super::prepare_preview(made, cx))
             {
                 let late = cx.background_executor().timer(PREVIEW_WAIT);
                 future::or(preview, late).await;
@@ -135,25 +135,6 @@ pub(crate) fn follow<T: 'static>(
         this.update(cx, |this, cx| step(this, Step::End, cx)).ok();
     })
     .detach();
-}
-
-/// Reads what `made`'s tile shows of it, if that isn't there yet.
-pub(crate) fn preview(made: &Attachment, cx: &mut App) -> Option<Task<()>> {
-    match made {
-        Attachment::Image { .. } => images::prepare(made, cx),
-        Attachment::Video { poster, .. } => {
-            images::prepare(&super::video::poster_image(poster.as_ref()?), cx)
-        }
-        Attachment::Text { blob, .. } => {
-            let (text, read) = open_text_read(blob, cx);
-            let read = read?;
-            Some(cx.spawn(async move |_| {
-                read.await;
-                drop(text);
-            }))
-        }
-        Attachment::File { .. } => None,
-    }
 }
 
 /// A file on its way in, among those of its composer.

@@ -18,9 +18,12 @@ mod env_hint;
 
 pub use env_hint::SetUpWorktrees;
 
+use crate::fmt::sentence;
+pub use crate::prefill::{Issue, Prefill, Pull};
+
 use chasm_core::fuzzy::{self, Rank};
 use chasm_editor::{Editor, EditorEvent, EditorStyle};
-use chasm_model::{ActionId, Harness, SessionId};
+use chasm_model::{ActionId, SessionId};
 use chasm_protocol::{
     Action, CheckoutBranch, FetchBody, FetchError, FetchId, FetchReq, ProjectId, SendMode,
     WorktreeOpRow, WorktreeRef,
@@ -132,42 +135,6 @@ pub struct PickBranch {
 }
 
 impl EventEmitter<PickBranch> for ChatView {}
-
-/// What a new chat is filled in with, such as to start on an issue or pull
-/// request.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Prefill {
-    pub harness: Option<Harness>,
-    pub model: Option<String>,
-    pub effort: Option<String>,
-    pub prompt: String,
-    /// Starts in a new worktree, not where the session is.
-    pub worktree: bool,
-    /// The issue it is about, kept with a worktree made for it.
-    pub issue: Option<Issue>,
-    /// The pull request a new worktree checks out.
-    pub pull: Option<Pull>,
-    /// Sends the prompt at once.
-    pub send: bool,
-    /// Starts with the model and effort the user last picked, as a new chat
-    /// does: an action configured for GitHub items starts with its own.
-    pub last_picked: bool,
-}
-
-/// An issue to make a worktree for, whose branch is named after it.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Issue {
-    pub number: u64,
-    pub title: String,
-}
-
-/// A pull request to check out.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Pull {
-    pub url: String,
-    pub number: u64,
-    pub title: String,
-}
 
 /// Emitted when the user picks **Use current files** for a remote server from
 /// the new-agent composer location picker.
@@ -3259,19 +3226,6 @@ impl ChatView {
     }
 }
 
-/// `text` with a capital and a full stop.
-pub(crate) fn sentence(text: &str) -> String {
-    let text = text.trim();
-    let mut chars = text.chars();
-    let mut said: String = chars
-        .next()
-        .map_or_else(String::new, |c| c.to_uppercase().chain(chars).collect());
-    if !said.ends_with(['.', '!', '?']) {
-        said.push('.');
-    }
-    said
-}
-
 /// The location list over every machine, each with its rows under it:
 /// `current_host` first, or with a query the machine with the best match,
 /// and its best row first.
@@ -3603,6 +3557,7 @@ pub(super) fn validate_destination_for_host(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use chasm_model::Harness;
 
     #[gpui::test]
     fn a_pending_form_waits_while_a_prompt_is_in_the_outbox(cx: &mut gpui::TestAppContext) {
@@ -4670,7 +4625,7 @@ mod tests {
         });
         let cx = &mut cx;
         let before = local.read_with(cx, |h, _| h.acted().len());
-        crate::shell::tests::serve_chats_of(&build, crate::chat::tests::live(1, ""), cx);
+        crate::shell::tests::serve_chats_of(&build, crate::fixtures::live(1, ""), cx);
         build.update(cx, |h, cx| {
             let handle = h.handle(&Topic::Workspace {}).unwrap();
             let (sub, seq) = (SubId(900), 0);
@@ -4735,7 +4690,7 @@ mod tests {
         for (session, choice) in &cases {
             let origin = Some((HostId::Remote(server.clone()), session.parse().unwrap()));
             let request_id = chasm_protocol::LaunchRequestId(chasm_client::new_action_id());
-            let launch = crate::remote_launch::tests::make_payload(request_id, "store-b", "stable");
+            let launch = crate::fixtures::make_payload(request_id, "store-b", "stable");
             cx.update(|_, cx| {
                 let coord = RemoteLaunchCoordinator::try_global(cx).unwrap();
                 let (server, choice) = (server.clone(), choice.clone());
@@ -4779,7 +4734,7 @@ mod tests {
         let (chat, _, build, mut cx) = beside_a_server(cx, false);
         let cx = &mut cx;
         let (_home, paths) = crate::chat::tests::store(cx);
-        let server = std::sync::Arc::new(crate::remote_ports::tests::FakeForwards::default());
+        let server = std::sync::Arc::new(crate::fixtures::FakeForwards::default());
         cx.update(|_, cx| {
             let id = crate::hosts::ServerId::parse("srv-build").unwrap();
             let reg = crate::hosts::HostRegistry::try_global(cx).unwrap();
@@ -4878,7 +4833,7 @@ mod tests {
         let (chat, _, build, mut cx) = beside_a_server(cx, false);
         let cx = &mut cx;
         let (home, _) = crate::chat::tests::store(cx);
-        let server = std::sync::Arc::new(crate::remote_ports::tests::FakeForwards::default());
+        let server = std::sync::Arc::new(crate::fixtures::FakeForwards::default());
         cx.update(|_, cx| {
             let id = crate::hosts::ServerId::parse("srv-build").unwrap();
             let reg = crate::hosts::HostRegistry::try_global(cx).unwrap();
@@ -4946,7 +4901,7 @@ mod tests {
         let fail = |choice: Option<LaunchChoice>, cx: &mut gpui::VisualTestContext| {
             let session = chat.read_with(cx, |c, _| c.session);
             let request_id = chasm_protocol::LaunchRequestId(chasm_client::new_action_id());
-            let launch = crate::remote_launch::tests::make_payload(request_id, "store-b", "stable");
+            let launch = crate::fixtures::make_payload(request_id, "store-b", "stable");
             let server = crate::hosts::ServerId::parse("srv-build").unwrap();
             let origin = Some((crate::hosts::HostId::Local, session));
             cx.update(|_, cx| {

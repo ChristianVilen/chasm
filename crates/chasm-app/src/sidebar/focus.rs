@@ -71,7 +71,7 @@ use chasm_protocol::{
 
 use super::folds::Folds;
 use super::model::{AgentRow, ProjectGroup, ShellRow, SidebarModel, WorktreeGroup};
-use super::traversal::Key;
+use super::traversal::{Key, lead};
 use super::{Mark, WorktreeOp, agent_glyph_tone};
 use crate::icons::Icon;
 use crate::resources::Ports;
@@ -746,17 +746,6 @@ pub struct Summary {
     pub unread: usize,
 }
 
-/// The agent whose cause is the most pressing: one that needs the user,
-/// the longest waiting first, then the newest unread turn, then by ID.
-/// Snoozed agents have none.
-pub fn lead<'a>(agents: impl IntoIterator<Item = &'a AgentRow>) -> Option<&'a AgentRow> {
-    agents
-        .into_iter()
-        .filter_map(|a| Some((Key::of(a)?, a)))
-        .min_by_key(|(key, _)| *key)
-        .map(|(_, a)| a)
-}
-
 fn summary<'a>(agents: impl IntoIterator<Item = &'a AgentRow> + Clone) -> Summary {
     let mut seen = HashSet::new();
     let mut s = Summary {
@@ -903,6 +892,13 @@ fn line(kind: LineKind<'_>) -> Line<'_> {
 }
 
 impl<'a> FocusModel<'a> {
+    /// Whether it lists `worktree`'s project. A selection in a project it
+    /// doesn't list, one with no live work or another profile's, has nothing
+    /// on screen to point at, so it is neither shown nor acted on.
+    pub fn lists(&self, worktree: &WorktreeRef) -> bool {
+        (self.projects.iter()).any(|p| p.group.id == worktree.project)
+    }
+
     /// The agents whose lines show: those of the unfolded projects and
     /// outside every project.
     pub fn shown_agents(&self) -> impl Iterator<Item = &'a AgentRow> + '_ {
@@ -1438,8 +1434,8 @@ mod tests {
     };
 
     use super::*;
+    use crate::fixtures::setup_row;
     use crate::sidebar::folds::Folds;
-    use crate::sidebar::model::tests::setup_row;
 
     fn ulid<T: std::str::FromStr>(n: u16) -> T
     where
@@ -3188,5 +3184,28 @@ mod tests {
         let (_, held) = cards_of(&creating(5_000, None), None);
         let (order, _) = cards_of(&creating(5_000, running), Some(&held));
         assert_eq!(order, ["/b", "/a", "/new"]);
+    }
+
+    #[test]
+    fn a_selection_a_profile_switch_leaves_behind_is_not_in_the_sidebar() {
+        use crate::fixtures::{project, terminal, worktree};
+        let mut alpha = project("p1", "alpha", "/a");
+        if let chasm_protocol::Row::Project(p) = &mut alpha {
+            p.profile = Some("work".into());
+        }
+        let rows = [
+            alpha,
+            worktree("p1", "/a", Some("main"), true),
+            terminal(1, "p1", "/a", chasm_protocol::TerminalKind::Shell),
+        ];
+        let all = SidebarModel::build_placed(&rows);
+        let w = WorktreeRef {
+            project: ProjectId("p1".into()),
+            path: "/a".into(),
+        };
+        let work = all.scoped("work");
+        assert!(FocusModel::build(&work, None, Presentation::default()).lists(&w));
+        let personal = all.scoped("personal");
+        assert!(!FocusModel::build(&personal, None, Presentation::default()).lists(&w));
     }
 }

@@ -841,17 +841,7 @@ pub(crate) mod tests {
     use chasm_protocol::{DaemonRow, Op, Refusal, Row, ServerMsg, SubId, Topic, TopicSnapshot};
 
     use super::*;
-
-    pub(crate) fn welcome(phase: DaemonPhase) -> Event {
-        Event::Welcome {
-            instance: "01JEB6Q8Z3M4N5P6Q7R8S9T0VW".parse().unwrap(),
-            build_id: "b".into(),
-            build_seq: 1,
-            projection_epoch: 1,
-            phase,
-            store_id: String::new(),
-        }
-    }
+    use crate::fixtures::welcome;
 
     fn daemon_row(phase: DaemonPhase) -> Row {
         Row::Daemon(DaemonRow {

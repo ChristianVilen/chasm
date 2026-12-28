@@ -938,7 +938,7 @@ fn connected(on: bool, cx: &mut VisualTestContext) {
 
 /// chasmd tells of `session`, which holds up actions until it does.
 fn idle(session: SessionId, cx: &mut VisualTestContext) {
-    acting::tells_of(session, &crate::chat::tests::live(1, ""), cx);
+    acting::tells_of(session, &crate::fixtures::live(1, ""), cx);
 }
 
 const SEND_COMMENT: &str = chasm_editor::secondary!("enter");

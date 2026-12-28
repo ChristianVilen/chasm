@@ -9,7 +9,7 @@ use gpui::{TestAppContext, VisualTestContext};
 use super::sidebar_view::tests::{index_events, mount};
 use super::tests::{id, serve_chats, workspace_events_for_profile};
 use super::*;
-use crate::sidebar::model::tests::{of, profile_row, project, session, worktree};
+use crate::fixtures::{of, profile_row, project, session, worktree};
 use crate::subagents::OpenSubagent;
 
 /// Agents 0 and 1 in one worktree, agent 0 shown by itself.

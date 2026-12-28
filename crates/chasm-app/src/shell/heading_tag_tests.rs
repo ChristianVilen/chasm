@@ -13,8 +13,8 @@ use crate::sidebar::hover_card::{DWELL, GRACE};
 use super::sidebar_view::tests::{index_events, mount};
 use super::tests::workspace_events;
 use super::*;
-use crate::resources::{Latest, tests::snapshot};
-use crate::sidebar::model::tests::{id, project, session, worktree};
+use crate::fixtures::{id, jobs_snapshot as snapshot, project, session, worktree};
+use crate::resources::Latest;
 
 /// The row that gives the heading of a branch its tag.
 type Tag = fn(&str) -> Row;

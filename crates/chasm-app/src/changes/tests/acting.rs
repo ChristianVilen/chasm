@@ -785,7 +785,7 @@ fn commit_says(view: &Entity<ChangesView>, cx: &mut VisualTestContext) -> Option
 
 fn in_turn(n: u32, action: Option<ActionId>) -> chasm_protocol::LiveSnapshot {
     use chasm_model::{RunSeq, RunState, TurnCause, TurnId, TurnState, WorkClock};
-    let mut live = crate::chat::tests::live(1, "");
+    let mut live = crate::fixtures::live(1, "");
     let turn = TurnId { run: RunSeq(1), n };
     live.state.run = RunState::Running { run: RunSeq(1) };
     live.state.last_turn = Some(turn);

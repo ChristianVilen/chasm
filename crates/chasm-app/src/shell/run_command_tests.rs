@@ -15,7 +15,7 @@ use super::tests::{ack, acted, id, index_delta};
 use super::worktree_tests::repo;
 use super::*;
 use crate::chat::RunInTerminal;
-use crate::sidebar::model::tests::session;
+use crate::fixtures::session;
 
 const NEW: u8 = 30;
 

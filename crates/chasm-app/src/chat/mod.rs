@@ -56,7 +56,7 @@ pub mod launch;
 mod markdown;
 pub(crate) mod markup;
 mod mcp;
-mod mentions;
+pub(crate) use crate::mentions;
 mod message_link;
 mod meta;
 mod run_command;

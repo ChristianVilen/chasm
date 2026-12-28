@@ -283,7 +283,7 @@ mod tests {
     #[gpui::test]
     fn chasmd_is_told_where_the_user_is(cx: &mut TestAppContext) {
         use super::super::tests::workspace_events;
-        use crate::sidebar::model::tests::{project, worktree};
+        use crate::fixtures::{project, worktree};
         use chasm_protocol::ProjectKind;
 
         let (shell, mut cx) = shell_with(cx);

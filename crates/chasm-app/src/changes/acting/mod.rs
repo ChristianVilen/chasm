@@ -72,14 +72,6 @@ pub(super) struct Blocked {
     pub tip: String,
 }
 
-/// A menu's Discard.
-#[derive(Clone, Debug, PartialEq, Eq, Hash)]
-pub struct Discards {
-    pub worktree: WorktreeRef,
-    /// Why it can't be picked.
-    pub blocked: Option<String>,
-}
-
 /// A write under way.
 #[derive(Clone, Debug, PartialEq, Eq)]
 enum Doing {

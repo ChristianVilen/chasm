@@ -3771,7 +3771,7 @@ mod tests {
     type Used<'a> = (&'a str, &'a str, &'a [(&'a str, u8)]);
 
     fn used_model(projects: &[Used]) -> SidebarModel {
-        use crate::sidebar::model::tests::{of, profile_row, project, session, worktree};
+        use crate::fixtures::{of, profile_row, project, session, worktree};
         use chasm_protocol::{DaemonPhase, DaemonRow, SessionStatus};
         let mut rows = vec![IndexRow::Daemon(DaemonRow {
             profiles: vec![profile_row("home", "Home"), profile_row("work", "Work")],

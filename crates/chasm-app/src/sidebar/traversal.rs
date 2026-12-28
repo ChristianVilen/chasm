@@ -138,6 +138,17 @@ pub fn step(
     Step::Go(next.opens())
 }
 
+/// The agent whose cause is the most pressing: one that needs the user,
+/// the longest waiting first, then the newest unread turn, then by ID.
+/// Snoozed agents have none.
+pub fn lead<'a>(agents: impl IntoIterator<Item = &'a AgentRow>) -> Option<&'a AgentRow> {
+    agents
+        .into_iter()
+        .filter_map(|a| Some((Key::of(a)?, a)))
+        .min_by_key(|(key, _)| *key)
+        .map(|(_, a)| a)
+}
+
 #[cfg(test)]
 mod tests {
     use chasm_model::SessionId;

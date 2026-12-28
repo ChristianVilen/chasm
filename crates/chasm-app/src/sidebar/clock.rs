@@ -232,7 +232,7 @@ mod tests {
     use chasm_protocol::{AttentionRank, EffectiveAttention};
 
     use super::*;
-    use crate::sidebar::menu::tests::row;
+    use crate::fixtures::agent_row as row;
 
     fn working(since_ms: i64, prior_ms: i64) -> AgentRow {
         AgentRow {

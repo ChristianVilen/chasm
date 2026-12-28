@@ -14,8 +14,10 @@ use std::rc::Rc;
 use std::time::Duration;
 
 use chasm_model::{ItemId, ScopeId};
-use chasm_protocol::{FetchBody, FetchId, FetchReq, Harness, HistoryHit, TimelinePos};
+use chasm_protocol::{FetchBody, FetchId, FetchReq, TimelinePos};
 use gpui::{Context, Focusable as _, Task, Window};
+
+pub use crate::found_message::FoundMessage;
 
 use super::model::RowKey;
 use super::{ChatView, Mode};
@@ -24,31 +26,6 @@ use super::{ChatView, Mode};
 const ABOVE: u64 = 40;
 /// How long the transcript may stay undrawn while its message is sought.
 const HIDDEN: Duration = Duration::from_secs(2);
-
-/// A message a search found, in the past session a chat runs.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct FoundMessage {
-    harness: Harness,
-    native_id: String,
-    message: i64,
-    /// What matched in it, as written there: the most telling first.
-    find: Vec<String>,
-}
-
-impl FoundMessage {
-    /// The message `hit` was found by; `None` for a session found by its
-    /// title, project or branch only.
-    pub fn of(hit: &HistoryHit) -> Option<Rc<Self>> {
-        let snippet = hit.snippet.as_ref()?;
-        let message = snippet.message.filter(|_| !snippet.find.is_empty())?;
-        Some(Rc::new(Self {
-            harness: hit.harness,
-            native_id: hit.native_id.clone(),
-            message,
-            find: snippet.find.clone(),
-        }))
-    }
-}
 
 /// A message on its way into view.
 pub(super) struct Sought {
@@ -259,6 +236,7 @@ mod tests {
     use super::super::tests::{live, mount_split, reply, serve_live};
     use super::*;
     use crate::sync::SyncHub;
+    use chasm_protocol::Harness;
 
     fn chat(cx: &mut TestAppContext) -> (Entity<ChatView>, VisualTestContext) {
         let (chats, mut window_cx) = mount_split(cx);

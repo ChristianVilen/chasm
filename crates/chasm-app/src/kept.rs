@@ -139,6 +139,11 @@ impl Global for GlobalKept {}
 /// Takes up what the last process kept in `data_dir`: after
 /// [`Actions::init`], and before a window opens.
 pub fn init(data_dir: &Path, cx: &mut App) {
+    cx.set_global(crate::closing::WindowHooks {
+        save_closing: |window, cx| save_closing(crate::shell::typed_in(window, cx), cx),
+        leave_typed: crate::shell::leave_typed,
+        held: crate::app_window::held,
+    });
     let left = read(data_dir);
     let acts: Vec<(ActionId, Action)> = (left.acts.iter())
         .filter_map(|(id, action)| Some((*id, serde_json::from_value(action.clone()).ok()?)))

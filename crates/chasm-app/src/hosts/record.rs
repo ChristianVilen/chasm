@@ -1,6 +1,11 @@
 //! The registrations of servers, as [`super::SERVERS_FILE`] keeps them.
 
+use std::collections::BTreeSet;
+
 use super::*;
+
+/// The causes for attention of a server's agents, by their IDs.
+pub type Causes = BTreeSet<String>;
 
 /// Minimal persisted metadata for an uncertain or in-flight remote launch so
 /// reconnects can query the original [`LaunchRequestId`] against the pinned

@@ -46,7 +46,7 @@ impl Limit {
     /// "Usage limit · resets Dec 27 00:02".
     pub fn label(&self, now_ms: i64) -> String {
         match self.resets_at_ms {
-            Some(at) if at > now_ms => match crate::chat::heartbeats::clock(at, now_ms) {
+            Some(at) if at > now_ms => match crate::times::clock(at, now_ms) {
                 at if at.is_empty() => "Usage limit".into(),
                 at => format!("Usage limit · resets {at}"),
             },

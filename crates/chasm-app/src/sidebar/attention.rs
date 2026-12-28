@@ -9,8 +9,8 @@ use chasm_protocol::{
     AttentionRank, AutomationOutcome, AutomationPause, AutomationRow, AutomationRunRow, ReportKind,
 };
 
-use super::automations::{Look, unmerged};
 use super::model::{AgentRow, SidebarModel};
+use super::runs::{Look, unmerged};
 use crate::workspace::{AutomationKey, RunKey, Selection};
 
 /// How a run ended, while that needs the user.

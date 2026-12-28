@@ -931,16 +931,16 @@ impl Shell {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::fixtures::{project, worktree};
     use crate::shell::sidebar_view::tests::mount;
-    use crate::sidebar::model::tests::{project, worktree};
     use chasm_protocol::layout::WorkspaceSelection;
     use gpui::{TestAppContext, VisualTestContext};
 
     /// The menu opened as the palette and its key open it, over 40
     /// archived sessions, "task 1" archived last.
     fn archived_menu(cx: &mut TestAppContext) -> (Entity<Shell>, VisualTestContext) {
+        use crate::fixtures::session;
         use crate::shell::sidebar_view::tests::index_events;
-        use crate::sidebar::model::tests::session;
         let (shell, mut window_cx) = mount(cx);
         let cx = &mut window_cx;
         let hub = cx.update(|_, cx| SyncHub::global(cx));
@@ -1161,8 +1161,8 @@ mod tests {
 
     #[gpui::test]
     fn project_menu_closes_the_terminal_beside_a_snoozed_agent(cx: &mut TestAppContext) {
+        use crate::fixtures::{session, terminal};
         use crate::shell::sidebar_view::tests::index_events;
-        use crate::sidebar::model::tests::{session, terminal};
         use chasm_client::Event;
         use chasm_protocol::layout::{Axis, LayoutRev, Side, WorktreeLayout};
         use chasm_protocol::{Disposition, SessionStatus, SnoozeUntil, TerminalKind};

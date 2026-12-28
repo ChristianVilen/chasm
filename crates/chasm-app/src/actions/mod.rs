@@ -29,8 +29,8 @@ use chasm_protocol::{
 };
 use gpui::{App, AppContext as _, Context, Entity, Task, Window};
 
-use crate::chat::attachments;
-use crate::chat::attachments::importing::{self, Files, Imports, Waiting};
+use crate::attachments;
+use crate::attachments::importing::{self, Files, Imports, Waiting};
 use crate::hosts::{HostId, HostRegistry};
 use crate::remote_files::{self, Upload};
 use crate::sync::{Acked, SyncHub};
@@ -1384,7 +1384,7 @@ impl Actions {
         self.close_held = Some(format!(
             "{drafts} {why}. Close again to discard, or wait for chasmd."
         ));
-        crate::app_window::held(cx);
+        crate::closing::held(cx);
         cx.notify();
         false
     }
@@ -1637,8 +1637,7 @@ impl Actions {
     ) -> bool {
         // Only another process can save them: it takes them up from disk.
         if actions.read(cx).host.is_local() && actions.read(cx).hub.read(cx).state().superseded() {
-            let views = crate::shell::typed_in(window, cx);
-            match crate::kept::save_closing(views, cx) {
+            match crate::closing::save_closing(window, cx) {
                 Ok(()) => return true,
                 Err(err) => eprintln!("chasm-app: keep unsaved drafts: {err}"),
             }
@@ -1676,7 +1675,7 @@ impl Actions {
                     .unwrap_or(true);
                 if close {
                     let _ = handle.update(cx, |_, window, cx| {
-                        crate::shell::leave_typed(window, cx);
+                        crate::closing::leave_typed(window, cx);
                         window.remove_window();
                     });
                 }
@@ -1685,7 +1684,7 @@ impl Actions {
             false
         });
         if close {
-            crate::shell::leave_typed(window, cx);
+            crate::closing::leave_typed(window, cx);
         }
         close
     }

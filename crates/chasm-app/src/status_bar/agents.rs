@@ -516,7 +516,7 @@ pub(crate) mod tests {
     };
 
     use super::*;
-    use crate::sidebar::model::tests::{id, project, session, worktree};
+    use crate::fixtures::{id, project, session, worktree};
 
     /// Agent `n` of the project acme, titled "agent n", needing the user
     /// for `reason` since `cause_ms`.

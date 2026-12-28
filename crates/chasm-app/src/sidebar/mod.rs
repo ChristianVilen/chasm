@@ -14,6 +14,7 @@ mod ease;
 mod emoji;
 pub mod focus;
 pub mod folds;
+pub mod glyph;
 mod headings;
 pub mod hosts;
 pub mod hover_card;
@@ -26,6 +27,7 @@ pub mod model;
 pub mod peek;
 pub mod pr_card;
 pub mod project_icon;
+pub mod runs;
 pub(crate) mod sample;
 pub mod snooze_time;
 pub(crate) mod stats;
@@ -39,6 +41,7 @@ pub use ease::{comes, goes};
 use std::collections::HashSet;
 use std::rc::Rc;
 
+pub use crate::workspace::Mark;
 use chasm_model::config::SidebarSort;
 use chasm_model::{Harness, InterruptReason, RunOutcome, SessionId, TerminalId, WindowId};
 use chasm_protocol::{
@@ -49,6 +52,7 @@ use chasm_ui::fade::Hover;
 use chasm_ui::tip::Beside as _;
 use chrono::TimeZone as _;
 use focus::{AgentLine, Card, FocusModel, FocusProject, Line, LineKind};
+pub(crate) use glyph::{abnormal_exit, agent_glyph_tone};
 use gpui::{
     AnyElement, App, ClickEvent, Div, FontWeight, MouseButton, MouseDownEvent, Pixels, Point, Rgba,
     SharedString, Stateful, Window, div, linear_color_stop, linear_gradient, prelude::*, px,
@@ -347,17 +351,6 @@ impl WorktreeOpState {
             Self::Merging | Self::Updating | Self::Removing | Self::Setup(Setup::Running)
         )
     }
-}
-
-/// What a shell did while it wasn't in view, the strongest last.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord)]
-pub enum Mark {
-    #[default]
-    None,
-    /// A command finished (OSC 133).
-    Command,
-    /// It rang its bell.
-    Bell,
 }
 
 /// What the sidebar shows besides the model.
@@ -2755,91 +2748,6 @@ fn loose_card(label: &str, lines: &[Line], before: Option<&[Line]>, cx: &Ctx) ->
         .children(card_rows(rows))
 }
 
-/// The glyph and semantic colour role of an agent's state: what it waits on,
-/// else what it or a subagent of its does. A subagent at work shows its
-/// session at work, or waiting for approval, even once its lead's turn has
-/// finished.
-pub(crate) fn agent_glyph_tone(row: Option<&AgentRow>) -> (Icon, style::GlyphTone) {
-    use style::GlyphTone;
-
-    let Some(row) = row else {
-        return (Icon::StatusIdle, GlyphTone::Faint);
-    };
-    let works = row.works_on_prompt();
-    let cause = (row.effective.as_ref()).filter(|_| row.needs_attention() && !works);
-    let finished = cause.is_some_and(|c| matches!(c.reason, AttentionReason::TurnCompleted {}));
-    // A finished turn gives way to what follows it: subagents at work, or
-    // a prompt chasmd holds.
-    let follows =
-        !row.subagents.is_empty() || (row.status == SessionStatus::Idle {} && row.queued > 0);
-    // Nothing runs in a session whose worktree is still being set up.
-    match row.setup {
-        Some(Setup::Running) => return (Icon::StatusRunning, GlyphTone::Run),
-        Some(Setup::Failed) => return (Icon::StatusFailed, GlyphTone::Fail),
-        Some(Setup::Interrupted) => return (Icon::StatusStopped, GlyphTone::Wait),
-        None => {}
-    }
-    if let Some(cause) = cause.filter(|_| !(finished && follows)) {
-        return match cause.reason {
-            AttentionReason::Approval { .. } => (Icon::StatusApproval, GlyphTone::Wait),
-            AttentionReason::Secret {}
-            | AttentionReason::Question {}
-            | AttentionReason::UnsupportedRequest { .. } => (Icon::StatusAsk, GlyphTone::Ask),
-            AttentionReason::RateLimited { .. } => (Icon::StatusLimited, GlyphTone::Wait),
-            AttentionReason::TurnFailed { .. }
-            | AttentionReason::SignedOut {}
-            | AttentionReason::SpawnFailed { .. }
-            | AttentionReason::RunLost { .. }
-            | AttentionReason::SetupStopped { message: Some(_) } => {
-                (Icon::StatusFailed, GlyphTone::Fail)
-            }
-            AttentionReason::SetupStopped { message: None } => {
-                (Icon::StatusStopped, GlyphTone::Wait)
-            }
-            AttentionReason::TurnCompleted {} => (Icon::StatusDone, GlyphTone::Done),
-        };
-    }
-    if !works && row.waited_limit().is_some() {
-        return (Icon::StatusLimited, GlyphTone::Soft);
-    }
-    if !works && row.last_turn_failed {
-        return (Icon::StatusFailed, GlyphTone::Fail);
-    }
-    if row.subagents.iter().any(|s| s.needs_approval) {
-        return (Icon::StatusApproval, GlyphTone::Wait);
-    }
-    if works || !row.subagents.is_empty() {
-        return (Icon::StatusRunning, GlyphTone::Run);
-    }
-    match row.status {
-        SessionStatus::Working {} => (Icon::StatusRunning, GlyphTone::Run),
-        SessionStatus::Failed { .. } => (Icon::StatusFailed, GlyphTone::Fail),
-        // A prompt sent to it starts its process again.
-        SessionStatus::Ended { starting: true, .. } => (Icon::StatusRunning, GlyphTone::Run),
-        // A dashed ring has no process, and is red when it died badly; a
-        // solid one has.
-        SessionStatus::Ended {
-            ref outcome,
-            stopped,
-            ..
-        } => match abnormal_exit(outcome, stopped) {
-            Some(_) => (Icon::StatusStopped, GlyphTone::Fail),
-            None => (Icon::StatusStopped, GlyphTone::Faint),
-        },
-        SessionStatus::New {} => (Icon::StatusIdle, GlyphTone::Faint),
-        // chasmd holds the prompt, as while a merge rewrites its checkout;
-        // the chat shows it sent.
-        SessionStatus::Idle {} if row.queued > 0 => (Icon::StatusRunning, GlyphTone::Soft),
-        SessionStatus::Idle {} if row.background.is_some() => {
-            (Icon::StatusBackground, GlyphTone::Muted)
-        }
-        // The mark of a finished turn, without the colour that asks the
-        // user to look.
-        SessionStatus::Idle {} if row.finished_for_agents() => (Icon::StatusDone, GlyphTone::Muted),
-        SessionStatus::Idle {} | SessionStatus::Blocked {} => (Icon::StatusIdle, GlyphTone::Muted),
-    }
-}
-
 /// The glyph and color of an agent's state: what it waits on, else what
 /// it or a subagent of its does. A subagent at work shows its session at
 /// work, or waiting for approval, even once its lead's turn has finished.
@@ -2867,29 +2775,6 @@ fn period(secs: u64) -> String {
         (1, "hour") => "an hour".to_owned(),
         (1, unit) => format!("a {unit}"),
         (n, unit) => format!("{n} {unit}s"),
-    }
-}
-
-/// How an agent's process died when that wasn't calm, as a few words: a
-/// non-zero status, a signal or a crashed shim. A process the user stopped,
-/// that Chasm stopped, or that a restart took, died calmly.
-fn abnormal_exit(outcome: &RunOutcome, stopped: bool) -> Option<String> {
-    if stopped {
-        return None;
-    }
-    match outcome {
-        RunOutcome::Exited {
-            signal: Some(signal),
-            ..
-        } => Some(format!("signal {signal}")),
-        RunOutcome::Exited {
-            status: Some(status),
-            ..
-        } if *status != 0 => Some(format!("code {status}")),
-        RunOutcome::Interrupted {
-            reason: InterruptReason::ShimCrash,
-        } => Some("crashed".to_owned()),
-        _ => None,
     }
 }
 
@@ -3346,9 +3231,9 @@ mod tests {
     use chasm_model::{InterruptReason, RunOutcome};
     use chasm_protocol::{AttentionRank, AttentionReason, EffectiveAttention, SessionStatus};
 
-    use super::menu::tests::row;
     use super::{IdleStop, agent_glyph, process_tip, status_label};
     use super::{WorktreeDrag, folds::WorktreeDropAt, worktree_lands};
+    use crate::fixtures::agent_row as row;
     use crate::icons::Icon;
     use crate::style;
 
@@ -3524,7 +3409,7 @@ mod tests {
     #[test]
     fn a_limit_waited_out_shows_quietly_until_it_needs_the_user() {
         let reset = super::now_ms() + 3 * 86_400_000;
-        let mut row = super::menu::tests::row(SessionStatus::Idle {});
+        let mut row = crate::fixtures::agent_row(SessionStatus::Idle {});
         row.last_turn_failed = true;
         row.usage_limit = Some(chasm_protocol::UsageLimit {
             resets_at_ms: reset,

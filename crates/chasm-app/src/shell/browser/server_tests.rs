@@ -11,9 +11,10 @@ use chasm_protocol::{Job, JobOwner, JobRole, Port, ProjectId, WorktreeRef};
 use gpui::{Modifiers, TestAppContext, VisualTestContext, point, size};
 
 use super::*;
+use crate::fixtures as jobs;
+use crate::fixtures::FakeForwards;
 use crate::hosts::{HostRegistry, ServerId, ServerRecord};
-use crate::remote_ports::tests::FakeForwards;
-use crate::resources::{Latest, tests as jobs};
+use crate::resources::Latest;
 
 struct Fixture {
     pane: Entity<Browser>,
@@ -153,7 +154,7 @@ impl Fixture {
     fn listen(&self, jobs: Vec<Job>, cx: &mut VisualTestContext) {
         self.pane.update(cx, |b, cx| {
             let latest = Latest {
-                jobs: Some(std::rc::Rc::new(jobs::snapshot(jobs, None))),
+                jobs: Some(std::rc::Rc::new(jobs::jobs_snapshot(jobs, None))),
                 ..Latest::for_host(&self.host, cx)
                     .cloned()
                     .unwrap_or_default()

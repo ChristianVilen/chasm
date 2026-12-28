@@ -20,9 +20,8 @@ use chasm_protocol::layout::{
 use chasm_protocol::{ActResult, Action, AttentionRank, Created, Rejection, WorktreeRef};
 
 use crate::actions::draft::Readiness;
-use crate::chat::attachments::SelectedText;
-use crate::chat::launch::Prefill;
-use crate::sidebar::Mark;
+use crate::attachments::SelectedText;
+use crate::prefill::Prefill;
 use crate::sidebar::model::{AgentRow, SidebarModel};
 
 /// An [`AutomationId`](chasm_protocol::AutomationId), as small as a session's.
@@ -134,14 +133,15 @@ pub fn gone(model: &SidebarModel, worktree: &WorktreeRef) -> bool {
     !listed(model, worktree) && project.is_none_or(|p| !p.worktrees_unread)
 }
 
-/// Whether the sidebar lists `worktree`'s project. A selection in a
-/// project it doesn't list, one with no live work or another profile's,
-/// has nothing on screen to point at, so it is neither shown nor acted on.
-pub fn in_sidebar(focus: &crate::sidebar::focus::FocusModel, worktree: &WorktreeRef) -> bool {
-    focus
-        .projects
-        .iter()
-        .any(|p| p.group.id == worktree.project)
+/// What a shell did while it wasn't in view, the strongest last.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Mark {
+    #[default]
+    None,
+    /// A command finished (OSC 133).
+    Command,
+    /// It rang its bell.
+    Bell,
 }
 
 /// Where the selection goes when its worktree is no longer listed: the
@@ -229,7 +229,7 @@ pub fn tabs(
                 .filter_map(|id| model.agent(id))
                 .collect();
             // The agent that needs the user most, else the busiest.
-            let lead = crate::sidebar::focus::lead(agents.iter().copied()).or_else(|| {
+            let lead = crate::sidebar::traversal::lead(agents.iter().copied()).or_else(|| {
                 agents.iter().copied().min_by_key(|a| {
                     use chasm_protocol::SessionStatus::*;
                     match a.status {
@@ -495,7 +495,7 @@ pub enum AgentIntent {
     Attach(Rc<SelectedText>),
     /// It continues a session a search found, and goes to the message it
     /// was found by, if one.
-    Found(Option<Rc<crate::chat::FoundMessage>>),
+    Found(Option<Rc<crate::found_message::FoundMessage>>),
     /// As [`Self::Found`], but a later result was opened: it isn't shown.
     Behind,
 }
@@ -1013,7 +1013,7 @@ mod tests {
 
     #[test]
     fn a_selection_no_longer_listed_falls_back_to_its_projects_main_checkout() {
-        use crate::sidebar::model::tests::{project, worktree};
+        use crate::fixtures::{project, worktree};
         let rows = [
             project("acme", "acme", "/work/acme"),
             worktree("acme", "/work/acme", Some("main"), true),
@@ -1035,36 +1035,6 @@ mod tests {
         let lost = at("lost", "/work/lost");
         assert!(!listed(&model, &lost));
         assert_eq!(fallback(&model, &lost), Some(at("acme", "/work/acme")));
-    }
-
-    #[test]
-    fn a_selection_a_profile_switch_leaves_behind_is_not_in_the_sidebar() {
-        use crate::sidebar::focus::{FocusModel, Presentation};
-        use crate::sidebar::model::tests::{project, terminal, worktree};
-        let mut alpha = project("p1", "alpha", "/a");
-        if let chasm_protocol::Row::Project(p) = &mut alpha {
-            p.profile = Some("work".into());
-        }
-        let rows = [
-            alpha,
-            worktree("p1", "/a", Some("main"), true),
-            terminal(1, "p1", "/a", chasm_protocol::TerminalKind::Shell),
-        ];
-        let all = SidebarModel::build_placed(&rows);
-        let w = WorktreeRef {
-            project: ProjectId("p1".into()),
-            path: "/a".into(),
-        };
-        let work = all.scoped("work");
-        assert!(in_sidebar(
-            &FocusModel::build(&work, None, Presentation::default()),
-            &w
-        ));
-        let personal = all.scoped("personal");
-        assert!(!in_sidebar(
-            &FocusModel::build(&personal, None, Presentation::default()),
-            &w
-        ));
     }
 
     #[test]

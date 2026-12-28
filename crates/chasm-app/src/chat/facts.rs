@@ -261,7 +261,7 @@ mod tests {
     use chasm_protocol::{DaemonPhase, DaemonRow, HarnessRow};
 
     use super::*;
-    use crate::sidebar::model::tests::{of, profile_row, project, session, worktree};
+    use crate::fixtures::{of, profile_row, project, session, worktree};
 
     fn facts(rows: Vec<Row>, profiles: Vec<chasm_protocol::ProfileRow>) -> Facts {
         let mut rows: HashMap<Key, Row> = rows.into_iter().map(|r| (r.key(), r)).collect();

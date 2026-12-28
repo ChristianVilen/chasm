@@ -13,9 +13,9 @@ use chasm_ui::notify::Given;
 use gpui::{TestAppContext, VisualTestContext};
 
 use super::*;
+use crate::fixtures::{id, session};
 use crate::hosts::ServerRecord;
 use crate::shell::sidebar_view::tests::{index_events, mount};
-use crate::sidebar::model::tests::{id, session};
 use crate::sync::SyncHub;
 
 fn server(name: &str) -> HostId {

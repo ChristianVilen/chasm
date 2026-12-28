@@ -18,8 +18,8 @@ use gpui::{Context, Subscription};
 
 use super::prompts::needs_recovery;
 use super::{Acked, Actions};
-use crate::sidebar::now_ms;
 use crate::sync::Lease;
+use crate::times::now_ms;
 
 pub const PROMPT: &str = "Commit what is uncommitted, following the project's commit \
      conventions, in separate commits where the changes are unrelated. Don't merge, push or open \
@@ -356,7 +356,7 @@ mod tests {
 
     /// An agent whose latest turn, the `n`th, is over.
     fn idle(n: u32) -> LiveSnapshot {
-        let mut live = crate::chat::tests::live(1, "");
+        let mut live = crate::fixtures::live(1, "");
         live.state.run = RunState::Running { run: RunSeq(1) };
         live.state.last_turn = Some(turn(n));
         live

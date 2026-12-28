@@ -1178,7 +1178,7 @@ pub(crate) mod tests {
     use chasm_protocol::Refusal;
 
     use super::*;
-    use crate::sync::state::tests::welcome;
+    use crate::fixtures::welcome;
 
     thread_local! {
         /// How many times something of Chasm's own in a status bar rendered

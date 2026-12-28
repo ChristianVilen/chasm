@@ -79,7 +79,7 @@ pub(crate) fn connect(cx: &mut App) {
     SyncHub::global(cx).update(cx, |hub, cx| {
         hub.apply_events(
             vec![
-                crate::sync::state::tests::welcome(DaemonPhase::Ready {}),
+                crate::fixtures::welcome(DaemonPhase::Ready {}),
                 Event::State(ConnState::Ready),
             ],
             cx,

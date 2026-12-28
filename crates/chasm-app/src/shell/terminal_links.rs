@@ -524,7 +524,7 @@ mod tests {
                 (wt(&s(&main)), "main".into()),
                 (wt(&s(&feature)), "feature".into()),
             ],
-            browser: Some((crate::sidebar::model::tests::id(1), "Claude".into())),
+            browser: Some((crate::fixtures::id(1), "Claude".into())),
         };
         (dir, place)
     }

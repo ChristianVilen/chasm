@@ -2625,48 +2625,7 @@ pub(crate) mod tests {
     use chrono::{FixedOffset, TimeZone};
 
     use super::*;
-
-    pub(crate) fn row(status: SessionStatus) -> AgentRow {
-        AgentRow {
-            id: "01JEB6Q8Z3M4N5P6Q7R8S9T001".parse().unwrap(),
-            harness: chasm_model::Harness::Claude,
-            approvals: Default::default(),
-            title: "agent".into(),
-            titled: true,
-            cwd: "/a".into(),
-            profile: String::new(),
-            elsewhere: None,
-            status,
-            clock: None,
-            open_request: None,
-            open_request_ids: Vec::new(),
-            unseen: false,
-            completed: false,
-            last_turn_failed: false,
-            needs_you: false,
-            effective: None,
-            usage_limit: None,
-            disposition: None,
-            stop: None,
-            draft: false,
-            queued: 0,
-            underway: false,
-            armed: None,
-            unprompted: false,
-            setup: None,
-            background: None,
-            project: None,
-            worktree: None,
-            created_ms: 0,
-            changed_ms: None,
-            last_activity_ms: 0,
-            role: Default::default(),
-            run_of: None,
-            parent: None,
-            model: None,
-            subagents: Vec::new(),
-        }
-    }
+    use crate::fixtures::agent_row as row;
 
     #[test]
     fn an_image_menu_copies_the_image_before_its_file_s_items() {

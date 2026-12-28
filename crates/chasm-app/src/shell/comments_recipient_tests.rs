@@ -8,7 +8,7 @@ use super::machines_tests::{Machines, mount, server};
 use super::*;
 use crate::changes::ChangesView;
 use crate::changes::tests::recipient::{goes_to, listed_now, save_comment, write_comment};
-use crate::sidebar::model::tests::id as sid;
+use crate::fixtures::id as sid;
 
 fn checkout() -> WorktreeRef {
     WorktreeRef {
@@ -44,7 +44,7 @@ fn panel(m: &Machines, host: &HostId, cx: &mut VisualTestContext) -> Entity<Chan
 /// Answers the reads of `host`'s chats, which hold up its actions.
 fn serve(m: &Machines, host: &HostId, cx: &mut VisualTestContext) {
     let hub = m.hub(host, cx);
-    tests::serve_chats_of(&hub, crate::chat::tests::live(1, ""), cx);
+    tests::serve_chats_of(&hub, crate::fixtures::live(1, ""), cx);
 }
 
 fn redraw(cx: &mut VisualTestContext) {

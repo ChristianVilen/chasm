@@ -6,8 +6,8 @@ use chasm_client::ssh::SshError;
 use chasm_protocol::{Action, FetchBody, FetchReq, SendMode};
 
 use super::*;
+use crate::fixtures::FakeForwards;
 use crate::hosts::{HostRegistry, ServerId, ServerRecord};
-use crate::remote_ports::tests::FakeForwards;
 
 type Refusal = fn() -> SshError;
 

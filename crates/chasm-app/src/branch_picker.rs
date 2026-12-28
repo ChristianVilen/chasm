@@ -1287,7 +1287,7 @@ impl Render for BranchPicker {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::sidebar::model::tests::{project, worktree};
+    use crate::fixtures::{project, worktree};
 
     fn branch(name: &str, remote: Option<&str>, at_ms: Option<i64>) -> CheckoutBranch {
         CheckoutBranch {

@@ -4,7 +4,7 @@ use chasm_protocol::{Row, SessionId, UsageChat, UsageReading, UsageUse, UsageWee
 use gpui::{Entity, TestAppContext, VisualTestContext};
 
 use super::*;
-use crate::sidebar::model::tests::{project, worktree};
+use crate::fixtures::{project, worktree};
 
 type Sent = Rc<RefCell<Vec<(FetchId, FetchReq)>>>;
 

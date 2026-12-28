@@ -12,9 +12,9 @@ use chasm_protocol::{
 use gpui::{TestAppContext, VisualTestContext};
 
 use super::*;
+use crate::fixtures::FakeForwards;
+use crate::fixtures::{id as sid, project, session, worktree};
 use crate::hosts::{ServerId, ServerRecord};
-use crate::remote_ports::tests::FakeForwards;
-use crate::sidebar::model::tests::{id as sid, project, session, worktree};
 
 /// A window over this machine and the servers named.
 pub(super) struct Machines {
@@ -966,7 +966,7 @@ fn a_side_chat_on_a_server_takes_the_attachments(cx: &mut TestAppContext) {
         attachments: vec![image.clone()],
     };
     let hub = m.hub(&build, cx);
-    tests::serve_chats_of(&hub, crate::chat::tests::live(1, ""), cx);
+    tests::serve_chats_of(&hub, crate::fixtures::live(1, ""), cx);
     shell.update(cx, |s, cx| s.start_side_chat(parent, &asked, &chat, cx));
     hub.update(cx, |hub, cx| {
         let sent = (hub.acted().iter())

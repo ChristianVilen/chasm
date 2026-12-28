@@ -9,7 +9,7 @@ use gpui::{TestAppContext, VisualTestContext};
 use super::sidebar_view::tests::{index_events, mount};
 use super::tests::{ack, acted, id, serve_chats, workspace_events};
 use super::*;
-use crate::sidebar::model::tests::{project, session, terminal as shell_row, worktree};
+use crate::fixtures::{project, session, terminal as shell_row, worktree};
 
 fn at(project: &str, path: &str) -> WorktreeRef {
     WorktreeRef {

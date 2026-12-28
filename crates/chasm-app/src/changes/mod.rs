@@ -63,7 +63,7 @@ mod tree_split;
 mod unchanged;
 mod whole;
 
-pub use self::acting::{Discards, GitUndo, Standing, rebased};
+pub use self::acting::{GitUndo, Standing, rebased};
 pub use self::kept::KeptComments;
 pub use self::prefs::ChangesPrefs;
 use self::recipient::Goes;
@@ -73,6 +73,7 @@ pub use self::sent::ChatName;
 pub use self::timeline::CommitMenu;
 pub use self::tree_split::TreeShare;
 pub(crate) use self::whole::WHOLE_KEY;
+pub use crate::file_actions::Discards;
 
 use crate::style::Pressable;
 use chasm_ui::tip::Beside as _;

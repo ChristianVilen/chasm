@@ -4,8 +4,8 @@ use crate::changes::file_mode::MenuPick;
 use std::sync::Arc;
 
 use super::*;
+use crate::fixtures::FakeForwards;
 use crate::hosts::{HostRegistry, ServerId, ServerRecord};
-use crate::remote_ports::tests::FakeForwards;
 
 struct Fixture {
     view: Entity<ChangesView>,

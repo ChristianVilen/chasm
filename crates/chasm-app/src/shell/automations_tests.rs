@@ -10,8 +10,8 @@ use gpui::{Modifiers, TestAppContext, VisualTestContext};
 
 use super::machines_tests::{Machines, chats, mount, server, titled};
 use super::*;
+use crate::fixtures::{id as sid, project, worktree};
 use crate::sidebar::automation_acts::Act;
-use crate::sidebar::model::tests::{id as sid, project, worktree};
 use crate::workspace::{AutomationKey, RunKey};
 use chasm_client::Event;
 

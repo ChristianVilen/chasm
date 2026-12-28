@@ -270,9 +270,9 @@ mod tests {
     use chasm_protocol::{Disposition, Row, RunStop, SessionStatus, StopState};
 
     use super::*;
+    use crate::fixtures::{project, session};
     use crate::sidebar::menu::tests::{ctx, shown};
     use crate::sidebar::model::SidebarModel;
-    use crate::sidebar::model::tests::{project, session};
 
     /// `n` archived sessions of projects acme and beacon by turns, the
     /// first archived last, changed by `edit`.

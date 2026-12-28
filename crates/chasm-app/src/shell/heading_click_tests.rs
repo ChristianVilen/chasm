@@ -9,7 +9,7 @@ use gpui::{
 use super::sidebar_view::tests::{index_events, mount};
 use super::tests::{acted, workspace_events};
 use super::*;
-use crate::sidebar::model::tests::{project, session, worktree};
+use crate::fixtures::{project, session, worktree};
 
 const HEADING: &str = "project-p";
 const BARE: &str = "project-q";

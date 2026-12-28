@@ -474,7 +474,7 @@ pub fn on_server(
 ) -> Result<Vec<OsString>, String> {
     let config = cx.try_global::<EditorConfig>();
     // Tests never look for the user's editor.
-    if cfg!(test) && config.is_none() {
+    if cx.is_test() && config.is_none() {
         return Err(SERVER_EDITORS.to_owned());
     }
     let destination = crate::hosts::HostRegistry::try_global(cx)

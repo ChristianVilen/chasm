@@ -5,8 +5,8 @@ use std::sync::Arc;
 use gpui::{Entity, TestAppContext, VisualTestContext};
 
 use super::*;
+use crate::fixtures::FakeForwards;
 use crate::hosts::{HostRegistry, ServerRecord};
-use crate::remote_ports::tests::FakeForwards;
 
 pub(in crate::shell) struct Window {
     pub root: Entity<Root>,

@@ -35,7 +35,7 @@ use chasm_protocol::{
     LiveSnapshot, OutboxRow, OutboxStatus, QueuedPrompt, SendMode, SessionStatus,
 };
 
-use crate::sidebar::now_ms;
+use crate::times::now_ms;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Pending {

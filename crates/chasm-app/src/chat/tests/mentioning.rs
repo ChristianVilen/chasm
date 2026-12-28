@@ -113,7 +113,7 @@ fn github_item() -> chasm_model::GithubMention {
 
 /// Each kind of mention a chip stands for, with its file in the worktree.
 fn mentions_of_each_kind() -> Vec<String> {
-    let session = crate::sidebar::model::tests::id(9);
+    let session = crate::fixtures::id(9);
     let worktree = chasm_model::WorktreeMention {
         project: "Other project".into(),
         branch: Some("fix/it".into()),
@@ -275,7 +275,7 @@ fn text_composed_against_a_chip_is_set_apart_once_committed(cx: &mut TestAppCont
 fn a_pane_without_focus_shows_the_draft_as_it_is_now(cx: &mut TestAppContext) {
     let (chats, mut cx) = mount_split(cx);
     let cx = &mut cx;
-    let mention = chasm_model::session_mention(crate::sidebar::model::tests::id(9));
+    let mention = chasm_model::session_mention(crate::fixtures::id(9));
     let first = format!("go on from {mention}");
     let lives = (1..=3).map(|n| (n, live(1, ""))).collect();
     serve_live(cx, lives, 0);

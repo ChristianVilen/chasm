@@ -4,9 +4,9 @@ use std::io::{self, BufRead, Seek, Write};
 
 use png::{BitDepth, ColorType};
 
-pub(super) type Size = (u32, u32);
+pub type Size = (u32, u32);
 
-pub(super) fn fit((width, height): Size, (max_w, max_h): Size) -> Size {
+pub fn fit((width, height): Size, (max_w, max_h): Size) -> Size {
     let scale = (max_w as f64 / width as f64)
         .min(max_h as f64 / height as f64)
         .min(1.);
@@ -16,7 +16,7 @@ pub(super) fn fit((width, height): Size, (max_w, max_h): Size) -> Size {
     )
 }
 
-pub(super) struct PngRows<R: BufRead + Seek> {
+pub struct PngRows<R: BufRead + Seek> {
     reader: png::Reader<R>,
     color: ColorType,
 }
@@ -24,7 +24,7 @@ pub(super) struct PngRows<R: BufRead + Seek> {
 impl<R: BufRead + Seek> PngRows<R> {
     /// Other PNG layouts use the image decoder, which handles frame composition,
     /// orientation, and 16-bit samples. Bound the scratch row and area weights.
-    pub(super) fn open(input: R) -> Option<Self> {
+    pub fn open(input: R) -> Option<Self> {
         let mut decoder = png::Decoder::new(input);
         decoder.set_transformations(png::Transformations::EXPAND);
         let reader = decoder.read_info().ok()?;
@@ -43,7 +43,7 @@ impl<R: BufRead + Seek> PngRows<R> {
         Some(Self { reader, color })
     }
 
-    pub(super) fn size(&self) -> Size {
+    pub fn size(&self) -> Size {
         self.reader.info().size()
     }
 
@@ -68,7 +68,7 @@ impl<R: BufRead + Seek> PngRows<R> {
     }
 
     /// Expand only the output pixels, into the channel order the caller needs.
-    pub(super) fn pixels<const N: usize>(
+    pub fn pixels<const N: usize>(
         self,
         size: Size,
         convert: impl Fn([u8; 4]) -> [u8; N],

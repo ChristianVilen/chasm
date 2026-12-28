@@ -799,8 +799,8 @@ mod shell_tests {
     use super::super::sidebar_view::tests::{index_events, mount};
     use super::super::tests::{ack, acted, last_acted, workspace_events_for_profile};
     use super::*;
+    use crate::fixtures::{id, of, profile_row, project, session, worktree};
     use crate::open_links::admit;
-    use crate::sidebar::model::tests::{id, of, profile_row, project, session, worktree};
     use crate::sync::SyncHub;
     use crate::workspace::Selection;
     use chasm_core::app_instance::Admission;
