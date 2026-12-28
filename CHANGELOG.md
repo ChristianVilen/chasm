@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## v0.1.13 (2026-12-28)
+
 - New: [Automations](https://chasm.build/automations/) run a saved prompt on a schedule, such as every night at 2 or weekdays at 9, each time in a new chat. Ask any agent for one. You're told only when a run finds something, leaves changes, needs you or fails.
 - New: Automations have a section in the sidebar, with each run's result and chat, and an editor for the schedule, agent, permissions and prompt. Jobs that change code can get a new worktree each run. In a terminal, use `chasm automation`.
 - New: [See a pull request's open review comments](https://chasm.build/changes/#review-comments-from-github) on their lines in the Changes panel, and send the ones you choose to the agent together with your own. It needs the `gh` CLI, signed in.
