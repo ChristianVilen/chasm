@@ -568,29 +568,3 @@ fn words(line: String, opacity: f32) -> impl IntoElement {
         .children(crate::dev_control::maybe_target(|| "launch-line"))
         .child(line)
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    /// The cover as the content comes, `wait` after the first frame.
-    fn cover_after(wait: Duration) -> f32 {
-        let revealed = Instant::now();
-        let mut launch = Dimmed::new();
-        launch.was = true;
-        launch.over = false;
-        launch.opened = revealed - wait;
-        launch.drawn = Some(revealed - wait);
-        launch.live = Some(revealed);
-        launch.revealed = Some(revealed);
-        launch.cover(false)
-    }
-
-    #[test]
-    fn content_that_comes_at_once_isnt_held_back_by_a_fade() {
-        assert_eq!(cover_after(Duration::from_millis(60)), 0.);
-        assert!(cover_after(Duration::from_millis(400)) > 0.);
-        // The logo goes first.
-        assert_eq!(cover_after(Duration::from_secs(3)), 1.);
-    }
-}

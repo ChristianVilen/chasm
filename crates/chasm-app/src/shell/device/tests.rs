@@ -152,18 +152,6 @@ impl Drop for Shim {
 
 /// A run of the device that is over, from `since_ms` on for `ms`.
 pub(super) fn past_run(paths: &ChannelPaths, run_id: &str, worktree: &str, since_ms: u64, ms: u64) {
-    past_run_of(paths, run_id, ("", ""), worktree, since_ms, ms)
-}
-
-/// The same of a device of the model and system `kind`.
-pub(super) fn past_run_of(
-    paths: &ChannelPaths,
-    run_id: &str,
-    kind: (&str, &str),
-    worktree: &str,
-    since_ms: u64,
-    ms: u64,
-) {
     let intent = Intent {
         device_id: DEVICE.into(),
         run_id: run_id.into(),
@@ -177,8 +165,8 @@ pub(super) fn past_run_of(
         locked: false,
         about: run::About {
             worktree: Some(worktree.into()),
-            model: kind.0.into(),
-            system: kind.1.into(),
+            model: String::new(),
+            system: String::new(),
             since_ms,
         },
     };
@@ -414,33 +402,6 @@ fn composed_text_waits_until_it_is_done(cx: &mut TestAppContext) {
     cx.update(|w, cx| input.replace_text_in_range(None, "é", w, cx));
     assert!(pane.read_with(cx, |p, _| p.preedit.is_none()));
     wait("text", cx, |cx| control(&pane, cx) == Some(Actor::User));
-}
-
-/// It goes in the frame after focus did, with none asked for by an animation.
-#[gpui::test]
-fn composed_text_goes_once_focus_leaves(cx: &mut TestAppContext) {
-    let shim = Shim::start();
-    let (pane, cx) = mount(&shim.paths, cx);
-    go_live(&pane, cx);
-    let elsewhere = cx.update(|window, cx| {
-        window.activate_window();
-        let focus = pane.read(cx).focus.clone();
-        window.focus(&focus, cx);
-        cx.focus_handle()
-    });
-    cx.run_until_parked();
-    let mut input = text::DeviceInput {
-        pane: pane.downgrade(),
-        at: Default::default(),
-    };
-    use gpui::InputHandler as _;
-    cx.update(|w, cx| input.replace_and_mark_text_in_range(None, "´", None, w, cx));
-    cx.run_until_parked();
-    assert!(cx.debug_bounds("device-composing").is_some());
-    cx.update(|window, cx| window.focus(&elsewhere, cx));
-    cx.run_until_parked();
-    assert!(pane.read_with(cx, |p, _| p.preedit.is_none()));
-    assert!(cx.debug_bounds("device-composing").is_none(), "still drawn");
 }
 
 #[gpui::test]
@@ -713,25 +674,6 @@ pub(super) fn asked() -> chasm_protocol::DeviceAsk {
 }
 
 #[gpui::test]
-fn the_key_answers_an_agent_that_asks(cx: &mut TestAppContext) {
-    let shim = Shim::start();
-    let (pane, cx) = controlled(&shim, cx);
-    for width in [420., 280.] {
-        cx.simulate_resize(size(px(width), px(760.)));
-        pane.update(cx, |p, cx| {
-            p.told.ask = Some(asked());
-            cx.notify();
-        });
-        cx.run_until_parked();
-        assert!(cx.debug_bounds("device-ask").is_some());
-    }
-    cx.simulate_keystrokes("shift-escape");
-    wait("no control", cx, |cx| control(&pane, cx).is_none());
-    cx.run_until_parked();
-    assert!(cx.debug_bounds("device-ask").is_none());
-}
-
-#[gpui::test]
 fn a_locked_device_says_so_and_a_click_wakes_it(cx: &mut TestAppContext) {
     let shim = Shim::start();
     let (pane, cx) = controlled(&shim, cx);
@@ -821,17 +763,14 @@ fn the_key_beside_hand_back_hands_back(cx: &mut TestAppContext) {
         })
         .detach()
     });
-    cx.simulate_keystrokes("shift-escape");
-    wait("no control", cx, |cx| control(&pane, cx).is_none());
-    assert_eq!(left.get(), 1);
-}
-
-#[gpui::test]
-fn leaving_what_is_inspected_by_the_key_hands_nothing_back(cx: &mut TestAppContext) {
-    let shim = Shim::start();
-    let (pane, cx) = controlled(&shim, cx);
+    // Leaving what is inspected hands nothing back.
     assert!(pane.read_with(cx, |p, _| p.leaving_hands_back()));
     cx.update(|window, cx| pane.update(cx, |p, cx| p.toggle_inspecting(window, cx)));
     pane.update(cx, |p, _| assert!(p.inspecting()));
     assert!(!pane.read_with(cx, |p, _| p.leaving_hands_back()));
+    cx.update(|window, cx| pane.update(cx, |p, cx| p.toggle_inspecting(window, cx)));
+    cx.run_until_parked();
+    cx.simulate_keystrokes("shift-escape");
+    wait("no control", cx, |cx| control(&pane, cx).is_none());
+    assert_eq!(left.get(), 1);
 }

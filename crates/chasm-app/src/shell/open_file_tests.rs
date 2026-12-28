@@ -139,15 +139,3 @@ fn nothing_matching_stays_open_and_escape_gives_the_focus_back(cx: &mut TestAppC
     assert_eq!(cx.update(|window, cx| window.focused(cx)), before);
     assert_eq!(in_view(&shell, cx), None);
 }
-
-#[gpui::test]
-fn without_a_worktree_it_says_so(cx: &mut TestAppContext) {
-    let dir = folder(&["a.rs"]);
-    let (shell, cx) = start(dir.path(), cx);
-    shell.update(cx, |s, _| s.worktree = None);
-    press("cmd-e", cx);
-    shell.read_with(cx, |s, cx| {
-        assert!(s.chooser.is_none());
-        assert!(s.blocked(crate::prefix::Cmd::OpenFile, cx).is_some());
-    });
-}

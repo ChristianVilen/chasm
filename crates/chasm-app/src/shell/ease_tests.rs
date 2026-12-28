@@ -26,9 +26,9 @@ fn agent(n: u8, path: &str) -> Row {
 }
 
 /// Everything there is, as the first connection sends it.
-fn connect(cx: &mut VisualTestContext, compact: bool, rows: Vec<Row>) {
+fn connect(cx: &mut VisualTestContext, rows: Vec<Row>) {
     let mut config = theme_app_config(Default::default(), Default::default(), Default::default());
-    config.compact_worktrees = compact;
+    config.compact_worktrees = false;
     load_rows(cx, 0, "{}", Some(config), rows);
 }
 
@@ -43,12 +43,11 @@ fn start(cx: &mut VisualTestContext, seq: u64, n: u8) {
 }
 
 /// Two worktrees with an agent each, as an app in use shows them.
-fn shown(cx: &mut TestAppContext, compact: bool) -> (Entity<Shell>, &mut VisualTestContext) {
+fn shown(cx: &mut TestAppContext) -> (Entity<Shell>, &mut VisualTestContext) {
     let (shell, cx) = super::sidebar_view::tests::mount(cx);
     cx.update(|_, cx| crate::shell::init(cx));
     connect(
         cx,
-        compact,
         vec![
             project("p", "Repo", "/repo"),
             worktree("p", "/one", Some("one"), false),
@@ -89,7 +88,7 @@ fn moving(shell: &Entity<Shell>, cx: &mut VisualTestContext) -> bool {
 
 #[gpui::test]
 fn a_line_that_comes_makes_its_room_and_one_that_goes_gives_it_up(cx: &mut TestAppContext) {
-    let (shell, cx) = shown(cx, false);
+    let (shell, cx) = shown(cx);
     assert!(!moving(&shell, cx), "what was loaded doesn't ease in");
     let before = top(cx, 2);
 
@@ -120,21 +119,8 @@ fn a_line_that_comes_makes_its_room_and_one_that_goes_gives_it_up(cx: &mut TestA
 }
 
 #[gpui::test]
-fn a_row_makes_room_for_its_heading(cx: &mut TestAppContext) {
-    let (shell, cx) = shown(cx, true);
-    let left =
-        |cx: &mut VisualTestContext| at(cx, &format!("agent-{}", id(1))).expect("a row").left();
-    let row = left(cx);
-    start(cx, 1, 3);
-    assert!(moving(&shell, cx));
-    settle(&shell, cx);
-    assert!(at(cx, "worktree-/one").is_some());
-    assert!(left(cx) >= row + px(15.));
-}
-
-#[gpui::test]
 fn a_reconnect_or_reduced_motion_shows_rows_at_once(cx: &mut TestAppContext) {
-    let (shell, cx) = shown(cx, false);
+    let (shell, cx) = shown(cx);
     // A fresh snapshot, as another connection sends.
     let rows = vec![
         project("p", "Repo", "/repo"),

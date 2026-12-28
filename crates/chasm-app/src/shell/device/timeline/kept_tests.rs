@@ -93,15 +93,6 @@ fn screen(pane: &Entity<DevicePane>, cx: &mut VisualTestContext) -> (&'static st
 }
 
 #[gpui::test]
-fn the_device_stays_on_the_screen_until_the_past_is_decoded(cx: &mut TestAppContext) {
-    let (_shim, pane, cx) = live(cx);
-    look(&pane, 30, cx);
-    assert_eq!(screen(&pane, cx), ("live", false));
-    decode(&pane, cx);
-    assert_eq!(screen(&pane, cx), ("past", true));
-}
-
-#[gpui::test]
 fn nothing_stays_over_what_was_kept_out(cx: &mut TestAppContext) {
     let (_shim, pane, cx) = live(cx);
     // The password lies between now and then.

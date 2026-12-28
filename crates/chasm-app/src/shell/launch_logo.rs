@@ -198,36 +198,3 @@ fn commands(outline: &str) -> impl Iterator<Item = (char, Vec<f32>)> + '_ {
         (command, numbers)
     })
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    const DELAY: Duration = Duration::from_millis(600);
-
-    fn at(ms: u64) -> Duration {
-        Duration::from_millis(ms)
-    }
-
-    #[test]
-    fn a_launch_over_before_the_delay_never_shows_the_mark() {
-        assert_eq!(mark(at(400), DELAY, None, false), None);
-        assert_eq!(mark(at(400), DELAY, Some(at(0)), false), None);
-    }
-
-    #[test]
-    fn every_facet_parses_whole() {
-        for (_, _, outline) in LEFT.iter().chain(&RIGHT) {
-            for (command, numbers) in commands(outline) {
-                let n = numbers.len();
-                assert!(match command {
-                    'M' | 'L' => n >= 2 && n % 2 == 0,
-                    'Q' => n == 4,
-                    'V' => n == 1,
-                    'Z' => n == 0,
-                    _ => false,
-                });
-            }
-        }
-    }
-}

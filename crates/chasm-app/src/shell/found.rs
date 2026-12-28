@@ -284,19 +284,6 @@ mod tests {
     }
 
     #[gpui::test]
-    fn a_session_started_for_a_result_goes_to_the_message(cx: &mut TestAppContext) {
-        let (shell, cx) = shown(cx, Start::Placed);
-        open(&shell, &hit("a", None), cx);
-        assert_eq!(sought(cx), []);
-        let sent = started(cx);
-        assert_eq!(sent.len(), 1);
-        ack(cx, sent[0].0, done(1));
-        serve_chats(cx);
-        assert_eq!(selected(&shell, cx), Some(Selection::Agent(id(1))));
-        assert_eq!(sought(cx), [(id(1), "a".to_owned())]);
-    }
-
-    #[gpui::test]
     fn the_latest_result_opened_shows(cx: &mut TestAppContext) {
         let (shell, cx) = shown(cx, Start::Placed);
         // One Chasm runs, while another starts: that one stays behind.

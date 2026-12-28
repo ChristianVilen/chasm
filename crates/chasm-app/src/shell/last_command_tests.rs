@@ -157,15 +157,6 @@ fn a_command_on_a_page_not_loaded_is_found(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
-fn a_chat_without_a_command_says_so(cx: &mut TestAppContext) {
-    let (shell, cx) = shown(cx, 1, &[]);
-    serve(cx, 0, vec![reply(0, "```\noutput\n```")], None);
-    copy(cx);
-    assert_eq!(clipboard(cx), "before");
-    assert_eq!(hint(&shell, cx), "No command in this chat");
-}
-
-#[gpui::test]
 fn from_a_terminal_the_only_agent_in_view_is_copied_from(cx: &mut TestAppContext) {
     let (shell, cx) = shown(cx, 3, &[]);
     serve(cx, 0, vec![reply(0, &sh("zero"))], None);

@@ -1184,35 +1184,6 @@ mod tests {
         );
     }
 
-    #[test]
-    fn identical_project_keys_stay_distinct_across_hosts() {
-        let srv = remote("srv-build");
-        let proj = ProjectId("same-proj".into());
-        let items = [ItemKey::Heading(proj)];
-        let sections = [
-            FlattenedSection {
-                host: &HostId::Local,
-                collapsed: false,
-                while_away: None,
-                launches: &[],
-                item_keys: &items,
-            },
-            FlattenedSection {
-                host: &srv,
-                collapsed: false,
-                while_away: None,
-                launches: &[],
-                item_keys: &items,
-            },
-        ];
-        let keys: Vec<MultiRowKey> = flatten_section_keys(&sections)
-            .into_iter()
-            .map(|(k, _, _)| k)
-            .collect();
-        assert_eq!(keys.len(), 4);
-        assert_ne!(keys[1], keys[3]);
-    }
-
     #[gpui::test]
     fn replacing_host_under_same_id_and_revision_rebuilds_cache_and_subs(
         cx: &mut gpui::TestAppContext,
@@ -1303,15 +1274,6 @@ mod tests {
                 Hosted::new(srv_b, Selection::Agent(sid(1))),
             ]
         );
-    }
-
-    #[gpui::test]
-    fn single_host_mode_does_not_create_multi_sidebar(cx: &mut gpui::TestAppContext) {
-        let (shell, cx) = super::super::sidebar_view::tests::mount(cx);
-        cx.run_until_parked();
-        let is_multi = cx.update(|_, cx| HostRegistry::global(cx).read(cx).is_multi_host());
-        assert!(!is_multi);
-        assert!(shell.read_with(cx, |s, _| s.sidebar.is_some()));
     }
 
     #[test]

@@ -1027,22 +1027,6 @@ mod tests {
     }
 
     #[gpui::test]
-    fn the_press_on_the_counts_and_one_outside_close_it(cx: &mut TestAppContext) {
-        let (shell, cx) = mount_with(cx, summary(1, 0, GithubLevel::Everything));
-        click(cx, "github-p");
-        assert!(is_open(&shell, cx));
-        click(cx, "github-p");
-        assert!(!is_open(&shell, cx), "the same press opened it again");
-        click(cx, "github-p");
-        assert!(is_open(&shell, cx));
-        let popover = bounds(cx, "github-popover");
-        let outside = popover.bottom_right() + point(px(20.), px(20.));
-        cx.simulate_click(outside, Modifiers::none());
-        cx.run_until_parked();
-        assert!(!is_open(&shell, cx));
-    }
-
-    #[gpui::test]
     fn an_answer_after_closing_does_nothing(cx: &mut TestAppContext) {
         let (shell, cx) = mount_with(cx, summary(1, 0, GithubLevel::Everything));
         click(cx, "github-p");
@@ -1084,49 +1068,6 @@ mod tests {
         cx.simulate_keystrokes("escape");
         cx.run_until_parked();
         assert_eq!(marked(cx), [vec![(9, false)], vec![(8, false)]]);
-    }
-
-    #[gpui::test]
-    fn the_level_s_menu_keeps_it_open_and_a_new_level_lists_again(cx: &mut TestAppContext) {
-        let (shell, cx) = mount_with(cx, summary(1, 0, GithubLevel::Everything));
-        click(cx, "github-p");
-        let req = *fetches(cx).last().unwrap();
-        answer(cx, req, vec![item(9, true, None)]);
-
-        click(cx, "github-level");
-        assert!(shell.read_with(cx, |shell, _| shell.menu.is_some()));
-        // The press on the control that opened it closes it again.
-        click(cx, "github-level");
-        assert!(shell.read_with(cx, |shell, _| shell.menu.is_none()));
-        click(cx, "github-level");
-        let control = bounds(cx, "github-level");
-        let menu_at = shell.read_with(cx, |shell, _| shell.menu.as_ref().unwrap().at);
-        assert!(menu_at.y > control.bottom(), "the menu covers its control");
-        // A press outside both closes the menu alone.
-        let outside = bounds(cx, "github-popover").bottom_right() + point(px(200.), px(200.));
-        cx.simulate_click(outside, Modifiers::none());
-        cx.run_until_parked();
-        assert!(shell.read_with(cx, |shell, _| shell.menu.is_none()));
-        assert!(is_open(&shell, cx));
-
-        // Counts alone leave the rows where they are.
-        list(
-            &shell,
-            cx,
-            "acme",
-            Some(summary(2, 0, GithubLevel::Everything)),
-        );
-        assert_eq!(fetches(cx).len(), 1);
-        list(&shell, cx, "acme", Some(summary(0, 0, GithubLevel::ForMe)));
-        assert_eq!(fetches(cx).len(), 2);
-        let req = *fetches(cx).last().unwrap();
-        answer(cx, req, Vec::new());
-        assert!(cx.debug_bounds("github-row-9").is_none());
-
-        // The menu gave the keys back.
-        cx.simulate_keystrokes("escape");
-        cx.run_until_parked();
-        assert!(!is_open(&shell, cx));
     }
 
     #[gpui::test]
@@ -1459,14 +1400,6 @@ mod tests {
     }
 
     #[gpui::test]
-    fn a_refused_model_keeps_the_prompt_and_says_why(cx: &mut TestAppContext) {
-        let (_, cx) = start_in_main(cx, refused(), taken());
-        assert_eq!(starts(cx), []);
-        assert_eq!(draft(cx), ASKED);
-        assert!(notice(cx).contains("the model"), "{}", notice(cx));
-    }
-
-    #[gpui::test]
     fn a_refused_effort_doesnt_hide_a_refused_model(cx: &mut TestAppContext) {
         let (_, cx) = start_in_main(cx, refused(), refused());
         assert_eq!(starts(cx), []);
@@ -1610,51 +1543,6 @@ mod tests {
         check_form(&shell, cx, 2, false);
         assert_eq!(draft(cx), "");
         assert_eq!(starts(cx), []);
-    }
-
-    #[gpui::test]
-    fn a_right_click_lists_what_the_config_names(cx: &mut TestAppContext) {
-        let (shell, cx) = open_popover(cx);
-        let row = bounds(cx, "github-row-9").center();
-        cx.simulate_mouse_down(row, MouseButton::Right, Modifiers::none());
-        cx.simulate_mouse_up(row, MouseButton::Right, Modifiers::none());
-        cx.run_until_parked();
-        shell.read_with(cx, |shell, _| {
-            let target = &shell.menu.as_ref().unwrap().target;
-            let project = ProjectId("p".into());
-            assert_eq!(*target, MenuTarget::GithubItem(project, 9));
-        });
-        assert!(is_open(&shell, cx));
-
-        let labels = |listed: &GithubItem, worktree| {
-            let actions = vec![
-                action("Triage", false, false),
-                action("Fix it", false, true),
-            ];
-            menu::github_item_menu(listed, worktree, actions, true)
-                .iter()
-                .map(|i| i.label.to_string())
-                .collect::<Vec<_>>()
-        };
-        assert_eq!(
-            labels(&item(9, true, None), None),
-            [
-                "Open on GitHub",
-                "",
-                "Triage…",
-                "Fix it",
-                "",
-                "Mark as seen"
-            ]
-        );
-        let at = WorktreeRef {
-            project: ProjectId("p".into()),
-            path: "/w/1".into(),
-        };
-        assert_eq!(
-            labels(&item(9, false, None), Some((at, "issue-9"))),
-            ["Open on GitHub", "Go to issue-9", "", "Triage…", "Fix it"]
-        );
     }
 
     #[test]

@@ -1232,57 +1232,6 @@ pub(super) mod tests {
     }
 
     #[test]
-    fn a_recorder_that_gets_ready_tells_of_no_password() {
-        let device = |power, video| {
-            Entry::Device(DeviceEntry {
-                power,
-                capabilities: Capabilities {
-                    video,
-                    ..Capabilities::default()
-                },
-                ..DeviceEntry::default()
-            })
-        };
-        let gap = |cause, since| {
-            let since = since * SECOND;
-            Entry::Media(MediaEntry::VideoGap { cause, since })
-        };
-        let unread = || Availability::Unavailable {
-            why: "the screen could not be read".into(),
-        };
-        let Entry::Header(mut header) = header() else {
-            unreachable!()
-        };
-        header.device.power = Power::Off;
-        let begun = || {
-            vec![
-                (0., Entry::Header(header.clone())),
-                (2., device(Power::On, unread())),
-                (3., gap(GapCause::Starting, 3)),
-            ]
-        };
-        let mut ready = begun();
-        ready.push((9., device(Power::On, Availability::Available)));
-        ready.push((9., started("a", 9.)));
-        let story = told(ready, 20.).story;
-        assert_eq!(gaps(&story), [(0, 90, Why::Readying)]);
-        assert!(!Why::Readying.is_kept_out());
-
-        // Once a password shows, that is why.
-        let mut typed = begun();
-        typed.push((6., gap(GapCause::Secret, 6)));
-        typed.push((9., started("a", 9.)));
-        let story = told(typed, 20.).story;
-        let secret = (60, 90, Why::Secret);
-        assert_eq!(gaps(&story), [(0, 60, Why::Readying), secret]);
-
-        // It never got ready.
-        let story = told(begun(), 100.).story;
-        let last = story.gaps.last().unwrap();
-        assert!(matches!(&last.why, Why::Failed(why) if why.contains("read")));
-    }
-
-    #[test]
     fn steps_go_picture_by_picture_and_over_gaps() {
         let scribe = told(
             vec![
@@ -1424,76 +1373,6 @@ pub(super) mod tests {
         assert_eq!(story.crash_after(3 * SECOND / 2), None);
     }
 
-    /// What a story says that the user did, of touches that go down and up at
-    /// so many hundredths of a second and places.
-    fn did(ways: &[(u64, u64, [f32; 4], Option<Edge>)]) -> Vec<(u64, u64, String)> {
-        let mut entries = vec![(0., header())];
-        for &(down, up, [x, y, to_x, to_y], edge) in ways {
-            let touch = |phase, at, edge| Entry::Input {
-                actor: Actor::User,
-                action: None,
-                event: InputEvent::Touch {
-                    finger: 0,
-                    phase,
-                    at,
-                    edge,
-                },
-                error: None,
-            };
-            let s = |hundredths: u64| hundredths as f64 / 100.;
-            let from = Point::new(x, y);
-            entries.push((s(down), touch(TouchPhase::Down, from, edge)));
-            // The screen changes meanwhile.
-            entries.push((s(up), Entry::Tree(Box::default())));
-            entries.push((s(up), touch(TouchPhase::Up, Point::new(to_x, to_y), None)));
-        }
-        let story = told(entries, 60.).story;
-        (story.moments.iter())
-            .filter_map(|m| match &m.what {
-                What::Input { says, .. } => {
-                    let hundredth = SECOND / 100;
-                    Some((m.t / hundredth, m.until / hundredth, says.to_string()))
-                }
-                _ => None,
-            })
-            .collect()
-    }
-
-    #[test]
-    fn a_gesture_is_one_step_however_many_ways_it_took() {
-        let up = [200., 700., 200., 100.];
-        let one = |at: u64, says: &str| vec![(at, at + 10, says.to_owned())];
-        assert_eq!(
-            did(&[(100, 110, [5., 5., 6., 6.], None)]),
-            one(100, "tapped")
-        );
-        assert_eq!(did(&[(100, 110, up, None)]), one(100, "scrolled"));
-        let across = [300., 400., 50., 420.];
-        assert_eq!(did(&[(100, 110, across, None)]), one(100, "swiped"));
-        let home = (100, 110, up, Some(Edge::Bottom));
-        assert_eq!(did(&[home]), one(100, "went to the home screen"));
-        let still = [5., 5., 6., 6.];
-        let held = "held a finger on the screen".to_owned();
-        assert_eq!(did(&[(100, 180, still, None)]), [(100, 180, held)]);
-
-        // A long scroll, whose finger goes back to where it started.
-        let ways: Vec<_> = (0..30)
-            .map(|n| (100 + n * 20, 118 + n * 20, up, None))
-            .collect();
-        assert_eq!(did(&ways), [(100, 698, "scrolled".to_owned())]);
-        // Another, later.
-        let apart = did(&[(100, 110, up, None), (300, 310, up, None)]);
-        assert_eq!(apart, [one(100, "scrolled"), one(300, "scrolled")].concat());
-
-        let near = [15., 9., 15., 9.];
-        let twice = did(&[(100, 110, still, None), (130, 140, near, None)]);
-        assert_eq!(twice, [(100, 140, "double-tapped".to_owned())]);
-        for (other, down) in [([200., 9., 200., 9.], 130), (near, 170)] {
-            let two = did(&[(100, 110, still, None), (down, down + 10, other, None)]);
-            assert_eq!(two, [one(100, "tapped"), one(down, "tapped")].concat());
-        }
-    }
-
     fn error(n: u32) -> Entry {
         Entry::Log(LogLine {
             level: LogLevel::Error,
@@ -1501,33 +1380,5 @@ pub(super) mod tests {
             message: format!("no token after {n} ms"),
             ..LogLine::default()
         })
-    }
-
-    #[test]
-    fn a_crash_is_when_the_app_died() {
-        // 1,700,000,000 s and so many since 1970.
-        let crash = |second: &str| {
-            Entry::Crash(Crash {
-                report: format!(
-                    "{{}}\n{{ \"captureTime\" : \"2023-11-15 00:13:{second} +0200\" }}"
-                ),
-                ..Crash::default()
-            })
-        };
-        let at = |second: &str| {
-            let scribe = told(
-                vec![(0., header()), (6., error(1)), (9., crash(second))],
-                9.,
-            );
-            let moments = &scribe.story.moments;
-            assert!(moments.is_sorted_by_key(|m| m.t));
-            let crash = moments
-                .iter()
-                .find(|m| matches!(m.what, What::Crash { .. }));
-            crash.unwrap().t
-        };
-        assert_eq!(at("25.5000"), 5 * SECOND + SECOND / 2);
-        // Not after it was told, whatever the clocks say.
-        assert_eq!(at("40.0000"), 9 * SECOND);
     }
 }

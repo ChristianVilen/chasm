@@ -177,18 +177,6 @@ impl DevicePane {
         items
     }
 
-    /// The headings of the list, but for the sizes at its end.
-    #[cfg(test)]
-    pub(super) fn runs_under(&self) -> Vec<SharedString> {
-        let items = self.runs_items(RunsMenu::All);
-        let mut under: Vec<_> = (items.iter())
-            .filter(|item| item.heading)
-            .map(|item| item.label.clone())
-            .collect();
-        under.pop();
-        under
-    }
-
     pub(super) fn runs_button(&self, cx: &Context<Self>) -> Div {
         const OWNER: &str = "device-runs";
         let menu = self.timeline.menu.map(|menu| {

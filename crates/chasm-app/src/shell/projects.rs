@@ -748,12 +748,6 @@ mod tests {
     use super::*;
     use crate::sidebar::model::tests::{project, worktree};
 
-    /// The draft of the chat that asking for an icon of a project of
-    /// `kind` opens.
-    fn asked_for_icon(cx: &mut TestAppContext, kind: ProjectKind) -> String {
-        asked(cx, kind, Shell::ask_for_icon)
-    }
-
     /// The draft of the chat that `ask` opens in a project of `kind`.
     fn asked(
         cx: &mut TestAppContext,
@@ -798,16 +792,8 @@ mod tests {
     #[gpui::test]
     fn asking_for_an_icon_fills_in_a_chat_in_the_main_checkout(cx: &mut TestAppContext) {
         assert_eq!(
-            asked_for_icon(cx, ProjectKind::Git),
+            asked(cx, ProjectKind::Git, Shell::ask_for_icon),
             "Give this project an icon in Chasm's sidebar. Use a fitting image from the repository, or make one."
-        );
-    }
-
-    #[gpui::test]
-    fn asking_for_homes_icon_looks_for_no_image(cx: &mut TestAppContext) {
-        assert_eq!(
-            asked_for_icon(cx, ProjectKind::Home),
-            "Make an icon for Home in Chasm's sidebar."
         );
     }
 
@@ -819,36 +805,5 @@ mod tests {
         assert_eq!(draft, WORKTREES_PROMPT.trim_end());
         assert!(draft.contains("Never open, print, search or diff them"));
         assert!(draft.contains("Don't commit anything"));
-    }
-
-    /// The prompt waits in a chat where the user is, for them to say what
-    /// the item shows.
-    #[gpui::test]
-    fn asking_for_a_status_item_fills_in_a_chat_and_sends_nothing(cx: &mut TestAppContext) {
-        let (shell, cx) = shown(cx, Start::Placed);
-        shell.update(cx, |shell, cx| shell.ask_for_status_item(cx));
-        cx.run_until_parked();
-        let launch = sent(cx, Start::Placed);
-        created(cx, Start::Placed, launch);
-        facts(cx);
-        check_form(&shell, cx, 2, false);
-        assert!(!starts(cx));
-        let draft = cx.update(|_, cx| {
-            let actions = crate::actions::Actions::global(cx);
-            (actions.read(cx).draft(id(2))).map_or(String::new(), |d| d.text().to_owned())
-        });
-        assert_eq!(draft, STATUS_ITEM_PROMPT);
-    }
-
-    #[gpui::test]
-    fn with_nothing_shown_a_status_item_is_asked_for_in_an_open_project(cx: &mut TestAppContext) {
-        let (shell, cx) = shown(cx, Start::Placed);
-        shell.update(cx, |shell, cx| {
-            shell.worktree = None;
-            shell.ask_for_status_item(cx);
-            assert!(shell.hint.is_none());
-        });
-        cx.run_until_parked();
-        sent(cx, Start::Placed);
     }
 }

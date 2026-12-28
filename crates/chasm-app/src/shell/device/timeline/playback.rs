@@ -123,11 +123,6 @@ impl Playback {
         }
     }
 
-    #[cfg(test)]
-    pub fn is_asked(&self) -> bool {
-        self.asked.is_some()
-    }
-
     /// Which picture is shown: its video, and its number in that.
     pub fn shown(&self) -> Option<(&Path, usize)> {
         (self.shown.as_ref()).map(|past| (past.index.path(), past.number))

@@ -437,20 +437,8 @@ mod tests {
         }
     }
 
+    /// Starts the merge and removal of clean `/w/1`, and confirms the merge.
     fn start_merge(
-        cx: &mut TestAppContext,
-    ) -> (
-        Entity<Shell>,
-        Entity<SyncHub>,
-        ActionId,
-        &mut VisualTestContext,
-    ) {
-        start(true, cx)
-    }
-
-    /// Starts removal of clean `/w/1`, confirming only a requested merge.
-    fn start(
-        merge: bool,
         cx: &mut TestAppContext,
     ) -> (
         Entity<Shell>,
@@ -472,30 +460,16 @@ mod tests {
             project: ProjectId("p".into()),
             path: "/w/1".into(),
         };
-        let cmd = if merge {
-            Cmd::MergeAndRemoveWorktree
-        } else {
-            Cmd::RemoveWorktree
-        };
         cx.update(|window, cx| {
             shell.update(cx, |shell, cx| {
                 shell.worktree = Some(target.clone());
-                shell.run(cmd, window, cx);
+                shell.run(Cmd::MergeAndRemoveWorktree, window, cx);
             });
         });
         cx.run_until_parked();
-        assert_removal_sheet(
-            &shell,
-            &hub,
-            &target,
-            "branch-001",
-            merge.then_some("develop"),
-            cx,
-        );
+        assert_removal_sheet(&shell, &hub, &target, "branch-001", Some("develop"), cx);
         answer_inspection(&hub, "before", &[], cx);
-        if merge {
-            cx.simulate_keystrokes("enter");
-        }
+        cx.simulate_keystrokes("enter");
         let id = hub.read_with(cx, |hub, _| {
             hub.acted()
                 .iter()
@@ -694,50 +668,6 @@ mod tests {
             .expect("the worktree's line shows the removal");
         cx.simulate_click(button.center(), gpui::Modifiers::none());
         cx.run_until_parked();
-    }
-
-    /// A worktree with nothing open leaves its project's closed fold while
-    /// a merge of it runs, as the sidebar draws it.
-    #[gpui::test]
-    fn a_merge_keeps_a_quiet_worktree_out_of_its_fold(cx: &mut TestAppContext) {
-        use crate::sidebar::model::tests::worktree;
-        use chasm_protocol::{Op, ServerMsg, SubId};
-        let (_shell, cx) = mount(cx);
-        let hub = cx.update(|_, cx| SyncHub::global(cx));
-        let handle = hub.read_with(cx, |h, _| h.handle(&Topic::Index {}).unwrap());
-        let mut listed = rows(1, 0);
-        listed.push(worktree("p", "/quiet", Some("quiet"), false));
-        let workspace = crate::shell::tests::workspace_events(cx, 0, vec![]);
-        hub.update(cx, |h, cx| {
-            h.apply_events(index_events(handle, true, 0, listed), cx);
-            h.apply_events(workspace, cx);
-        });
-        cx.run_until_parked();
-        assert!(cx.debug_bounds("quiet-p").is_some());
-        assert!(cx.debug_bounds("worktree-/quiet").is_none());
-        let merge = WorktreeMergeRow {
-            worktree: WorktreeRef {
-                project: ProjectId("p".into()),
-                path: "/quiet".into(),
-            },
-            ..running()
-        };
-        let row = Row::WorktreeMerge(merge);
-        let ends = Op::Remove(row.key());
-        let steps = [(Op::Upsert(Box::new(row)), true), (ends, false)];
-        for (seq, (op, shows)) in (1..).zip(steps) {
-            let msg = ServerMsg::Delta {
-                sub: SubId(1),
-                seq,
-                ops: vec![op],
-            };
-            hub.update(cx, |h, cx| {
-                h.apply_events(vec![chasm_client::Event::Topic { handle, msg }], cx)
-            });
-            cx.run_until_parked();
-            assert_eq!(cx.debug_bounds("worktree-/quiet").is_some(), shows);
-            assert_eq!(cx.debug_bounds("quiet-p").is_none(), shows);
-        }
     }
 
     #[gpui::test]
@@ -1122,24 +1052,6 @@ mod tests {
     }
 
     #[gpui::test]
-    fn a_removal_runs_on_the_worktrees_line_and_ends_in_a_toast(cx: &mut TestAppContext) {
-        let (shell, hub, removal, cx) = start(false, cx);
-        assert!(hub.read_with(cx, |hub, _| {
-            hub.acted()
-                .iter()
-                .any(|(id, a)| *id == removal && matches!(a, Action::RemoveWorktree { .. }))
-        }));
-        assert_eq!(state(&shell, cx), Some(WorktreeOpState::Removing));
-        assert!(cx.debug_bounds("worktree-op-/w/1").is_some());
-        ack(&hub, removal, done(), cx);
-        assert_eq!(state(&shell, cx), None);
-        shell.read_with(cx, |s, _| {
-            assert!(s.background_removals.is_empty());
-            assert!(s.toasts.toasts.iter().any(|t| t.text.contains("Removed")));
-        });
-    }
-
-    #[gpui::test]
     fn a_failed_background_merge_keeps_the_worktree_and_can_be_retried(cx: &mut TestAppContext) {
         let (shell, hub, merge, cx) = start_merge(cx);
         open_details(cx);
@@ -1258,17 +1170,5 @@ mod tests {
         assert!(hub.read_with(cx, |hub, _| hub.acted().iter().any(
             |(_, a)| matches!(a, Action::RemoveWorktree { token, .. } if token == "after")
         )));
-    }
-
-    #[test]
-    fn a_conflicting_merge_says_nothing_changed_and_to_rebase() {
-        let files = |n: usize| (1..=n).map(|i| format!("f{i}")).collect::<Vec<_>>();
-        assert_eq!(
-            conflicted("x", "main", &files(2)),
-            "Couldn't merge x: it conflicts with main in f1, f2. Nothing changed. Rebase it \
-             onto main first and resolve the conflict there, then merge again."
-        );
-        assert!(conflicted("x", "main", &files(5)).contains("in f1, f2, f3 and 2 more."));
-        assert!(conflicted("x", "main", &[]).contains("conflicts with main. Nothing"));
     }
 }

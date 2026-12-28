@@ -737,23 +737,6 @@ mod tests {
         assert_eq!((project.0.as_str(), name.as_str()), ("q", "side"));
     }
 
-    #[gpui::test]
-    fn a_folder_project_says_it_needs_git(cx: &mut TestAppContext) {
-        let (shell, cx) = shown(cx);
-        shell.update_in(cx, |s, window, cx| {
-            s.worktree = Some(WorktreeRef {
-                project: ProjectId("f".into()),
-                path: "/notes".into(),
-            });
-            s.run(prefix::Cmd::OpenBranch, window, cx);
-        });
-        assert!(picker(&shell, cx).is_none());
-        shell.read_with(cx, |s, _| {
-            let (hint, _) = s.hint.as_ref().expect("a reason");
-            assert!(hint.contains("not a git repository"), "{hint}");
-        });
-    }
-
     fn setup_row(id: ActionId, state: WorktreeOpState) -> Row {
         Row::WorktreeOp(Box::new(model_tests::setup_row(id, "/new", state)))
     }

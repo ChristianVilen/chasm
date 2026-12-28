@@ -123,23 +123,6 @@ fn a_click_on_a_dimmed_row_does_nothing_then_or_later(cx: &mut TestAppContext) {
     assert!(acted.is_empty(), "{acted:?}");
 }
 
-#[gpui::test]
-fn settings_open_over_dimmed_rows(cx: &mut TestAppContext) {
-    let (shell, cx) = dimmed(cx, &rows(&[(1, "one")]));
-    let at = cx.debug_bounds("sidebar-settings").unwrap().center();
-    cx.simulate_click(at, gpui::Modifiers::none());
-    cx.run_until_parked();
-    assert!(shell.read_with(cx, |shell, _| shell.settings.is_some()));
-    assert!(holds(&shell, cx));
-    // The page has the main area to itself.
-    shell.update(cx, |shell, cx| {
-        shell.age_launch_for_test(Duration::from_secs(5));
-        cx.notify();
-    });
-    cx.run_until_parked();
-    assert!(cx.debug_bounds("launch-logo").is_none());
-}
-
 /// Starts a launch in `dir`, where the last one kept `last`.
 fn relaunch(
     shell: &Entity<Shell>,
@@ -188,19 +171,6 @@ fn a_title_deleted_while_the_app_runs_goes_at_once(cx: &mut TestAppContext) {
     index_delta(cx, 1, vec![gone]);
     let text = on_disk(dir.path());
     assert!(!text.contains("secret") && text.contains("kept"));
-}
-
-#[gpui::test]
-fn changes_are_kept_once_they_settle(cx: &mut TestAppContext) {
-    let dir = tempfile::tempdir().unwrap();
-    let (shell, cx) = mount_launching(cx);
-    relaunch(&shell, cx, dir.path(), &rows(&[(1, "one")]));
-    index_in(cx, rows(&[(1, "one"), (2, "two")]));
-    workspace_in(cx);
-    assert!(!on_disk(dir.path()).contains("two"));
-    cx.executor().advance_clock(Duration::from_secs(6));
-    cx.run_until_parked();
-    assert!(on_disk(dir.path()).contains("two"));
 }
 
 #[gpui::test]

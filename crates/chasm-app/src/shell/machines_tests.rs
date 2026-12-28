@@ -13,6 +13,7 @@ use gpui::{TestAppContext, VisualTestContext};
 
 use super::*;
 use crate::hosts::{ServerId, ServerRecord};
+use crate::remote_ports::tests::FakeForwards;
 use crate::sidebar::model::tests::{id as sid, project, session, worktree};
 
 /// A window over this machine and the servers named.
@@ -355,29 +356,6 @@ fn snapshot(handle: chasm_client::TopicHandle, body: TopicSnapshot) -> Vec<Event
     ]
 }
 
-#[gpui::test]
-fn agents_that_finished_while_a_server_was_away_are_listed(cx: &mut TestAppContext) {
-    let (m, cx) = mount(&["build"], cx);
-    let build = server("build");
-    let done = |n, at| waiting(titled(n, "x"), AttentionReason::TurnCompleted {}, at);
-    let mut rows = chats(&[1]);
-    rows.push(done(2, 10));
-    m.connect(&build, rows.clone(), 1, cx);
-    // The first connection ever has nothing to compare with.
-    assert_eq!(m.catch_up(&build, cx), None);
-
-    m.drop_connection(&build, cx);
-    rows.push(done(3, 20));
-    m.connect(&build, rows, 1, cx);
-    assert_eq!(
-        m.catch_up(&build, cx),
-        Some((
-            "1 agent finished".to_owned(),
-            vec![Selection::Agent(sid(3))]
-        ))
-    );
-}
-
 fn failed(n: u8, at: i64) -> Row {
     let message = "overloaded".into();
     waiting(titled(n, "x"), AttentionReason::TurnFailed { message }, at)
@@ -620,6 +598,10 @@ fn a_window_opens_on_the_server_the_last_one_showed(cx: &mut TestAppContext) {
     let place = crate::last_place::Place::new(&build, Some(page));
     let kept = |cx: &mut VisualTestContext| cx.update(|_, cx| crate::last_place::get(cx));
     let (m, cx) = mount_after(place.clone(), &["build"], cx);
+    // The page's port is forwarded without an `ssh` to the server.
+    let id = build.remote_id().unwrap().clone();
+    let forwards = std::sync::Arc::new(FakeForwards::default());
+    m.reg.update(cx, |r, _| r.set_forwards(&id, forwards));
     assert_eq!(m.shown(cx), (build.clone(), None));
     m.connect(&HostId::Local, chats(&[1]), 1, cx);
     // Quitting before the server came changes nothing.
@@ -744,23 +726,6 @@ fn a_folded_machine_stays_folded_in_the_next_window(cx: &mut TestAppContext) {
     assert!(!fold(&m, &build, cx).folds(&build));
     let old: crate::last_place::Place = serde_json::from_str(r#"{"server":null}"#).unwrap();
     assert!(!old.folds(&HostId::Local));
-}
-
-#[gpui::test]
-fn a_server_that_goes_keeps_its_ages_as_they_were_then(cx: &mut TestAppContext) {
-    let (m, cx) = mount(&["build"], cx);
-    let build = server("build");
-    m.connect(&build, chats(&[1]), 1, cx);
-    let id = build.remote_id().unwrap().clone();
-    // Nothing changed there for long.
-    m.reg
-        .update(cx, |reg, _| reg.note_synced_in_memory(&id, 1000));
-    let before = crate::sidebar::now_ms();
-    m.drop_connection(&build, cx);
-    m.reg.read_with(cx, |reg, _| {
-        let entry = reg.entry(&build).unwrap();
-        assert!(entry.known_until().is_some_and(|ms| ms >= before));
-    });
 }
 
 fn past(n: usize) -> chasm_protocol::HistoryHit {

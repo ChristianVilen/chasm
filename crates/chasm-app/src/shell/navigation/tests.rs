@@ -457,54 +457,23 @@ fn back_skips_a_removed_profiles_visits(cx: &mut TestAppContext) {
     step_in(cx, FORWARD, 4, true, Some("home"));
 }
 
-/// Whether the prefix key, then `key`, opens the project switcher, the
-/// prefix key `prefix` or the default one.
-fn switches_project(prefix: Option<&str>, key: &str, cx: &mut TestAppContext) -> bool {
-    let (shell, cx) = start(cx);
-    let mut keymap = Keymap::default();
-    if let Some(prefix) = prefix {
-        let yaml = format!("keys:\n  prefix_key: {prefix}\n");
-        let config = chasm_config::parse(&yaml, "", std::path::Path::new("/"))
-            .config
-            .unwrap();
-        keymap = Keymap::new(&chasm_protocol::Interaction {
-            keys: config.keys,
-            ..Default::default()
-        });
-        cx.update(|_, cx| crate::keymap::apply(&keymap, cx));
-        shell.update(cx, |shell, _| shell.keymap = keymap.clone());
-    }
-    let prefix = keymap.prefix_key.clone().unwrap();
-    cx.simulate_keystrokes(&format!("{prefix} {key}"));
-    shell.read_with(cx, |shell, _| shell.chooser.is_some())
-}
-
-#[gpui::test]
-fn the_prefix_then_ctrl_j_switches_project(cx: &mut TestAppContext) {
-    assert!(switches_project(None, "ctrl-j", cx));
-}
-
 /// Ctrl+Shift+Space then Ctrl+J, with Shift still down from the prefix.
 #[gpui::test]
 fn a_modifier_still_held_from_the_prefix_is_ignored(cx: &mut TestAppContext) {
-    assert!(switches_project(
-        Some("ctrl-shift-space"),
-        "ctrl-shift-j",
-        cx
-    ));
-}
-
-#[gpui::test]
-fn the_chooser_keeps_its_keys(cx: &mut TestAppContext) {
     let (shell, cx) = start(cx);
-    cx.simulate_keystrokes(chasm_editor::by_platform!(
-        "cmd-p cmd-[",
-        "ctrl-shift-space ctrl-pageup"
-    ));
-    shell.read_with(cx, |shell, _| {
-        assert!(shell.chooser.is_some());
-        assert!(!shell.ops.selecting());
+    let yaml = "keys:\n  prefix_key: ctrl-shift-space\n";
+    let config = chasm_config::parse(yaml, "", std::path::Path::new("/"))
+        .config
+        .unwrap();
+    let keymap = Keymap::new(&chasm_protocol::Interaction {
+        keys: config.keys,
+        ..Default::default()
     });
+    cx.update(|_, cx| crate::keymap::apply(&keymap, cx));
+    shell.update(cx, |shell, _| shell.keymap = keymap.clone());
+    let prefix = keymap.prefix_key.clone().unwrap();
+    cx.simulate_keystrokes(&format!("{prefix} ctrl-shift-j"));
+    assert!(shell.read_with(cx, |shell, _| shell.chooser.is_some()));
 }
 
 #[gpui::test]

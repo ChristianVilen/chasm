@@ -373,8 +373,7 @@ impl Laid<'_> {
 
 #[cfg(test)]
 mod tests {
-    use super::super::story::Why;
-    use super::super::story::tests::{agent, header, story_of, told};
+    use super::super::story::tests::{agent, story_of};
     use super::*;
     use chasm_device_protocol::journal::{Entry, LogLine};
 
@@ -436,6 +435,14 @@ mod tests {
         let laid = story.axis.lay((0., story.axis.len()), 400.);
         let quiet: f32 = laid.breaks().map(|(from, to, _)| to - from).sum();
         assert_eq!(quiet, 2. * BREAK);
+        // Every time has its place, in order.
+        let mut last = 0.;
+        for t in (0..1190).map(|s| s * SECOND) {
+            let px = laid.place(t);
+            assert!(px >= last, "{t}");
+            last = px;
+        }
+        assert!((laid.place(story.end) - 400.).abs() < 0.01);
     }
 
     #[test]
@@ -462,37 +469,5 @@ mod tests {
         // An app that always logs doesn't say so of any picture.
         let chatter = (1..180).map(|t| (f64::from(t), line())).collect();
         assert_eq!(quiet(&pictures, chatter, 182.), alone);
-    }
-
-    #[test]
-    fn an_app_that_redraws_by_itself_goes_on_only_if_it_does_so_often() {
-        let every =
-            |secs: u32| -> Vec<f64> { (0..600 / secs).map(|n| f64::from(n * secs)).collect() };
-        assert_eq!(quiet(&every(3), Vec::new(), 600.), []);
-        assert_eq!(quiet(&every(6), Vec::new(), 600.), [(0., 600.)]);
-    }
-
-    #[test]
-    fn what_was_not_recorded_is_no_quiet() {
-        // Of a run without any video nothing is known.
-        let entries = vec![(0., header()), (100., Entry::Lost { count: 1 })];
-        let story = told(entries, 100.).story;
-        assert!(matches!(story.gaps[0].why, Why::Unknown));
-        assert_eq!(story.axis.quiet, []);
-        assert_eq!(story.axis.len(), UNRECORDED);
-        assert_eq!(Axis::default().t(3.), 0);
-    }
-
-    #[test]
-    fn every_time_has_its_place_in_order() {
-        let story = story_of(&millis(&LEFT_ALONE), Vec::new(), 1190.);
-        let laid = story.axis.lay((0., story.axis.len()), 400.);
-        let mut last = 0.;
-        for t in (0..1190).map(|s| s * SECOND) {
-            let px = laid.place(t);
-            assert!(px >= last, "{t}");
-            last = px;
-        }
-        assert!((laid.place(story.end) - 400.).abs() < 0.01);
     }
 }

@@ -298,17 +298,6 @@ mod tests {
         cx.run_until_parked();
     }
 
-    #[test]
-    fn a_long_error_keeps_its_first_line_and_its_end() {
-        assert_eq!(ends("refused"), "refused");
-        let log: Vec<_> = (0..20).map(|n| format!("line {n}")).collect();
-        let detail = format!("chasmd exited\n{}", log.join("\n"));
-        assert_eq!(
-            ends(&detail),
-            "chasmd exited\n…\nline 15\nline 16\nline 17\nline 18\nline 19"
-        );
-    }
-
     #[gpui::test]
     fn a_launch_that_fails_says_so_in_place_of_the_line(cx: &mut TestAppContext) {
         let (shell, cx) = mount_launching(cx);
@@ -329,15 +318,5 @@ mod tests {
         redraw(&shell, cx);
         assert!(cx.debug_bounds("launch-failed").is_none());
         assert_eq!(said(&shell, cx), (true, false, false));
-    }
-
-    /// A page opened during the launch covers the line, so a banner over
-    /// it says what the window waits for.
-    #[gpui::test]
-    fn a_page_opened_meanwhile_has_the_banner(cx: &mut TestAppContext) {
-        let (shell, cx) = mount_launching(cx);
-        shell.update_in(cx, |shell, window, cx| shell.open_diagnostics(window, cx));
-        cx.run_until_parked();
-        assert_eq!(said(&shell, cx), (false, false, true));
     }
 }

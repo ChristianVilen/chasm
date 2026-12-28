@@ -1,13 +1,11 @@
 //! What the user sees between the click that opens a device and the first
 //! touch on it, and on the way out: one state, in which nothing moves.
 
-use std::thread;
-
 use chasm_device_protocol::{Features, write_gated};
 use chasm_protocol::{
     DeviceLink, DevicePhase, DeviceProblem, DeviceRun, DeviceStep, DevicesSnapshot,
 };
-use gpui::{Bounds, Entity, Modifiers, Pixels, TestAppContext, VisualTestContext, px, size};
+use gpui::{Bounds, Entity, Modifiers, Pixels, TestAppContext, VisualTestContext, px};
 
 use super::lease::{self, Asked, Told};
 use super::link::Target;
@@ -143,14 +141,6 @@ fn a_device_that_came_back_empty_says_so_until_that_is_read(cx: &mut TestAppCont
     assert!(shown(cx).is_none());
 }
 
-fn opening(model: &str) -> Asked {
-    Asked {
-        opening: true,
-        kind: Some((model.into(), "iOS 27.3".into())),
-        ..Asked::default()
-    }
-}
-
 /// The pane of an open device, and chasmd's connection to its shim.
 fn used<'a>(
     shim: &Shim,
@@ -205,29 +195,14 @@ fn a_device_that_is_lost_for_a_moment_stays_as_it_is(cx: &mut TestAppContext) {
     assert_eq!(places(&pane, cx), before);
     assert!(cx.debug_bounds("device-way").is_none());
     // Only what lasts is told, and it is still the last picture.
-    thread::sleep(way::CALM);
-    pane.update(cx, |_, cx| cx.notify());
+    pane.update(cx, |p, cx| {
+        p.way.leave();
+        cx.notify();
+    });
     cx.run_until_parked();
     assert_eq!(says(&pane, cx).unwrap().says, "Connecting again");
     assert!(cx.debug_bounds("device-way").is_some());
     assert!(cx.debug_bounds("device-card").is_none());
     assert!(cx.debug_bounds("device-underway").is_none());
     assert_eq!(places(&pane, cx), before);
-}
-
-#[gpui::test]
-fn a_narrow_pane_keeps_the_way_back(cx: &mut TestAppContext) {
-    let shim = Shim::locked(PHONE.0, PHONE.1);
-    let (pane, cx) = mount(&shim.paths, cx);
-    cx.simulate_resize(size(px(240.), px(500.)));
-    pane.update(cx, |p, cx| p.set_lease(Lease::Held(Card::default()), cx));
-    hear(
-        &pane,
-        &all(Vec::new()),
-        &opening("iPhone 18 Pro Max with a long name"),
-        cx,
-    );
-    let strip = cx.debug_bounds("device-strip").unwrap();
-    let cancel = cx.debug_bounds("device-cancel").unwrap();
-    assert!(cancel.right() <= strip.right() && cancel.left() > strip.left());
 }

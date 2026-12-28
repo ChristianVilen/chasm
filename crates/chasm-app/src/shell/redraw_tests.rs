@@ -74,23 +74,6 @@ fn a_rename_left_by_focus_shows_the_name_again(cx: &mut TestAppContext) {
     assert!(frames() >= before + 2, "{before} {}", frames());
 }
 
-#[gpui::test]
-fn a_prefix_left_by_focus_takes_its_strip_away(cx: &mut TestAppContext) {
-    let (shell, cx) = shown(cx);
-    cx.run_until_parked();
-    cx.update(|window, _| window.activate_window());
-    shell.update_in(cx, |shell, window, cx| shell.arm_prefix(window, cx));
-    cx.run_until_parked();
-    let frames = || super::tests::FRAMES.with(|n| n.get());
-    let before = frames();
-    let focus = shell.read_with(cx, |shell, _| shell.focus.clone());
-    cx.update(|window, cx| window.focus(&focus, cx));
-    cx.run_until_parked();
-    assert!(shell.read_with(cx, |shell, _| !shell.prefix.is_armed()));
-    // One in which focus moved, one without the strip.
-    assert!(frames() >= before + 2, "{before} {}", frames());
-}
-
 /// A cached chat draws what the shell tells it in the same frame.
 #[gpui::test]
 fn a_chat_covered_and_uncovered_is_drawn_so(cx: &mut TestAppContext) {

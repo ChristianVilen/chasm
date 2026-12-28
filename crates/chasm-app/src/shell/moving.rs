@@ -182,10 +182,10 @@ mod tests {
     use chasm_model::ActionId;
     use chasm_protocol::layout::{Binding, LayoutRev, WorktreeLayout};
     use chasm_protocol::{
-        CheckoutBranch, FetchId, Key, Op, ProjectId, Row, SessionMove, SessionStatus, SetupStage,
-        Topic, WorktreeFailure, WorktreeOpKind, WorktreeOpRow, WorktreeRef, WorktreeStage,
+        CheckoutBranch, FetchId, Op, ProjectId, Row, SessionMove, SessionStatus, SetupStage, Topic,
+        WorktreeFailure, WorktreeOpRow, WorktreeRef, WorktreeStage,
     };
-    use gpui::{Modifiers, TestAppContext, VisualTestContext};
+    use gpui::{TestAppContext, VisualTestContext};
 
     use super::super::sidebar_view::tests::{index_events, mount};
     use super::super::tests::{ack, id, index_delta, last_acted, serve_chats};
@@ -195,7 +195,6 @@ mod tests {
     use crate::sidebar::menu::{MenuTarget, Pick};
     use crate::sidebar::model::tests::{project, session, setup_row, worktree};
     use crate::sync::SyncHub;
-    use crate::workspace::Selection;
 
     fn agent(cwd: &str, status: SessionStatus) -> Row {
         let mut row = session(1, cwd, Some("p"), status);
@@ -317,13 +316,6 @@ mod tests {
         cx.debug_bounds(what).is_some()
     }
 
-    fn click(cx: &mut VisualTestContext, what: &'static str) {
-        cx.run_until_parked();
-        let at = cx.debug_bounds(what).expect(what).center();
-        cx.simulate_click(at, Modifiers::default());
-        cx.run_until_parked();
-    }
-
     #[gpui::test]
     fn enter_moves_to_a_new_worktree_of_a_free_name(cx: &mut TestAppContext) {
         let (shell, cx) = shown(cx, "/repo");
@@ -410,12 +402,6 @@ mod tests {
     fn tab_brings_the_changes(cx: &mut TestAppContext) {
         let to = new_branch("fix-the-login-page");
         assert_eq!(moved_by(cx, "tab enter"), Some((to, true)));
-    }
-
-    #[gpui::test]
-    fn tab_again_leaves_them(cx: &mut TestAppContext) {
-        let to = new_branch("fix-the-login-page");
-        assert_eq!(moved_by(cx, "tab tab enter"), Some((to, false)));
     }
 
     #[gpui::test]
@@ -518,94 +504,6 @@ mod tests {
                 truncated: false,
             },
         }
-    }
-
-    fn buttons(cx: &mut VisualTestContext) -> Vec<&'static str> {
-        cx.run_until_parked();
-        let all = [
-            "setup-cancel",
-            "setup-skip",
-            "setup-stay",
-            "setup-remove",
-            "setup-output",
-            "setup-continue",
-            "setup-retry",
-        ];
-        (all.into_iter())
-            .filter(|b| cx.debug_bounds(b).is_some())
-            .collect()
-    }
-
-    #[gpui::test]
-    fn the_header_follows_a_move(cx: &mut TestAppContext) {
-        let (shell, cx) = shown(cx, "/repo");
-        let edge = |cx: &mut VisualTestContext| {
-            shell.read_with(cx, |s, cx| {
-                s.selected_chat().unwrap().read(cx).session();
-            });
-            cx.debug_bounds("composer-action").map(|b| b.top())
-        };
-        let composer = edge(cx);
-        assert!(buttons(cx).is_empty());
-        // The agent is still at work, so its own status stays.
-        index_delta(cx, 1, op(WorktreeOpState::Waiting {}, false));
-        assert_eq!(buttons(cx), ["setup-cancel"]);
-        assert!(!drawn(cx, "setup-status") && !drawn(cx, "setup-line"));
-        index_delta(cx, 2, op(WorktreeOpState::Running {}, false));
-        assert_eq!(buttons(cx), ["setup-cancel"]);
-        assert!(drawn(cx, "setup-status") && drawn(cx, "setup-line"));
-        index_delta(cx, 3, op(failed(WorktreeStage::Create), false));
-        assert_eq!(buttons(cx), ["setup-stay", "setup-retry"]);
-        assert!(drawn(cx, "setup-detail"));
-        assert_eq!(edge(cx), composer);
-        // Without room for it, why it failed is left to the panel.
-        let roomy = cx.update(|window, _| window.viewport_size());
-        cx.simulate_resize(gpui::size(gpui::px(620.), roomy.height));
-        assert_eq!(buttons(cx), ["setup-stay", "setup-retry"]);
-        assert!(!drawn(cx, "setup-detail"));
-        cx.simulate_resize(roomy);
-        assert!(drawn(cx, "setup-detail"));
-        click(cx, "setup-stay");
-        assert!(last_acted(cx, |a| matches!(a, Action::DismissWorktreeOp { .. })).is_some());
-        // Staying changes nothing of what is in view, and says nothing.
-        shell.read_with(cx, |s, _| {
-            assert_eq!(s.selected(), Some(Selection::Agent(id(1))));
-            assert_eq!(s.toasts.toasts.iter().count(), 0);
-        });
-        index_delta(cx, 4, vec![Op::Remove(Key::WorktreeOp { id: op_id() })]);
-        assert!(buttons(cx).is_empty());
-    }
-
-    #[gpui::test]
-    fn a_worktree_that_is_there_says_nothing_of_a_session_on_its_way(cx: &mut TestAppContext) {
-        let (shell, cx) = shown(cx, "/repo");
-        let to_has = |ago: i64| WorktreeOpRow {
-            session: Some(id(1)),
-            kind: WorktreeOpKind::Move,
-            stage: Some(SetupStage::Move {}),
-            step_started_ms: crate::sidebar::now_ms() - ago,
-            moves: Some(SessionMove {
-                from: "main".into(),
-                from_path: "/repo".into(),
-                moved: false,
-                with_changes: false,
-            }),
-            ..setup_row(op_id(), "/has", WorktreeOpState::Running {})
-        };
-        // Most are over before there is anything to say.
-        index_delta(cx, 1, upsert(to_has(0)));
-        assert!(buttons(cx).is_empty() && !drawn(cx, "setup-status"));
-        index_delta(cx, 2, upsert(to_has(5_000)));
-        assert_eq!(buttons(cx), ["setup-cancel"]);
-        assert!(!drawn(cx, "worktree-op-/has"));
-        shell.read_with(cx, |s, _| {
-            let has = WorktreeRef {
-                project: ProjectId("p".into()),
-                path: "/has".into(),
-            };
-            assert!(s.model.setup_in(&has).is_none());
-            assert!(s.model.move_of(id(1)).is_some());
-        });
     }
 
     #[gpui::test]

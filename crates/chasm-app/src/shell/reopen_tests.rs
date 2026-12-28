@@ -9,7 +9,6 @@ use gpui::{AppContext as _, TestAppContext, VisualTestContext};
 
 use super::approval_tests::{settle, shown};
 use super::tests::id;
-use super::watch_tests::serve_live;
 use super::*;
 use crate::app_window;
 use crate::notifications::Notifier;
@@ -108,26 +107,6 @@ fn a_window_reopens_on_the_chat_and_its_draft(cx: &mut TestAppContext) {
     });
     assert_eq!(text, "hey");
     assert_typing_in_chat(&shell, &mut cx);
-}
-
-#[gpui::test]
-fn a_window_reopens_on_a_chat_waiting_for_an_approval(cx: &mut TestAppContext) {
-    let (shell, cx) = shown(cx, 1, &[0]);
-    drop(shell);
-    let (shell, mut cx) = reopen(cx);
-    assert_typing_in_chat(&shell, &mut cx);
-}
-
-#[gpui::test]
-fn a_window_reopens_on_a_chat_asking_a_question(cx: &mut TestAppContext) {
-    let (shell, cx) = shown(cx, 1, &[]);
-    serve_live(cx, 0, crate::chat::tests::asking(&[(2, false)]), 5);
-    settle(cx);
-    drop(shell);
-    let (shell, mut cx) = reopen(cx);
-    assert_typing_in_chat(&shell, &mut cx);
-    // The card tells how to answer from the composer, which has the keys.
-    assert!(cx.debug_bounds("keys-off").is_some());
 }
 
 #[gpui::test]

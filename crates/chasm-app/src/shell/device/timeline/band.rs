@@ -348,12 +348,6 @@ impl Timeline {
         }
     }
 
-    #[cfg(test)]
-    pub(super) fn said_at(&self, t: u64) -> (Option<SharedString>, SharedString) {
-        let said = self.say(t);
-        (said.time, said.says)
-    }
-
     /// What there is to say while nothing in particular is looked at.
     fn say_live(&self) -> Said {
         let quiet = |says: SharedString| Said {

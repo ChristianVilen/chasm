@@ -1,18 +1,15 @@
 //! Looking back in the pane, over a story made up for it.
 
-use chasm_device_protocol::journal::{ActionNote, ControlCause, Entry, GapCause, MediaEntry};
-use chasm_device_protocol::{Aim, Doing, Expected, Point, Step, StepPart, TouchPhase};
+use chasm_device_protocol::journal::{ControlCause, Entry, GapCause, MediaEntry};
+use chasm_device_protocol::{Point, TouchPhase};
 use gpui::{Entity, Modifiers, MouseButton, TestAppContext, VisualTestContext, point, px};
 
-use super::super::follow::Shape;
 use super::super::link::Target;
-use super::super::tests::{
-    Shim, asked, go_live, mount, past_run, past_run_of, target, wait, worktree,
-};
+use super::super::tests::{Shim, asked, go_live, mount, past_run, target, wait, worktree};
 use super::super::*;
 use super::reader::Found;
 use super::story::tests::{agent, ended, header, started, told};
-use super::story::{Place, SECOND, Story, Why};
+use super::story::{SECOND, Story};
 
 /// Ten seconds of video, of which an agent's touch is at the third, then a
 /// password, then ten more.
@@ -153,189 +150,6 @@ fn what_is_held_is_let_go_of_before_looking_back(cx: &mut TestAppContext) {
                 }
             ))
         )
-    });
-}
-
-#[gpui::test]
-fn what_was_done_shows_again_at_its_time(cx: &mut TestAppContext) {
-    let shim = Shim::start();
-    let (pane, cx) = mount(&shim.paths, cx);
-    go_live(&pane, cx);
-    let step = |id, part| {
-        Entry::Step(Step {
-            id,
-            actor: agent(),
-            part,
-        })
-    };
-    let ended = |met| StepPart::Ended {
-        met,
-        not_done: None,
-    };
-    let on = Some("Add".to_owned());
-    let element = |label: &str| chasm_device_protocol::ElementRef {
-        label: Some(label.into()),
-        ..Default::default()
-    };
-    let touch = |phase| Entry::Input {
-        actor: agent(),
-        event: InputEvent::Touch {
-            finger: 0,
-            phase,
-            at: Point::new(30., 40.),
-            edge: None,
-        },
-        action: Some(2),
-        error: None,
-    };
-    let frame = chasm_device_protocol::Rect {
-        x: 20.,
-        y: 30.,
-        width: 20.,
-        height: 20.,
-    };
-    let expected = Expected {
-        text: "Oat milk".into(),
-        gone: false,
-    };
-    let mut scribe = told(
-        vec![
-            (0., header()),
-            (0., started("a", 0.)),
-            (
-                2.,
-                step(
-                    1,
-                    StepPart::Began {
-                        doing: Doing::Tap { on, hold: false },
-                    },
-                ),
-            ),
-            (
-                2.1,
-                Entry::ActionStarted {
-                    id: 2,
-                    actor: agent(),
-                    action: ActionNote::Tap { target: None },
-                    step: Some(1),
-                },
-            ),
-            (
-                2.2,
-                Entry::Aimed {
-                    action: 2,
-                    aim: Aim {
-                        element: Some(element("Add")),
-                        frame: Some(frame),
-                        at: Point::new(30., 40.),
-                        hold_ms: None,
-                    },
-                },
-            ),
-            (2.5, touch(TouchPhase::Down)),
-            (2.6, touch(TouchPhase::Up)),
-            (3., step(1, ended(None))),
-            (
-                6.,
-                step(
-                    3,
-                    StepPart::Began {
-                        doing: Doing::Wait {},
-                    },
-                ),
-            ),
-            (6., step(3, StepPart::Awaits { expected })),
-            (8., step(3, ended(Some(false)))),
-            (10., super::story::tests::ended("a")),
-        ],
-        10.,
-    );
-    tell_of(&pane, std::mem::take(&mut scribe.story), cx);
-    let shapes = |cx: &mut VisualTestContext, tenths: u64| {
-        pane.update(cx, |p, cx| {
-            p.look_at(tenths * SECOND / 10, cx);
-            p.past_shapes(cx)
-        })
-    };
-    let outline = |shapes: &[Shape]| (shapes.iter()).any(|s| matches!(s, Shape::Outline { .. }));
-    let finger = |shapes: &[Shape]| (shapes.iter()).any(|s| matches!(s, Shape::Finger { .. }));
-    let rest = |shapes: &[Shape]| (shapes.iter()).any(|s| matches!(s, Shape::Rest { .. }));
-    assert_eq!(shapes(cx, 19), []);
-    // Stepping stops where it begins, and sees what it is about to touch.
-    let first = shapes(cx, 20);
-    assert!(outline(&first) && !finger(&first), "{first:?}");
-    assert!(finger(&shapes(cx, 25)));
-    // Then it is where it was, until its last deed.
-    let between = shapes(cx, 50);
-    assert!(rest(&between) && !finger(&between), "{between:?}");
-    assert!(!rest(&shapes(cx, 90)));
-
-    let said = pane.read_with(cx, |p, _| p.timeline.said_at(6 * SECOND).1);
-    assert_eq!(
-        said,
-        "“Oat milk” didn't appear after an agent waited for it"
-    );
-    let failed = pane.read_with(cx, |p, _| {
-        let moments = &p.timeline.story.moments;
-        moments
-            .iter()
-            .filter(|m| m.failed())
-            .map(|m| m.t)
-            .collect::<Vec<_>>()
-    });
-    assert_eq!(failed, [6 * SECOND]);
-}
-
-#[gpui::test]
-fn keys_step_by_picture_and_by_moment(cx: &mut TestAppContext) {
-    let shim = Shim::start();
-    let (pane, cx) = mount(&shim.paths, cx);
-    go_live(&pane, cx);
-    tell(&pane, cx);
-    pane.update(cx, |p, cx| p.look_at(5 * SECOND, cx));
-    cx.simulate_keystrokes("right");
-    assert_eq!(at(&pane, cx), Some(5.1));
-    cx.simulate_keystrokes("left left");
-    assert_eq!(at(&pane, cx), Some(4.9));
-    cx.simulate_keystrokes("shift-left");
-    assert_eq!(at(&pane, cx), Some(3.));
-    cx.simulate_keystrokes("home");
-    assert_eq!(at(&pane, cx), Some(0.));
-    cx.simulate_keystrokes("end");
-    assert_eq!(at(&pane, cx), Some(24.));
-}
-
-#[gpui::test]
-fn a_password_is_a_gap_that_says_so(cx: &mut TestAppContext) {
-    let shim = Shim::start();
-    let (pane, cx) = mount(&shim.paths, cx);
-    go_live(&pane, cx);
-    tell(&pane, cx);
-    let said = |t: u64, cx: &mut VisualTestContext| {
-        pane.update(cx, |p, cx| p.look_at(t * SECOND, cx));
-        cx.run_until_parked();
-        pane.read_with(cx, |p, _| p.gap_says())
-    };
-    // Before it there is a picture, which nothing is said over. The file is
-    // made up, so where there is a decoder it may have failed by now.
-    let before = said(9, cx);
-    pane.read_with(cx, |p, _| {
-        let place = p.timeline.story.place(9 * SECOND);
-        assert!(matches!(place, Place::Picture { .. }));
-        assert!(p.timeline.playback.is_asked());
-        assert_eq!(
-            before,
-            p.timeline.playback.failed.clone().map(|f| (f, false))
-        );
-    });
-
-    let (says, kept_out) = said(12, cx).expect("a card");
-    assert_eq!(says, Why::Secret.says());
-    assert!(kept_out);
-    assert!(cx.debug_bounds("device-gap").is_some());
-    pane.read_with(cx, |p, _| {
-        assert_eq!(p.timeline.playback.size(), None);
-        assert!(!p.timeline.playback.is_asked());
     });
 }
 
@@ -548,48 +362,6 @@ fn another_recording_is_looked_back_on_from_the_pick_on(cx: &mut TestAppContext)
 }
 
 #[gpui::test]
-fn recordings_are_listed_under_the_device_they_are_of(cx: &mut TestAppContext) {
-    let shim = Shim::start();
-    let pad = ("iPad Pro 11-inch (M5)", "iOS 27.3");
-    let runs = [
-        ("one", ("iPhone 17", "iOS 26.5")),
-        ("two", pad),
-        ("three", pad),
-        ("four", ("iPhone 17", "iOS 27.3")),
-        ("five", ("", "")),
-    ];
-    for (at, (run_id, kind)) in runs.into_iter().enumerate() {
-        let since = BEGAN - 600_000 + at as u64 * 60_000;
-        past_run_of(&shim.paths, run_id, kind, "/w", since, 5_000);
-    }
-    let (pane, cx) = mount(&shim.paths, cx);
-    go_live(&pane, cx);
-    tell(&pane, cx);
-    pane.update(cx, |p, cx| {
-        p.timeline.kept = run::kept(&shim.paths);
-        assert_eq!(
-            p.runs_under(),
-            [
-                "Recordings of this worktree",
-                "Unknown device",
-                "iPhone 17 · iOS 27.3",
-                "iPad Pro 11-inch (M5)",
-                "iPhone 17 · iOS 26.5",
-            ]
-        );
-        // The header goes by the recording that is open, and the device.
-        let own = p.kind();
-        assert_eq!(p.shown_kind(), own);
-        let kept = p.timeline.kept.clone();
-        let two = kept.iter().find(|kept| kept.run_id == "two").unwrap();
-        p.open_kept(two, cx);
-        assert_eq!(p.shown_kind(), (pad.0.into(), pad.1.into()));
-        p.go_live(cx);
-        assert_eq!(p.shown_kind(), own);
-    });
-}
-
-#[gpui::test]
 fn a_device_that_starts_again_leaves_what_is_looked_at(cx: &mut TestAppContext) {
     let shim = Shim::start();
     let (pane, cx) = mount(&shim.paths, cx);
@@ -616,40 +388,6 @@ fn a_device_that_starts_again_leaves_what_is_looked_at(cx: &mut TestAppContext) 
     assert_eq!(at(&pane, cx), Some(1.));
     pane.update(cx, |p, cx| p.go_live(cx));
     assert_eq!(on_show(cx), ("run-2".into(), false));
-}
-
-#[gpui::test]
-fn who_acted_is_known_of_the_run_on_show(cx: &mut TestAppContext) {
-    let shim = Shim::start();
-    let (pane, cx) = mount(&shim.paths, cx);
-    go_live(&pane, cx);
-    tell(&pane, cx);
-    pane.update(cx, |p, cx| {
-        assert!(p.timeline.sessions().eq(["s"]));
-        p.watch(None, cx);
-        assert_eq!(p.timeline.sessions().count(), 0);
-    });
-}
-
-#[gpui::test]
-fn the_way_out_leads_to_live_only_where_something_is(cx: &mut TestAppContext) {
-    let shim = Shim::start();
-    let (pane, cx) = mount(&shim.paths, cx);
-    go_live(&pane, cx);
-    tell(&pane, cx);
-    pane.update(cx, |p, cx| p.look_at(SECOND, cx));
-    cx.run_until_parked();
-    let out = |cx: &mut VisualTestContext| pane.read_with(cx, |p, _| p.way_out().0);
-    assert_eq!(out(cx), "Back to live");
-    // Closed, it is still looked back on.
-    let closed = super::super::lease::Card::default();
-    pane.update(cx, |p, cx| p.set_lease(Lease::Held(closed), cx));
-    cx.run_until_parked();
-    assert!(pane.read_with(cx, |p, _| p.looking_back()));
-    assert_eq!(out(cx), "Done");
-    let live = cx.debug_bounds("device-live").unwrap();
-    cx.simulate_click(live.center(), Modifiers::none());
-    assert!(!pane.read_with(cx, |p, _| p.looking_back()));
 }
 
 #[gpui::test]

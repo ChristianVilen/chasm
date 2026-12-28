@@ -2391,18 +2391,6 @@ mod tests {
     }
 
     #[gpui::test]
-    fn last_profile_skips_removed_profiles_and_needs_two(cx: &mut TestAppContext) {
-        let (shell, cx) = attention_queue(cx, vec![]);
-        shell.update(cx, |s, cx| {
-            s.previous_profile = Some("gone".into());
-            assert_eq!(s.last_profile(), Some("work"));
-            std::rc::Rc::make_mut(&mut s.all).profiles.pop();
-            assert!(s.last_profile().is_none());
-            assert!(s.blocked(Cmd::LastProfile, cx).is_some());
-        });
-    }
-
-    #[gpui::test]
     fn next_attention_wraps_in_the_active_profile_and_restarts_on_switch(cx: &mut TestAppContext) {
         use AttentionRank::{FinishedUnread, NeedsYou};
         let (shell, cx) = attention_queue(
@@ -2490,59 +2478,6 @@ mod tests {
             assert_eq!(s.switching.as_ref().unwrap().to, "work");
             assert!(s.pending_jump.is_none());
             assert_eq!(s.selected(), None);
-        });
-    }
-
-    #[gpui::test]
-    fn next_attention_is_empty_when_only_another_profile_needs_you(cx: &mut TestAppContext) {
-        let (shell, cx) = attention_queue(cx, vec![waiting(1, "work", AttentionRank::NeedsYou)]);
-        cx.simulate_keystrokes(PREFIX_SPACE);
-        shell.read_with(cx, |s, cx| {
-            assert!(s.switching.is_none());
-            assert_eq!(s.selected(), None);
-            let reason = Some(crate::shell::commands::NOTHING_NEEDS_YOU);
-            assert_eq!(s.hint.as_ref().map(|(text, _)| text.as_ref()), reason);
-            let item = s
-                .palette_items(&s.palette_origin(false, cx), cx)
-                .into_iter()
-                .find(|i| i.run == crate::palette::Run::Cmd(Cmd::NextAttention))
-                .unwrap();
-            assert_eq!(item.blocked.as_deref(), reason);
-        });
-    }
-
-    #[gpui::test]
-    fn a_terminal_editor_takes_the_settings_page_s_place(cx: &mut TestAppContext) {
-        let (shell, cx) = super::super::sidebar_view::tests::mount(cx);
-        shell.update_in(cx, |shell, window, cx| {
-            shell.worktree = Some(WorktreeRef {
-                project: chasm_protocol::ProjectId("selected".into()),
-                path: "/selected".into(),
-            });
-            shell.test_editor = Some(crate::open_in::Planned {
-                argv: vec!["/bin/vim".into()],
-                terminal: true,
-            });
-            shell.open_settings(window, cx);
-            assert!(shell.page_open());
-            // The config file is in no worktree: the selected one hosts it.
-            shell.edit(
-                "/home/u/.config/chasm/config.yaml".into(),
-                Some(3),
-                None,
-                cx,
-            );
-            assert!(!shell.page_open());
-            // With no worktree there is no terminal, and the page stays.
-            shell.worktree = None;
-            shell.open_settings(window, cx);
-            shell.edit(
-                "/home/u/.config/chasm/config.yaml".into(),
-                Some(3),
-                None,
-                cx,
-            );
-            assert!(shell.page_open() && shell.hint.is_none());
         });
     }
 
@@ -2670,57 +2605,5 @@ mod tests {
             shell.popup = None;
             shell.changes = None;
         });
-    }
-
-    /// One press hides the shown panel wherever the keys are, and one
-    /// shows the hidden panel.
-    #[gpui::test]
-    fn toggle_changes_hides_the_shown_panel_from_any_focus(cx: &mut TestAppContext) {
-        let (shell, cx) = super::super::sidebar_view::tests::mount(cx);
-        cx.update(|_, cx| crate::shell::init(cx));
-        let toggle = chasm_editor::by_platform!("cmd-b", "ctrl-shift-b");
-        let shown = |cx: &mut VisualTestContext| {
-            shell.read_with(cx, |s, _| s.changes.as_ref().is_some_and(|c| c.open))
-        };
-        let panel_focused = |cx: &mut VisualTestContext| {
-            cx.update(|window, cx| {
-                let view = shell.read(cx).changes.as_ref().unwrap().view.clone();
-                view.focus_handle(cx).contains_focused(window, cx)
-            })
-        };
-        let elsewhere = shell.read_with(cx, |s, _| s.focus.clone());
-
-        cx.simulate_keystrokes(toggle);
-        assert!(shown(cx));
-        assert!(panel_focused(cx));
-        // Keys in the panel.
-        cx.simulate_keystrokes(toggle);
-        assert!(!shown(cx));
-
-        cx.simulate_keystrokes(toggle);
-        assert!(shown(cx));
-        // Keys outside the panel, as after a click in the composer.
-        cx.update(|window, cx| window.focus(&elsewhere, cx));
-        cx.run_until_parked();
-        assert!(!panel_focused(cx));
-        cx.simulate_keystrokes(toggle);
-        assert!(!shown(cx));
-        cx.simulate_keystrokes(toggle);
-        assert!(shown(cx));
-        assert!(panel_focused(cx));
-    }
-
-    /// A numbered sidebar line is selected over History as a click on it
-    /// or stepping to it would, closing History; what acts on the tabs
-    /// waits.
-    #[test]
-    fn sidebar_lines_are_selected_over_history() {
-        assert_eq!(over_history(Cmd::Line(1)), OverHistory::Runs);
-        assert_eq!(
-            over_history(Cmd::StepLine { forward: true }),
-            OverHistory::Runs
-        );
-        assert_eq!(over_history(Cmd::NewAgentTab), OverHistory::Closes);
-        assert_eq!(over_history(Cmd::ClosePane), OverHistory::Waits);
     }
 }

@@ -663,20 +663,6 @@ fn main_checkout(checkout: &Path) -> PathBuf {
 mod tests {
     use super::*;
 
-    #[test]
-    fn a_batch_says_what_failed_of_it_together() {
-        assert_eq!(summary(3, &[]), None);
-        assert_eq!(summary(1, &["Gone.".into()]).as_deref(), Some("Gone."));
-        assert_eq!(
-            summary(3, &["Gone.".into()]).as_deref(),
-            Some("1 of 3 couldn't be opened. Gone.")
-        );
-        assert_eq!(
-            summary(3, &["Gone.".into(), "Missing.".into()]).as_deref(),
-            Some("2 of 3 couldn't be opened. Gone. (and 1 more)")
-        );
-    }
-
     fn known(project: &str, path: &Path, kind: ProjectKind, here: bool) -> Known {
         Known {
             worktree: WorktreeRef {

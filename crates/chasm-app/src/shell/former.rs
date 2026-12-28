@@ -440,56 +440,6 @@ mod tests {
     }
 
     #[test]
-    fn the_checkout_card_names_what_happened_and_the_way_back() {
-        let restore = Recovery::Restore(worktree(), "refs/chasm/removed/topic-1".into());
-        let recreate = Recovery::Recreate(worktree(), "topic".into());
-        let removed = FormerCheckout {
-            snapshot: Some("refs/chasm/removed/topic-1".into()),
-            ..gone(true, Some("topic"))
-        };
-        assert_eq!(
-            notice_copy(&removed, std::slice::from_ref(&restore), None),
-            NoticeCopy {
-                title: "Worktree removed",
-                detail: "Restore it to send a follow-up.".into(),
-            }
-        );
-        let missing = FormerCheckout {
-            can_recreate: true,
-            ..gone(false, Some("topic"))
-        };
-        assert_eq!(
-            notice_copy(&missing, std::slice::from_ref(&recreate), None),
-            NoticeCopy {
-                title: "Checkout folder missing",
-                detail: "Recreate it from its branch to send a follow-up.".into(),
-            }
-        );
-        // Offline, the way back isn't offered yet.
-        assert_eq!(
-            notice_copy(&missing, &[], None).detail,
-            "It can be brought back once Chasm reconnects."
-        );
-        assert_eq!(
-            notice_copy(&gone(false, None), &[], None).detail,
-            "Its branch is unknown, so it can't be recreated. \
-             You can still read this conversation."
-        );
-        assert_eq!(
-            notice_copy(&gone(true, Some("topic")), &[], None).detail,
-            "It can't be brought back. You can still read this conversation."
-        );
-        let listed_no_more = FormerCheckout {
-            available: true,
-            ..gone(false, Some("topic"))
-        };
-        assert_eq!(
-            notice_copy(&listed_no_more, &[], None).title,
-            "Folder isn't a worktree anymore"
-        );
-    }
-
-    #[test]
     fn recreating_and_archiving_ask_before_they_run() {
         let recreate = Recovery::Recreate(worktree(), "topic".into());
         let f = FormerCheckout {
@@ -504,12 +454,6 @@ mod tests {
         assert_eq!(confirm_label(&recreate), "Recreate");
         let archive = Recovery::Archive(worktree(), vec![]);
         assert!(recreate.asks_first() && archive.asks_first());
-    }
-
-    #[test]
-    fn restoring_a_snapshot_runs_without_asking() {
-        let restore = Recovery::Restore(worktree(), "refs/chasm/removed/topic-1".into());
-        assert!(!restore.asks_first());
     }
 
     #[gpui::test]

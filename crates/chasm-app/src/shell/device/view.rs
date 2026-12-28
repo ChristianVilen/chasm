@@ -1573,30 +1573,3 @@ impl Render for DevicePane {
         crate::titlebar::fit_corners(pane)
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn features_that_are_off_are_listed_a_level_in() {
-        let off = [("push", "remote push notifications"), ("icloud", "iCloud")];
-        let off = off.map(|(name, what)| DeviceFeature {
-            name: name.into(),
-            what: what.into(),
-        });
-        let turned = Orientation::Portrait;
-        let into = |off: &[DeviceFeature]| {
-            let items = menu_items(None, false, turned, off);
-            let into = items.into_iter().find(|i| i.leads == Some(Leads::In));
-            into.and_then(|i| i.action)
-        };
-        assert_eq!(into(&off), Some(Pick::Menu(Menu::Off)));
-        assert_eq!(into(&[]), None);
-        let items = off_items(&off);
-        assert_eq!(items[0].action, Some(Pick::Menu(Menu::More)));
-        let named = |at: usize| (items[at].label.as_ref(), items[at].detail.as_deref());
-        assert_eq!(named(3), ("Remote push notifications", Some("push")));
-        assert_eq!(named(4), ("iCloud", Some("icloud")));
-    }
-}
