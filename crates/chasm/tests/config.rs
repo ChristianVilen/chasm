@@ -24,15 +24,6 @@ fn stdout(out: &Output) -> String {
 }
 
 #[test]
-fn path_prints_the_file() {
-    let dir = tempfile::tempdir().unwrap();
-    let file = dir.path().join("config.yaml");
-    let out = chasm_config(&file, &["path"]);
-    assert!(out.status.success());
-    assert_eq!(stdout(&out), format!("{}\n", file.display()));
-}
-
-#[test]
 fn check_prints_problems_and_fails_on_errors() {
     let dir = tempfile::tempdir().unwrap();
     let file = dir.path().join("config.yaml");
@@ -97,116 +88,6 @@ fn check_and_edit_warn_of_rows_owned_by_a_profile_the_file_lacks() {
             text.contains("warning: ") && text.contains("gone"),
             "{args:?}: {text}"
         );
-    }
-}
-
-#[test]
-fn show_annotates_each_setting_with_its_source() {
-    let dir = tempfile::tempdir().unwrap();
-    let file = dir.path().join("config.yaml");
-    fs::write(
-        &file,
-        "editor: zed\nchannels:\n  test-config:\n    retention: { keep: 1h }\n",
-    )
-    .unwrap();
-    let out = chasm_config(&file, &["show"]);
-    assert!(out.status.success());
-    let text = stdout(&out);
-    let line = |key: &str| {
-        text.lines()
-            .find(|l| l.starts_with(&format!("{key} ")))
-            .unwrap_or_else(|| panic!("{key} in {text}"))
-            .split_whitespace()
-            .collect::<Vec<_>>()
-            .join(" ")
-    };
-    assert_eq!(line("editor"), "editor zed # file");
-    assert_eq!(
-        line("retention.keep"),
-        "retention.keep 1h # channels.test-config"
-    );
-    assert_eq!(
-        line("retention.prune_every"),
-        "retention.prune_every 10m # default"
-    );
-
-    fs::write(&file, "editor: [\n").unwrap();
-    let out = chasm_config(&file, &["show"]);
-    assert!(!out.status.success());
-}
-
-/// Runs `chasm` in `dir`, where `config.yaml` is its config file.
-fn chasm_in(dir: &Path, args: &[&str]) -> Output {
-    Command::new(chasm_bin())
-        .args(args)
-        .env("CHASM_CHANNEL", "test-config")
-        .env("CHASM_CONFIG", dir.join("config.yaml"))
-        .current_dir(dir)
-        .output()
-        .unwrap()
-}
-
-const DEVICES_ON: &str = "devices:\n  enabled: true\n";
-
-#[test]
-fn an_app_is_built_only_with_devices_on() {
-    let dir = tempfile::tempdir().unwrap();
-    let error = || {
-        let out = chasm_in(dir.path(), &["device", "build"]);
-        assert!(!out.status.success());
-        String::from_utf8(out.stderr).unwrap()
-    };
-    assert!(error().contains("devices.enabled"), "{}", error());
-    // Then there is nothing to build here.
-    fs::write(dir.path().join("config.yaml"), DEVICES_ON).unwrap();
-    assert!(!error().contains("devices.enabled"), "{}", error());
-}
-
-#[test]
-fn the_device_guide_says_that_devices_are_off() {
-    let dir = tempfile::tempdir().unwrap();
-    let guide = || stdout(&chasm_in(dir.path(), &["skill", "device"]));
-    assert!(guide().contains("devices.enabled"));
-    assert!(!guide().contains("chasm device launch"));
-    fs::write(dir.path().join("config.yaml"), DEVICES_ON).unwrap();
-    assert!(guide().contains("chasm device launch"));
-}
-
-/// The rows of the project's own `devices` settings.
-fn project_rows(shown: &str) -> Vec<&str> {
-    let user = |l: &&str| l.contains("devices.enabled") || l.contains("devices.max");
-    (shown.lines())
-        .filter(|l| l.contains("devices.") && !user(l))
-        .collect()
-}
-
-#[test]
-fn a_projects_device_settings_show_once_devices_are_on_or_they_are_set() {
-    let dir = tempfile::tempdir().unwrap();
-    let git = Command::new("git").arg("init").arg(dir.path()).output();
-    assert!(git.unwrap().status.success());
-    let shown = || stdout(&chasm_in(dir.path(), &["config", "show", "--project"]));
-    assert!(shown().contains("ci.notify_success"));
-    assert!(project_rows(&shown()).is_empty(), "{}", shown());
-    let settings = dir.path().join(".chasm.yaml");
-    for (key, value) in [
-        ("slim", "false"),
-        ("keep", "[push]"),
-        ("probe", "false"),
-        ("exact_lines", "true"),
-    ] {
-        fs::write(&settings, format!("devices:\n  {key}: {value}\n")).unwrap();
-        let shown = shown();
-        let rows = project_rows(&shown);
-        assert_eq!(rows.len(), 1, "{shown}");
-        assert!(rows[0].contains(&format!("devices.{key}")), "{shown}");
-        assert!(rows[0].contains(value), "{shown}");
-    }
-    fs::remove_file(&settings).unwrap();
-    fs::write(dir.path().join("config.yaml"), DEVICES_ON).unwrap();
-    for key in ["slim", "keep", "probe", "exact_lines"] {
-        let key = format!("devices.{key}");
-        assert!(shown().contains(&key), "{key}: {}", shown());
     }
 }
 

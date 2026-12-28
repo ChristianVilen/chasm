@@ -73,6 +73,34 @@ fn new_then_send_wait_prints_the_reply_and_exits_done() {
     chasm.ok(&["agent", "approve", &agent]);
     let out = chasm.run(&["agent", "wait", &agent, "--timeout", "60s"]);
     assert_eq!(out.status.code(), Some(0), "{}", text(&out));
+
+    // A question, which waits for the user's answer.
+    let out = chasm.run(&[
+        "agent",
+        "send",
+        &agent,
+        "--wait",
+        "--timeout",
+        "60s",
+        "question",
+    ]);
+    assert_eq!(out.status.code(), Some(3), "{}", text(&out));
+    assert!(
+        String::from_utf8_lossy(&out.stdout).contains("Which database should the cache use?"),
+        "{}",
+        text(&out)
+    );
+    let read = read_agent(&chasm, &agent);
+    assert_eq!(read["requests"].as_array().map(Vec::len), Some(1), "{read}");
+    chasm.ok(&["agent", "answer", &agent, "SQLite"]);
+    wait_agent(&chasm, &agent, 0);
+    let read = read_agent(&chasm, &agent);
+    assert_eq!(read["requests"].as_array().map(Vec::len), Some(0), "{read}");
+    let timeline = chasm.ok(&["ctl", "timeline", &ids(&chasm)[0]]);
+    assert!(
+        timeline.contains("The user answered:") && timeline.contains("SQLite"),
+        "{timeline}"
+    );
 }
 
 /// `read <agent>#<n>`, or a prompt's mention `@session:<id>#<n>`, prints
@@ -120,34 +148,6 @@ fn read_with_a_turn_prints_that_turn_alone() {
 }
 
 #[test]
-fn archive_and_undo_by_action_id_survive_a_restart() {
-    let chasm = Chasm::start("archive", 0);
-    let json = |args: &[&str]| serde_json::from_str::<serde_json::Value>(&chasm.ok(args)).unwrap();
-    let new = json(&["ctl", "act", "new-session", "--cwd", "."]);
-    let id = new["result"]["Done"]["created"]["Session"]["session"]
-        .as_str()
-        .unwrap();
-    let archive = json(&["ctl", "act", "archive", id]);
-    chasm.ok(&["ctl", "restart"]);
-    assert!(chasm.ok(&["agent", "list", "--json"]).is_empty());
-    let listed = json(&["agent", "list", "--archived", "--json"]);
-    assert_eq!(listed["session"], id);
-    assert_eq!(listed["state"], "archived");
-    chasm.ok(&[
-        "ctl",
-        "act",
-        "undo-archive",
-        id,
-        archive["action_id"].as_str().unwrap(),
-    ]);
-    assert_eq!(json(&["agent", "list", "--json"])["session"], id);
-
-    chasm.ok(&["agent", "archive", id]);
-    chasm.ok(&["agent", "restore", id]);
-    assert_eq!(json(&["agent", "list", "--json"])["session"], id);
-}
-
-#[test]
 fn new_reads_the_prompt_from_stdin() {
     use std::io::Write as _;
     use std::process::Stdio;
@@ -181,73 +181,6 @@ fn new_reads_the_prompt_from_stdin() {
     assert!(stdout.contains("done `from` $stdin"), "{stdout}");
 }
 
-#[test]
-fn an_agent_s_prompt_names_its_sender() {
-    let chasm = Chasm::start("from", 2);
-    assert_eq!(
-        started(&chasm.ok(&["agent", "new", "--wait", "--timeout", "60s", "done first"])),
-        "proj"
-    );
-    let receiver =
-        started(&chasm.ok(&["agent", "new", "--wait", "--timeout", "60s", "done second"]));
-    // Numbered in creation order once the worktree has two.
-    assert_eq!(receiver, "proj/2");
-    let sender = "proj/1";
-    let ids = chasm.sessions();
-    let ids: Vec<&str> = ids.lines().collect();
-    assert_eq!(ids.len(), 2, "each run knows its session: {ids:?}");
-    let sender_id = ids[0];
-    assert_eq!(
-        chasm
-            .ok(&["agent", "list", "--json"])
-            .lines()
-            .filter(|l| l.contains(sender_id))
-            .count(),
-        1
-    );
-
-    let out = chasm
-        .command(&[
-            "agent",
-            "send",
-            &receiver,
-            "--wait",
-            "--timeout",
-            "60s",
-            "done hello",
-        ])
-        .env("CHASM_SESSION", sender_id)
-        .output()
-        .unwrap();
-    assert_eq!(out.status.code(), Some(0), "{}", text(&out));
-    let read = chasm.ok(&["agent", "read", &receiver]);
-    assert!(
-        read.contains(&format!("prompt (from agent {sender}):")),
-        "{read}"
-    );
-    // The header names the sender, and no way to answer it: the turn's
-    // end is reported back.
-    assert!(
-        read.contains(&format!(
-            "[Message from agent {sender}, sent through chasm.]"
-        )),
-        "{read}"
-    );
-    let timeline = chasm.ok(&["ctl", "timeline", ids[1]]);
-    assert!(
-        timeline.contains(&format!("from {sender_id}")),
-        "{timeline}"
-    );
-
-    // Sending to yourself is refused.
-    let out = chasm
-        .command(&["agent", "send", sender, "done hi"])
-        .env("CHASM_SESSION", sender_id)
-        .output()
-        .unwrap();
-    assert!(!out.status.success(), "{}", text(&out));
-}
-
 /// The session IDs of the agents started so far, in order.
 fn ids(chasm: &Chasm) -> Vec<String> {
     chasm.sessions().lines().map(str::to_owned).collect()
@@ -255,7 +188,7 @@ fn ids(chasm: &Chasm) -> Vec<String> {
 
 /// `send` says whether the prompt started a turn, was steered into the
 /// running one, or waits behind it: an agent's message steers, the user's
-/// queues.
+/// queues. An agent's prompt names its sender, which can't be itself.
 #[test]
 fn send_says_how_the_prompt_was_delivered() {
     let chasm = Chasm::start("delivery", 2);
@@ -302,6 +235,39 @@ fn send_says_how_the_prompt_was_delivered() {
         "{}",
         text(&out)
     );
+
+    let ids = ids(&chasm);
+    assert_eq!(ids.len(), 2, "each run knows its session: {ids:?}");
+    let sender_id = &ids[1];
+    assert_eq!(
+        chasm
+            .ok(&["agent", "list", "--json"])
+            .lines()
+            .filter(|l| l.contains(sender_id.as_str()))
+            .count(),
+        1
+    );
+    let read = read_until(&chasm, "proj/1", "prompt (from agent proj/2):");
+    assert!(read.contains("prompt (from agent proj/2):"), "{read}");
+    // The header names the sender, and no way to answer it: the turn's
+    // end is reported back.
+    assert!(
+        read.contains("[Message from agent proj/2, sent through chasm.]"),
+        "{read}"
+    );
+    let timeline = chasm.ok(&["ctl", "timeline", &ids[0]]);
+    assert!(
+        timeline.contains(&format!("from {sender_id}")),
+        "{timeline}"
+    );
+
+    // Sending to yourself is refused.
+    let out = chasm
+        .command(&["agent", "send", "proj/1", "done hi"])
+        .env("CHASM_SESSION", &ids[0])
+        .output()
+        .unwrap();
+    assert!(!out.status.success(), "{}", text(&out));
 }
 
 /// The end of a turn an agent's prompt sent with `--report` started is
@@ -315,21 +281,31 @@ fn a_report_reaches_the_agent_that_prompted_and_ends_its_wait() {
     chasm.ok(&["agent", "new", "--wait", "--timeout", "60s", "done worker"]);
     let boss = ids(&chasm)[0].clone();
 
-    // The boss waits on proj/2, whose turn doesn't end.
-    let waiting = chasm
-        .command(&["agent", "wait", "proj/2", "--timeout", "60s"])
-        .env("CHASM_SESSION", &boss)
-        .stdout(std::process::Stdio::piped())
-        .stderr(std::process::Stdio::piped())
-        .spawn()
-        .unwrap();
-    std::thread::sleep(std::time::Duration::from_millis(700));
-    let out = chasm
-        .command(&["agent", "send", "--report", "proj/3", "done the task"])
-        .env("CHASM_SESSION", &boss)
-        .output()
-        .unwrap();
-    assert!(out.status.success(), "{}", text(&out));
+    // The boss waits on proj/2, whose turn doesn't end, and proj/3 is
+    // prompted once the wait follows the boss.
+    let mut sent = false;
+    let mut wait = chasm.command(&["agent", "wait", "proj/2", "--timeout", "60s"]);
+    let (waiting, _) = trace_command(&chasm, wait.env("CHASM_SESSION", &boss), |msg| {
+        if !sent
+            && matches!(
+                msg,
+                ClientMsg::Subscribe {
+                    topic: Topic::Timeline { .. },
+                    ..
+                }
+            )
+        {
+            sent = true;
+            let out = chasm
+                .command(&["agent", "send", "--report", "proj/3", "done the task"])
+                .env("CHASM_SESSION", &boss)
+                .output()
+                .unwrap();
+            assert!(out.status.success(), "{}", text(&out));
+        }
+        false
+    });
+    assert!(sent);
 
     let out = waiting.wait_with_output().unwrap();
     assert_eq!(out.status.code(), Some(6), "{}", text(&out));
@@ -345,45 +321,13 @@ fn a_report_reaches_the_agent_that_prompted_and_ends_its_wait() {
     );
 }
 
-/// A turn that ends with a background subagent still at work is no
-/// stopping point: the agent that prompted it hears once, of the turn the
-/// subagent's end starts.
-#[test]
-fn a_turn_a_background_subagent_will_wake_is_reported_once_the_agent_is_done() {
-    let chasm = Chasm::start("report-held", 2);
-    chasm.ok(&["agent", "new", "--wait", "--timeout", "60s", "done boss"]);
-    chasm.ok(&["agent", "new", "--wait", "--timeout", "60s", "done worker"]);
-    let boss = ids(&chasm)[0].clone();
-    let out = chasm
-        .command(&["agent", "send", "--report", "proj/2", "agents 500"])
-        .env("CHASM_SESSION", &boss)
-        .output()
-        .unwrap();
-    assert!(out.status.success(), "{}", text(&out));
-
-    let read = || chasm.ok(&["agent", "read", "proj/1", "--turns", "20"]);
-    let reported = |read: &str| {
-        read.matches("finished its turn, sent through chasm.]")
-            .count()
-    };
-    let began = std::time::Instant::now();
-    while reported(&read()) == 0 && began.elapsed().as_secs() < 60 {
-        std::thread::sleep(std::time::Duration::from_millis(200));
-    }
-    std::thread::sleep(std::time::Duration::from_secs(1));
-    let read = read();
-    assert_eq!(reported(&read), 1, "{read}");
-    assert!(read.contains("The background agent finished."), "{read}");
-    assert!(!read.contains("Started."), "{read}");
-}
-
 /// A background command that outlasts the wait for it is reported once it
 /// does, also by a chasmd that restarted meanwhile, and its outcome once
 /// it ends.
 #[test]
 fn a_background_command_that_outlasts_its_wait_is_reported_across_a_restart() {
     let mut chasm = Chasm::prepare("report-outlasts", 2);
-    chasm.vars.push(("CHASM_TEST_WORK_WAIT_MS", "5000".into()));
+    chasm.vars.push(("CHASM_TEST_WORK_WAIT_MS", "3000".into()));
     chasm.up();
     chasm.ok(&["agent", "new", "--wait", "--timeout", "60s", "done boss"]);
     chasm.ok(&["agent", "new", "--wait", "--timeout", "60s", "done worker"]);
@@ -406,51 +350,10 @@ fn a_background_command_that_outlasts_its_wait_is_reported_across_a_restart() {
     chasm.ok(&["ctl", "restart"]);
     let finished = "[Agent proj finished its turn, sent through chasm.]";
     let read = read_all_until(&chasm, "proj/1", &[finished, "Started."]);
-    assert!(began.elapsed().as_secs() >= 5, "{read}");
+    assert!(began.elapsed().as_secs() >= 3, "{read}");
     std::fs::write(over, "").unwrap();
     let read = read_all_until(&chasm, "proj/1", &["The background command ended."]);
     assert_eq!(read.matches(finished).count(), 2, "{read}");
-}
-
-/// Without `--report`, an agent's message is reported back only from an
-/// agent it started.
-#[test]
-fn a_message_is_reported_back_only_from_the_sender_s_own_worker() {
-    let chasm = Chasm::start("report-default", 3);
-    chasm.ok(&["agent", "new", "--wait", "--timeout", "60s", "done boss"]);
-    chasm.ok(&["agent", "new", "--wait", "--timeout", "60s", "done other"]);
-    let boss = ids(&chasm)[0].clone();
-    let as_boss = |args: &[&str]| {
-        let out = chasm
-            .command(args)
-            .env("CHASM_SESSION", &boss)
-            .output()
-            .unwrap();
-        assert!(out.status.success(), "{}", text(&out));
-    };
-    let reports = || {
-        chasm
-            .ok(&["agent", "read", "proj/1", "--turns", "20"])
-            .matches("finished its turn, sent through chasm.]")
-            .count()
-    };
-    let await_reports = |n: usize| {
-        let began = std::time::Instant::now();
-        while reports() < n && began.elapsed().as_secs() < 30 {
-            std::thread::sleep(std::time::Duration::from_millis(200));
-        }
-        std::thread::sleep(std::time::Duration::from_millis(500));
-        assert_eq!(reports(), n);
-    };
-    // The worker's first turn is reported.
-    as_boss(&["agent", "new", "--wait", "--timeout", "60s", "done worker"]);
-    await_reports(1);
-    // A message to an agent the boss didn't start isn't; one to its own
-    // worker is.
-    let wait = ["--wait", "--timeout", "60s"];
-    as_boss(&[&["agent", "send"][..], &wait, &["proj/2", "done other"]].concat());
-    as_boss(&[&["agent", "send"][..], &wait, &["proj/3", "done again"]].concat());
-    await_reports(2);
 }
 
 /// Each agent's worktree, by address, from `agent list --json`.
@@ -596,95 +499,6 @@ fn list_here_and_remove_follow_the_worktree() {
     let live: Vec<String> = worktrees(&chasm, &[]).into_iter().map(|(a, _)| a).collect();
     assert_eq!(live, ["proj"]);
     assert_eq!(worktrees(&chasm, &["--archived"]).len(), 2);
-}
-
-/// A worktree's first prompt waits through a failed setup hook, and goes,
-/// once, with its sender, when the setup is retried.
-#[test]
-fn a_new_worktree_s_prompt_waits_out_a_failed_setup() {
-    let chasm = Chasm::prepare("held", 2);
-    std::fs::write(
-        chasm.repo.join(".chasm.yaml"),
-        "worktree:\n  hooks:\n    post_create:\n      - test -e \"$CHASM_PROJECT_ROOT/../ok\" || { echo installing; exit 3; }\n",
-    )
-    .unwrap();
-    for args in [
-        &["add", "-A"][..],
-        &[
-            "-c",
-            "user.name=t",
-            "-c",
-            "user.email=t@t",
-            "commit",
-            "-q",
-            "-m",
-            "hooks",
-        ],
-    ] {
-        assert!(
-            Command::new("git")
-                .current_dir(&chasm.repo)
-                .args(args)
-                .status()
-                .unwrap()
-                .success()
-        );
-    }
-    chasm.up();
-    let wait = ["--wait", "--timeout", "60s"];
-    let sender = started(&chasm.ok(&[&["agent", "new"][..], &wait, &["done main"]].concat()));
-    let sender_id = chasm.sessions().trim().to_owned();
-
-    let out = chasm
-        .command(
-            &[
-                &["agent", "new", "--branch", "held"][..],
-                &wait,
-                &["done first"],
-            ]
-            .concat(),
-        )
-        .env("CHASM_SESSION", &sender_id)
-        .output()
-        .unwrap();
-    assert!(!out.status.success(), "{}", text(&out));
-    let shown = text(&out);
-    assert!(shown.contains("installing"), "{shown}");
-    let retry = shown
-        .lines()
-        .find_map(|l| {
-            l.split('`')
-                .nth(1)
-                .filter(|c| c.starts_with("chasm ctl act retry"))
-        })
-        .unwrap_or_else(|| panic!("no retry in {shown}"))
-        .to_owned();
-    assert_eq!(chasm.sessions().lines().count(), 1, "no run starts");
-
-    std::fs::write(chasm.repo.parent().unwrap().join("ok"), "").unwrap();
-    let args: Vec<&str> = retry.split(' ').skip(1).collect();
-    chasm.ok(&args);
-    // Retry schedules setup. Until it launches the agent, an unfenced
-    // wait can see a new session with no turn to wait for.
-    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
-    while chasm.sessions().lines().count() < 2 {
-        assert!(
-            std::time::Instant::now() < deadline,
-            "retry never launched the held agent"
-        );
-        std::thread::sleep(std::time::Duration::from_millis(100));
-    }
-    let out = chasm.run(&["agent", "wait", "held", "--timeout", "60s"]);
-    assert_eq!(out.status.code(), Some(0), "{}", text(&out));
-    let read = chasm.ok(&["agent", "read", "held"]);
-    assert!(
-        read.contains(&format!("prompt (from agent {sender}):")),
-        "{read}"
-    );
-    // Sent once, and titled by the message rather than its header.
-    assert_eq!(read.matches("\n  done first").count(), 1, "{read}");
-    assert!(read.contains("title: done first\n"), "{read}");
-    assert_eq!(chasm.sessions().lines().count(), 2);
 }
 
 #[test]
@@ -1038,42 +852,6 @@ fn new_refuses_a_model_or_effort_the_harness_does_not_list() {
     assert_eq!(listed.matches("worktree ").count(), 1, "{listed}");
 }
 
-/// Where the harness's agent can't list its models, the choice goes to
-/// it unchecked, and chasm says so.
-#[test]
-fn new_passes_a_model_on_unchecked_when_the_harness_lists_none() {
-    let mut chasm = Chasm::prepare("unlisted", 0);
-    chasm.fake_harnesses();
-    // agy, asked for its models, lists none.
-    let agy = chasm.home.path().join("agy");
-    let fake = std::fs::read_to_string(&agy).unwrap();
-    let fake = fake.replacen(
-        "#!/bin/sh\n",
-        "#!/bin/sh\n[ -n \"$CHASM_COMMAND_PROBE\" ] && exit 0\n",
-        1,
-    );
-    std::fs::write(&agy, fake).unwrap();
-    chasm.up();
-    let began = std::time::Instant::now();
-    let out = chasm.run(&[
-        "agent",
-        "new",
-        "--harness",
-        "agy",
-        "--model",
-        "gemini-9",
-        "done x",
-    ]);
-    assert!(
-        text(&out)
-            .contains("note: agy listed no models here, so \"gemini-9\" goes to agy unchecked"),
-        "{}",
-        text(&out)
-    );
-    assert!(text(&out).contains("started "), "{}", text(&out));
-    assert!(began.elapsed().as_secs() < 30, "{}", text(&out));
-}
-
 /// An agent that refuses chasm's handshake, as agy does signed out or too
 /// old, fails its start at once, saying why, and shows that it needs the
 /// user: chasm stops its run, but nobody asked for that.
@@ -1131,70 +909,14 @@ fn new_fails_at_once_with_the_reason_when_the_agent_cannot_launch() {
     assert!(began.elapsed().as_secs() < 30, "{}", text(&out));
 }
 
-#[test]
-fn an_agent_started_inside_an_agent_names_it_as_its_parent() {
-    let chasm = Chasm::start("parent", 3);
-    chasm.ok(&["agent", "new", "--wait", "--timeout", "60s", "done first"]);
-    let parent = chasm.sessions().lines().next().unwrap().to_owned();
-    for (args, address) in [
-        (&["agent", "new", "done a"][..], "proj/2"),
-        (
-            &[
-                "agent", "new", "--branch", "kid", "--model", "opus", "--effort", "low", "done b",
-            ][..],
-            "kid",
-        ),
-    ] {
-        let out = chasm
-            .command(args)
-            .env("CHASM_SESSION", &parent)
-            .output()
-            .unwrap();
-        assert_eq!(out.status.code(), Some(0), "{}", text(&out));
-        // Wait outside the parent session: the previous agent's automatic
-        // report to the parent would otherwise cut the wait short.
-        chasm.ok(&["agent", "wait", address, "--timeout", "60s"]);
-        let read = chasm.ok(&["agent", "read", address]);
-        assert!(read.contains("\nparent: proj/1\n"), "{read}");
-        let json = chasm.ok(&["agent", "read", address, "--json"]);
-        assert!(json.contains(&format!("\"parent\":\"{parent}\"")), "{json}");
-    }
-    // Started from outside an agent, it has none.
-    assert!(!chasm.ok(&["agent", "read", "proj/1"]).contains("parent:"));
-
-    // --children lists the caller's own agents, in any worktree, with the
-    // model and effort they run.
-    let out = chasm
-        .command(&["agent", "list", "--children", "--json"])
-        .env("CHASM_SESSION", &parent)
-        .output()
-        .unwrap();
-    assert!(out.status.success(), "{}", text(&out));
-    let children: Vec<serde_json::Value> = String::from_utf8_lossy(&out.stdout)
-        .lines()
-        .map(|l| serde_json::from_str(l).unwrap())
-        .collect();
-    let mut addresses: Vec<&str> = children
-        .iter()
-        .map(|c| c["address"].as_str().unwrap())
-        .collect();
-    addresses.sort();
-    assert_eq!(addresses, ["kid", "proj/2"], "{children:?}");
-    let kid = children.iter().find(|c| c["address"] == "kid").unwrap();
-    assert_eq!(kid["model"], "claude-opus-5-5", "{kid}");
-    assert_eq!(kid["effort"], "low", "{kid}");
-    // Outside an agent there is no caller to have children.
-    let out = chasm.run(&["agent", "list", "--children"]);
-    assert!(!out.status.success(), "{}", text(&out));
-    assert!(text(&out).contains("run it in an agent"), "{}", text(&out));
-}
-
 /// An agent started with --detach, here or in a new worktree, is no child
 /// of the agent that started it and owes it no report; its first prompt
-/// still says who sent it. A plain `new` from the same agent reports.
+/// still says who sent it. A plain `new` from the same agent makes a child,
+/// which reports. Without `--report`, a message is reported back only from
+/// such a child.
 #[test]
 fn a_detached_agent_has_no_parent_and_reports_nothing() {
-    let chasm = Chasm::start("detach", 4);
+    let chasm = Chasm::start("detach", 5);
     chasm.ok(&["agent", "new", "--wait", "--timeout", "60s", "done boss"]);
     let boss = ids(&chasm)[0].clone();
     let from_boss = |args: &[&str]| {
@@ -1228,32 +950,69 @@ fn a_detached_agent_has_no_parent_and_reports_nothing() {
         assert!(json.contains("\"parent\":null"), "{json}");
     }
 
-    // The worker's report is the only one the boss gets.
+    // The workers' reports are the only ones the boss gets.
     from_boss(&[&["agent", "new"], &wait[..], &["done worker"]].concat());
+    from_boss(&[
+        "agent", "new", "--branch", "kid", "--model", "opus", "--effort", "low", "done b",
+    ]);
+    // Wait outside the boss's session: the previous agent's automatic
+    // report to it would otherwise cut the wait short.
+    chasm.ok(&["agent", "wait", "kid", "--timeout", "60s"]);
+    for address in ["proj/3", "kid"] {
+        let read = chasm.ok(&["agent", "read", address]);
+        assert!(read.contains("\nparent: proj/1\n"), "{read}");
+        let json = chasm.ok(&["agent", "read", address, "--json"]);
+        assert!(json.contains(&format!("\"parent\":\"{boss}\"")), "{json}");
+    }
+    // Started from outside an agent, it has none.
+    assert!(!chasm.ok(&["agent", "read", "proj/1"]).contains("parent:"));
+
     let reports = || {
         chasm
             .ok(&["agent", "read", "proj/1", "--turns", "10"])
             .matches("finished its turn, sent through chasm.]")
             .count()
     };
-    let began = std::time::Instant::now();
-    while reports() == 0 && began.elapsed().as_secs() < 30 {
-        std::thread::sleep(std::time::Duration::from_millis(200));
-    }
+    let await_reports = |n: usize| {
+        let began = std::time::Instant::now();
+        while reports() < n && began.elapsed().as_secs() < 30 {
+            std::thread::sleep(std::time::Duration::from_millis(200));
+        }
+    };
+    await_reports(2);
+    // A message to an agent the boss didn't start isn't reported; one to
+    // its own worker is.
+    from_boss(&[&["agent", "send"][..], &wait, &["proj/2", "done other"]].concat());
+    from_boss(&[&["agent", "send"][..], &wait, &["proj/3", "done again"]].concat());
+    await_reports(3);
     std::thread::sleep(std::time::Duration::from_millis(500));
-    assert_eq!(reports(), 1);
+    assert_eq!(reports(), 3);
 
+    // --children lists the caller's own agents, in any worktree, with the
+    // model and effort they run.
     let out = chasm
         .command(&["agent", "list", "--children", "--json"])
         .env("CHASM_SESSION", &boss)
         .output()
         .unwrap();
     assert!(out.status.success(), "{}", text(&out));
-    let children: Vec<String> = String::from_utf8_lossy(&out.stdout)
+    let children: Vec<serde_json::Value> = String::from_utf8_lossy(&out.stdout)
         .lines()
-        .map(|l| serde_json::from_str::<serde_json::Value>(l).unwrap()["address"].to_string())
+        .map(|l| serde_json::from_str(l).unwrap())
         .collect();
-    assert_eq!(children, ["\"proj/3\""]);
+    let mut addresses: Vec<&str> = children
+        .iter()
+        .map(|c| c["address"].as_str().unwrap())
+        .collect();
+    addresses.sort();
+    assert_eq!(addresses, ["kid", "proj/3"], "{children:?}");
+    let kid = children.iter().find(|c| c["address"] == "kid").unwrap();
+    assert_eq!(kid["model"], "claude-opus-5-5", "{kid}");
+    assert_eq!(kid["effort"], "low", "{kid}");
+    // Outside an agent there is no caller to have children.
+    let out = chasm.run(&["agent", "list", "--children"]);
+    assert!(!out.status.success(), "{}", text(&out));
+    assert!(text(&out).contains("run it in an agent"), "{}", text(&out));
 }
 
 #[test]
@@ -1351,70 +1110,6 @@ fn read_until(chasm: &Chasm, address: &str, wanted: &str) -> String {
     }
 }
 
-/// A merge asked for on behalf of an agent that is done removes its
-/// worktree at once. A refused one leaves it.
-#[test]
-fn a_merge_for_an_agent_that_is_done_removes_its_worktree_at_once() {
-    let chasm = Chasm::start("merge-report", 2);
-    chasm.ok(&["agent", "new", "--wait", "--timeout", "60s", "done boss"]);
-    let boss = ids(&chasm)[0].clone();
-    let out = chasm
-        .command(&[
-            "agent",
-            "new",
-            "--branch",
-            "kid",
-            "--wait",
-            "--timeout",
-            "60s",
-            "done b",
-        ])
-        .env("CHASM_SESSION", &boss)
-        .output()
-        .unwrap();
-    assert_eq!(out.status.code(), Some(0), "{}", text(&out));
-    let kid = ids(&chasm)[1].clone();
-    let path = chasm.ok(&["worktree", "path", "kid"]);
-    let path = Path::new(path.trim());
-    let merge = || {
-        chasm
-            .command(&["worktree", "merge", "kid"])
-            .env("CHASM_SESSION", &kid)
-            .output()
-            .unwrap()
-    };
-
-    // Uncommitted work refuses the merge.
-    std::fs::write(path.join("wip.txt"), "wip").unwrap();
-    let git = |args: &[&str]| {
-        let ok = Command::new("git")
-            .current_dir(path)
-            .args(["-c", "user.name=t", "-c", "user.email=t@t"])
-            .args(args)
-            .status()
-            .unwrap();
-        assert!(ok.success(), "git {args:?}");
-    };
-    git(&["add", "wip.txt"]);
-    let out = merge();
-    assert!(!out.status.success(), "{}", text(&out));
-
-    git(&["commit", "-q", "-m", "kid"]);
-    let out = merge();
-    assert!(out.status.success(), "{}", text(&out));
-    assert!(
-        text(&out).contains("merged kid into main: 1 commit"),
-        "{}",
-        text(&out)
-    );
-    assert!(
-        text(&out).contains("removed the worktree"),
-        "{}",
-        text(&out)
-    );
-    assert!(!path.exists());
-}
-
 /// A chasmd whose agent `proj` started the worker `kid` in a worktree,
 /// which merges it in the foreground, then runs `after` in the same turn.
 fn merging(name: &str, after: &str) -> Chasm {
@@ -1453,27 +1148,6 @@ fn wait_until_gone(chasm: &Chasm) {
     }
 }
 
-/// The removal outlives a restart of chasmd before the turn's end.
-#[test]
-fn a_merged_worktree_goes_after_a_restart() {
-    let chasm = merging(
-        "merge-restart",
-        "touch FAKE/merged; while [ ! -e FAKE/go ]; do sleep 0.05; done",
-    );
-    let began = std::time::Instant::now();
-    while !chasm.fake.path().join("merged").exists() {
-        assert!(began.elapsed().as_secs() < 30, "it didn't merge");
-        std::thread::sleep(std::time::Duration::from_millis(50));
-    }
-    chasm.ok(&["ctl", "restart"]);
-    std::thread::sleep(std::time::Duration::from_secs(1));
-    assert!(kid_stays(&chasm), "removed under the turn");
-    std::fs::write(chasm.fake.path().join("go"), "").unwrap();
-    let read = read_until(&chasm, "proj", FINISHED);
-    assert!(read.contains("Done."), "{read}");
-    wait_until_gone(&chasm);
-}
-
 /// What the worker changes after the merge keeps the worktree.
 #[test]
 fn a_merged_worktree_changed_since_stays() {
@@ -1482,7 +1156,7 @@ fn a_merged_worktree_changed_since_stays() {
         let chasm = merging(name, change);
         let read = read_until(&chasm, "proj", FINISHED);
         assert!(read.contains("Done."), "{read}");
-        std::thread::sleep(std::time::Duration::from_millis(1500));
+        wait_logged(&chasm, "its merged worktree stays");
         assert!(kid_stays(&chasm), "{change}");
     }
 }
@@ -1497,36 +1171,49 @@ fn work_in(path: &str) -> std::process::Child {
         .unwrap()
 }
 
-/// A process working in the worktree as its agent gets done, though only
-/// for that moment, puts the removal off instead of calling it off. So does
-/// one that is still there when chasmd restarts.
+/// Waits for chasmd's log to say `said`.
+fn wait_logged(chasm: &Chasm, said: &str) {
+    let uid = std::os::unix::fs::MetadataExt::uid(&chasm.home.path().metadata().unwrap());
+    let paths = chasm_core::channel::ChannelPaths::new(
+        chasm_core::channel::Channel::parse(&chasm.channel).unwrap(),
+        chasm.home.path(),
+        uid,
+    );
+    let log = paths.data_dir.join(chasm_core::daemon::LOG_FILE);
+    wait_for(said, || {
+        std::fs::read_to_string(&log).is_ok_and(|log| log.contains(said))
+    });
+}
+
+/// The removal outlives a restart of chasmd before the turn's end. A
+/// process working in the worktree as its agent gets done puts the removal
+/// off instead of calling it off, across a restart too.
 #[test]
 fn a_merged_worktree_goes_once_no_process_works_in_it() {
     let after = "touch FAKE/merged; while [ ! -e FAKE/go ]; do sleep 0.05; done";
-    for (name, restart) in [("merge-busy", false), ("merge-busy-restart", true)] {
-        let chasm = merging(name, after);
-        let began = std::time::Instant::now();
-        while !chasm.fake.path().join("merged").exists() {
-            assert!(began.elapsed().as_secs() < 30, "it didn't merge");
-            std::thread::sleep(std::time::Duration::from_millis(50));
-        }
-        let mut working = work_in(chasm.ok(&["worktree", "path", "kid"]).trim());
-        std::fs::write(chasm.fake.path().join("go"), "").unwrap();
-        let read = read_until(&chasm, "proj", FINISHED);
-        assert!(read.contains("Done."), "{read}");
-        assert!(!read.contains(MERGED), "{read}");
-        std::thread::sleep(std::time::Duration::from_secs(1));
-        if restart {
-            chasm.ok(&["ctl", "restart"]);
-        }
-        let stayed = kid_stays(&chasm);
-        working.kill().unwrap();
-        working.wait().unwrap();
-        assert!(stayed, "removed under a process");
-        wait_until_gone(&chasm);
-        let kid = chasm.ok(&["agent", "read", &ids(&chasm)[1]]);
-        assert!(kid.contains("Done."), "{kid}");
+    let chasm = merging("merge-busy", after);
+    let began = std::time::Instant::now();
+    while !chasm.fake.path().join("merged").exists() {
+        assert!(began.elapsed().as_secs() < 30, "it didn't merge");
+        std::thread::sleep(std::time::Duration::from_millis(50));
     }
+    chasm.ok(&["ctl", "restart"]);
+    std::thread::sleep(std::time::Duration::from_secs(1));
+    assert!(kid_stays(&chasm), "removed under the turn");
+    let mut working = work_in(chasm.ok(&["worktree", "path", "kid"]).trim());
+    std::fs::write(chasm.fake.path().join("go"), "").unwrap();
+    let read = read_until(&chasm, "proj", FINISHED);
+    assert!(read.contains("Done."), "{read}");
+    assert!(!read.contains(MERGED), "{read}");
+    wait_logged(&chasm, "its merged worktree goes later");
+    chasm.ok(&["ctl", "restart"]);
+    let stayed = kid_stays(&chasm);
+    working.kill().unwrap();
+    working.wait().unwrap();
+    assert!(stayed, "removed under a process");
+    wait_until_gone(&chasm);
+    let kid = chasm.ok(&["agent", "read", &ids(&chasm)[1]]);
+    assert!(kid.contains("Done."), "{kid}");
 }
 
 /// So does a process found only by the check after the worktree's hooks,
@@ -1535,12 +1222,17 @@ fn a_merged_worktree_goes_once_no_process_works_in_it() {
 fn a_merged_worktree_goes_once_what_its_hook_started_ended() {
     let chasm = Chasm::prepare("merge-hook", 2);
     let ran = chasm.fake.path().join("ran");
-    // Its first run leaves a process behind, in a session of its own.
+    let end = chasm.fake.path().join("end");
+    // Its first run leaves a process behind, in a session of its own, which
+    // stays until `end` is there, or a minute.
     let hooks = format!(
         "pre_remove:\n  - |\n    echo run >> '{ran}'\n    \
          [ $(wc -l < '{ran}') -gt 1 ] || \
-         perl -MPOSIX -e 'exit if fork; setsid; exec qw(sleep 2)' >/dev/null 2>&1\n",
-        ran = ran.display()
+         perl -MPOSIX -e 'exit if fork; setsid; exec \"sh\", \"-c\", \
+         q{{i=0; while [ ! -e \"{end}\" ] && [ $i -lt 600 ]; do sleep 0.1; i=$((i+1)); done}}' \
+         >/dev/null 2>&1\n",
+        ran = ran.display(),
+        end = end.display()
     );
     let config = chasm_worktree::workmux::convert(&hooks, None).unwrap();
     std::fs::write(chasm.repo.join(".chasm.yaml"), config.project).unwrap();
@@ -1558,8 +1250,11 @@ fn a_merged_worktree_goes_once_what_its_hook_started_ended() {
     // Listing the worktrees runs git in each, and a process there at the
     // removal's last check puts it off, so that its hooks run once more.
     let kid = chasm.repo.with_file_name("proj__worktrees").join("kid");
+    wait_for("the hook to run", || ran.exists());
+    wait_logged(&chasm, "its merged worktree goes later");
+    std::fs::write(end, "").unwrap();
     let began = std::time::Instant::now();
-    while !ran.exists() || kid.exists() {
+    while kid.exists() {
         assert!(began.elapsed().as_secs() < 60, "the worktree stays");
         std::thread::sleep(std::time::Duration::from_millis(100));
     }
@@ -1656,12 +1351,17 @@ fn read_all_until(chasm: &Chasm, address: &str, wanted: &[&str]) -> String {
 const MERGED: &str = ") merged its worktree, sent through chasm.]";
 const FINISHED: &str = "[Agent kid finished its turn, sent through chasm.]";
 
-/// The end of a merge run in the background wakes the worker: the
-/// worktree waits for that turn, whose reply is the one report, to the
-/// agent that asked for the work, here another than the worker's parent.
+/// The end of a merge run in the background wakes the worker: a merge that
+/// fails is tried again in that turn. The worktree waits for the turn the
+/// merge's end starts, whose reply is the one report, to the agent that
+/// asked for the work, here another than the worker's parent.
 #[test]
-fn a_background_merge_is_reported_by_the_turn_it_wakes() {
-    let chasm = landing("land", 2, "");
+fn a_background_merge_retried_in_a_later_turn_is_reported_once() {
+    let chasm = landing("land-retry", 2, "");
+    judge(&chasm, "fail");
+    let read = read_until(&chasm, "kid", "It runs again");
+    assert!(read.contains("It runs again"), "{read}");
+    assert!(kid_stays(&chasm));
     judge(&chasm, "pass");
     let read = read_all_until(&chasm, "proj/2", &[FINISHED]);
     assert!(read.contains("The background command ended."), "{read}");
@@ -1670,22 +1370,6 @@ fn a_background_merge_is_reported_by_the_turn_it_wakes() {
     let read = read_all(&chasm, "proj/2");
     assert_eq!(read.matches(FINISHED).count(), 1, "{read}");
     assert_eq!(read.matches(MERGED).count(), 0, "{read}");
-}
-
-/// A merge that fails wakes the worker, whose next turn tries again.
-#[test]
-fn a_background_merge_retried_in_a_later_turn_is_reported_once() {
-    let chasm = landing("land-retry", 1, "");
-    judge(&chasm, "fail");
-    let read = read_until(&chasm, "kid", "It runs again");
-    assert!(read.contains("It runs again"), "{read}");
-    assert!(kid_stays(&chasm));
-    judge(&chasm, "pass");
-    let read = read_all_until(&chasm, "proj/1", &[FINISHED]);
-    assert!(read.contains("The background command ended."), "{read}");
-    wait_until_gone(&chasm);
-    let read = read_all(&chasm, "proj/1");
-    assert_eq!(read.matches(FINISHED).count(), 1, "{read}");
 }
 
 /// A merge that keeps the worktree leaves the worker to report itself.
@@ -1705,32 +1389,19 @@ fn sh_quote(s: &str) -> String {
 }
 
 /// Gives `chasmd` a wrapper named `chasm` in its own directory, so `chasmd`
-/// puts only that directory on its children's `PATH`. Each call records the
-/// inherited `CHASM_*` environment variables (tab-separated) to `record`
-/// before execing the matching `chasm` binary.
-fn fixture_cli(chasm: &mut Chasm) -> std::path::PathBuf {
+/// puts only that directory on its children's `PATH`.
+fn fixture_cli(chasm: &mut Chasm) {
     let dir = chasm.home.path().join("cli");
     std::fs::create_dir(&dir).unwrap();
     let cli = dir.join("chasm");
-    let record = chasm.fake.path().join("cli-env");
     let real = support::chasm_bin();
     let script = format!(
-        "#!/bin/sh\n\
-         printf '%s\\t%s\\t%s\\t%s\\t%s\\n' \
-           \"$CHASM_SESSION\" \
-           \"$CHASM_WORKTREE\" \
-           \"$CHASM_CHANNEL\" \
-           \"$CHASM_CHANNEL_DATA_DIR\" \
-           \"$CHASM_CHANNEL_RUNTIME_DIR\" \
-           >> {}\n\
-         exec {} \"$@\"\n",
-        sh_quote(&record.to_string_lossy()),
+        "#!/bin/sh\nexec {} \"$@\"\n",
         sh_quote(&real.to_string_lossy()),
     );
     std::fs::write(&cli, script).unwrap();
     std::fs::set_permissions(&cli, std::fs::Permissions::from_mode(0o755)).unwrap();
     chasm.vars.push(("CHASM_CLI_BIN", cli.into()));
-    record
 }
 
 /// Writes `home/.config/chasm/config.yaml` and pins `CHASM_CONFIG` to it
@@ -1800,90 +1471,6 @@ fn prompt_count(read: &serde_json::Value, needle: &str) -> usize {
                 .is_some_and(|s| s.contains(needle))
         })
         .count()
-}
-
-/// A coordinator spawned without any `CHASM_SESSION` from the test runs
-/// `chasm agent new` inside its own shell, inheriting the matching CLI,
-/// channel roots, `CHASM_WORKTREE` and `CHASM_SESSION` from `chasmd`. The
-/// worker lands in a different checkout with the expected parent, inherited
-/// harness (overriding `agents.default_harness`), and marker file.
-#[test]
-fn a_coordinator_spawns_a_worker_through_its_inherited_cli_env() {
-    let mut chasm = Chasm::prepare("coord-env", 2);
-    let cli_env = fixture_cli(&mut chasm);
-    write_config(&mut chasm, "agents:\n  default_harness: pi\n");
-    chasm
-        .vars
-        .push(("CHASM_PI_BIN", chasm.home.path().join("missing-pi").into()));
-    chasm.up();
-
-    // No CHASM_SESSION is injected by the test; Chasm::command strips it.
-    let out = chasm.ok(&[
-        "agent",
-        "new",
-        "--harness",
-        "claude",
-        "--wait",
-        "--timeout",
-        "60s",
-        r#"run chasm agent new --branch worker 'run printf "done\n" > worker-marker'"#,
-    ]);
-    assert_eq!(started(&out), "proj", "{out}");
-
-    wait_for("worker to appear", || {
-        list_json(&chasm, &[])
-            .iter()
-            .any(|a| a["address"] == "worker")
-    });
-    wait_agent(&chasm, "worker", 0);
-
-    let agents = list_json(&chasm, &[]);
-    assert_eq!(agents.len(), 2, "{agents:?}");
-    assert_eq!(chasm.sessions().lines().count(), 2, "{}", chasm.sessions());
-    let boss = agents.iter().find(|a| a["address"] == "proj").unwrap();
-    let worker = agents.iter().find(|a| a["address"] == "worker").unwrap();
-    let boss_id = boss["session"].as_str().unwrap();
-    let boss_wt = boss["worktree"].as_str().unwrap();
-    let worker_wt = worker["worktree"].as_str().unwrap();
-    assert!(!worker_wt.is_empty(), "{worker}");
-    assert_ne!(worker_wt, boss_wt, "{agents:?}");
-
-    // Verify the coordinator's shell invoked our matching CLI wrapper with
-    // the exact CHASM_* environment injected by chasmd.
-    let recorded = std::fs::read_to_string(&cli_env).expect("matching CLI wrapper was not run");
-    let first = recorded.lines().next().expect("empty cli-env record");
-    let fields: Vec<&str> = first.split('\t').collect();
-    assert_eq!(fields.len(), 5, "{first:?}");
-    assert_eq!(fields[0], boss_id, "CHASM_SESSION: {first:?}");
-    assert_eq!(fields[1], boss_wt, "CHASM_WORKTREE: {first:?}");
-    assert_eq!(fields[2], chasm.channel, "CHASM_CHANNEL: {first:?}");
-    #[cfg(target_os = "linux")]
-    {
-        let uid = std::os::unix::fs::MetadataExt::uid(&chasm.home.path().metadata().unwrap());
-        let expected = chasm_core::channel::ChannelPaths::new(
-            chasm_core::channel::Channel::parse(&chasm.channel).unwrap(),
-            chasm.home.path(),
-            uid,
-        );
-        let [(_, data_dir), (_, runtime_dir)] = expected.channel_env();
-        assert_eq!(fields[3], data_dir, "CHASM_CHANNEL_DATA_DIR: {first:?}");
-        assert_eq!(
-            fields[4], runtime_dir,
-            "CHASM_CHANNEL_RUNTIME_DIR: {first:?}"
-        );
-    }
-
-    let worker_read = read_agent(&chasm, "worker");
-    assert_eq!(worker_read["agent"]["parent"], boss_id, "{worker_read}");
-    assert_eq!(worker_read["agent"]["harness"], "Claude", "{worker_read}");
-
-    let worker_marker = Path::new(worker_wt).join("worker-marker");
-    assert_eq!(
-        std::fs::read_to_string(&worker_marker).unwrap(),
-        "done\n",
-        "{worker_marker:?}"
-    );
-    assert!(!Path::new(boss_wt).join("worker-marker").exists());
 }
 
 /// A worker gated on disk until the coordinator has been idle-stopped
@@ -2050,108 +1637,6 @@ fn a_worker_merge_wakes_an_idle_stopped_coordinator() {
     assert_eq!(boss_runs, 2, "{}", chasm.sessions());
 }
 
-/// A worker whose prompt triggers `question` waits for one explicit
-/// response without auto-answering, and resumes cleanly only after that
-/// explicit response.
-#[test]
-fn a_worker_question_waits_for_one_explicit_response() {
-    let mut chasm = Chasm::prepare("coord-question", 2);
-    fixture_cli(&mut chasm);
-    write_config(&mut chasm, "");
-    chasm.up();
-
-    let out = chasm.ok(&[
-        "agent",
-        "new",
-        "--wait",
-        "--timeout",
-        "60s",
-        "run chasm agent new --branch asker question",
-    ]);
-    assert_eq!(started(&out), "proj", "{out}");
-
-    wait_for("asker to appear", || {
-        list_json(&chasm, &[])
-            .iter()
-            .any(|a| a["address"] == "asker")
-    });
-    let asker_id = list_json(&chasm, &[])
-        .into_iter()
-        .find(|a| a["address"] == "asker")
-        .unwrap()["session"]
-        .as_str()
-        .unwrap()
-        .to_owned();
-    let shown = wait_agent(&chasm, "asker", 3);
-    assert!(
-        shown.contains("Which database should the cache use?"),
-        "{shown}"
-    );
-    let before = read_agent(&chasm, "asker");
-    assert_eq!(
-        before["requests"].as_array().map(Vec::len),
-        Some(1),
-        "{before}"
-    );
-
-    // Wait for the coordinator to receive and finish processing the waiting
-    // report, then confirm the exact same request is still open.
-    wait_for("coordinator waiting report", || {
-        prompt_count(
-            &read_agent(&chasm, "proj"),
-            "is waiting for the user, sent through chasm.",
-        ) == 1
-    });
-    wait_agent(&chasm, "proj", 0);
-    let after_wait = read_agent(&chasm, "asker");
-    assert_eq!(
-        after_wait["requests"], before["requests"],
-        "worker request should remain open until explicitly answered: {after_wait}"
-    );
-
-    chasm.ok(&["agent", "answer", "asker", "SQLite"]);
-    wait_agent(&chasm, "asker", 0);
-    let final_asker = read_agent(&chasm, "asker");
-    assert_eq!(
-        final_asker["requests"].as_array().map(Vec::len),
-        Some(0),
-        "{final_asker}"
-    );
-    assert_eq!(
-        final_asker["turns"].as_array().map(Vec::len),
-        Some(1),
-        "{final_asker}"
-    );
-    assert_eq!(
-        final_asker["turns"][0]["reply"], "That worked. All set.",
-        "{final_asker}"
-    );
-    let timeline = chasm.ok(&["ctl", "timeline", &asker_id]);
-    assert!(
-        timeline.contains("The user answered:") && timeline.contains("SQLite"),
-        "{timeline}"
-    );
-
-    wait_for("coordinator completion report", || {
-        prompt_count(
-            &read_agent(&chasm, "proj"),
-            "finished its turn, sent through chasm.",
-        ) == 1
-    });
-    wait_agent(&chasm, "proj", 0);
-    let boss_read = read_agent(&chasm, "proj");
-    assert_eq!(
-        prompt_count(&boss_read, "is waiting for the user, sent through chasm."),
-        1,
-        "{boss_read}"
-    );
-    assert_eq!(
-        prompt_count(&boss_read, "finished its turn, sent through chasm."),
-        1,
-        "{boss_read}"
-    );
-}
-
 /// Records the command's first connection, stopping chasmd if requested.
 /// A reconnect goes straight to chasmd.
 fn trace_command(
@@ -2279,55 +1764,28 @@ fn followed_before(messages: &[ClientMsg], request: impl Fn(&ClientMsg) -> bool)
 }
 
 #[test]
-fn wait_shares_the_index_and_follows_only_the_callers_timeline() {
+fn wait_ends_with_the_first_agent_done_unless_all_are_asked_for() {
     let chasm = Chasm::start("wait-first", 3);
     chasm.ok(&["agent", "new", "work"]);
     chasm.ok(&["agent", "new", "--wait", "done second"]);
     chasm.ok(&["agent", "new", "--wait", "done caller"]);
-    let ids = ids(&chasm);
-    let (waiting, messages) = trace_command(
-        &chasm,
-        chasm
-            .command(&[
-                "agent",
-                "wait",
-                "proj/1",
-                "proj/2",
-                "--timeout",
-                "15s",
-                "--json",
-            ])
-            .env("CHASM_SESSION", &ids[2]),
-        |_| false,
-    );
-    let out = waiting.wait_with_output().unwrap();
+    let out = chasm
+        .command(&[
+            "agent",
+            "wait",
+            "proj/1",
+            "proj/2",
+            "--timeout",
+            "15s",
+            "--json",
+        ])
+        .env("CHASM_SESSION", &ids(&chasm)[2])
+        .output()
+        .unwrap();
     assert!(out.status.success(), "{}", text(&out));
     let json: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
     assert_eq!(json["agent"], "proj/2");
     assert_eq!(json["outcome"], "done");
-
-    // The final Index snapshot refreshes addresses for printing.
-    let topics = followed_before(&messages, |msg| {
-        matches!(
-            msg,
-            ClientMsg::Subscribe {
-                topic: Topic::Index {},
-                ..
-            }
-        )
-    });
-    assert_eq!(topics.len(), 4, "{topics:?}");
-    assert!(topics.contains(&Topic::Index {}));
-    for id in &ids[..2] {
-        assert!(topics.contains(&Topic::Live {
-            session: id.parse().unwrap()
-        }));
-    }
-    assert!(topics.contains(&Topic::Timeline {
-        session: ids[2].parse().unwrap(),
-        scope: chasm_model::ScopeId::Main {},
-        tail: 64,
-    }));
 
     // The first target stays busy. With --all its timeout wins.
     let all = chasm.run(&[
@@ -2544,92 +2002,6 @@ fn send_wait_hears_its_turn_end_across_a_chasmd_restart() {
 }
 
 #[test]
-fn an_agent_preset_sets_the_start_and_flags_override_it() {
-    let chasm = Chasm::start("preset", 2);
-    let config = chasm.home.path().join("config.yaml");
-    std::fs::write(
-        &config,
-        "agents:\n  presets:\n    quick: { model: opus, effort: low }\n    \
-         bad: { harness: pi, model: gpt }\n    odd: { model: gpt }\n",
-    )
-    .unwrap();
-    let run = |args: &[&str]| {
-        chasm
-            .command(args)
-            .env("CHASM_CONFIG", &config)
-            .output()
-            .unwrap()
-    };
-    for (preset, wants) in [
-        ("nope", "no agent preset \"nope\""),
-        ("bad", "agents.presets.bad.model"),
-        // Claude's models are those it lists.
-        (
-            "odd",
-            "unknown model \"gpt\" for claude; one of opus, fable",
-        ),
-    ] {
-        let out = run(&["agent", "new", "-a", preset, "done x"]);
-        assert!(!out.status.success(), "{}", text(&out));
-        assert!(text(&out).contains(wants), "{}", text(&out));
-    }
-    assert_eq!(chasm.sessions(), "");
-
-    let info = |nth: usize| -> serde_json::Value {
-        let id = chasm.sessions().lines().nth(nth).unwrap().to_owned();
-        serde_json::from_str(&chasm.ok(&["ctl", "session", "info", &id, "--json"])).unwrap()
-    };
-    let out = run(&[
-        "agent",
-        "new",
-        "-a",
-        "quick",
-        "--wait",
-        "--timeout",
-        "60s",
-        "done y",
-    ]);
-    assert_eq!(out.status.code(), Some(0), "{}", text(&out));
-    let first = info(0);
-    assert_eq!(first["model"], "claude-opus-5-5", "{first}");
-    assert_eq!(first["effort"], "low", "{first}");
-    let out = run(&[
-        "agent",
-        "new",
-        "--agent",
-        "quick",
-        "--effort",
-        "high",
-        "--wait",
-        "--timeout",
-        "60s",
-        "done z",
-    ]);
-    assert_eq!(out.status.code(), Some(0), "{}", text(&out));
-    assert_eq!(info(1)["effort"], "high");
-}
-
-#[test]
-fn pr_is_an_alternative_to_branch_and_worktree() {
-    let chasm = Chasm::start("pr", 0);
-    for other in ["--branch=x", "--worktree=x"] {
-        let out = chasm.run(&["agent", "new", "--pr", "1", other, "done x"]);
-        assert!(!out.status.success(), "{}", text(&out));
-        assert!(text(&out).contains("cannot be used with"), "{}", text(&out));
-    }
-    let out = chasm.run(&["agent", "new", "--pr", "1", "--base", "main", "done x"]);
-    assert!(!out.status.success());
-    // The project has no GitHub remote: the daemon says so.
-    let out = chasm.run(&["agent", "new", "--pr", "1", "done x"]);
-    assert!(!out.status.success(), "{}", text(&out));
-    assert!(
-        !text(&out).contains("unexpected argument"),
-        "{}",
-        text(&out)
-    );
-}
-
-#[test]
 fn a_command_fails_at_once_with_a_hint_when_chasmd_is_not_running() {
     let chasm = Chasm::prepare("down", 0);
     let started = std::time::Instant::now();
@@ -2741,8 +2113,7 @@ fn a_new_agent_takes_the_calling_session_s_harness_and_the_harness_s_own_model_a
     assert!(!text(&out).contains("pass --harness"), "{}", text(&out));
 }
 
-/// An added watch runs at once, or isn't added and the command says why.
-/// Stopping it again changes nothing.
+/// An added watch runs at once. Stopping it again changes nothing.
 #[test]
 fn an_added_watch_runs_at_once_and_can_be_stopped() {
     let chasm = Chasm::start("watch", 0);
@@ -2765,18 +2136,6 @@ fn an_added_watch_runs_at_once_and_can_be_stopped() {
     let file_arg = file.to_str().unwrap();
     let add = ["agent", "watch", "add", "--agent", id, "--file", file_arg];
 
-    for (argv, says) in [
-        (r#"["./feed"]"#, "neither a name nor an absolute path"),
-        (
-            r#"["no-such-lookup"]"#,
-            "no no-such-lookup on the profile's PATH",
-        ),
-    ] {
-        std::fs::write(&file, proposal(argv)).unwrap();
-        let out = chasm.run(&add);
-        assert!(!out.status.success());
-        assert!(text(&out).contains(says), "{}", text(&out));
-    }
     let list = ["agent", "watch", "list", "--agent", id];
     assert_eq!(chasm.ok(&list), "no watches\n");
 

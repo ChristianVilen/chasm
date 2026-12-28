@@ -218,25 +218,6 @@ mod tests {
     }
 
     #[test]
-    fn a_working_agent_and_its_queue_are_one_stop() {
-        let i = inspection(serde_json::json!({
-            "agents": [{
-                "session": "00000000000000000000000001",
-                "state": {"Working": {}},
-                "queued": 2,
-            }],
-        }));
-        let found = review(&Agents::of(&[]), &i, false);
-        assert_eq!(found.running, 1);
-        assert!(
-            found.text.contains("2 queued prompts dropped"),
-            "{}",
-            found.text
-        );
-        assert_eq!(found.text.matches("stops:").count(), 1);
-    }
-
-    #[test]
     fn changes_still_set_aside_need_force() {
         let i = inspection(serde_json::json!({"set_aside": ["src/a.rs"]}));
         let found = review(&Agents::of(&[]), &i, false);

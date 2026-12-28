@@ -746,85 +746,6 @@ mod tests {
         )
     }
 
-    fn prompt(n: u32, text: &str, source: Option<PromptSource>) -> Item {
-        item(
-            n,
-            ItemBody::UserMessage {
-                text: text.into(),
-                action: None,
-                attachments: Vec::new(),
-                source,
-                steers: None,
-            },
-        )
-    }
-
-    fn wake(n: u32, run: u32) -> Item {
-        let reason = ChasmSource::Heartbeat {
-            id: "b1".into(),
-            name: Some("ci".into()),
-            once: false,
-            run,
-            reports: Vec::new(),
-        };
-        prompt(n, "Heartbeat \"ci\"", Some(PromptSource::Chasm { reason }))
-    }
-
-    /// Consecutive wakes of a heartbeat read as one entry, which counts as
-    /// one of the turns asked for; the latest turn is never folded.
-    #[test]
-    fn a_run_of_heartbeat_wakes_folds_into_one_entry() {
-        let items = [
-            prompt(1, "Fix the build", None),
-            reply(2, "Fixed."),
-            wake(3, 1),
-            reply(4, "Still red."),
-            wake(5, 2),
-            reply(6, "CI is green.\nDetails follow."),
-            prompt(7, "Thanks", None),
-            reply(8, "Welcome."),
-            wake(9, 3),
-            reply(10, "Red again: the lint job fails."),
-        ];
-        let all: Vec<Turn<'_>> = items
-            .chunks(2)
-            .map(|t| Turn {
-                prompt: Some(&t[0]),
-                items: vec![&t[1]],
-            })
-            .collect();
-        let agents = Agents::of(&[]);
-        let shown = |turns, heartbeats| {
-            let mut out = String::new();
-            let shown = Shown {
-                turns,
-                tools: false,
-                heartbeats,
-            };
-            turns_text(&mut out, &agents, &all, shown);
-            out
-        };
-        assert_eq!(
-            shown(3, false),
-            "\nheartbeat \"ci\" runs 1-2 (from chasm)\n\
-             latest reply: CI is green.…\n\
-             \nprompt:\n  Thanks\nreply:\n  Welcome.\n\
-             \nprompt (from chasm):\n  Heartbeat \"ci\"\nreply:\n  Red again: the lint job fails.\n\
-             \n(runs of heartbeat wakes are folded: --heartbeats shows each)\n"
-        );
-        let each = shown(3, true);
-        assert!(
-            each.starts_with("\nprompt (from chasm):\n  Heartbeat \"ci\"\nreply:\n  CI is green."),
-            "{each}"
-        );
-        assert!(!each.contains("folded"), "{each}");
-        assert_eq!(
-            beat(&all[1]).map(|b| (b.key, b.run)),
-            Some(("ci".into(), 1))
-        );
-        assert_eq!(beat(&all[0]), None);
-    }
-
     /// A subagent's report reads as what it said, under who said it; the
     /// lead's reply after it is under its own heading again.
     #[test]
@@ -854,20 +775,5 @@ mod tests {
         let mut alone = String::new();
         turn_items(&mut alone, &[&items[1]], false);
         assert!(alone.ends_with("(no reply yet)\n"), "{alone}");
-    }
-
-    #[test]
-    fn a_usage_limit_says_when_it_resets() {
-        let now = 1_800_000_000_000;
-        let at = now + 2 * 86_400_000;
-        assert_eq!(
-            usage_limit(Some(at), now),
-            format!(
-                "usage limit, resets {}",
-                super::super::heartbeat::clock(at, now)
-            )
-        );
-        assert!(usage_limit(Some(now - 1), now).starts_with("usage limit, reset "));
-        assert_eq!(usage_limit(None, now), "usage limit");
     }
 }

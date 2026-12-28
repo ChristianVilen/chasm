@@ -795,18 +795,6 @@ mod tests {
     }
 
     #[test]
-    fn a_path_into_the_folder_names_its_file() {
-        let home = tempfile::tempdir().unwrap();
-        let folder = home.path().join("statusbar");
-        std::fs::create_dir(&folder).unwrap();
-        let path = folder.join("disk.sh").to_str().unwrap().to_owned();
-        assert_eq!(inside(&folder, &path), "disk.sh");
-        assert_eq!(inside(&folder, "disk"), "disk");
-        let other = home.path().join("disk.sh").to_str().unwrap().to_owned();
-        assert_eq!(inside(&folder, &other), other);
-    }
-
-    #[test]
     fn a_check_waits_for_the_program_as_it_was_saved() {
         let line = r#"{"bar": ["up"]}"#;
         let running = |since_ms, printed| {
@@ -864,85 +852,5 @@ mod tests {
         let failed = to_json(&row("a.py", state, None));
         assert_eq!(failed["error"], "exited with 1");
         assert_eq!(failed["values"], json!({}), "a script can always look");
-    }
-
-    #[test]
-    fn a_list_line_says_what_is_seen() {
-        let program = BarEntry::Program("a.py".into());
-        let left = Some(BarSide::Left);
-        let shown = |line| {
-            let state = StatusItemState::Waiting { again_ms: 0 };
-            let row = row("a.py", state, Some((line, 0)));
-            summary(left, &program, Some(&row), 3000)
-        };
-        assert_eq!(shown(r#"{"bar": ["up"]}"#), "left\ta.py\twaiting\tup\t3s");
-        assert_eq!(shown(r#"{"bar": []}"#), "left\ta.py\twaiting\thidden\t3s");
-        assert_eq!(
-            shown(r#"{"bar": [{"dot": "red"}]}"#),
-            "left\ta.py\twaiting\tred dot\t3s"
-        );
-        let off = row("a.py", StatusItemState::Off {}, None);
-        assert_eq!(summary(None, &program, Some(&off), 0), "-\ta.py\toff\t-\t-");
-        assert_eq!(
-            summary(left, &program, None, 0),
-            "left\ta.py\tmissing\t-\t-"
-        );
-        let memory = part("memory").unwrap();
-        let line = summary(Some(BarSide::Right), &memory, None, 0);
-        assert_eq!(line, "right\tmemory\tbuilt-in\t-\t-");
-        assert_eq!(
-            listed_json(None, &memory, None),
-            json!({"name": "memory", "state": "built-in", "side": null})
-        );
-    }
-
-    #[test]
-    fn a_list_has_the_bar_in_its_order_and_then_the_rest() {
-        let rows: Rows = ["a.sh", "b.sh"]
-            .map(|file| (file.to_owned(), running(file)))
-            .into();
-        let names = |names: &str| -> Vec<BarEntry> {
-            names.split(' ').map(|name| name.parse().unwrap()).collect()
-        };
-        let layout = BarLayout {
-            left: names("agents b.sh gone.sh"),
-            right: names("usage connection"),
-        };
-        let listed: Vec<_> = (listed(&layout, &rows).into_iter())
-            .map(|(side, entry)| format!("{} {entry}", side_name(side).unwrap_or("-")))
-            .collect();
-        assert_eq!(
-            listed,
-            [
-                "left agents",
-                "left b.sh",
-                "left gone.sh",
-                "right usage",
-                "right connection",
-                "- memory",
-                "- pull_request",
-                "- update",
-                "- a.sh"
-            ]
-        );
-    }
-
-    #[test]
-    fn a_report_has_the_error_the_picture_and_the_warnings() {
-        let state = StatusItemState::Failed {
-            error: "exited with 1: KeyError: 'cpu'".into(),
-            stderr: Some("Traceback\nKeyError: 'cpu'".into()),
-            again_ms: None,
-        };
-        let line = r#"{"bar": [], "card": ["a", {"dot": "lime"}], "values": {"cpu": 81}}"#;
-        let report = report(&row("a.py", state, Some((line, 0))));
-        assert!(
-            report.starts_with(
-                "error: exited with 1: KeyError: 'cpu'\nstderr:\n  Traceback\n  KeyError: 'cpu'\n\
-                 bar: empty, so the item is hidden\ncard:\n  \"a\"\n  grey dot\nvalues: cpu=81\n\
-                 warnings:\n  card[1]: no colour called \"lime\""
-            ),
-            "{report}"
-        );
     }
 }

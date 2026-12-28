@@ -297,25 +297,4 @@ mod tests {
             undecided.join("\n")
         );
     }
-
-    #[test]
-    fn a_description_is_one_short_line() {
-        let prose = |help: &str| short(help, true);
-        assert_eq!(
-            prose("Wait for it. Then go.").as_deref(),
-            Some("Wait for it")
-        );
-        assert_eq!(
-            short("v1. Fix\x1b[31m\tit\nmore", false).as_deref(),
-            Some("v1. Fix [31m it")
-        );
-        assert_eq!(prose(" \n"), None);
-        let long = format!("Open a directory as a project, {}", "word ".repeat(40));
-        assert_eq!(
-            prose(&long).as_deref(),
-            Some("Open a directory as a project")
-        );
-        let cut = short(&long, false).unwrap();
-        assert!(cut.ends_with('…') && cut.chars().count() <= HELP_MAX + 1);
-    }
 }

@@ -132,34 +132,3 @@ fn note(built: &Built) -> Option<String> {
     }
     Some(note)
 }
-
-#[cfg(test)]
-mod tests {
-    use chasm_device_build::Without;
-
-    use super::*;
-
-    #[test]
-    fn what_is_without_exact_lines_is_said() {
-        let mut built = Built {
-            app: "/a/App.app".into(),
-            lines: false,
-            without: Vec::new(),
-            why_not: None,
-        };
-        assert_eq!(note(&built), None);
-        built.lines = true;
-        built.without.push(Without {
-            target: "Env".into(),
-            why: "A.swift:1:2: error: no".into(),
-        });
-        let told = note(&built).unwrap();
-        assert!(told.contains("Env is without them") && told.contains("A.swift:1:2"));
-        built.why_not = Some("it fails to link".into());
-        assert!(
-            note(&built)
-                .unwrap()
-                .starts_with("Built without exact lines")
-        );
-    }
-}

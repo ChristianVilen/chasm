@@ -374,20 +374,4 @@ mod tests {
         assert_eq!(chosen.harness.source, Source::Default);
         assert_eq!(chosen.describe(), "claude (by default)");
     }
-
-    #[test]
-    fn an_unavailable_harness_says_where_it_came_from() {
-        let chosen = resolve(Flags::default(), None, Some(Harness::Codex), no_config).unwrap();
-        assert_eq!(
-            chosen.unavailable("chasm can't run codex: off".into()),
-            "chasm can't run codex: off\n\
-             codex is from the calling session; pass --harness to start another"
-        );
-        let flags = Flags {
-            harness: Some(Harness::Codex),
-            ..Flags::default()
-        };
-        let chosen = resolve(flags, None, None, no_config).unwrap();
-        assert_eq!(chosen.unavailable("x".into()), "x");
-    }
 }

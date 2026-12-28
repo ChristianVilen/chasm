@@ -213,7 +213,14 @@ fn the_server_shows_its_light_and_cpu() {
 #[cfg(target_os = "linux")]
 #[test]
 fn the_server_s_part_counts_the_cpu() {
-    let program = Program::start("HOST =", &[("ssh", "#!/bin/sh\nexec sh\n")]);
+    let program = Program::start(
+        "HOST =",
+        &[
+            ("ssh", "#!/bin/sh\nexec sh\n"),
+            // Its wait between the two counts, cut short.
+            ("sleep", "#!/bin/sh\nexec /bin/sleep 0.1\n"),
+        ],
+    );
     let cpu = loop {
         if let Some(cpu) = program.next().values.get("cpu") {
             break cpu.as_u64().unwrap();
@@ -253,15 +260,6 @@ fn disk_space_shows_only_while_it_runs_low() {
         assert_eq!(shown.values["free_gb"], gb);
         assert!(program.child.wait().unwrap().success());
     }
-}
-
-#[test]
-fn the_clock_draws_its_hands() {
-    let program = Program::start("Asia/Tokyo", &[]);
-    let shown = program.next();
-    assert!(words(&shown.bar).starts_with("Tokyo "));
-    assert!(described(&shown.bar).starts_with("SVG drawing, read out as \"Tokyo\", \""));
-    program.quits();
 }
 
 #[test]

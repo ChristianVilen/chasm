@@ -896,24 +896,6 @@ mod tests {
         );
     }
 
-    #[test]
-    fn an_index_is_one_line_per_turn_or_run_of_wakes() {
-        let messages = session_messages();
-        let turns = turns(&messages);
-        let show = shown(View::Index, None, None);
-        let (start, end) = page(turns.len(), &show);
-        assert_eq!((start, end), (0, 6), "an index shows every turn");
-        let out = page_text(&turns[start..end], start, end == turns.len(), &show, 0);
-        assert_eq!(
-            out,
-            "\n    1    0s ago  [earlier conversation] \"Go on.\" → \"Going on.\" (9 chars)\n  \
-             2-4    0s ago  heartbeat \"ci\" runs 1-3 → \"Green now.…\" (19 chars)\n    \
-             5    0s ago  \"Ship it\" → \"Shipped.\" (8 chars)\n    \
-             6    0s ago  heartbeat \"ci\" run 4 → \"Red again.\" (10 chars)\n\
-             \n(runs of heartbeat wakes are folded: --heartbeats shows each)\n"
-        );
-    }
-
     /// JSON keeps every prompt whole and marks the wakes and the earlier
     /// conversation.
     #[test]

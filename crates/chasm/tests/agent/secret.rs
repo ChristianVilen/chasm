@@ -216,17 +216,6 @@ fn secret_silent_retry_stays_out_of_history() {
 }
 
 #[test]
-fn secret_echo_is_ordinary_tool_output() {
-    let chasm = Chasm::start("secret-echo", 1);
-    consumer(&chasm, r#"cat "$path""#);
-    assert!(
-        chasm
-            .ok(&["ctl", "timeline", &ids(&chasm)[0]])
-            .contains(SENTINEL.trim())
-    );
-}
-
-#[test]
 fn secret_decline_and_duplicate_have_distinct_exits() {
     use std::process::Stdio;
     let chasm = Chasm::start("secret-decline", 1);

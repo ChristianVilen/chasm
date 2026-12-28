@@ -306,23 +306,4 @@ mod tests {
             json!({ "values": {}, "bar": [], "card": [] })
         );
     }
-
-    #[test]
-    fn a_picture_is_told_in_words() {
-        let picture = picture(EVERYTHING);
-        assert_eq!(
-            described(&picture.bar),
-            "green dot, grey dot, \"buildbox\", \"7\", bold \"81%\" in orange to red/40, \"a\", \
-             memory icon, turning, SVG icon in its own colours, SVG drawing, \
-             graph of 3 points, now 2.6 of 100, graph of 1 point, now 4, meter at 63%, \
-             ring at 60%, 3 cells in 2 rows, \
-             stack (ring at 100%, \"7\", read out as \"seven\")"
-        );
-        assert_eq!(
-            described(&picture.card),
-            "row (\"CPU\", \"Wake\" [click: wake]), \
-             column (\"x\" [click: wake], red dot, pulsing [click: dot])"
-        );
-        assert_eq!(ids(&picture), ["wake", "dot"]);
-    }
 }

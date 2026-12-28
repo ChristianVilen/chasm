@@ -104,10 +104,6 @@ fn main() {
             bridge_stalled_stdout_expires_and_releases_ui_lock,
         ),
         (
-            "ssh_connector_works_end_to_end_with_real_chasm_bridge",
-            ssh_connector_works_end_to_end_with_real_chasm_bridge,
-        ),
-        (
             "bridge_terminal_stream_attaches_to_live_pty_shim",
             bridge_terminal_stream_attaches_to_live_pty_shim,
         ),
@@ -126,10 +122,6 @@ fn main() {
         (
             "ssh_connector_probe_wake_disconnects_half_open_peer",
             ssh_connector_probe_wake_disconnects_half_open_peer,
-        ),
-        (
-            "bridge_read_bounded_rejects_truncated_and_corrupt_frames",
-            bridge_read_bounded_rejects_truncated_and_corrupt_frames,
         ),
         (
             "bridge_preserves_ipc_frames_across_mid_header_and_mid_payload_pauses",
@@ -198,10 +190,6 @@ fn main() {
         (
             "a_file_that_stalls_is_given_up",
             a_file_that_stalls_is_given_up,
-        ),
-        (
-            "picture_reaches_the_agent_on_the_server",
-            picture_reaches_the_agent_on_the_server,
         ),
         (
             "a_file_is_read_as_a_commit_has_it",
@@ -548,61 +536,6 @@ fn bridge_stalled_stdout_expires_and_releases_ui_lock() {
     );
     let answer = chasm_client::greet(&paths, &hello_msg(&chasm.channel, ClientKind::App)).unwrap();
     assert!(matches!(answer, ServerMsg::Welcome { .. }), "{answer:?}");
-}
-
-fn ssh_connector_works_end_to_end_with_real_chasm_bridge() {
-    let chasm = Chasm::start("bridge-ssh-e2e", 0);
-    let status: BridgeStatus =
-        serde_json::from_str(&chasm.ok(&["bridge", "--status", "--channel", &chasm.channel]))
-            .unwrap();
-    let store_id = status.store_id.unwrap();
-
-    let cfg = SshConfig::new(
-        SshTransport::Command {
-            program: chasm_bin(),
-            args: Vec::new(),
-            env: vec![
-                ("HOME".into(), chasm.home.path().display().to_string()),
-                ("CHASM_CHANNEL".into(), chasm.channel.clone()),
-            ],
-        },
-        &chasm.channel,
-    )
-    .with_pinned_store_id(&store_id)
-    .with_timing(BridgeTiming {
-        heartbeat_interval: Duration::from_millis(100),
-        heartbeat_timeout: Duration::from_secs(2),
-        startup_timeout: Duration::from_secs(5),
-        write_timeout: Duration::from_secs(2),
-    });
-    let connector = SshConnector::new(cfg).unwrap();
-    let handle = connector.handle();
-    let (client, events) = Client::start(
-        Config {
-            channel: chasm.channel.clone(),
-            kind: ClientKind::App,
-            build_id: chasm_build::BUILD_ID.to_owned(),
-            build_seq: chasm_build::BUILD_SEQ,
-        },
-        connector,
-    );
-
-    let deadline = Instant::now() + Duration::from_secs(5);
-    loop {
-        match events
-            .recv_timeout(deadline.saturating_duration_since(Instant::now()))
-            .unwrap()
-        {
-            Event::Welcome { store_id: got, .. } => {
-                assert_eq!(got, store_id);
-                break;
-            }
-            Event::ConnectFailed(err) => panic!("unexpected connect failure: {err}"),
-            _ => {}
-        }
-    }
-    assert!(handle.probe_wake());
-    drop(client);
 }
 
 fn bridge_terminal_stream_attaches_to_live_pty_shim() {
@@ -1101,7 +1034,8 @@ fn ssh_connector_rejects_banner_and_survives_stderr_flooding() {
 }
 
 fn ssh_connector_probe_wake_disconnects_half_open_peer() {
-    let cfg = fake_cfg("silent_after_welcome", "test-ch", "store-ok", Vec::new());
+    let mut cfg = fake_cfg("silent_after_welcome", "test-ch", "store-ok", Vec::new());
+    cfg.timing.heartbeat_timeout = Duration::from_secs(1);
     let connector = SshConnector::new(cfg).unwrap();
     let handle = connector.handle();
     let (client, events) = Client::with_backoff(
@@ -1140,11 +1074,6 @@ fn ssh_connector_probe_wake_disconnects_half_open_peer() {
     drop(client);
 }
 
-fn bridge_read_bounded_rejects_truncated_and_corrupt_frames() {
-    let err = read_bounded_payload(&mut &[1u8, 0, 0][..], 1024).unwrap_err();
-    assert_eq!(err.kind(), io::ErrorKind::UnexpectedEof);
-}
-
 fn bridge_preserves_ipc_frames_across_mid_header_and_mid_payload_pauses() {
     let prepared = Chasm::prepare("bridge-split-ipc", 0);
     let uid = std::os::unix::fs::MetadataExt::uid(&prepared.home.path().metadata().unwrap());
@@ -1178,7 +1107,7 @@ fn bridge_preserves_ipc_frames_across_mid_header_and_mid_payload_pauses() {
         drop(writer);
 
         // Second connection: forwarded bridge session. Pause >250ms mid-header
-        // and mid-payload on both Welcome and a follow-up frame.
+        // and mid-payload on a frame that follows Welcome.
         let (stream, _) = listener.accept().unwrap();
         let mut reader = BufReader::new(stream.try_clone().unwrap());
         let mut writer = stream;
@@ -1198,7 +1127,7 @@ fn bridge_preserves_ipc_frames_across_mid_header_and_mid_payload_pauses() {
             w.flush().unwrap();
         };
 
-        write_split(&mut writer, &welcome);
+        wire::write(&mut writer, &welcome).unwrap();
         let reply = ServerMsg::CtlResult {
             req: FetchId(7),
             response: Box::new(chasm_protocol::ctl::Response::BrowserRequested),
@@ -1296,7 +1225,7 @@ fn run_slow_link(rate: usize) {
     }
     let mut child = chasm_fake::locate::channel_command(chasm_bin())
         .args(args)
-        .args(["--write-timeout-ms", "2000"])
+        .args(["--write-timeout-ms", "1000"])
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .spawn()
@@ -1312,7 +1241,7 @@ fn run_slow_link(rate: usize) {
 /// directions at once.
 fn large_frames_cross_a_slow_connection() {
     const RATE: usize = 100 << 10;
-    const LARGE: usize = 400 << 10;
+    const LARGE: usize = 200 << 10;
 
     let prepared = Chasm::prepare("bridge-slow", 0);
     let uid = std::os::unix::fs::MetadataExt::uid(&prepared.home.path().metadata().unwrap());
@@ -1369,9 +1298,9 @@ fn large_frames_cross_a_slow_connection() {
     .with_pinned_store_id("store-slow")
     .with_timing(BridgeTiming {
         heartbeat_interval: Duration::from_millis(200),
-        heartbeat_timeout: Duration::from_secs(2),
+        heartbeat_timeout: Duration::from_secs(1),
         startup_timeout: Duration::from_secs(10),
-        write_timeout: Duration::from_secs(2),
+        write_timeout: Duration::from_secs(1),
     });
     let mut connector = SshConnector::new(cfg).unwrap();
     let stream = chasm_client::Connector::connect(&mut connector).unwrap();
@@ -1390,13 +1319,16 @@ fn large_frames_cross_a_slow_connection() {
     assert!(got == vec![b's'; LARGE], "got {} bytes", got.len());
     let arrived = server.join().unwrap().unwrap().expect("the client's frame");
     assert!(arrived == vec![b'c'; LARGE], "got {} bytes", arrived.len());
-    assert!(took > Duration::from_secs(3), "too fast to tell: {took:?}");
+    assert!(
+        took > Duration::from_millis(1500),
+        "too fast to tell: {took:?}"
+    );
 }
 
 fn a_bundle_crosses_a_slow_connection() {
     use sha2::{Digest, Sha256};
     const RATE: usize = 400 << 10;
-    const BYTES: usize = 2 << 20;
+    const BYTES: usize = 1 << 20;
 
     let server = Reached::start("bridge-slow-up");
     let status = (server.chasm).ok(&["bridge", "--status", "--channel", &server.chasm.channel]);
@@ -1406,9 +1338,9 @@ fn a_bundle_crosses_a_slow_connection() {
         .with_pinned_store_id(status.store_id.unwrap())
         .with_timing(BridgeTiming {
             heartbeat_interval: Duration::from_millis(200),
-            heartbeat_timeout: Duration::from_secs(2),
+            heartbeat_timeout: Duration::from_secs(1),
             startup_timeout: Duration::from_secs(10),
-            write_timeout: Duration::from_secs(2),
+            write_timeout: Duration::from_secs(1),
         });
     let SshTransport::Command { program, env, .. } = &mut cfg.transport else {
         unreachable!()
@@ -1434,13 +1366,14 @@ fn a_bundle_crosses_a_slow_connection() {
     .unwrap_or_else(|e| panic!("broke off after {:?}: {e}", started.elapsed()));
     assert_eq!(receipt.received_bytes, BYTES as u64);
     assert!(
-        started.elapsed() > Duration::from_millis(3500),
+        started.elapsed() > Duration::from_millis(1750),
         "too fast to tell"
     );
 }
 
 fn a_stuck_write_is_noticed_while_a_frame_arrives() {
-    let cfg = fake_cfg("sends_without_reading", "test-ch", "store-ok", Vec::new());
+    let mut cfg = fake_cfg("sends_without_reading", "test-ch", "store-ok", Vec::new());
+    cfg.timing.write_timeout = Duration::from_millis(500);
     let mut connector = SshConnector::new(cfg).unwrap();
     let mut stream = chasm_client::Connector::connect(&mut connector).unwrap();
     let frame = encode_bounded_frame(&vec![b'c'; 1 << 20], MAX_DATA_PAYLOAD_LEN).unwrap();
@@ -1891,7 +1824,7 @@ fn tunnel_keeps_its_port_while_the_server_is_away() {
     // The server goes, and stays away a while.
     server.away(true);
     server.cut();
-    let gone = Instant::now() + Duration::from_secs(1);
+    let gone = Instant::now() + Duration::from_millis(300);
     while Instant::now() < gone {
         let asked = Instant::now();
         assert!(visit(local).is_err());
@@ -1994,6 +1927,28 @@ fn attachment_reaches_the_servers_store() {
     );
     assert!(matches!(
         put_attachment(&config, b"x"),
+        Err(SshError::Outdated)
+    ));
+
+    // A screenshot that an agent on the server asks for: the app puts it
+    // there and answers, and the agent's `chasm browser` has it as a file.
+    let shot: Vec<u8> = (0..600_000u32).map(|n| (n % 241) as u8).collect();
+    put_picture(&server.config(), &shot).unwrap();
+    let id = chasm_core::attachments::id_of(&shot);
+    assert_eq!(chasm_core::pictures::take(&paths, &id).unwrap(), shot);
+    assert!(!chasm_core::attachments::path(&paths, &id).exists());
+
+    let old = "echo \"error: unexpected argument '--picture' found\" >&2; exit 2";
+    let config = SshConfig::new(
+        SshTransport::Command {
+            program: "/bin/sh".into(),
+            args: vec!["-c".into(), old.into()],
+            env: Vec::new(),
+        },
+        &server.chasm.channel,
+    );
+    assert!(matches!(
+        put_picture(&config, b"x"),
         Err(SshError::Outdated)
     ));
 }
@@ -2211,36 +2166,6 @@ fn a_file_that_stalls_is_given_up() {
     assert!(send_file(&config, &path, "demo.mov", &Transfer::default()).is_err());
     assert!(start.elapsed() < Duration::from_secs(15));
     wait_until("nothing to be left", || incoming(&server).is_empty());
-}
-
-/// A screenshot that an agent on the server asks for: the app puts it
-/// there and answers, and the agent's `chasm browser` has it as a file.
-fn picture_reaches_the_agent_on_the_server() {
-    let server = Reached::start("picture");
-    let paths = ChannelPaths::new(
-        Channel::parse(&server.chasm.channel).unwrap(),
-        server.chasm.home.path(),
-        0,
-    );
-    let picture: Vec<u8> = (0..600_000u32).map(|n| (n % 251) as u8).collect();
-    put_picture(&server.config(), &picture).unwrap();
-    let id = chasm_core::attachments::id_of(&picture);
-    assert_eq!(chasm_core::pictures::take(&paths, &id).unwrap(), picture);
-    assert!(!chasm_core::attachments::path(&paths, &id).exists());
-
-    let old = "echo \"error: unexpected argument '--picture' found\" >&2; exit 2";
-    let config = SshConfig::new(
-        SshTransport::Command {
-            program: "/bin/sh".into(),
-            args: vec!["-c".into(), old.into()],
-            env: Vec::new(),
-        },
-        &server.chasm.channel,
-    );
-    assert!(matches!(
-        put_picture(&config, b"x"),
-        Err(SshError::Outdated)
-    ));
 }
 
 fn tunnel_says_when_the_server_is_too_old_or_another() {

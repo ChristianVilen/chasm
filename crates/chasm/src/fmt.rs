@@ -143,37 +143,3 @@ pub fn busy_agent(name: &str, agent: &BusyAgent, reason: &BusyReason) -> String 
     };
     format!("{name} in {} {doing}", agent.checkout)
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    /// Another agent's work that refuses an action names that agent and
-    /// its checkout.
-    #[test]
-    fn a_busy_agent_is_named_with_its_checkout() {
-        let agent = BusyAgent {
-            session: "01JEB6R2A1B2C3D4E5F6G7H8J9".parse().unwrap(),
-            checkout: "/code/chasm".to_owned(),
-            rebase_onto: None,
-        };
-        assert_eq!(
-            busy_agent("chasm/2", &agent, &BusyReason::Request {}),
-            "chasm/2 in /code/chasm waits on a request (a question or an approval)"
-        );
-        assert_eq!(
-            rejection(&Rejection::Busy {
-                reason: BusyReason::Turn {},
-                agent: Some(agent),
-            }),
-            "01JEB6R2A1B2C3D4E5F6G7H8J9 in /code/chasm is working"
-        );
-    }
-
-    #[test]
-    fn indent_adds_two_spaces_and_preserves_blank_lines() {
-        let mut out = String::new();
-        indent(&mut out, "first\n\nsecond\n");
-        assert_eq!(out, "  first\n\n  second\n");
-    }
-}

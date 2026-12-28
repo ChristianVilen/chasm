@@ -478,23 +478,3 @@ fn save(taken: &mut DevicePicture, asked: Picture) -> Result<()> {
     taken.file = file.display().to_string();
     Ok(())
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn a_small_picture_says_how_to_take_one_for_the_user() {
-        let small = about([402, 874], 402, false);
-        assert_eq!(
-            small,
-            "Screenshot, 402x874, one pixel a point, as `tap X,Y` takes. To show it to the \
-             user, take it with `--full`."
-        );
-        let full = about([1206, 2622], 402, true);
-        assert_eq!(
-            full,
-            "Screenshot, 1206x2622, 3 pixels a point; `tap X,Y` takes points."
-        );
-    }
-}

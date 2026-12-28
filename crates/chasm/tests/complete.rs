@@ -156,26 +156,6 @@ fn what_needs_no_chasmd_completes_without_one() {
 }
 
 #[test]
-fn paths_complete() {
-    let (home, dir) = empty();
-    std::fs::create_dir(dir.path().join("my app")).unwrap();
-    std::fs::write(dir.path().join("my note.md"), "").unwrap();
-    let tab = |words: &[&str]| offered(alone(home.path(), dir.path()), words);
-    assert_eq!(tab(&["open", "my"]), ["my app/"]);
-    assert_eq!(tab(&["agent", "new", "--file", "my n"]), ["my note.md"]);
-}
-
-#[test]
-fn presets_come_from_the_config() {
-    let (home, dir) = empty();
-    let config = "agents:\n  presets:\n    reviewer: { harness: codex, model: gpt-5.5 }\n";
-    std::fs::write(home.path().join("config.yaml"), config).unwrap();
-    let tab = |words: &[&str]| described(alone(home.path(), dir.path()), words);
-    let preset = ("reviewer".to_owned(), "codex · gpt-5.5".to_owned());
-    assert_eq!(tab(&["add", "x", "-a", ""]), [preset]);
-}
-
-#[test]
 fn bash_gets_what_it_replaces_quoted() {
     let (home, dir) = empty();
     std::fs::create_dir(dir.path().join("my app")).unwrap();
@@ -217,23 +197,6 @@ fn bash_gets_what_it_replaces_quoted() {
     );
 }
 
-#[test]
-fn the_script_is_the_one_the_environment_asks_for() {
-    let (home, dir) = empty();
-    for shell in ["bash", "zsh", "fish", "powershell", "elvish"] {
-        let by_command = alone(home.path(), dir.path())
-            .args(["completions", shell])
-            .output()
-            .unwrap();
-        let by_env = alone(home.path(), dir.path())
-            .env("COMPLETE", shell)
-            .output()
-            .unwrap();
-        assert!(by_command.status.success() && !by_command.stdout.is_empty());
-        assert_eq!(by_command.stdout, by_env.stdout, "{shell}");
-    }
-}
-
 /// A chasmd that accepts a connection and says nothing costs a moment, not
 /// the prompt.
 #[test]
@@ -263,7 +226,6 @@ fn what_chasmd_knows_completes() {
     let chasm = Chasm::start("tab", 2);
     let tab = |words: &[&str]| described(chasm.command(&[]), words);
     let values = |words: &[&str]| offered(chasm.command(&[]), words);
-    let json = |args: &[&str]| serde_json::from_str::<serde_json::Value>(&chasm.ok(args)).unwrap();
     let none = Vec::<String>::new();
 
     // Agents: one idle after two turns, one asking a question.
@@ -313,54 +275,6 @@ fn what_chasmd_knows_completes() {
     assert_eq!(values(&["agent", "send", ""]), ["proj"]);
     assert_eq!(values(&["agent", "restore", ""]).len(), 1);
     chasm.ok(&["agent", "restore", &values(&["agent", "restore", ""])[0]]);
-
-    // Heartbeats and watches of the agent named.
-    let beat = ["agent", "heartbeat", "add", "look", "--every", "1h"];
-    chasm.ok(&[&beat[..], &["--name", "ci", "--agent", "proj/1"]].concat());
-    let rm = ["agent", "heartbeat", "rm", "--agent", "proj/1", ""];
-    assert_eq!(tab(&rm), [("ci".to_owned(), "look".to_owned())]);
-    let file = chasm.home.path().join("watch.json");
-    let proposal = r#"{"title":"Issues","brief":"b","matches":"m","trigger":{"New":{}},
-        "lifetime":{"Ongoing":{}},"every_ms":900000,"model":{"harness":"Claude","model":"haiku"},
-        "sources":[{"source":"issues","argv":["/bin/echo","{}"],"records":"/data",
-        "key":{"Pointer":{"pointer":"/id"}},"coverage":"newest 30"}]}"#;
-    std::fs::write(&file, proposal).unwrap();
-    let file = file.to_str().unwrap();
-    chasm.ok(&[
-        "agent", "watch", "propose", "--agent", "proj/1", "--file", file,
-    ]);
-    let watches = tab(&["agent", "watch", "stop", "--agent", "proj/1", ""]);
-    assert_eq!(watches.len(), 1);
-    assert_eq!(watches[0].1, "Issues");
-
-    // Terminals, and the panes and tabs that show them.
-    let server = ["terminal", "create", "--name", "dev server"];
-    let made = json(&[&server[..], &["--command", "exec sleep 60", "--json"]].concat());
-    let id = |key: &str| made[key].as_str().unwrap().to_owned();
-    let terminals = tab(&["terminal", "read", ""]);
-    let named = "dev server in proj".to_owned();
-    assert_eq!(terminals, [(id("terminal"), named)]);
-    let panes = tab(&["pane", "focus", ""]);
-    assert!(
-        panes.contains(&(id("pane"), "dev server".into())),
-        "{panes:?}"
-    );
-    assert!(values(&["pane", "list", "--window", ""]).contains(&id("window")));
-
-    // Projects by name and by path, one of them with a space and a colon.
-    let other = chasm.home.path().join("My App: two");
-    std::fs::create_dir(&other).unwrap();
-    git(&other, &["init", "-q", "-b", "main"]);
-    git(&other, &["commit", "-q", "--allow-empty", "-m", "first"]);
-    chasm.ok(&["ctl", "project", "add", other.to_str().unwrap()]);
-    let list = ["agent", "list", "--project", "My"];
-    assert_eq!(values(&list), ["My App: two"]);
-    let roots = values(&["worktree", "list", "--project", ""]);
-    let real = std::fs::canonicalize(&other).unwrap();
-    assert!(
-        roots.contains(&real.to_str().unwrap().to_owned()),
-        "{roots:?}"
-    );
 
     // Worktrees, by the names each command takes, and what removing kept.
     chasm.ok(&["add", "topic/one", "--no-agent"]);

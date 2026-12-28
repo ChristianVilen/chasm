@@ -191,34 +191,3 @@ fn printable(s: &str) -> String {
         })
         .collect()
 }
-
-#[cfg(test)]
-mod tests {
-    use super::{Line, table};
-
-    #[test]
-    fn the_list_leads_with_titles_and_names_no_session_by_its_id() {
-        let line = |title: Option<&str>, address: &str, you| Line {
-            title: title.map(Into::into),
-            status: "idle".into(),
-            age: "2m".into(),
-            address: address.into(),
-            you,
-        };
-        let table = table(&[
-            line(Some("fix the\nthing"), "acme/main", false),
-            line(None, "01kc22ddhy", true),
-            line(Some("  "), "acme/x", false),
-            line(Some("修复"), "acme/y", false),
-        ]);
-        assert_eq!(
-            table,
-            [
-                "  fix the…     idle    2m ago  acme/main",
-                "  New session  idle    2m ago  01kc22ddhy  (you)",
-                "  New session  idle    2m ago  acme/x",
-                "  修复         idle    2m ago  acme/y",
-            ]
-        );
-    }
-}

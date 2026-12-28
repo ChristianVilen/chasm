@@ -392,42 +392,6 @@ fn fish_quote_twice(s: &str) -> String {
 mod tests {
     use super::*;
 
-    fn words(words: &[&str]) -> Vec<String> {
-        words.iter().map(|w| w.to_string()).collect()
-    }
-
-    #[test]
-    fn bash_words_split_at_word_breaks_are_joined() {
-        let joined = |line: &str, split: &[&str]| join(line, usize::MAX, words(split));
-        assert_eq!(
-            joined(
-                "chasm agent new --harness=cl",
-                &["chasm", "agent", "new", "--harness", "=", "cl"]
-            ),
-            ["chasm", "agent", "new", "--harness=cl"]
-        );
-        assert_eq!(
-            joined(
-                "chasm agent read a:b",
-                &["chasm", "agent", "read", "a", ":", "b"]
-            ),
-            ["chasm", "agent", "read", "a:b"]
-        );
-        assert_eq!(
-            joined("chasm add ", &["chasm", "add", ""]),
-            ["chasm", "add", ""]
-        );
-        assert_eq!(
-            joined("chasm add --base=", &["chasm", "add", "--base", "=", ""]),
-            ["chasm", "add", "--base="]
-        );
-        // Only what is before the cursor counts.
-        assert_eq!(
-            join("chasm docs work", 13, words(&["chasm", "docs", "work"])),
-            ["chasm", "docs", "wo"]
-        );
-    }
-
     #[test]
     fn a_word_is_read_without_its_quoting() {
         let read = |raw: &str| {

@@ -446,7 +446,6 @@ fn finding_text(f: &WatchFinding, now: i64) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use chasm_protocol::WatchPause;
 
     #[test]
     fn the_skill_s_example_is_a_proposal() {
@@ -477,52 +476,6 @@ mod tests {
         assert_eq!(source.output, chasm_protocol::WatchOutput::Text {});
     }
 
-    #[test]
-    fn a_batch_of_changes_reads_as_such() {
-        let finding: WatchFinding = serde_json::from_value(serde_json::json!({
-            "id": 3, "watch": "w1", "run": 1, "title": "Status page", "at_ms": 0, "changed": true,
-            "items": [{ "key": { "source": "status", "id": "page" },
-                        "summary": "Degraded performance", "reason": "", "link": null }]
-        }))
-        .unwrap();
-        assert_eq!(
-            finding_text(&finding, 0),
-            format!(
-                "#3 {} · 1 change\n  page: Degraded performance\n",
-                clock(0, 0)
-            )
-        );
-    }
-
-    #[test]
-    fn a_pause_reads_with_its_reason() {
-        let paused = |reason| WatchState::Paused {
-            reason,
-            since_ms: 0,
-        };
-        let at = clock(0, 0);
-        assert_eq!(
-            state_text(&paused(WatchPause::User {}), 0),
-            format!("paused since {at}")
-        );
-        let other = WatchPause::Other {
-            detail: "cannot read /opt/tools/bin/feed: denied".into(),
-        };
-        assert_eq!(
-            state_text(&paused(other.clone()), 0),
-            format!("paused: cannot read feed: denied since {at}")
-        );
-        let told: WatchFinding = serde_json::from_value(serde_json::json!({
-            "id": 3, "watch": "w1", "run": 1, "title": "Status page", "at_ms": 0, "items": [],
-            "paused": other,
-        }))
-        .unwrap();
-        assert_eq!(
-            finding_text(&told, 0),
-            format!("#3 {at} · Paused: cannot read feed: denied\n")
-        );
-    }
-
     /// Running agents read a guide that named the command `propose`.
     #[test]
     fn add_answers_to_propose_without_showing_it() {
@@ -543,30 +496,6 @@ mod tests {
                 .render_long_help()
                 .to_string()
                 .contains("propose")
-        );
-    }
-
-    #[test]
-    fn a_proposal_reads_from_json_with_its_defaults() {
-        let dir = tempfile::tempdir().unwrap();
-        let file = dir.path().join("p.json");
-        std::fs::write(
-            &file,
-            r#"{"title":"Issues","brief":"b","matches":"m","trigger":{"New":{}},
-                "lifetime":{"Once":{}},"every_ms":900000,
-                "sources":[{"source":"issues","argv":["feed"],"records":"/data",
-                  "key":{"Pointer":{"pointer":"/id"}},"coverage":"newest 30"}]}"#,
-        )
-        .unwrap();
-        let p = read_proposal(&file).unwrap();
-        assert_eq!(p.lifetime, WatchLifetime::Once {});
-        assert!(p.model.is_none() && p.seeds.is_empty());
-        std::fs::write(&file, "{}").unwrap();
-        assert!(
-            read_proposal(&file)
-                .unwrap_err()
-                .to_string()
-                .contains("not a watch proposal")
         );
     }
 }

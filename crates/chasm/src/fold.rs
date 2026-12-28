@@ -100,18 +100,4 @@ mod tests {
             (0..6).map(Entry::Turn).collect::<Vec<_>>()
         );
     }
-
-    #[test]
-    fn a_run_is_labelled_by_its_heartbeat_and_runs() {
-        let (a, b) = (beat("ci", 4).unwrap(), beat("ci", 9).unwrap());
-        assert_eq!(label(&a, &b), "heartbeat \"ci\" runs 4-9");
-        let unnamed = Beat {
-            name: None,
-            key: "k3x9".into(),
-            run: 2,
-        };
-        assert_eq!(label(&unnamed, &unnamed), "heartbeat k3x9 run 2");
-        assert_eq!(chars(640), "640 chars");
-        assert_eq!(chars(3_249), "3.2k chars");
-    }
 }

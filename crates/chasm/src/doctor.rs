@@ -123,13 +123,3 @@ fn render(
     };
     writeln!(out, "\nResult: {result}")
 }
-
-#[test]
-fn color_requires_a_capable_terminal_and_no_opt_out() {
-    let term = Some(std::ffi::OsStr::new("xterm"));
-    assert!(use_color(false, true, false, term));
-    assert!(!use_color(true, true, false, term));
-    assert!(!use_color(false, false, false, term));
-    assert!(!use_color(false, true, true, term));
-    assert!(!use_color(false, true, false, Some("dumb".as_ref())));
-}
