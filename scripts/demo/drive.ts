@@ -61,6 +61,10 @@ export async function drive(command: Driving, options: Options): Promise<void> {
   switch (command) {
     case "front":
       if (options.visible) return control(size ? `front ${size}` : "front");
+      if (options.active || options.inactive) {
+        if (size) await ask(`size ${size}`);
+        return control(options.active ? "active" : "inactive");
+      }
       return control(size ? `size ${size}` : "frame");
     case "keys":
       return ask(`keys ${args.join(" ")}`);

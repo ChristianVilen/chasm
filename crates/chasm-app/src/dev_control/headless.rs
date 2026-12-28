@@ -6,7 +6,10 @@ use std::time::{Duration, Instant};
 
 use super::ScreenFrame;
 use anyhow::{Context, Result, bail};
-use gpui::{AnyWindowHandle, App, AsyncApp, HeadlessAppContext, Pixels, Size, Window};
+use gpui::{
+    AnyWindowHandle, App, AppContext as _, AsyncApp, HeadlessAppContext, Pixels, Size, Window,
+    WindowOptions,
+};
 
 fn context() -> HeadlessAppContext {
     HeadlessAppContext::with_platform(
@@ -75,6 +78,57 @@ pub(super) fn resize(window: &mut Window, size: Size<Pixels>, cx: &mut App) {
     if window.mouse_position() != pointer {
         window.simulate_mouse_move(pointer, cx);
     }
+}
+
+/// Has GPUI's test platform make `window` the active one, or not, and waits
+/// until the window's observers were told.
+pub(super) async fn set_active(
+    window: AnyWindowHandle,
+    active: bool,
+    cx: &mut AsyncApp,
+) -> Result<()> {
+    let (was, pointer) = window.update(cx, |_, window, _| {
+        (window.is_window_active(), window.mouse_position())
+    })?;
+    if was == active {
+        return Ok(());
+    }
+    // The platform takes the state from a window only to give it to another.
+    let other = if active {
+        None
+    } else {
+        let options = WindowOptions {
+            focus: false,
+            show: false,
+            ..Default::default()
+        };
+        Some(cx.open_window(options, |_, cx| cx.new(|_| gpui::Empty))?)
+    };
+    let next = other.map_or(window, Into::into);
+    next.update(cx, |_, window, _| window.activate_window())?;
+    let mut waited = Duration::ZERO;
+    let changed = loop {
+        if window.update(cx, |_, window, _| window.is_window_active())? == active {
+            break true;
+        }
+        if waited >= super::FRAME_TIMEOUT {
+            break false;
+        }
+        cx.background_executor().timer(super::TICK).await;
+        waited += super::TICK;
+    };
+    if let Some(other) = other {
+        other.update(cx, |_, window, _| window.remove_window())?;
+    }
+    if !changed {
+        bail!("the window did not change");
+    }
+    // The change moved the pointer to (0, 0), as in `resize`.
+    window.update(cx, |_, window, cx| {
+        if window.mouse_position() != pointer {
+            window.simulate_mouse_move(pointer, cx);
+        }
+    })
 }
 
 pub(super) fn request_frame(window: AnyWindowHandle, cx: &mut AsyncApp) -> Result<()> {

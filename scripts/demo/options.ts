@@ -30,6 +30,8 @@ export interface Options {
   control: boolean;
   dryRun: boolean;
   visible: boolean;
+  active: boolean;
+  inactive: boolean;
   asText: boolean;
   paused: boolean;
   /** An __inner run of a temporary fixture, which goes with it. */
@@ -58,6 +60,8 @@ const FLAGS = {
   "--headless": "headless",
   "--dry-run": "dryRun",
   "--visible": "visible",
+  "--active": "active",
+  "--inactive": "inactive",
   "--as-text": "asText",
   "--paused": "paused",
   "--hold": "hold",
@@ -102,7 +106,7 @@ export function parse(given: string[]): Options {
   const options: Options = {
     command: "run", given, args: [],
     headless: false, build: true, control: false, dryRun: false, visible: false, asText: false, paused: false,
-    hold: false, remote: false, local: false, foreground: false, detach: false,
+    active: false, inactive: false, hold: false, remote: false, local: false, foreground: false, detach: false,
     state: "", size: "", scale: "", scenario: "lab", clock: "", scenes: "", leaving: "", binaries: "", story: "",
     every: "0",
   };
@@ -143,7 +147,8 @@ function valid(o: Options): boolean {
   const routing = o.remote || o.local || o.foreground || o.detach;
   return (
     (o.size === "" || ["front", "shot", "shoot"].includes(command)) &&
-    (!o.visible || command === "front") &&
+    (!(o.visible || o.active || o.inactive) || command === "front") &&
+    Number(o.visible) + Number(o.active) + Number(o.inactive) <= 1 &&
     (o.leaving === "" || command === "reap") &&
     (o.binaries === "" || (command === "run" && o.local)) &&
     (!o.dryRun || command === "down" || command === "reap") &&

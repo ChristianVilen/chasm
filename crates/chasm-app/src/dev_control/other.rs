@@ -18,6 +18,10 @@ pub(super) fn request_frame(_window: AnyWindowHandle, _cx: &mut AsyncApp) -> Res
     bail!(UNSUPPORTED)
 }
 
+pub(super) async fn set_active(_: AnyWindowHandle, _: bool, _: &mut AsyncApp) -> Result<()> {
+    bail!(UNSUPPORTED)
+}
+
 pub(super) fn float(_window: &Window) -> Result<()> {
     bail!(UNSUPPORTED)
 }

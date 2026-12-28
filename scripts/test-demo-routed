@@ -40,6 +40,11 @@ fixture="$(sed -n 's/^fixture=//p' "$state/routed.env")"
 
 [[ "$("$demo" front --state "$state" --size 1360x860)" == *"frame=1360x860"*"visible=false"* ]] ||
   fail "expected a hidden 1360x860 window"
+for option in active inactive; do
+  want=$([[ $option == active ]] && echo true || echo false)
+  [[ "$("$demo" front --state "$state" "--$option")" == *"visible=false active=$want "* ]] ||
+    fail "expected a hidden window after front --$option"
+done
 "$demo" click-id --state "$state" history
 "$demo" wait-id --state "$state" history-close
 "$demo" keys --state "$state" escape

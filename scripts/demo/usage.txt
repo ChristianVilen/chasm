@@ -12,7 +12,7 @@ Usage:
   scripts/demo-app trigger --state DIR CAUSE [SESSION]
   scripts/demo-app trigger --state DIR MOMENT
   scripts/demo-app trigger --state DIR inbox
-  scripts/demo-app front --state DIR [--size WxH] [--visible]
+  scripts/demo-app front --state DIR [--size WxH] [--visible|--active|--inactive]
   scripts/demo-app keys --state DIR KEY...
   scripts/demo-app move --state DIR X Y [cmd|shift|alt]
   scripts/demo-app click --state DIR X Y [right|middle|double|triple] [cmd|shift|alt]
@@ -306,6 +306,12 @@ permission:
                window's number, size and scale. The window stays hidden;
                with --visible, it floats above other apps' windows, for a
                user who wants to watch (`back` hides it again).
+               With --active, the app sees its hidden window become the
+               active one, as when the user turns to it, and with
+               --inactive no longer: for what waits for that, such as
+               marking a chat as read. Only on Linux, so in routed demos.
+               A window starts inactive, also after quitting and starting
+               the app or `reopen`.
   keys         Type each KEY into the window, e.g. `ctrl-f w`, `escape`,
                `shift-c` (GPUI keystroke syntax), as a press and a release.
                Put `--` before a KEY that starts with -.

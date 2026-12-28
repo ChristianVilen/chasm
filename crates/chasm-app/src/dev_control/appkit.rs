@@ -44,6 +44,11 @@ pub(super) fn resize(window: &mut Window, size: Size<Pixels>, _: &mut App) {
     window.resize(size);
 }
 
+/// AppKit has one key window, which stays the user's.
+pub(super) async fn set_active(_: AnyWindowHandle, _: bool, _: &mut AsyncApp) -> Result<()> {
+    bail!("only the headless Linux demo can change whether its window is active")
+}
+
 /// Floats `window` above normal windows and orders it to the front.
 pub(super) fn float(window: &Window) -> Result<()> {
     let ns_window = ns_window(window)?;

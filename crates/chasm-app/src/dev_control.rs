@@ -20,6 +20,9 @@
 //!   visible. With `passthrough`, the real pointer's clicks go to the
 //!   windows beneath it, though GPUI still sees it move over the window.
 //!   With `corner`, the window moves to the bottom right of its screen.
+//! - `active` and `inactive`, headless on Linux only, make the window the
+//!   one with the keyboard, or not, with the events a real change has, and
+//!   answer what `info` does once a frame was drawn since.
 //! - `back` hides the window again and gives it back the real pointer.
 //! - `keys KEY...` types each key ([`Keystroke::parse`]'s syntax, e.g.
 //!   `ctrl-f w`) as a press and a release, a frame apart.
@@ -106,7 +109,8 @@
 //!   width=<points> height=<points> scale=<backing scale> visible=<bool>
 //!   active=<bool>`: the frame, title bar included, in screen points from
 //!   the main screen's top left, then the content's size; active is
-//!   whether the window has the keyboard, which the requests leave alone.
+//!   whether the window has the keyboard, which only `active` and
+//!   `inactive` change.
 
 use chasm_core::ipc::{IpcListener, IpcStream};
 use std::io::{BufRead, BufReader, Read, Write};
@@ -398,6 +402,11 @@ async fn run(line: &str, window: AnyWindowHandle, cx: &mut AsyncApp) -> Result<S
         (Some("back"), []) => {
             window.update(cx, |_, window, _| hide(window))??;
             Ok(String::new())
+        }
+        (Some(state @ ("active" | "inactive")), []) => {
+            platform::set_active(window, state == "active", cx).await?;
+            drawn(window, cx).await?;
+            info(window, cx)
         }
         (Some("size"), [dims]) => {
             let content = parse_size(dims)?;
@@ -937,6 +946,7 @@ async fn run(line: &str, window: AnyWindowHandle, cx: &mut AsyncApp) -> Result<S
         (Some("info"), []) => info(window, cx),
         _ => bail!(
             "unknown request {line:?}; one of: frame, size WxH, front [WxH] [passthrough] [corner], \
+             active, inactive, \
              back, capture PATH (with demo-capture), capture-keys DIR N KEY... (with demo-capture), \
              keys KEY..., badge, move X Y, click X Y [right|double|triple], wait-id ID, click-id ID, \
              scroll X Y DX DY COUNT INTERVAL_MS, type INTERVAL_MS KEY..., \
