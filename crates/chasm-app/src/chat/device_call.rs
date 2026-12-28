@@ -20,7 +20,7 @@ use crate::shell::MomentPicture;
 use crate::style::{self, Pressable as _, Typed as _};
 use crate::sync::{Lease, SyncHub};
 
-/// The card's height, in design pixels: the same before its picture comes.
+/// The card's height, in design pixels: the same with and without a picture.
 const HEIGHT: f32 = 84.;
 
 /// The chat asks its host to show its worktree's device as it was at a time
@@ -305,20 +305,42 @@ impl ChatView {
             }
             _ => "Look back at this moment on the device".into(),
         };
+        // A box only for a picture: one on its way holds its place, shaped
+        // as a phone's screen, so what is said of it stays put as it comes.
+        let slot = || {
+            div()
+                .flex_none()
+                .h_full()
+                .w(style::r(56.))
+                .flex()
+                .items_center()
+                .justify_center()
+        };
+        let boxed = || {
+            slot()
+                .rounded(style::radius::R4)
+                .overflow_hidden()
+                .border(px(1.))
+                .border_color(style::border())
+                .bg(style::well())
+        };
         let picture = match then.still {
-            MomentPicture::There(image) => img(image)
-                .size_full()
-                .object_fit(ObjectFit::Contain)
-                .into_any_element(),
-            other => icon(
-                match other {
-                    MomentPicture::KeptOut(_) => Icon::Lock,
-                    _ => Icon::Device,
-                },
-                style::icon::I14,
-            )
-            .text_color(style::faint())
-            .into_any_element(),
+            MomentPicture::There(image) => {
+                Some(boxed().child(img(image).size_full().object_fit(ObjectFit::Contain)))
+            }
+            MomentPicture::KeptOut(_) => {
+                Some(boxed().child(icon(Icon::Lock, style::icon::I14).text_color(style::faint())))
+            }
+            MomentPicture::Coming => Some(
+                slot().child(
+                    div()
+                        .h_full()
+                        .w(style::r(33.))
+                        .rounded(style::radius::R4)
+                        .bg(style::well()),
+                ),
+            ),
+            MomentPicture::None => None,
         };
         let line = |text: String, color| {
             div()
@@ -344,21 +366,7 @@ impl ChatView {
                 .tinted()
                 .tooltip_beside(move |_, cx| crate::tooltip::text(tip.clone(), cx))
                 .on_click(cx.listener(move |_, _: &ClickEvent, _, cx| cx.emit(ShowOnDevice(at))))
-                .child(
-                    div()
-                        .flex_none()
-                        .h_full()
-                        .w(style::r(56.))
-                        .flex()
-                        .items_center()
-                        .justify_center()
-                        .rounded(style::radius::R4)
-                        .overflow_hidden()
-                        .border(px(1.))
-                        .border_color(style::border())
-                        .bg(style::well())
-                        .child(picture),
-                )
+                .children(picture)
                 .child(
                     div()
                         .flex_1()

@@ -224,24 +224,39 @@ impl ChatView {
                 } else {
                     name_of(title)
                 }
-            }))
-            .child(match shown.arg {
-                // The header already names the work, or its details are below.
-                None => div().flex_1().into_any_element(),
-                Some(arg) if open || still => {
-                    selectable_summary_of(arg, self.select_at(ix, 1)).into_any_element()
-                }
-                Some(arg) => summary_of(arg).into_any_element(),
+            }));
+        // How a call went, and in how long, is left out before its argument
+        // is cut to nothing; what is asked of the user and what an edit
+        // changed stay.
+        let gives_way = state != ToolState::Waiting && diffed.is_none();
+        let annotation = annotation
+            .flex_none()
+            .when(left_running.is_some(), |d| {
+                d.debug_selector(|| "tool-left-running".to_owned())
             })
-            .children(command)
-            .child(
-                annotation
-                    .flex_none()
-                    .when(left_running.is_some(), |d| {
-                        d.debug_selector(|| "tool-left-running".to_owned())
-                    })
-                    .beside(style::ty::CAPTION, style::ty::LABEL),
-            );
+            .beside(style::ty::CAPTION, style::ty::LABEL);
+        let header = match shown.arg {
+            // The header already names the work, or its details are below.
+            None => header
+                .child(div().flex_1())
+                .children(command)
+                .child(annotation),
+            Some(arg) => {
+                let shown = match open || still {
+                    true => selectable_summary_of(arg.clone(), self.select_at(ix, 1)),
+                    false => summary_of(arg.clone()),
+                };
+                match gives_way {
+                    false => header.child(shown).children(command).child(annotation),
+                    true => {
+                        let shown = div().child(shown);
+                        let after = (command.map(IntoElement::into_any_element).into_iter())
+                            .chain([annotation.into_any_element()]);
+                        header.child(before_the_rest(&arg, shown, after))
+                    }
+                }
+            }
+        };
         let mut card = div()
             .flex()
             .flex_col()

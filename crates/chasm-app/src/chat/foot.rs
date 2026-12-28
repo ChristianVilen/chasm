@@ -4,13 +4,17 @@
 //! that says only "Standard", then the effort's and the mode's labels,
 //! each for a short one, then the effort pill with any other speed pill,
 //! and the mode pill (⇧⇥ still steps through the modes), unless it
-//! bypasses permissions, which always shows. Past the last step the model's name
-//! is cut short; its mark and chevron stay.
+//! bypasses permissions, which always shows, then the context's percentage,
+//! its ring staying. Past that the model's name is cut short, and where not
+//! even a few letters of it show it goes whole; its mark and chevron stay.
 
 use std::cell::Cell;
 use std::rc::Rc;
 
-use gpui::{App, Bounds, EntityId, FontWeight, IntoElement, Pixels, Window, canvas, prelude::*};
+use chasm_protocol::LiveSnapshot;
+use gpui::{
+    App, Bounds, Context, EntityId, FontWeight, IntoElement, Pixels, Window, canvas, prelude::*,
+};
 
 use super::ChatView;
 use crate::pickers::PillText;
@@ -35,15 +39,20 @@ pub(super) enum Squeeze {
     NoEffort,
     /// The mode pill goes.
     NoMode,
+    /// The context's ring stands without its percentage.
+    NoPercent,
+    /// The model's mark stands without its name.
+    NoName,
 }
 
-const STEPS: [Squeeze; 6] = [
+const STEPS: [Squeeze; 7] = [
     Squeeze::Notes,
     Squeeze::Standard,
     Squeeze::Effort,
     Squeeze::Mode,
     Squeeze::NoEffort,
     Squeeze::NoMode,
+    Squeeze::NoPercent,
 ];
 
 /// A setting pill's chevron, and its gap, in design px.
@@ -60,14 +69,19 @@ pub(super) fn model_min(menu: bool) -> f32 {
     MODEL_CHROME + if menu { MODEL_MENU } else { 0. }
 }
 
+/// The narrowest a model's name is read at, cut short.
+const FEW_LETTERS: f32 = 32.;
+
 /// Between a pill and its note, and between pills.
 const NOTE_GAP: f32 = 6.;
+/// Between the context's ring and its percentage.
+const PERCENT_GAP: f32 = 5.;
 const PILL_GAP: f32 = 4.;
 
 /// The least squeeze that fits pills `need` design px wide in `room`,
 /// `savings` being what each step gives back, in order. The last step
 /// when none fits: what is left, the model's name gives up.
-pub(super) fn squeeze(room: f32, need: f32, savings: [f32; 6]) -> Squeeze {
+pub(super) fn squeeze(room: f32, need: f32, savings: [f32; 7]) -> Squeeze {
     if need <= room {
         return Squeeze::None;
     }
@@ -78,7 +92,7 @@ pub(super) fn squeeze(room: f32, need: f32, savings: [f32; 6]) -> Squeeze {
             return step;
         }
     }
-    Squeeze::NoMode
+    Squeeze::NoPercent
 }
 
 impl PillText {
@@ -97,20 +111,24 @@ impl PillText {
     }
 }
 
-/// The foot row's room for its pills, in design px, as last laid out.
+/// The foot row's room for its pills, in design px, as last laid out with
+/// the context's percentage showing.
 #[derive(Clone, Default)]
 pub(super) struct Room(Rc<Cell<Option<f32>>>);
 
 impl Room {
-    /// Records the row's room as it is laid out, drawing `view` again
-    /// when it changed.
-    pub fn track(&self, view: EntityId) -> impl IntoElement {
+    /// Records the row's room as it is laid out, less the `freed` that a
+    /// hidden percentage left it, drawing `view` again when it changed.
+    fn track(&self, view: EntityId, freed: f32) -> impl IntoElement + use<> {
         let room = self.0.clone();
         canvas(
             move |bounds: Bounds<Pixels>, window: &mut Window, _: &mut App| {
                 let zoom = window.rem_size() / chasm_ui::tokens::REM;
-                let width = f32::from(bounds.size.width) / zoom;
-                if room.replace(Some(width)) != Some(width) {
+                let width = f32::from(bounds.size.width) / zoom - freed;
+                // Less than a pixel is rounding, which would have a hidden
+                // percentage and a shown one take turns.
+                if room.get().is_none_or(|old| (old - width).abs() >= 1.) {
+                    room.set(Some(width));
                     window.on_next_frame(move |_, cx| cx.notify(view));
                 }
             },
@@ -121,19 +139,45 @@ impl Room {
     }
 }
 
+/// The room the context's percentage takes beside its ring.
+fn percent_width(live: Option<&LiveSnapshot>, window: &Window) -> f32 {
+    live.and_then(|l| super::meta::context_percent(&l.state))
+        .map_or(0., |percent| {
+            let text = format!("{percent}%");
+            PERCENT_GAP + text_width(window, &text, style::ty::CAPTION)
+        })
+}
+
+fn text_width(window: &Window, text: &str, size: style::ty::Type) -> f32 {
+    crate::sidebar::text_width(window, text, size, FontWeight::NORMAL).ceil()
+}
+
 impl ChatView {
+    /// What tracks the foot's room, its pills squeezed as `squeeze` says.
+    pub(super) fn foot_room_probe(
+        &self,
+        squeeze: Squeeze,
+        window: &Window,
+        cx: &Context<Self>,
+    ) -> impl IntoElement + use<> {
+        let freed = match squeeze >= Squeeze::NoPercent {
+            true => percent_width(self.live_ref(cx), window),
+            false => 0.,
+        };
+        self.foot_room.track(cx.entity_id(), freed)
+    }
+
     /// How much the foot's pills give up to fit the room they had last
     /// frame; nothing before the foot is laid out.
     pub(super) fn foot_squeeze(&self, window: &Window, cx: &App) -> Squeeze {
         let Some(room) = self.foot_room.0.get() else {
             return Squeeze::None;
         };
-        let width = |text: &str, size| {
-            crate::sidebar::text_width(window, text, size, FontWeight::NORMAL).ceil()
-        };
+        let width = |text: &str, size| text_width(window, text, size);
         let mut need = 0.;
         let mut pills: usize = 0;
-        let mut savings = [0.; 6];
+        let mut savings = [0.; 7];
+        let mut name_width = 0.;
         let mut note = |note: Option<&str>, need: &mut f32| {
             if let Some(note) = note {
                 let w = NOTE_GAP + width(note, style::ty::CAPTION);
@@ -147,7 +191,8 @@ impl ChatView {
                 true => super::meta::LISTING_MODEL,
                 false => view.now.as_deref().unwrap_or(DEFAULT_MODEL),
             };
-            need += MODEL_CHROME + width(name, style::ty::LABEL);
+            name_width = width(name, style::ty::LABEL);
+            need += MODEL_CHROME + name_width;
             if menu {
                 need += MODEL_MENU;
             }
@@ -168,7 +213,7 @@ impl ChatView {
                 SETTING_CHROME,
             ),
         ];
-        let mut shorter = [0.; 6];
+        let mut shorter = [0.; 7];
         for (step, hide, text, chrome) in settings {
             let Some(text) = text else { continue };
             pills += 1;
@@ -191,7 +236,13 @@ impl ChatView {
             *saving += more;
         }
         need += PILL_GAP * pills.saturating_sub(1) as f32;
-        squeeze(room, need, savings)
+        savings[6] = percent_width(self.live_ref(cx), window);
+        let squeezed = squeeze(room, need, savings);
+        let name_room = room + name_width - (need - savings.iter().sum::<f32>());
+        match squeezed == Squeeze::NoPercent && name_room < name_width.min(FEW_LETTERS) {
+            true => Squeeze::NoName,
+            false => squeezed,
+        }
     }
 }
 

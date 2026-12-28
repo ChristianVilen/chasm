@@ -1875,14 +1875,19 @@ impl Shell {
         // It opens the menu that hands the agent over to another harness.
         let harness = agent.map(|a| {
             let model = chat.and_then(|c| c.read(cx).model_name(cx));
+            let name = a.harness.display_name();
             div()
                 .id(SharedString::from(format!("header-harness-{id}")))
-                .min_w_0()
+                // Its mark stays; a name there is no room for wraps below
+                // the line, which is all that shows.
+                .min_w(style::r(14. + 2. * 4.))
                 .flex_shrink(100.)
+                .h(style::ty::LABEL.line)
                 .overflow_hidden()
                 .flex()
-                .items_center()
-                .gap(style::space::S6)
+                .flex_wrap()
+                .content_start()
+                .gap_x(style::space::S6)
                 .px(style::space::S4)
                 .mx(-style::space::S4)
                 .rounded(style::radius::R4)
@@ -1900,15 +1905,19 @@ impl Shell {
                     style::ty::LABEL,
                     cx,
                 ))
-                .child(div().min_w_0().truncate().child(a.harness.display_name()))
-                .children(model.map(|m| {
-                    div()
-                        .min_w_0()
-                        .flex_shrink(100.)
-                        .truncate()
-                        .text_color(style::faint())
-                        .child(m)
-                }))
+                .child(div().flex_none().child(name))
+                .children(
+                    model
+                        .clone()
+                        .map(|m| div().flex_none().text_color(style::faint()).child(m)),
+                )
+                .tooltip_beside(move |_, cx| {
+                    let text = match &model {
+                        Some(model) => format!("{name} {model}"),
+                        None => name.to_owned(),
+                    };
+                    crate::tooltip::text(text, cx)
+                })
         });
         // An agent that bypasses permissions, or will, says so beside it.
         let bypass = chat.and_then(|c| {

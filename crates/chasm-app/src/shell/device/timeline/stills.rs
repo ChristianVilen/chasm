@@ -26,7 +26,9 @@ pub(crate) enum MomentPicture {
     There(Arc<RenderImage>),
     /// It was left out of the recording on purpose, and why.
     KeptOut(gpui::SharedString),
-    /// There is none, or not yet.
+    /// It is being looked for.
+    Coming,
+    /// There is none.
     #[default]
     None,
 }
@@ -55,8 +57,12 @@ pub(crate) fn then(path: &str, wall_ms: u64, cx: &mut App) -> Then {
     if !ask(&key, cx) {
         return Then::default();
     }
-    keep(key, Then::default(), cx);
-    Then::default()
+    let coming = Then {
+        still: MomentPicture::Coming,
+        crash: None,
+    };
+    keep(key, coming.clone(), cx);
+    coming
 }
 
 /// Makes room for `key` in place of what was asked for longest ago.
@@ -210,9 +216,14 @@ mod work {
                 found,
             };
             let story = (age > WRITTEN).then(|| self.story(&key, now)).flatten();
+            // Long after the time, a run that isn't there never will be.
+            let settled = age > WRITTEN + GIVE_UP.as_millis() as u64;
+            let none = Then::default();
             let Some(story) = story else {
-                if since.elapsed() < GIVE_UP {
+                if since.elapsed() < GIVE_UP && !settled {
                     self.waiting.push(again(found));
+                } else if found.is_none() {
+                    let _ = self.found.try_send((key, none));
                 }
                 return;
             };
@@ -221,6 +232,8 @@ mod work {
             let Some(still) = found.or_else(|| self.still(&story, key.1)) else {
                 if since.elapsed() < GIVE_UP {
                     self.waiting.push(again(None));
+                } else {
+                    let _ = self.found.try_send((key, Then { crash, ..none }));
                 }
                 return;
             };

@@ -241,6 +241,44 @@ pub(in crate::chat::rows) fn foldable(
         .on_click(on_click)
 }
 
+/// How many of a command's letters show before what is said after it gives
+/// way.
+const READABLE: usize = 24;
+/// The width of a letter of a command's type, in design px.
+const MONO_CHAR: f32 = 7.;
+
+/// `command`, whose text is `text`, with each of `after` beside it while
+/// the command's first letters fit too. What doesn't fit wraps below the
+/// line, which is all that shows.
+pub(in crate::chat) fn before_the_rest(
+    text: &str,
+    command: Div,
+    after: impl IntoIterator<Item = AnyElement>,
+) -> Div {
+    let readable = text.chars().take(READABLE).count() as f32 * MONO_CHAR;
+    div()
+        .flex_1()
+        .min_w_0()
+        // As high as the tallest that may follow, a button.
+        .h(style::height::H22)
+        .overflow_hidden()
+        .flex()
+        .flex_wrap()
+        .items_center()
+        .content_start()
+        .gap_x_2()
+        .child(
+            command
+                .flex_grow(1.)
+                .flex_basis(style::r(readable))
+                .min_w_0()
+                .h_full()
+                .flex()
+                .items_center(),
+        )
+        .children(after)
+}
+
 pub(crate) fn ellipsis(text: impl Into<SharedString>) -> Div {
     div()
         .min_w_0()

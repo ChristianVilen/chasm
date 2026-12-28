@@ -53,7 +53,9 @@ use thought::*;
 use tool::*;
 use tool::{card::*, input::*, title::*};
 
-pub(super) use frame::{DOT, centered, column, plain, row_gap, running_for, toggle, whole_secs};
+pub(super) use frame::{
+    DOT, before_the_rest, centered, column, plain, row_gap, running_for, toggle, whole_secs,
+};
 pub(crate) use frame::{ellipsis, fold_header};
 pub(crate) use notice::{context_row, context_text};
 use prompt::Sender;
