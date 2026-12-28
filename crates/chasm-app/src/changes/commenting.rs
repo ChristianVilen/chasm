@@ -238,11 +238,12 @@ impl ChangesView {
             Some(at) => {
                 self.settling = None;
                 self.went_to = None;
-                self.list.scroll_to_reveal_item(at)
+                self.bring_draft(at);
             }
             None => self.go_to_draft(cx),
         }
         self.nudged += 1;
+        self.go_on_writing(cx);
         window.focus(&self.editor_focus, cx);
         cx.notify();
     }

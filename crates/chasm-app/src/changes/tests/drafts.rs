@@ -31,9 +31,19 @@ fn show(
 
 /// Answers the patch of a.txt asked for in the scope shown.
 pub(super) fn patched_a(view: &Entity<ChangesView>, lines: &[&str], cx: &mut VisualTestContext) {
+    patched_at(view, 0, lines, cx);
+}
+
+/// Answers the patch asked for of the file at `index`.
+fn patched_at(
+    view: &Entity<ChangesView>,
+    index: usize,
+    lines: &[&str],
+    cx: &mut VisualTestContext,
+) {
     cx.run_until_parked();
     let req = view.read_with(cx, |view, _| {
-        let want = view.patch_want(0);
+        let want = view.patch_want(index);
         (view.asked.iter())
             .find(|a| Some(&a.what) == want.as_ref())
             .map(|a| a.id)
@@ -182,6 +192,76 @@ fn a_half_written_comment_brought_back_is_written_on(cx: &mut TestAppContext) {
     view.read_with(cx, |view, cx| {
         assert_eq!(view.editor.read(cx).text(), "half a thought!");
     });
+}
+
+/// A click on a line of another file while a comment is unfinished brings that
+/// one back. Its box shows, and takes what is typed, also before its file is
+/// read, as after a start.
+#[gpui::test]
+fn what_is_typed_goes_only_into_a_box_in_view(cx: &mut TestAppContext) {
+    for all_files in [false, true] {
+        let mut cx = cx.new_app();
+        two_files(all_files, &mut cx);
+    }
+}
+
+fn two_files(all_files: bool, cx: &mut TestAppContext) {
+    let (view, cx) = tree_panel(&["a.txt", "b.txt"], cx);
+    let a = [" top", "+new"];
+    let long: Vec<String> = (0..200).map(|n| format!("+{n}")).collect();
+    let long: Vec<&str> = long.iter().map(String::as_str).collect();
+    view.update(cx, |view, cx| view.set_all_files(all_files, cx));
+    patched_at(&view, 0, &a, cx);
+    write(&view, 1, "half", cx);
+    view.update(cx, |view, cx| view.write_on("half", cx));
+    view.update(cx, |view, cx| view.select(1, cx));
+    patched_at(&view, 1, &long, cx);
+    view.update(cx, |view, cx| {
+        // As a start leaves it: what was read is gone.
+        view.patches.remove("a.txt");
+        view.relist();
+        view.select(1, cx);
+    });
+    cx.run_until_parked();
+    let state = |cx: &mut VisualTestContext| {
+        cx.run_until_parked();
+        view.update_in(cx, |view, window, cx| {
+            assert!(view.editor_focus.is_focused(window));
+            let at = (view.items.iter()).position(|i| matches!(i, Item::Draft(_)));
+            let list = view.list.viewport_bounds();
+            let shown = (at.and_then(|at| view.list.bounds_for_item(at)))
+                .is_some_and(|b| b.top() < list.bottom() && b.bottom() > list.top());
+            assert_ne!(view.draft_boxed, shown, "it shows once");
+            (view.draft_boxed, view.editor.read(cx).text().to_string())
+        })
+    };
+    view.update_in(cx, |view, window, cx| {
+        view.press(1, 0, None, false, window, cx)
+    });
+    cx.run_until_parked();
+    cx.simulate_input(" x");
+    assert_eq!(state(cx), (true, "half x".into()));
+    patched_at(&view, 0, &a, cx);
+    cx.simulate_input("y");
+    assert_eq!(state(cx), (false, "half xy".into()));
+    if all_files {
+        // Scrolled away with the cursor in it, it comes back.
+        view.update(cx, |view, cx| {
+            view.list.scroll_to(ListOffset {
+                item_ix: view.items.len() - 1,
+                offset_in_item: px(0.),
+            });
+            cx.notify();
+        });
+        cx.run_until_parked();
+        cx.simulate_input("z");
+        assert_eq!(state(cx), (false, "half xyz".into()));
+    }
+    // What was selected in it isn't written over.
+    cx.simulate_keystrokes(chasm_editor::secondary!("a"));
+    view.update_in(cx, |view, window, cx| view.nudge(window, cx));
+    cx.simulate_input("!");
+    assert!(state(cx).1.ends_with("y!") || state(cx).1.ends_with("z!"));
 }
 
 #[test]

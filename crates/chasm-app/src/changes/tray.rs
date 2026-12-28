@@ -62,12 +62,15 @@ impl ChangesView {
     /// listed, so it can't be lost.
     pub(super) fn tray(&self, window: &Window, cx: &mut Context<Self>) -> Option<AnyElement> {
         let pending = self.pending();
-        // Not drawn under its lines, the comment being written is listed.
+        // Neither drawn under its lines nor in its box over the list, the
+        // comment being written is listed.
         let drawn = self.items.iter().any(|i| matches!(i, Item::Draft(_)));
         let draft_away = (self.drafting.as_ref())
-            .filter(|_| !drawn)
+            .filter(|_| !drawn && !self.draft_boxed)
             .map(|d| (d, self.draft_away(d)));
-        if pending.is_empty() && draft_away.is_none() && self.outcome.is_none() {
+        let boxed = self.draft_boxed.then(|| self.draft_card(false, cx));
+        let listed = !pending.is_empty() || draft_away.is_some() || boxed.is_some();
+        if !listed && self.outcome.is_none() {
             return None;
         }
         let mut list = div()
@@ -132,6 +135,7 @@ impl ChangesView {
                 .flex_col()
                 .border_t_1()
                 .border_color(style::border())
+                .children(boxed)
                 .when(self.tray_open && n > 0 || draft_away.is_some(), |d| {
                     d.child(chasm_ui::scroll_edges::shaded(list))
                 })

@@ -121,8 +121,13 @@ impl ChangesView {
 
     /// Puts `text` in the box to be written on, with the cursor after it.
     pub(super) fn write_on(&self, text: &str, cx: &mut Context<Self>) {
+        self.editor.update(cx, |e, cx| e.set_text(text, cx));
+        self.go_on_writing(cx);
+    }
+
+    /// Puts the cursor after the text of the comment being written.
+    pub(super) fn go_on_writing(&self, cx: &mut Context<Self>) {
         self.editor.update(cx, |e, cx| {
-            e.set_text(text, cx);
             let end = e.text().len();
             e.select_range(end..end, cx);
         });
@@ -209,6 +214,53 @@ impl ChangesView {
             }
             _ => self.go(drafting.path, drafting.anchor, cx),
         }
+    }
+
+    /// Has the box that takes what is typed be in view: over the list while
+    /// it isn't under its lines, such as until its file is read, and where
+    /// it is in the diff once something is typed.
+    pub(super) fn keep_draft_seen(&mut self, window: &Window) {
+        let typed = std::mem::take(&mut self.typed);
+        let writing = self.drafting.is_some() && self.editor_focus.is_focused(window);
+        let at = (self.items.iter()).position(|i| matches!(i, Item::Draft(_)));
+        let drawn = at.is_some() && self.whole().is_none();
+        self.draft_boxed = writing && !drawn;
+        let Some(at) = at.filter(|_| writing && typed && drawn) else {
+            return;
+        };
+        self.bring_draft(at);
+    }
+
+    /// Brings the box of the comment being written, the item at `at`, into
+    /// view as far as it isn't.
+    pub(super) fn bring_draft(&mut self, at: usize) {
+        let (above, below) = self.covered(at);
+        // Longer than the view, it can't be there whole.
+        let fits = (self.list.bounds_for_item(at))
+            .is_none_or(|b| b.size.height <= self.list.viewport_bounds().size.height - self.cover);
+        if above && (fits || at < self.list.logical_scroll_top().item_ix) {
+            self.jump_near(at);
+        } else if below && fits {
+            self.list.scroll_to_reveal_item(at);
+        }
+    }
+
+    /// Whether the item at `at` begins above what shows of the diff, and
+    /// whether it ends below it or isn't drawn.
+    pub(super) fn covered(&self, at: usize) -> (bool, bool) {
+        let view = self.list.viewport_bounds();
+        let top = self.list.logical_scroll_top();
+        let begun = at < top.item_ix || at == top.item_ix && top.offset_in_item > px(0.);
+        let cover = if self.one_scroll() {
+            self.cover
+        } else {
+            px(0.)
+        };
+        let bounds = self.list.bounds_for_item(at);
+        (
+            begun || bounds.is_some_and(|b| b.top() < view.top() + cover),
+            bounds.is_none_or(|b| b.bottom() > view.bottom()),
+        )
     }
 
     /// The patch of the file at `path` was read again, where `old` was,

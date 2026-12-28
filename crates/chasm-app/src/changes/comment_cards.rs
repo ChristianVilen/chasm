@@ -62,8 +62,9 @@ impl ChangesView {
         beside(right, card)
     }
 
-    /// The comment being written, under its last line.
-    pub(super) fn draft_card(&self, cx: &mut Context<Self>) -> AnyElement {
+    /// The comment being written, under its last line, in the `right` column
+    /// of side by side, or over the list.
+    pub(super) fn draft_card(&self, right: bool, cx: &mut Context<Self>) -> AnyElement {
         let Some(drafting) = &self.drafting else {
             return div().into_any_element();
         };
@@ -74,7 +75,6 @@ impl ChangesView {
         } else {
             format!("↵ add · {send} send · ⇧↵ new line · esc drop")
         };
-        let right = self.split_on && drafting.anchor.side == Some(Side::New);
         let card = bubble()
             .key_context(COMMENT_CONTEXT)
             .on_action(cx.listener(|this, _: &AddComment, window, cx| this.add_comment(window, cx)))

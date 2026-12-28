@@ -404,7 +404,10 @@ impl ChangesView {
             }
             Item::About | Item::Nothing | Item::Next => div().into_any_element(),
             Item::Card(_, id) => self.card(id, cx),
-            Item::Draft(_) => self.draft_card(cx),
+            Item::Draft(_) => {
+                let side = self.drafting.as_ref().and_then(|d| d.anchor.side);
+                self.draft_card(self.split_on && side == Some(Side::New), cx)
+            }
             Item::Whitespace(_) => div()
                 .flex()
                 .items_center()

@@ -605,6 +605,11 @@ pub struct ChangesView {
     next_id: u64,
     /// The comments are listed above the tray's bar.
     tray_open: bool,
+    /// The text of the comment being written changed since the last frame.
+    typed: bool,
+    /// The comment being written has the cursor and isn't under its lines:
+    /// its box shows over the list.
+    draft_boxed: bool,
     editor: Entity<Editor>,
     /// The editor's, which the list keeps drawn while it has the keys.
     editor_focus: FocusHandle,
@@ -698,6 +703,13 @@ impl ChangesView {
             });
         });
         let editor = cx.new(|cx| chasm_ui::theme::editor("", |_| comment_style(), cx));
+        cx.subscribe(&editor, |this: &mut Self, _, event, cx| {
+            if matches!(event, chasm_editor::EditorEvent::Edited) {
+                this.typed = true;
+                cx.notify();
+            }
+        })
+        .detach();
         // Another panel's choice, or the stored one read, shows here too.
         cx.observe_global::<ChangesPrefs>(|this: &mut Self, cx| {
             this.apply_prefs(*cx.global::<ChangesPrefs>(), cx)
@@ -816,6 +828,8 @@ impl ChangesView {
             sources: HashSet::new(),
             next_id: 0,
             tray_open: false,
+            typed: false,
+            draft_boxed: false,
             editor_focus: editor.read(cx).focus_handle(cx),
             editor,
             sending: None,
@@ -1906,14 +1920,19 @@ impl ChangesView {
         };
         self.going = None;
         if let Some(at) = self.item_of(index, &path, placed.a) {
-            // A few rows above it show what leads to it, in its file.
-            let header = (self.items.iter()).position(|i| *i == Item::Header(index));
-            self.jump(ListOffset {
-                item_ix: at.saturating_sub(3).max(header.unwrap_or(0)),
-                offset_in_item: px(0.),
-            });
+            self.jump_near(at);
         }
         cx.notify();
+    }
+
+    /// Scrolls to the item at `at` with a few rows above it, which show what
+    /// leads to it in its file.
+    fn jump_near(&mut self, at: usize) {
+        let header = (self.items[..at].iter()).rposition(|i| matches!(i, Item::Header(_)));
+        self.jump(ListOffset {
+            item_ix: at.saturating_sub(3).max(header.unwrap_or(0)),
+            offset_in_item: px(0.),
+        });
     }
 
     /// The file in view and the line to open it at, with the worktree it
@@ -2486,6 +2505,7 @@ impl Render for ChangesView {
             window.focus(&self.focus, cx);
         }
         self.settle_layout(window, cx);
+        self.keep_draft_seen(window);
         self.settle(window, cx);
         self.apply_paging(window, cx);
         let dropped = std::mem::take(&mut *self.graveyard.borrow_mut());
