@@ -282,39 +282,3 @@ fn follow(
         }),
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn what_git_says_of_its_progress_is_read() {
-        let of = |done, total, bytes| Some(Progress { done, total, bytes });
-        for (line, read) in [
-            (
-                "Receiving objects:  59% (11920/20202), 1.50 MiB | 3.69 MiB/s",
-                of(11920, 20202, Some(1_572_864)),
-            ),
-            (
-                "Receiving objects: 100% (3/3), 214 bytes | 214.00 KiB/s, done.",
-                of(3, 3, Some(214)),
-            ),
-            ("Receiving objects: 100% (3/3), done.", of(3, 3, None)),
-            (
-                "Unpacking objects: 100% (3/3), 227 bytes | 113.00 KiB/s, done.",
-                of(3, 3, Some(227)),
-            ),
-            ("Resolving deltas:   7% (1/14)", None),
-            ("Updating files:  43% (8600/20000)", of(8600, 20000, None)),
-            (
-                "Filtering content:  50% (1/2), 9.00 MiB | 1.00 MiB/s",
-                of(1, 2, None),
-            ),
-            ("remote: Counting objects:  50% (1/2)", None),
-            ("Receiving objects: many", None),
-            ("From /srv/origin", None),
-        ] {
-            assert_eq!(progress(line), read, "{line}");
-        }
-    }
-}

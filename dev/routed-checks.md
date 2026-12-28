@@ -270,7 +270,7 @@ RROUTE=1 just check
 `just install-worker-tools` runs the same provisioner from a Chasm checkout
 on the worker. It installs the Rust version in `rust-toolchain.toml` with
 Clippy, rustfmt and the Darwin target. It installs the pinned checkle,
-cargo-nextest, cargo-machete, workmux and shellcheck in
+cargo-nextest, cargo-machete and shellcheck in
 `~/.local/share/chasm/check-tools/`. Each set of pins has its own directory.
 Routed checks select that directory while keeping the worker's mbx Cargo
 shim first. Rerun provisioning when the Chasm tool pins change.

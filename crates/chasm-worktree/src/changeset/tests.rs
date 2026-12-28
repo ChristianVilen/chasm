@@ -77,24 +77,12 @@ fn every_kind_of_file_goes_to_head_and_comes_back() {
     assert_eq!(read(dir, "ignored").as_deref(), Some("i\n"));
     assert!(!dir.join("untracked").exists());
     assert_eq!(read(dir, "becomes-dir").as_deref(), Some("file\n"));
+    git(dir, &["reflog", "expire", "--expire=now", "--all"]);
+    git(dir, &["gc", "-q", "--prune=now"]);
     let kept = load(&tools(), dir, REF).unwrap().unwrap();
     put_all(dir, &kept, Side::Before).unwrap();
     assert_eq!(snapshot(dir), was);
     // Again does nothing.
-    put_all(dir, &kept, Side::Before).unwrap();
-    assert_eq!(snapshot(dir), was);
-}
-
-#[cfg(unix)]
-#[test]
-fn the_copy_outlives_git_s_cleanup() {
-    let tmp = changed();
-    let dir = tmp.path();
-    let was = snapshot(dir);
-    let kept = keep_all(dir, REF);
-    put_all(dir, &kept, Side::After).unwrap();
-    git(dir, &["reflog", "expire", "--expire=now", "--all"]);
-    git(dir, &["gc", "-q", "--prune=now"]);
     put_all(dir, &kept, Side::Before).unwrap();
     assert_eq!(snapshot(dir), was);
 }

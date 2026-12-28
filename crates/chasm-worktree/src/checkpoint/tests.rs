@@ -171,37 +171,21 @@ fn a_repository_with_no_commit_checkpoints_too() {
 }
 
 #[test]
-fn outside_a_repository_is_not_git() {
-    let tmp = tempfile::tempdir().unwrap();
-    assert_eq!(
-        capture(&tools(), tmp.path(), REF, 0),
-        Err(Unavailable::NotGit)
-    );
-}
-
-#[test]
 fn a_repository_without_a_worktree_here_is_not_git() {
     let tmp = repo();
     git(tmp.path(), &["init", "-q", "--bare", "bare"]);
-    for dir in ["bare", ".git"] {
+    let outside = tempfile::tempdir().unwrap();
+    for dir in [
+        tmp.path().join("bare"),
+        tmp.path().join(".git"),
+        outside.path().to_owned(),
+    ] {
         assert_eq!(
-            capture(&tools(), &tmp.path().join(dir), REF, 0),
+            capture(&tools(), &dir, REF, 0),
             Err(Unavailable::NotGit),
-            "{dir}"
+            "{dir:?}"
         );
     }
-}
-
-#[test]
-fn the_top_is_found_from_below_it() {
-    let tmp = repo();
-    let top = fs::canonicalize(tmp.path()).unwrap();
-    assert_eq!(top_of(&top.join("sub")), Some(top.clone()));
-    assert_eq!(top_of(&top), Some(top));
-}
-
-fn top_of(dir: &Path) -> Option<PathBuf> {
-    top(&tools(), dir).unwrap()
 }
 
 #[test]

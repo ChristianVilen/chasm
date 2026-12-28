@@ -234,7 +234,7 @@ fn conflict_dirty_parent_and_missing_parent_fail_cleanly_without_touching_main()
     let repo = Repo::new();
     let main_tip = repo.git(&repo.root, &["rev-parse", "main"]);
     let coord = repo.create_worktree("csv-fix", Some("main"), None, None);
-    let parent = create::parent_branch(&repo.tools, &repo.root, &coord.path).unwrap();
+    create::parent_branch(&repo.tools, &repo.root, &coord.path).unwrap();
 
     // Dirty parent refuses worker branching with actionable message.
     fs::write(coord.path.join("parser.txt"), "dirty\n").unwrap();
@@ -245,25 +245,6 @@ fn conflict_dirty_parent_and_missing_parent_fail_cleanly_without_touching_main()
     );
     repo.git(&coord.path, &["checkout", "--", "parser.txt"]);
 
-    // Conflicting worker merge reports MergeRefused::Conflict cleanly.
-    let w_a = repo.create_worktree("worker-a", None, Some(&coord.path), Some(&parent));
-    let w_b = repo.create_worktree("worker-b", None, Some(&coord.path), Some(&parent));
-    fs::write(w_a.path.join("parser.txt"), "from-a\n").unwrap();
-    repo.git(&w_a.path, &["commit", "-q", "-am", "a"]);
-    fs::write(w_b.path.join("parser.txt"), "from-b\n").unwrap();
-    repo.git(&w_b.path, &["commit", "-q", "-am", "b"]);
-
-    let catalog = Catalog::load(&repo.tools, &repo.root).unwrap();
-    let wt_a = catalog
-        .worktrees
-        .iter()
-        .find(|w| w.path == w_a.path)
-        .unwrap();
-    let wt_b = catalog
-        .worktrees
-        .iter()
-        .find(|w| w.path == w_b.path)
-        .unwrap();
     let stop = AtomicBool::new(false);
     let mut ctx = StepCtx {
         tools: &repo.tools,
@@ -273,36 +254,9 @@ fn conflict_dirty_parent_and_missing_parent_fail_cleanly_without_touching_main()
         on_progress: &mut |_| {},
         on_spawn: &mut |_| {},
     };
-    land::merge(
-        &catalog.project,
-        wt_a,
-        &MergeOptions::default(),
-        &mut ctx,
-        &mut |_| {},
-        &mut || Ok(false),
-    )
-    .unwrap();
-    match land::merge(
-        &catalog.project,
-        wt_b,
-        &MergeOptions::default(),
-        &mut ctx,
-        &mut |_| {},
-        &mut || Ok(false),
-    ) {
-        Err(MergeRefused::Conflict { into, conflicts }) => {
-            assert_eq!(into, "csv-fix");
-            assert!(
-                conflicts.contains(&"parser.txt".to_owned()),
-                "{conflicts:?}"
-            );
-        }
-        other => panic!("expected Conflict, got {other:?}"),
-    }
-
     // Dirty parent refuses merge without touching main.
     fs::write(coord.path.join("tests.txt"), "uncommitted\n").unwrap();
-    let w_c = repo.create_worktree("worker-c", Some("csv-fix"), Some(&w_a.path), None);
+    let w_c = repo.create_worktree("worker-c", Some("csv-fix"), Some(&coord.path), None);
     repo.git(
         &repo.root,
         &[

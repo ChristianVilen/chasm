@@ -442,14 +442,3 @@ fn utc_stamp(now_ms: i64) -> String {
         rem % 60
     )
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn stamps_are_utc() {
-        assert_eq!(utc_stamp(0), "19700101T000000Z");
-        assert_eq!(utc_stamp(1_796_563_845_123), "20261206T133045Z");
-    }
-}

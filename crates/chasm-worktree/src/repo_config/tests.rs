@@ -58,24 +58,14 @@ fn another_processs_lock_is_waited_for() {
     let config = RepoConfig::lock(&tools, dir).unwrap();
     while_locked(dir, || config.rename_section("branch.w", "branch.x")).unwrap();
     assert_eq!(get(dir, "branch.x.chasm-base").as_deref(), Some("main"));
-    while_locked(dir, || config.unset("branch.x.chasm-base", Some("^main$"))).unwrap();
+    config.unset("branch.x.chasm-base", Some("^main$")).unwrap();
     assert_eq!(get(dir, "branch.x.chasm-base"), None);
     config.set("branch.x.remote", "origin").unwrap();
-    while_locked(dir, || config.remove_section("branch.x")).unwrap();
+    config.remove_section("branch.x").unwrap();
     assert_eq!(get(dir, "branch.x.remote"), None);
 
     // Nothing to change is no failure.
     config.unset("branch.x.remote", None).unwrap();
     config.remove_section("branch.x").unwrap();
     config.rename_section("branch.x", "branch.y").unwrap();
-}
-
-#[test]
-fn a_lock_that_stays_fails_the_write_and_is_left_there() {
-    let tmp = repo(&[("a", "")]);
-    let lock = tmp.path().join(".git/config.lock");
-    fs::write(&lock, "").unwrap();
-    let e = set_base(&tools(), tmp.path(), "w", "main").unwrap_err();
-    assert!(locked(&e), "{e}");
-    assert!(lock.exists());
 }

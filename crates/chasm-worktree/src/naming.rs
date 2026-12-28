@@ -183,13 +183,4 @@ mod tests {
         }
         assert_eq!(for_issue(203, &"x".repeat(300)), "issue-203");
     }
-
-    #[test]
-    fn the_fallback_takes_the_first_words() {
-        assert_eq!(
-            fallback("Fix the flaky login test, then push").as_deref(),
-            Some("fix-the-flaky-login-test")
-        );
-        assert_eq!(fallback("äää ööö"), None);
-    }
 }

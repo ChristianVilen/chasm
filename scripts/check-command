@@ -8,7 +8,7 @@ shift
 if [[ ${RROUTE_SIDE-} == remote ]]; then
   # rroute puts the mbx Cargo shim first. Keep it ahead of project tools.
   tools=$("$here/install-worker-tools" --bin-dir)
-  for tool in checkle cargo-nextest cargo-machete workmux shellcheck; do
+  for tool in checkle cargo-nextest cargo-machete shellcheck; do
     if [[ ! -x $tools/$tool ]]; then
       echo "check-command: missing $tools/$tool; run scripts/install-worker-tools on the worker" >&2
       # EX_CONFIG, which scripts/routed.py explains.

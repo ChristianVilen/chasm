@@ -489,6 +489,7 @@ fn a_rebase_puts_uncommitted_changes_back_and_is_undone() {
     let both = LINES.replace('1', "one").replace('9', "nine");
     assert_eq!(read(&fx.top, "a.txt"), Some(both));
     assert_eq!(fx.status(), CHANGED);
+    assert_eq!(git(&fx.top, &["show", ":b.txt"]), "staged\n");
     assert_eq!(rev(&fx.top, "HEAD~1"), fx.main());
 
     let state = fx.state(&mut app);

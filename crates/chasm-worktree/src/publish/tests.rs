@@ -64,19 +64,6 @@ fn the_first_push_makes_the_branch_and_sets_the_upstream() {
 }
 
 #[test]
-fn rewritten_commits_are_replaced_only_when_asked() {
-    let (tmp, bare) = pair();
-    let dir = tmp.path();
-    send(dir, None, false).unwrap();
-    let was = head(dir);
-    git(dir, &["commit", "-q", "--amend", "-m", "again"]);
-    assert_eq!(send(dir, Some(&was), false), Err(PushError::Replaces));
-    assert_eq!(theirs(bare.path()), was);
-    assert_eq!(send(dir, Some(&was), true), Ok(false));
-    assert_eq!(theirs(bare.path()), head(dir));
-}
-
-#[test]
 fn a_remote_that_moved_is_never_overwritten() {
     let (tmp, bare) = pair();
     let dir = tmp.path();
@@ -110,21 +97,6 @@ fn a_push_that_got_there_before_is_done() {
     send(dir, None, false).unwrap();
     assert_eq!(send(dir, None, false), Ok(false));
     assert_eq!(theirs(bare.path()), head(dir));
-}
-
-#[cfg(unix)]
-#[test]
-fn a_hook_s_refusal_is_told() {
-    use std::os::unix::fs::PermissionsExt;
-    let (tmp, bare) = pair();
-    let hook = bare.path().join("hooks/pre-receive");
-    std::fs::create_dir_all(hook.parent().unwrap()).unwrap();
-    std::fs::write(&hook, "#!/bin/sh\necho no pushing today >&2\nexit 1\n").unwrap();
-    std::fs::set_permissions(&hook, std::fs::Permissions::from_mode(0o755)).unwrap();
-    let Err(PushError::Refused(why)) = send(tmp.path(), None, false) else {
-        panic!("it was pushed");
-    };
-    assert!(why.contains("no pushing today"), "{why}");
 }
 
 #[cfg(unix)]

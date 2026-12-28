@@ -138,7 +138,7 @@ fn a_fetch_just_before_counts() {
 #[test]
 fn those_that_ask_at_once_share_one_fetch() {
     let mut remote = Remote::new();
-    let log = remote.through(&format!("sleep 1; {SERVE}"));
+    let log = remote.through(&format!("sleep 0.3; {SERVE}"));
     let tip = remote.push();
     std::thread::scope(|s| {
         for _ in 0..8 {

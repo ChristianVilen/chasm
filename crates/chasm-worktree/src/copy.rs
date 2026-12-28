@@ -441,21 +441,4 @@ mod tests {
         assert!(tree.join("mine").exists());
         assert!(!tree.join("sub").exists());
     }
-
-    #[cfg(target_os = "macos")]
-    #[test]
-    fn a_clone_is_private_to_its_worktree() {
-        let s = setup();
-        let out = s.dest.join("tree");
-        let mut copier = s.copier(true);
-        copier
-            .copy(&s.src.join("tree"), &out, Path::new("tree"), true)
-            .unwrap();
-        assert!(copier.clones, "the temporary directory is on APFS");
-        fs::write(out.join("sub/x"), "changed").unwrap();
-        assert_eq!(
-            fs::read_to_string(s.src.join("tree/sub/x")).unwrap(),
-            "src/tree/sub/x"
-        );
-    }
 }

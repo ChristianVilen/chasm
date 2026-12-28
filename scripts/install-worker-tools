@@ -49,7 +49,6 @@ ensure() {
 ensure checkle 0.1.2 'checkle 0.1.2'
 ensure cargo-nextest 0.9.59 'cargo-nextest 0.9.59'
 ensure cargo-machete 0.10.1 '0.10.1'
-ensure workmux 0.1.286 'workmux 0.1.286'
 
 # The one tool that isn't a crate. CI's "Public shell fixtures" uses this version too.
 if ! "$tools/bin/shellcheck" --version 2>/dev/null | grep -qxF 'version: 0.11.0'; then

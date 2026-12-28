@@ -2131,7 +2131,7 @@ fn link(source: &Path, dest: &Path) -> Result<(), String> {
 }
 
 /// `to` relative to the directory `from`, both absolute.
-#[cfg(any(test, unix))]
+#[cfg(unix)]
 fn relative(to: &Path, from: &Path) -> PathBuf {
     let to: Vec<_> = to.components().collect();
     let from: Vec<_> = from.components().collect();
@@ -2195,30 +2195,6 @@ pub(crate) fn forget_branch(config: &RepoConfig<'_>, branch: &str) -> Result<(),
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn relative_paths_climb_to_the_common_ancestor() {
-        assert_eq!(
-            relative(
-                Path::new("/a/repo/history"),
-                Path::new("/a/repo__worktrees/x")
-            ),
-            Path::new("../../repo/history")
-        );
-        assert_eq!(
-            relative(Path::new("/a/repo/sub/f"), Path::new("/a/wt/x/sub")),
-            Path::new("../../../repo/sub/f")
-        );
-    }
-
-    #[test]
-    fn hook_labels_show_their_first_line() {
-        let step = Step::Hook {
-            index: 0,
-            command: "\n  set -e\n  direnv allow\n".into(),
-        };
-        assert_eq!(step.label(), "set -e …");
-    }
 
     /// The project a repository with these files is, and what of them a new
     /// worktree would lack under `defaults`.

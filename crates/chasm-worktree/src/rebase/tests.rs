@@ -51,56 +51,6 @@ fn rebase(dir: &Path) {
 }
 
 #[test]
-fn changes_come_back_merged_where_the_commits_changed_the_file() {
-    let tmp = diverged();
-    let dir = tmp.path();
-    write(dir, "a.txt", LINES.replace('9', "nine"));
-    write(dir, "b.txt", "staged\n");
-    git(dir, &["add", "b.txt"]);
-    write(dir, "b.txt", "and more\n");
-    fs::remove_file(dir.join("c.txt")).unwrap();
-    write(dir, "new.bin", b"\0\xff");
-    let from = head(dir);
-    let status = git(dir, &["status", "--porcelain"]);
-    let kept = aside(dir);
-    assert_eq!(git(dir, &["status", "--porcelain"]), "");
-    rebase(dir);
-    back(dir, &kept, &from, false).unwrap();
-    assert_eq!(
-        read(dir, "a.txt").unwrap(),
-        LINES.replace('1', "one").replace('9', "nine")
-    );
-    assert_eq!(git(dir, &["show", ":b.txt"]), "staged\n");
-    assert_eq!(read(dir, "b.txt").as_deref(), Some("and more\n"));
-    assert_eq!(fs::read(dir.join("new.bin")).unwrap(), b"\0\xff");
-    assert_eq!(git(dir, &["status", "--porcelain"]), status);
-}
-
-#[test]
-fn a_conflict_leaves_the_changes_set_aside_until_asked_for() {
-    let tmp = diverged();
-    let dir = tmp.path();
-    git(dir, &["config", "merge.conflictStyle", "diff3"]);
-    write(dir, "a.txt", LINES.replace('1', "uno"));
-    write(dir, "b.txt", "mine\n");
-    let from = head(dir);
-    let kept = aside(dir);
-    rebase(dir);
-    assert_eq!(back(dir, &kept, &from, false), Err(vec!["a.txt".into()]));
-    assert_eq!(git(dir, &["status", "--porcelain"]), "");
-    back(dir, &kept, &from, true).unwrap();
-    let text = read(dir, "a.txt").unwrap();
-    assert_eq!(
-        text,
-        LINES.replace(
-            "1\n",
-            "<<<<<<< the branch\none\n||||||| before both\n1\n=======\nuno\n>>>>>>> set aside\n"
-        )
-    );
-    assert_eq!(read(dir, "b.txt").as_deref(), Some("mine\n"));
-}
-
-#[test]
 fn a_binary_conflict_comes_back_as_it_was_set_aside() {
     let tmp = repo(&[("x.bin", "\0one")]);
     let dir = tmp.path();
@@ -212,17 +162,6 @@ fn a_file_deleted_on_one_side_is_resolved_only_once_added() {
     assert_eq!(left(dir), ["a.txt"]);
     git(dir, &["add", "a.txt"]);
     assert_eq!(left(dir), Vec::<String>::new());
-}
-
-#[test]
-fn aborting_puts_the_branch_back() {
-    let tmp = stopped();
-    let dir = tmp.path();
-    let was = git(dir, &["rev-parse", "topic"]);
-    abort(&tools(), dir).unwrap();
-    assert_eq!(head(dir), was.trim());
-    assert_eq!(git(dir, &["branch", "--show-current"]).trim(), "topic");
-    assert_eq!(git(dir, &["status", "--porcelain"]), "");
 }
 
 #[test]

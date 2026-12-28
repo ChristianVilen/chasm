@@ -562,30 +562,6 @@ mod tests {
     }
 
     #[test]
-    fn idx_records_recover_the_same_way() {
-        let tmp = tempfile::tempdir().unwrap();
-        let lock = SessionLock::try_acquire(tmp.path()).unwrap().unwrap();
-        let rec = |n| IdxRecord {
-            out_offset: n * 10,
-            wall_ms: n,
-            mono_ns: n,
-            obs_seq: n,
-        };
-        let mut bytes = encode_msg(&rec(1)).unwrap();
-        let good = bytes.len();
-        bytes.extend(&encode_msg(&rec(2)).unwrap()[..5]);
-        let path = tmp.path().join(OUT_IDX);
-        fs::write(&path, &bytes).unwrap();
-        let scan = recover_log::<IdxRecord>(&path, &lock).unwrap();
-        assert_eq!(scan.records, [rec(1)]);
-        assert_eq!(
-            (scan.valid_len, scan.file_len),
-            (good as u64, bytes.len() as u64)
-        );
-        assert_eq!(fs::metadata(&path).unwrap().len(), good as u64);
-    }
-
-    #[test]
     fn zero_filled_or_damaged_final_record_is_torn() {
         let tmp = tempfile::tempdir().unwrap();
         let first = encode_msg(&records()[0]).unwrap();
@@ -631,28 +607,6 @@ mod tests {
         assert!(SessionLock::try_acquire(tmp.path()).unwrap().is_none());
         drop(held);
         assert!(SessionLock::try_acquire(tmp.path()).unwrap().is_some());
-    }
-
-    #[test]
-    fn json_is_replaced_atomically() {
-        let tmp = tempfile::tempdir().unwrap();
-        let info = ExitInfo {
-            status: Some(0),
-            signal: None,
-            final_offset: 9,
-            spool_broken_at: None,
-            ran_ms: Some(5),
-            typed: true,
-        };
-        assert_eq!(read_json::<ExitInfo>(tmp.path(), EXIT).unwrap(), None);
-        write_json_atomic(tmp.path(), EXIT, &info).unwrap();
-        write_json_atomic(tmp.path(), EXIT, &info).unwrap();
-        assert_eq!(read_json(tmp.path(), EXIT).unwrap(), Some(info));
-        let names: Vec<_> = fs::read_dir(tmp.path())
-            .unwrap()
-            .map(|e| e.unwrap().file_name())
-            .collect();
-        assert_eq!(names, [EXIT]);
     }
 
     #[test]

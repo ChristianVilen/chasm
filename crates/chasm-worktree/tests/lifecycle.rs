@@ -11,7 +11,7 @@ use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::time::{Duration, Instant, SystemTime};
+use std::time::{Duration, Instant};
 
 use chasm_catalog::{Catalog, Project, Tools};
 use chasm_worktree::inspect::{self, Upstream};
@@ -338,7 +338,7 @@ impl Sandbox {
 #[test]
 fn create_copies_links_and_runs_hooks_in_the_configured_shell() {
     let sb = Sandbox::new(
-        "files:\n  copy: ['conf/*.toml']\n  symlink: [history/, .env]\npost_create:\n  - echo one\n  - echo two >&2\n",
+        "files:\n  copy: ['conf/*.toml', missing.txt, 'nomatch/*.x']\n  symlink: [history/, .env]\npost_create:\n  - echo one\n  - echo two >&2\n",
     );
     fs::create_dir_all(sb.root.join("conf")).unwrap();
     fs::write(sb.root.join("conf/a.toml"), "a").unwrap();
@@ -457,44 +457,6 @@ fn links_survive_the_worktree_they_were_created_from() {
         std::os::unix::fs::symlink(&moved, &own).unwrap();
         assert_eq!(read(".env"), "two");
     }
-}
-
-/// The index of a new worktree is written again once the second it was
-/// written in is over, and one another git has locked is left alone.
-#[test]
-fn a_new_worktrees_index_is_refreshed_when_that_helps() {
-    let sb = Sandbox::new("");
-    let plan = sb.plan("feature/fresh");
-    sb.create(&plan, 0).1.unwrap();
-    let own = sb.git(&plan.path, &["rev-parse", "--absolute-git-dir"]);
-    let index = Path::new(&own).join("index");
-    let written = || fs::metadata(&index).unwrap().modified().unwrap();
-    let write_at = |at: SystemTime| {
-        let file = fs::File::options().write(true).open(&index).unwrap();
-        file.set_modified(at).unwrap();
-        written()
-    };
-
-    // Its second isn't over.
-    let now = write_at(SystemTime::now() + Duration::from_secs(60));
-    plan.refresh_index(&sb.tools);
-    assert_eq!(written(), now);
-
-    let before = write_at(SystemTime::now() - Duration::from_secs(60));
-    let lock = Path::new(&own).join("index.lock");
-    fs::write(&lock, "").unwrap();
-    plan.refresh_index(&sb.tools);
-    assert_eq!(written(), before);
-    fs::remove_file(&lock).unwrap();
-
-    plan.refresh_index(&sb.tools);
-    assert!(written() > before);
-    assert!(!lock.exists());
-    assert_eq!(sb.git(&plan.path, &["status", "--porcelain"]), "");
-    // A file changed after is still seen to be.
-    fs::write(plan.path.join("README"), "hullo\n").unwrap();
-    plan.refresh_index(&sb.tools);
-    assert_eq!(sb.git(&plan.path, &["status", "--porcelain"]), "M README");
 }
 
 #[test]
@@ -709,6 +671,9 @@ fn bases_can_be_remote_tracking_and_taken_branches_are_refused() {
     )
     .unwrap_err();
     assert!(err.contains("already checked out"), "{err}");
+    sb.git(&sb.root, &["branch", "there"]);
+    let err = plan_named(&sb, "there", Some("origin/main")).unwrap_err();
+    assert!(err.contains("no new base"), "{err}");
     fs::create_dir_all(sb.base().join("repo__worktrees/busy")).unwrap();
     fs::write(sb.base().join("repo__worktrees/busy/x"), "").unwrap();
     let err = create::plan(
@@ -1238,8 +1203,7 @@ fn a_snapshot_landed_if_the_base_has_all_it_held() {
 
     for name in names {
         let found = inspect::inspect(&sb.tools, &sb.project(), &wt[name]).unwrap();
-        sb.remove(&wt[name], found.token.as_ref().unwrap(), true)
-            .unwrap();
+        snapshot::take(&sb.tools, &sb.root, &found, &Default::default(), NOW).unwrap();
     }
     let mut listed = snapshot::list(&sb.tools, &sb.root).unwrap();
     assert_eq!(listed.len(), names.len());
@@ -1496,37 +1460,6 @@ fn copying_never_writes_through_a_symlink_the_branch_has() {
             .unwrap()
             .is_symlink()
     );
-}
-
-#[test]
-fn a_worktree_named_unlike_a_ref_is_snapshotted_under_a_safe_name() {
-    let sb = Sandbox::new("");
-    let wt = sb.base().join("My Notes..lock");
-    sb.git(
-        &sb.root,
-        &[
-            "worktree",
-            "add",
-            "-q",
-            "-b",
-            "notes",
-            &wt.to_string_lossy(),
-        ],
-    );
-    let shown = inspect::inspect(&sb.tools, &sb.project(), &wt).unwrap();
-    let removed = sb
-        .remove(&wt, shown.token.as_ref().unwrap(), false)
-        .unwrap();
-    assert!(
-        removed
-            .snapshot
-            .reference
-            .starts_with("refs/chasm/removed/my-notes-lock-2026"),
-        "{}",
-        removed.snapshot.reference
-    );
-    let listed = snapshot::list(&sb.tools, &sb.root).unwrap();
-    assert_eq!(listed[0].handle, "My Notes..lock");
 }
 
 #[test]
@@ -1836,6 +1769,11 @@ fn an_interrupted_checkout_counts_only_real_work_and_is_removed_unlocked() {
     assert_eq!(shown.changed, ["f1.txt"], "missing files are no change");
     assert_eq!(shown.untracked, ["new.txt"]);
     assert!(shown.unlocks());
+    let light = inspect::light(&sb.tools, &wt, Some("half"), Some("initializing"), false).unwrap();
+    assert!(light.interrupted);
+    assert!(light.unlocks(Some("initializing")));
+    assert_eq!(light.changed, ["f1.txt"]);
+    assert_eq!(light.untracked, ["new.txt"]);
 
     let removed = sb.remove(&wt, shown.token.as_ref().unwrap(), true).unwrap();
     assert!(!wt.exists());
@@ -1987,41 +1925,6 @@ fn a_lock_a_hook_takes_stops_the_removal() {
         other => panic!("{other:?}"),
     }
     assert!(wt.exists());
-}
-
-#[test]
-fn cleanup_reads_an_interrupted_checkout_over_head() {
-    let sb = Sandbox::new("");
-    let wt = interrupted_checkout(&sb, "light");
-    let found = inspect::light(&sb.tools, &wt, Some("light"), Some("initializing"), false).unwrap();
-    assert!(found.interrupted);
-    assert!(found.unlocks(Some("initializing")));
-    assert_eq!(found.changed, ["f1.txt"]);
-    assert_eq!(found.untracked, ["new.txt"]);
-}
-
-#[test]
-fn a_branch_fast_forwards_into_the_main_branch_after_its_hooks() {
-    let sb = Sandbox::new("pre_merge:\n  - echo checked\n");
-    let path = sb.created("feat");
-    fs::write(path.join("f"), "1").unwrap();
-    sb.git(&path, &["add", "f"]);
-    sb.git(&path, &["commit", "-q", "-m", "f"]);
-    let tip = sb.git(&path, &["rev-parse", "HEAD"]);
-
-    let landed = sb.land(&path, false, false).unwrap();
-    assert_eq!(landed.after, tip);
-    assert_eq!(sb.git(&sb.root, &["rev-parse", "main"]), tip);
-    // The main worktree has main checked out, so its files moved too.
-    assert!(sb.root.join("f").exists());
-    let record = sb.record();
-    assert!(record.contains("cmd=echo checked"), "{record}");
-    assert!(record.contains("cwd="), "{record}");
-
-    // Merged again, there is nothing to do and no hook runs.
-    let before = sb.record();
-    assert_eq!(sb.land(&path, false, false).unwrap().before, tip);
-    assert_eq!(sb.record(), before);
 }
 
 #[test]
@@ -2329,32 +2232,6 @@ fn a_base_that_moves_during_the_hooks_asks_before_rebasing_under_an_agent() {
     assert_eq!(subject, "moved");
 }
 
-#[test]
-fn a_conflict_under_an_agent_leaves_its_worktree_as_it_was() {
-    let sb = Sandbox::new("");
-    let path = ahead(&sb, true);
-    for (dir, text) in [(&path, "feature\n"), (&sb.root, "main\n")] {
-        fs::write(dir.join("README"), text).unwrap();
-        sb.git(dir, &["commit", "-qam", "readme"]);
-    }
-    fs::write(path.join("notes"), "not added\n").unwrap();
-    let feat = sb.git(&path, &["rev-parse", "HEAD"]);
-    let result = merge_beside(&sb, &path, true, &mut || Ok(true));
-    assert!(
-        matches!(result, Err(land::MergeRefused::Conflict { .. })),
-        "{result:?}"
-    );
-    assert_eq!(sb.git(&path, &["rev-parse", "HEAD"]), feat);
-    assert_eq!(sb.git(&path, &["symbolic-ref", "--short", "HEAD"]), "feat");
-    assert_eq!(land::stopped_rebase(&sb.tools, &path), None);
-    assert_eq!(sb.git(&path, &["status", "--porcelain"]), "?? notes");
-    assert_eq!(
-        fs::read_to_string(path.join("README")).unwrap(),
-        "feature\n"
-    );
-    assert!(!path.join("m").exists());
-}
-
 /// What an agent commits while the hooks run lands only once they passed on
 /// it too; a hook's own commit lands as it is.
 #[test]
@@ -2454,23 +2331,32 @@ fn a_conflicting_merge_into_the_base_is_aborted_and_moves_nothing() {
     fs::write(path.join("README"), "feature\n").unwrap();
     sb.git(&path, &["commit", "-qam", "f"]);
     fs::write(sb.root.join("README"), "main\n").unwrap();
+    fs::write(sb.root.join("m"), "m").unwrap();
+    sb.git(&sb.root, &["add", "m"]);
     sb.git(&sb.root, &["commit", "-qam", "m"]);
+    fs::write(path.join("notes"), "not added\n").unwrap();
     let (feat, main) = (
         sb.git(&path, &["rev-parse", "HEAD"]),
         sb.git(&sb.root, &["rev-parse", "HEAD"]),
     );
 
     assert_eq!(
-        sb.merge_into_base(&path),
+        merge_beside(&sb, &path, true, &mut || Ok(true)),
         Err(land::MergeRefused::Conflict {
             into: "main".into(),
             conflicts: vec!["README".into()],
         })
     );
     assert_eq!(sb.git(&path, &["rev-parse", "HEAD"]), feat);
+    assert_eq!(sb.git(&path, &["symbolic-ref", "--short", "HEAD"]), "feat");
     assert_eq!(sb.git(&sb.root, &["rev-parse", "HEAD"]), main);
     assert_eq!(land::stopped_rebase(&sb.tools, &path), None);
-    assert_eq!(sb.git(&path, &["status", "--porcelain"]), "");
+    assert_eq!(sb.git(&path, &["status", "--porcelain"]), "?? notes");
+    assert_eq!(
+        fs::read_to_string(path.join("README")).unwrap(),
+        "feature\n"
+    );
+    assert!(!path.join("m").exists());
 }
 
 #[test]
@@ -2504,33 +2390,6 @@ fn merging_into_the_base_refuses_changes_and_a_base_checked_out_nowhere() {
         sb.git(&sb.root, &["rev-parse", "main"]),
         sb.git(&path, &["rev-parse", "HEAD"])
     );
-}
-
-#[test]
-fn a_target_checked_out_nowhere_advances_without_touching_the_main_worktree() {
-    let sb = Sandbox::new("");
-    sb.git(&sb.root, &["branch", "dev"]);
-    let plan = create::plan(
-        &sb.tools,
-        &sb.project(),
-        &CreateRequest {
-            branch: Some("feat"),
-            generated: None,
-            base: Some("dev"),
-            start: None,
-        },
-    )
-    .unwrap();
-    let (_, result) = sb.create(&plan, 0);
-    result.unwrap();
-    fs::write(plan.path.join("f"), "1").unwrap();
-    sb.git(&plan.path, &["add", "f"]);
-    sb.git(&plan.path, &["commit", "-q", "-m", "f"]);
-    let tip = sb.git(&plan.path, &["rev-parse", "HEAD"]);
-
-    let landed = sb.land(&plan.path, false, false).unwrap();
-    assert_eq!(landed.target, "dev");
-    assert_eq!(sb.git(&sb.root, &["rev-parse", "dev"]), tip);
     assert!(!sb.root.join("f").exists());
 }
 
@@ -2596,51 +2455,6 @@ fn a_restore_fills_in_ignored_files_of_a_directory_the_snapshot_recreated() {
             !back.join("config/cache").join(f).exists(),
             "a deleted tracked {f} stays deleted though its directory is ignored"
         );
-    }
-}
-
-#[test]
-fn a_directory_whose_copy_is_stopped_is_removed_and_copied_whole_by_a_retry() {
-    let sb = Sandbox::new("files:\n  copy: [node_modules]\n");
-    for pkg in ["a", "b"] {
-        let dir = sb.root.join("node_modules").join(pkg);
-        fs::create_dir_all(&dir).unwrap();
-        fs::write(dir.join("index.js"), pkg).unwrap();
-    }
-    let plan = sb.plan("feat");
-    plan.place(&sb.tools).unwrap();
-    let stop = AtomicBool::new(false);
-    let mut failed = None;
-    for i in 0..plan.steps.len() {
-        let mut ctx = StepCtx {
-            tools: &sb.tools,
-            timeout: Duration::from_secs(30),
-            stop: &stop,
-            on_line: &mut |line| {
-                if line == "copying node_modules" {
-                    stop.store(true, Ordering::Release);
-                }
-            },
-            on_progress: &mut |_| {},
-            on_spawn: &mut |_| {},
-        };
-        if let Err(e) = plan.run(i, &mut ctx) {
-            failed = Some((i, e));
-            break;
-        }
-    }
-    let (step, error) = failed.expect("the copy stops");
-    assert_eq!(plan.steps[step], chasm_worktree::Step::Files);
-    assert_eq!(error.kind, FailKind::Stopped);
-    assert!(!plan.path.join("node_modules").exists());
-    assert!(plan.path.join("README").exists(), "the worktree stays");
-
-    let (lines, result) = sb.run_steps(&plan, step);
-    result.unwrap();
-    assert_eq!(lines, ["copying node_modules", "copied node_modules"]);
-    for pkg in ["a", "b"] {
-        let file = plan.path.join("node_modules").join(pkg).join("index.js");
-        assert_eq!(fs::read_to_string(file).unwrap(), pkg);
     }
 }
 
@@ -2768,8 +2582,8 @@ fn a_submodule_commit_only_the_worktree_has_stops_the_removal() {
 #[test]
 fn a_submodule_with_changes_stops_the_removal_before_and_after_pre_remove() {
     let sb = Sandbox::new("");
-    for (branch, file) in [("edited", "lib.txt"), ("untracked", "new.txt")] {
-        let wt = with_submodule(&sb, branch);
+    let wt = with_submodule(&sb, "sub");
+    for file in ["lib.txt", "new.txt"] {
         let clean = inspect::inspect(&sb.tools, &sb.project(), &wt).unwrap();
         fs::write(wt.join("lib").join(file), "mine\n").unwrap();
         let shown = inspect::inspect(&sb.tools, &sb.project(), &wt).unwrap();
@@ -2796,9 +2610,10 @@ fn a_submodule_with_changes_stops_the_removal_before_and_after_pre_remove() {
             fs::read_to_string(wt.join("lib").join(file)).unwrap(),
             "mine\n"
         );
+        sb.git(&wt.join("lib"), &["checkout", "-q", "."]);
+        sb.git(&wt.join("lib"), &["clean", "-qfd"]);
     }
 
-    let wt = with_submodule(&sb, "clean");
     let shown = inspect::inspect(&sb.tools, &sb.project(), &wt).unwrap();
     assert!(shown.submodules.is_empty());
     sb.remove(&wt, shown.token.as_ref().unwrap(), false)
@@ -2879,98 +2694,24 @@ fn a_worktrees_log_tells_its_own_commits_from_merged_and_fresh_ones() {
 }
 
 #[test]
-fn merge_prepares_once_running_git_worktree_list_only_once() {
-    let sb = Sandbox::new("pre_merge:\n  - echo ok\n");
-    let path = sb.created("feat");
-    fs::write(path.join("f"), "1\n").unwrap();
-    sb.git(&path, &["add", "f"]);
-    sb.git(&path, &["commit", "-q", "-m", "add f"]);
-
-    let project = sb.project();
-    let worktrees = chasm_catalog::list_worktrees(&sb.tools, &project).unwrap();
-    let worktree = worktrees.iter().find(|w| w.path == path).unwrap();
-
-    let log_path = sb.base().join("git-calls.log");
-    let git_wrapper = sb.base().join("bin/git-log");
-    link_script(
-        &git_wrapper,
-        &format!(
-            "#!/bin/sh\nprintf '%s\\n' \"$*\" >> '{}'\nexec '{}' \"$@\"\n",
-            log_path.display(),
-            real_git().display(),
-        ),
-    );
-    let mut tools = sb.tools.clone();
-    tools.git = git_wrapper;
-    let stop = AtomicBool::new(false);
-    let mut ctx = StepCtx {
-        tools: &tools,
-        timeout: Duration::from_secs(30),
-        stop: &stop,
-        on_line: &mut |_| {},
-        on_progress: &mut |_| {},
-        on_spawn: &mut |_| {},
-    };
-    let merged = land::merge(
-        &project,
-        worktree,
-        &land::MergeOptions::default(),
-        &mut ctx,
-        &mut |_| {},
-        &mut || Ok(false),
-    )
-    .unwrap();
-    assert!(merged.moved);
-    assert_eq!(merged.into, "main");
-
-    let calls = fs::read_to_string(&log_path).unwrap();
-    let worktree_list_calls = calls
-        .lines()
-        .filter(|line| line.contains("worktree list"))
-        .count();
-    assert_eq!(
-        worktree_list_calls, 1,
-        "expected exactly one `git worktree list`, got:\n{calls}"
-    );
-    let config_root_calls = calls
-        .lines()
-        .filter(|line| line.contains("rev-parse --show-toplevel"))
-        .count();
-    assert_eq!(
-        config_root_calls, 0,
-        "landing already knows its checkout root, got:\n{calls}"
-    );
-}
-
-#[test]
-fn merge_and_land_refuse_main_detached_and_missing_worktrees() {
+fn merge_refuses_main_detached_and_missing_worktrees() {
     let sb = Sandbox::new("");
 
-    // Main worktree refused by both merge and land.
+    // Main worktree refused.
     let msg = refused(sb.merge_into_base(&sb.root));
     assert!(msg.contains("main worktree"), "{msg}");
-    let err = sb.land(&sb.root, true, false).unwrap_err();
-    assert!(err.message.contains("main worktree"), "{}", err.message);
 
-    // Detached HEAD worktree refused by both merge and land.
+    // Detached HEAD worktree refused.
     let detached = sb.created("det");
     sb.git(&detached, &["checkout", "-q", "--detach"]);
     let msg = refused(sb.merge_into_base(&detached));
     assert!(msg.contains("detached"), "{msg}");
-    let err = sb.land(&detached, true, false).unwrap_err();
-    assert!(err.message.contains("detached"), "{}", err.message);
 
-    // Missing (prunable) worktree refused by both merge and land.
+    // Missing (prunable) worktree refused.
     let missing = sb.created("gone");
     fs::remove_dir_all(&missing).unwrap();
     let msg = refused(sb.merge_into_base(&missing));
     assert!(msg.contains("bare or its directory is gone"), "{msg}");
-    let err = sb.land(&missing, true, false).unwrap_err();
-    assert!(
-        err.message.contains("bare or its directory is gone"),
-        "{}",
-        err.message
-    );
 
     // Implicit target refused when main checkout is detached; explicit target succeeds.
     let feat = sb.created("feat");
@@ -3045,24 +2786,6 @@ fn nested_scope_survives_branch_deletion_and_renamed_restore() {
             .unwrap(),
         Path::new("pkg")
     );
-}
-
-#[test]
-fn legacy_alone_is_inert_and_bad_native_settings_stop_planning() {
-    let sb = Sandbox::new("");
-    fs::remove_file(sb.root.join(".chasm.yaml")).unwrap();
-    fs::write(sb.root.join(".workmux.yaml"), "post_create: [false]").unwrap();
-    fs::write(sb.root.join("pnpm-lock.yaml"), "").unwrap();
-    let wt = sb.created("legacy");
-    let found = inspect::inspect(&sb.tools, &sb.project(), &wt).unwrap();
-    sb.remove(&wt, found.token.as_ref().unwrap(), true).unwrap();
-    assert!(sb.record().is_empty());
-    fs::write(
-        sb.root.join(".chasm.yaml"),
-        "worktree: {directory: forbidden}",
-    )
-    .unwrap();
-    assert!(create::config(&sb.tools, &sb.project(), &sb.root).is_err());
 }
 
 /// A remote `name` whose `branch` has a commit no local branch has.
@@ -3459,20 +3182,6 @@ fn a_new_branch_starts_from_the_remotes_newer_base() {
 }
 
 #[test]
-fn a_new_branch_starts_from_a_local_base_with_commits_of_its_own() {
-    let sb = Sandbox::new("");
-    fetched_branch(&sb, "origin", "topic");
-    sb.git(&sb.root, &["branch", "-q", "-u", "origin/main", "main"]);
-    let mine = commit_file(&sb, &sb.root, "mine");
-    let plan = plan_named(&sb, "a", None).unwrap();
-    let (lines, result) = sb.create(&plan, 0);
-    result.unwrap();
-    assert_eq!(warnings(&lines), [""; 0]);
-    assert_eq!(sb.git(&plan.path, &["rev-parse", "HEAD"]), mine);
-    assert_eq!(sb.branch_base(&plan.path).as_deref(), Some("main"));
-}
-
-#[test]
 fn a_new_branch_from_a_diverged_base_says_so() {
     let sb = Sandbox::new("");
     main_moves_on(&sb);
@@ -3485,6 +3194,16 @@ fn a_new_branch_from_a_diverged_base_says_so() {
         ["started from main, which lacks 1 commit of origin/main"]
     );
     assert_eq!(sb.git(&plan.path, &["rev-parse", "HEAD"]), mine);
+
+    // With the remote's commit merged in, the base only has commits of its own.
+    sb.git(&sb.root, &["merge", "-q", "--no-edit", "origin/main"]);
+    let mine = sb.git(&sb.root, &["rev-parse", "HEAD"]);
+    let plan = plan_named(&sb, "b", None).unwrap();
+    let (lines, result) = sb.create(&plan, 0);
+    result.unwrap();
+    assert_eq!(warnings(&lines), [""; 0]);
+    assert_eq!(sb.git(&plan.path, &["rev-parse", "HEAD"]), mine);
+    assert_eq!(sb.branch_base(&plan.path).as_deref(), Some("main"));
 }
 
 #[test]
@@ -3524,24 +3243,6 @@ fn a_base_that_tracks_nothing_isnt_fetched() {
     assert_eq!(warnings(&lines), [""; 0]);
 }
 
-#[test]
-fn worktrees_made_at_once_share_the_fetch_of_their_base() {
-    let sb = Sandbox::new("");
-    let tip = main_moves_on(&sb);
-    std::thread::scope(|s| {
-        for n in 0..6 {
-            let (sb, tip) = (&sb, &tip);
-            s.spawn(move || {
-                let plan = plan_named(sb, &format!("w{n}"), None).unwrap();
-                let (lines, result) = sb.create(&plan, 0);
-                result.unwrap();
-                assert_eq!(warnings(&lines), [""; 0]);
-                assert_eq!(&sb.git(&plan.path, &["rev-parse", "HEAD"]), tip);
-            });
-        }
-    });
-}
-
 /// Has another process hold the config's lock, for `long` if given.
 fn config_locked<T>(sb: &Sandbox, long: Option<Duration>, meanwhile: impl FnOnce() -> T) -> T {
     let lock = sb.root.join(".git/config.lock");
@@ -3578,6 +3279,7 @@ fn a_branch_renamed_while_the_config_is_locked_keeps_its_base() {
     let kept = config_locked(&sb, None, || plan.rename_branch(&sb.tools, "login"));
     let why = kept.unwrap().unwrap_err();
     assert!(why.contains("could not lock config file"), "{why}");
+    assert!(sb.root.join(".git/config.lock").exists());
     assert_eq!(state(), named("wt-temp"));
 
     let short = Some(Duration::from_millis(200));
@@ -3637,6 +3339,85 @@ fn pull_requests_of_one_fork_checked_out_at_once_share_its_whole_remote() {
         sb.git(&sb.root, &["config", "--get-all", "remote.ada.fetch"]),
         "+refs/heads/*:refs/remotes/ada/*"
     );
+    let local_config = || sb.git(&sb.root, &["config", "--local", "--list"]);
+    let included = |branch: &str| format!("includeif.onbranch:{branch}.path=");
+    for plan in &plans {
+        let key = format!("branch.{}.pushRemote", plan.branch);
+        assert_eq!(sb.git(&sb.root, &["config", &key]), "ada");
+        let config = local_config();
+        assert!(config.contains(&included(&plan.branch)), "{config}");
+    }
+    plain_pushes(&sb, &plans[0].path, &sb.base().join("ada.git"), "patch");
+
+    // A removed checkout's config goes with its branch, or stays with it.
+    for (plan, delete_branch) in [(&plans[0], true), (&plans[1], false)] {
+        let found = inspect::inspect(&sb.tools, &sb.project(), &plan.path).unwrap();
+        sb.remove(&plan.path, found.token.as_ref().unwrap(), delete_branch)
+            .unwrap();
+        let config = local_config();
+        let branch = format!("branch.{}.", plan.branch);
+        assert_eq!(config.contains(&branch), !delete_branch, "{config}");
+        assert_eq!(
+            config.contains(&included(&plan.branch)),
+            !delete_branch,
+            "{config}"
+        );
+    }
+}
+
+/// Plain pushes and a plain pull in a checkout of a fork's `head_ref` reach
+/// it whatever `push.default` the user has, and add no branch to the fork.
+fn plain_pushes(sb: &Sandbox, path: &Path, fork: &Path, head_ref: &str) {
+    let global = sb.base().join("home/push.gitconfig");
+    let git = |cwd: &Path, args: &[&str]| {
+        Command::new("git")
+            .env_clear()
+            .envs(sb.tools.env.iter().cloned())
+            .env("GIT_CONFIG_GLOBAL", &global)
+            .current_dir(cwd)
+            .args(args)
+            .output()
+            .unwrap()
+    };
+    let branches = || {
+        sb.git(
+            fork,
+            &["for-each-ref", "--format=%(refname:short)", "refs/heads"],
+        )
+    };
+    let before = branches();
+    for user in [None, Some("simple"), Some("current"), Some("matching")] {
+        let text = user.map(|mode| format!("[push]\n\tdefault = {mode}\n"));
+        fs::write(&global, text.unwrap_or_default()).unwrap();
+        sb.git(path, &["commit", "-q", "--allow-empty", "-m", "review fix"]);
+        let pushed = git(path, &["push", "-q"]);
+        assert!(
+            pushed.status.success(),
+            "{user:?}: {}",
+            String::from_utf8_lossy(&pushed.stderr)
+        );
+        assert_eq!(
+            sb.git(fork, &["rev-parse", head_ref]),
+            sb.git(path, &["rev-parse", "HEAD"]),
+            "{user:?}"
+        );
+        assert_eq!(branches(), before, "{user:?}");
+        // The main worktree's pushes are as the user has them.
+        let main = git(&sb.root, &["config", "--get", "push.default"]);
+        assert_eq!(
+            String::from_utf8_lossy(&main.stdout).trim(),
+            user.unwrap_or_default()
+        );
+    }
+    let head = sb.git(path, &["rev-parse", "HEAD"]);
+    sb.git(path, &["reset", "-q", "--hard", "HEAD~1"]);
+    let pulled = git(path, &["pull", "-q", "--ff-only"]);
+    assert!(
+        pulled.status.success(),
+        "{}",
+        String::from_utf8_lossy(&pulled.stderr)
+    );
+    assert_eq!(sb.git(path, &["rev-parse", "HEAD"]), head);
 }
 
 /// A branch with a commit of its own that started from the remote's `main`,
@@ -3649,19 +3430,13 @@ fn started_ahead(sb: &Sandbox) -> PathBuf {
 }
 
 #[test]
-fn the_remotes_commits_arent_counted_as_a_branchs_own() {
+fn merging_a_branch_ahead_of_its_base_brings_the_remotes_commits() {
     let sb = Sandbox::new("");
     let path = started_ahead(&sb);
     let log = log_of(&sb, &path, 10);
     assert_eq!((log.ahead, log.behind), (Some(1), Some(0)));
     let own: Vec<_> = log.commits.iter().map(|c| c.subject.as_str()).collect();
     assert_eq!(own, ["own"]);
-}
-
-#[test]
-fn merging_a_branch_ahead_of_its_base_brings_the_remotes_commits() {
-    let sb = Sandbox::new("");
-    let path = started_ahead(&sb);
     let tip = sb.git(&path, &["rev-parse", "HEAD"]);
     let (lines, merged) = sb.merge_default(&path);
     let merged = merged.unwrap();

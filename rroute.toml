@@ -4,7 +4,6 @@
 argv = ["scripts/check-command", "check"]
 cwd = "root"
 prepare = ["python3", "-I", "scripts/prepare-check.py", "changed"]
-remote_env = { CHASM_PARITY_REQUIRE_WORKMUX = "1" }
 forward_env = ["CHASM_SCRIPTS_UNCHANGED", "CHASM_LINUX_ONLY", "NEXTEST_PROFILE"]
 pull = ["target/check-logs/"]
 skip_pull_exit_codes = [78]
@@ -14,7 +13,6 @@ excludes = ["history"]
 argv = ["scripts/check-command", "check-all"]
 cwd = "root"
 prepare = ["python3", "-I", "scripts/prepare-check.py", "bless"]
-remote_env = { CHASM_PARITY_REQUIRE_WORKMUX = "1" }
 pull = ["target/check-logs/"]
 skip_pull_exit_codes = [78]
 excludes = ["history"]
@@ -23,7 +21,6 @@ excludes = ["history"]
 argv = ["scripts/check-command", "app"]
 cwd = "root"
 prepare = ["python3", "-I", "scripts/prepare-check.py", "bless"]
-remote_env = { CHASM_PARITY_REQUIRE_WORKMUX = "1" }
 pull = ["target/check-logs/"]
 skip_pull_exit_codes = [78]
 excludes = ["history"]
@@ -33,7 +30,6 @@ excludes = ["history"]
 argv = ["scripts/check-command", "gate"]
 cwd = "root"
 prepare = ["python3", "-I", "scripts/prepare-check.py", "changed"]
-remote_env = { CHASM_PARITY_REQUIRE_WORKMUX = "1" }
 forward_env = ["CHASM_SCRIPTS_UNCHANGED", "CHASM_LINUX_ONLY", "NEXTEST_PROFILE"]
 pull = ["target/check-logs/"]
 skip_pull_exit_codes = [78]
@@ -44,7 +40,6 @@ excludes = ["history"]
 argv = ["scripts/check-command", "gate-app"]
 cwd = "root"
 prepare = ["python3", "-I", "scripts/prepare-check.py", "bless"]
-remote_env = { CHASM_PARITY_REQUIRE_WORKMUX = "1" }
 forward_env = ["CHASM_SCRIPTS_UNCHANGED", "CHASM_LINUX_ONLY", "NEXTEST_PROFILE"]
 pull = ["target/check-logs/"]
 skip_pull_exit_codes = [78]
@@ -54,7 +49,6 @@ excludes = ["history"]
 argv = ["scripts/check-command", "check-pkg"]
 cwd = "root"
 prepare = ["python3", "-I", "scripts/prepare-check.py", "bless"]
-remote_env = { CHASM_PARITY_REQUIRE_WORKMUX = "1" }
 excludes = ["history"]
 
 [routes.nextest]
@@ -62,7 +56,6 @@ argv = ["bash", "-c", 'exec "$CHASM_CHECK_ROOT/scripts/nextest" "$@"', "chasm-ne
 remote_argv = ["bash", "-c", 'exec "$CHASM_CHECK_ROOT/scripts/check-command" nextest "$@"', "chasm-nextest"]
 cwd = "caller"
 prepare = ["python3", "-I", "scripts/prepare-check.py", "nextest"]
-remote_env = { CHASM_PARITY_REQUIRE_WORKMUX = "1" }
 forward_env = ["RUST_LOG", "RUST_BACKTRACE"]
 forward_env_prefixes = ["NEXTEST_"]
 excludes = ["history"]

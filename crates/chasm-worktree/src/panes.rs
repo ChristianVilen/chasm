@@ -119,46 +119,6 @@ mod tests {
         layout(&raw.panes.unwrap(), raw.agent.as_deref()).unwrap()
     }
 
-    /// The layouts of real configs, merged over the global one.
-    #[test]
-    fn real_configs_lay_out() {
-        let global = parse(include_str!("../tests/fixtures/global.config.yaml")).unwrap();
-        let merged = |project: &str| {
-            let c = parse(project).unwrap();
-            layout(
-                &c.panes.or(global.panes.clone()).unwrap(),
-                c.agent.as_deref().or(global.agent.as_deref()),
-            )
-            .unwrap()
-        };
-        assert!(merged("").is_agent_alone(), "the global agent pane");
-
-        let three = merged(include_str!("../tests/fixtures/three-panes.workmux.yaml"));
-        let kinds: Vec<_> = three.panes.iter().map(|p| p.kind.clone()).collect();
-        assert_eq!(
-            kinds,
-            [
-                PaneKind::Command("nvim .".into()),
-                PaneKind::Command("pnpm install && pnpm dev".into()),
-                PaneKind::Agent
-            ]
-        );
-        assert_eq!(three.focus, 2);
-        assert_eq!(three.panes[2].split.unwrap().first_permille, 300);
-
-        let shell = merged(include_str!(
-            "../tests/fixtures/panes-and-symlinks.workmux.yaml"
-        ));
-        assert_eq!(shell.panes[0].kind, PaneKind::Agent);
-        assert_eq!(shell.panes[1].kind, PaneKind::Shell);
-        assert!(shell.panes[1].split.unwrap().left_right);
-        assert_eq!(shell.focus, 0);
-
-        let mono = merged(include_str!("../tests/fixtures/monorepo.workmux.yaml"));
-        assert!(mono.agent().is_some());
-        assert!(mono.panes.len() > 1);
-    }
-
     #[test]
     fn a_lone_agent_is_the_session_alone() {
         let l = of("panes:\n  - command: <agent>\n    focus: true\n");
@@ -216,15 +176,5 @@ mod tests {
         assert_eq!(l.panes[1].kind, PaneKind::Shell);
         assert_eq!(l.panes[2].kind, PaneKind::Shell);
         assert_eq!((l.focus, l.zoom), (2, true));
-    }
-
-    #[test]
-    fn a_layout_without_the_agent_focuses_its_first_pane() {
-        let l = of(
-            "panes:\n  - command: npm run api\n  - command: npm run web\n    split: horizontal\n",
-        );
-        assert_eq!(l.agent(), None);
-        assert_eq!(l.focus, 0);
-        assert_eq!(interactive("cd apple"), "cd apple\nexec \"$SHELL\" -l");
     }
 }

@@ -1,4 +1,4 @@
-//! Helpers the lifecycle and parity tests share.
+//! Helpers of the lifecycle tests.
 
 #![allow(clippy::disallowed_methods)]
 

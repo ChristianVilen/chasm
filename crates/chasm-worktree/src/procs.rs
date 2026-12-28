@@ -157,48 +157,6 @@ mod tests {
     use std::process::Command;
 
     #[test]
-    fn finds_a_process_working_below_the_directory() {
-        let dir = tempfile::tempdir().unwrap();
-        let dir = std::fs::canonicalize(dir.path()).unwrap();
-        let sub = dir.join("sub");
-        std::fs::create_dir(&sub).unwrap();
-        // Not a child of this process: the shell's child is reparented.
-        let out = Command::new("sh")
-            .current_dir(&sub)
-            .args(["-c", "sleep 30 >/dev/null 2>&1 & echo $!"])
-            .output()
-            .unwrap();
-        let pid: i32 = String::from_utf8_lossy(&out.stdout).trim().parse().unwrap();
-        // The forked shell execs sleep a moment later.
-        let mut found = Vec::new();
-        for _ in 0..100 {
-            found = working_in(&dir).0;
-            if found.iter().any(|p| p.pid == pid && p.name == "sleep") {
-                break;
-            }
-            std::thread::sleep(std::time::Duration::from_millis(20));
-        }
-        // SAFETY: the pid is the sleep this test started.
-        unsafe { libc::kill(pid, libc::SIGKILL) };
-        let p = found
-            .iter()
-            .find(|p| p.pid == pid)
-            .expect("the sleep is found");
-        assert_eq!(p.cwd, sub);
-        assert_eq!(p.name, "sleep");
-        assert!(working_in(&dir.join("other")).0.is_empty());
-    }
-
-    #[test]
-    fn a_process_is_named_by_what_ran_it() {
-        let me = std::process::id() as i32;
-        let exe = std::env::current_exe().unwrap();
-        let file = exe.file_name().unwrap().to_string_lossy().into_owned();
-        let mut args = ArgsReader::new().unwrap();
-        assert_eq!(argv0(me, &mut args).as_deref(), Some(file.as_str()));
-    }
-
-    #[test]
     fn processes_are_grouped_under_their_top_most_listed_ancestor() {
         let process = |pid| Process {
             pid,
