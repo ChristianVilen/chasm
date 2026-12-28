@@ -781,6 +781,25 @@ impl Driver<'_> {
         Ok(report(DeviceOutcome::Done, what, ""))
     }
 
+    /// How each service stands for an app, so that a change can be undone.
+    pub(super) fn permissions(&self, bundle: &str) -> DeviceReport {
+        let found = || -> Early<DeviceReport> {
+            self.check_app(bundle)?;
+            let what = format!("These are the permissions of {bundle}.");
+            let next = format!(
+                "To put one back: `chasm device permission allow|deny|ask SERVICE {bundle}`"
+            );
+            Ok(DeviceReport {
+                permissions: (self.core.sims.permissions(self.udid, bundle))
+                    .into_iter()
+                    .map(|(service, is)| (service.to_owned(), is))
+                    .collect(),
+                ..report(DeviceOutcome::Done, what, next)
+            })
+        };
+        found().unwrap_or_else(|early| *early)
+    }
+
     pub(super) fn data(&self, bundle: &str) -> DeviceReport {
         let found = || -> Early<DeviceReport> {
             let app = self.check_app(bundle)?;

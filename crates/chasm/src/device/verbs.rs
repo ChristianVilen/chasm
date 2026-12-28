@@ -472,7 +472,7 @@ impl Cli<'_> {
         let seen = looks || verb.acts();
         let mut told = self.ask(worktree, verb)?;
         let code = report::code(told.outcome);
-        let mut mark = if seen && !json {
+        let mut mark = if (seen || code != 0) && !json {
             report::mark(code)
         } else {
             String::new()
@@ -536,6 +536,7 @@ fn lost(e: &io::Error) -> DeviceReport {
         inspection: None,
         settings: None,
         data: None,
+        permissions: Vec::new(),
         left_out: Vec::new(),
     }
 }

@@ -226,6 +226,7 @@ pub(super) fn report(
         inspection: None,
         settings: None,
         data: None,
+        permissions: Vec::new(),
         left_out: Vec::new(),
     }
 }
@@ -349,6 +350,7 @@ pub(super) fn run(core: &Arc<Core>, asked: &Asked<'_>) -> DeviceReport {
                     driver.with_settings(|| report(DeviceOutcome::Done, "", ""))
                 }
                 DeviceVerb::Data { bundle } => driver.data(bundle),
+                DeviceVerb::Permissions { bundle } => driver.permissions(bundle),
                 DeviceVerb::Ask { .. } => unreachable!("answered above"),
             };
             driver.tell_change(&mut report);
@@ -596,6 +598,9 @@ impl Driver<'_> {
                     },
                 };
                 let Some(at) = found else {
+                    if screen::reference(of).is_none() {
+                        return self.not_found(of, &tree, &brief);
+                    }
                     let none = format!("Nothing on the screen is {}.", quoted(of));
                     return self.with_screen(not_done(none, "Name one of these"));
                 };
@@ -879,30 +884,44 @@ impl Driver<'_> {
                 })
             }
             Found::Maybe(near) => Err(Box::new(self.choose(asked, near))),
-            Found::Nothing if self.is_behind(asked) => {
-                let none = format!("Nothing on the screen says {}.", quoted(asked));
-                let next = "Nothing was touched. It is behind what is open on the screen: \
-                            close that first";
-                Err(Box::new(self.with_screen(not_done(none, next))))
-            }
-            Found::Nothing => {
-                let unseen = tree.unseen.iter().map(|u| plain(&u.why, 80)).next();
-                let next = match unseen {
-                    Some(why) => format!(
-                        "Nothing was touched. It may be in a part of the screen that can't be \
-                         read ({why}): take a `chasm device screenshot` and tap by place"
-                    ),
-                    None if brief.is_busy() => "Nothing was touched. The app is still loading: \
-                         `chasm device wait --expect <text>`"
-                        .to_owned(),
-                    None => "Nothing was touched. If it is further down, \
-                             `chasm device scroll down --until <text>`"
-                        .to_owned(),
-                };
-                let none = format!("Nothing on the screen says {}.", quoted(asked));
-                Err(Box::new(self.with_screen(not_done(none, next))))
-            }
+            Found::Nothing => Err(Box::new(self.not_found(asked, &tree, &brief))),
         }
+    }
+
+    /// The answer where nothing on the screen says `asked`, with what to do
+    /// about it.
+    fn not_found(&self, asked: &str, tree: &UiTree, brief: &Screen) -> DeviceReport {
+        let next = if let Some(alert) = screen::system_asks(tree) {
+            let label = tree.nodes[alert].element.label.as_deref();
+            let label = self.plain(label.unwrap_or_default(), STEP_TEXT);
+            format!(
+                "Nothing was touched. iOS asks {} over the app: answer it first with one of its \
+                 buttons",
+                quoted(&label)
+            )
+        } else if self.is_behind(asked) {
+            "Nothing was touched. It is behind what is open on the screen: close that first"
+                .to_owned()
+        } else if let Some(like) = screen::most_alike(brief, asked) {
+            format!(
+                "Nothing was touched. There is {} {}: name it by that reference",
+                like.id,
+                quoted(&like.text)
+            )
+        } else if let Some(why) = tree.unseen.iter().map(|u| plain(&u.why, 80)).next() {
+            format!(
+                "Nothing was touched. It may be in a part of the screen that can't be read \
+                 ({why}): take a `chasm device screenshot` and tap by place"
+            )
+        } else if brief.is_busy() {
+            "Nothing was touched. The app is still loading: `chasm device wait --expect <text>`"
+                .to_owned()
+        } else {
+            "Nothing was touched. If it is further down, `chasm device scroll down --until <text>`"
+                .to_owned()
+        };
+        let none = format!("Nothing on the screen says {}.", quoted(asked));
+        self.with_screen(not_done(none, next))
     }
 
     /// Whether something that says `text` is there with something over it.

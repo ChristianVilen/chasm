@@ -8,7 +8,8 @@ use std::time::{Duration, SystemTime};
 
 use chasm_device_protocol::AppOutput;
 use chasm_protocol::{
-    DeviceAppearance, DeviceData, DeviceLocation, DevicePermission, DeviceProblem,
+    DeviceAppearance, DeviceData, DeviceLocation, DevicePermission, DevicePermissionIs,
+    DeviceProblem,
 };
 
 use super::memory::Room;
@@ -223,6 +224,9 @@ pub(crate) trait Simulators: Send + Sync {
         bundle: &str,
         to: DevicePermission,
     ) -> Result<(), SimError>;
+    /// How each service stands for an app, as the simulator has it recorded:
+    /// one for each there is, but for `all`.
+    fn permissions(&self, udid: &str, bundle: &str) -> Vec<(&'static str, DevicePermissionIs)>;
     /// Whether the app at `app` has any of `keys` in its `Info.plist`.
     fn declares(&self, app: &Path, keys: &[&str]) -> bool;
     /// Whether the app at `app` opens links of `scheme`.

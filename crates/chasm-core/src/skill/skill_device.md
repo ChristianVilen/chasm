@@ -23,12 +23,14 @@ chasm device scroll down --until "Zürich"         # until it can be tapped
 chasm device wait --expect-gone "Loading" --limit 60
 ```
 
-- Actions let the screen settle, then print what changed (`launch`: the
-  first screen), errors and crashes, so no `look` is needed after. `launch`
-  kills a running app at once: `home` first only to check that it saved.
+- Actions let the screen settle, then print the outcome, what changed
+  (`launch`: the first screen), errors and crashes: don't cut that with `head`
+  or `grep` or throw it away, and no `look` or screenshot is needed after.
+  `launch` kills a running app at once: `home` first only to check it saved.
 - Give `--expect` or `--expect-gone` whenever you know what should happen. It
-  matches part of a printed text or hint. An action with `--expect-gone` is
-  refused if the text isn't on the screen before it.
+  matches part of a printed text or hint: for `--expect` one that is new, not
+  on the screen before. An action with `--expect-gone` is refused if the text
+  isn't on the screen before it.
 - Name an element by its ref (`e12`), its exact text, or a place (`120,340`).
   Refs stay good while the element stays what it was.
 - Alike things are told apart by their row: `e1 row "Rice": e2
@@ -110,8 +112,9 @@ chasm device add-photos cat.png clip.mov
 - They take `--expect` too, and stay set, so put back what you changed when you
   finish. `look` and `launch` begin with a line `Device:` if something isn't as
   usual.
-- `chasm device permission` alone lists what there is. Notifications aren't
-  among it: have the app ask, and tap iOS's answer.
+- `chasm device permission com.example.App` tells how each stands, to put it
+  back. Notifications aren't among them: have the app ask, and tap iOS's
+  answer.
 - If a permission ended the app, the answer says so: launch it again.
 
 `chasm device data com.example.App` prints the app's folders, to read what it

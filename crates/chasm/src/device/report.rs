@@ -6,7 +6,8 @@ use std::fmt::Write as _;
 
 use chasm_protocol::{
     DeviceChanges, DeviceData, DeviceElement, DeviceExpect, DeviceExpected, DeviceLogs,
-    DeviceOutcome, DevicePart, DevicePlace, DeviceReport, DeviceScreen, device_mark,
+    DeviceOutcome, DevicePart, DevicePermissionIs, DevicePlace, DeviceReport, DeviceScreen,
+    device_mark,
 };
 
 /// The most elements that are told on the line of the row they are in.
@@ -85,6 +86,17 @@ pub fn text(report: &DeviceReport) -> String {
     }
     if let Some(d) = &report.data {
         data(&mut out, d);
+    }
+    for (service, is) in &report.permissions {
+        let is = match is {
+            DevicePermissionIs::Allowed => "allowed",
+            DevicePermissionIs::Denied => "denied",
+            DevicePermissionIs::NotAsked => "not asked",
+            DevicePermissionIs::Limited => "limited to what the user chose",
+            DevicePermissionIs::WhileUsed => "only while used",
+            DevicePermissionIs::Unknown => "unknown",
+        };
+        let _ = writeln!(out, "  {service:<16} {is}");
     }
     out
 }
@@ -365,6 +377,7 @@ mod tests {
             inspection: None,
             settings: None,
             data: None,
+            permissions: Vec::new(),
             left_out: Vec::new(),
         }
     }

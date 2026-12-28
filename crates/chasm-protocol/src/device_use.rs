@@ -100,6 +100,11 @@ pub enum DeviceVerb {
     },
     /// How the device is set up.
     Settings {},
+    /// How each of [`DEVICE_SERVICES`](crate::DEVICE_SERVICES) stands for
+    /// an app.
+    Permissions {
+        bundle: String,
+    },
     /// Where an app keeps its data.
     Data {
         bundle: String,
@@ -320,10 +325,28 @@ pub struct DeviceReport {
     pub settings: Option<DeviceSettings>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub data: Option<DeviceData>,
+    /// What [`DeviceVerb::Permissions`] asked, a service each.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub permissions: Vec<(String, DevicePermissionIs)>,
     /// The names of the files that should have come into the library and
     /// didn't, each as often as files of it are missing.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub left_out: Vec<String>,
+}
+
+/// How a service stands for an app.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum DevicePermissionIs {
+    Allowed,
+    Denied,
+    /// The app has to ask.
+    NotAsked,
+    /// Allowed only what the user chose, such as some photos.
+    Limited,
+    /// The location while the app is used, and so not at any time.
+    WhileUsed,
+    /// The device doesn't tell.
+    Unknown,
 }
 
 /// Where an app keeps its data on the Mac's disk.

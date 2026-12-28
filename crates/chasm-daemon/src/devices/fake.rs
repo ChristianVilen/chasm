@@ -14,7 +14,8 @@ use std::time::{Duration, Instant, SystemTime};
 
 use chasm_device_protocol::AppOutput;
 use chasm_protocol::{
-    DEVICE_TEXT_SIZE, DeviceAppearance, DeviceData, DeviceLocation, DevicePermission,
+    DEVICE_SERVICES, DEVICE_TEXT_SIZE, DeviceAppearance, DeviceData, DeviceLocation,
+    DevicePermission, DevicePermissionIs,
 };
 use chasm_run::sample::Pressure;
 use serde::{Deserialize, Serialize};
@@ -626,6 +627,22 @@ impl Simulators for Fake {
             }
         })?;
         self.told(then)
+    }
+
+    fn permissions(&self, udid: &str, bundle: &str) -> Vec<(&'static str, DevicePermissionIs)> {
+        let is = |s: &mut FakeSim, service: &str| match s
+            .permissions
+            .get(&format!("{service} {bundle}"))
+        {
+            Some(DevicePermission::Allow) => DevicePermissionIs::Allowed,
+            Some(DevicePermission::Deny) => DevicePermissionIs::Denied,
+            Some(DevicePermission::Ask) | None => DevicePermissionIs::NotAsked,
+        };
+        let each = |s: &mut FakeSim| {
+            let services = DEVICE_SERVICES.iter().filter(|(name, _)| *name != "all");
+            services.map(|(name, _)| (*name, is(s, name))).collect()
+        };
+        self.with(udid, each).unwrap_or_default()
     }
 
     fn declares(&self, _app: &Path, keys: &[&str]) -> bool {

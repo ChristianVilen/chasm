@@ -5,7 +5,7 @@
 //! its cell, its content view and three labels. [`Screen::brief`] keeps the
 //! outermost that can be acted on and gives it the texts within.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
 
 use chasm_device_protocol::{
     ElementRef, Node, Point, Rect, Screen as Lit, Selector, Target, Traits, UiTree, folded,
@@ -1246,6 +1246,45 @@ pub(super) fn find(tree: &UiTree, screen: &Screen, text: &str) -> Found {
     }
 }
 
+/// The one element that has most of the words of `text`, as one whose name
+/// gained a word has. Rows made alike share many, so three quarters have to
+/// be there, in a text not much longer than what was asked.
+pub(super) fn most_alike<'a>(screen: &'a Screen, text: &str) -> Option<&'a DeviceElement> {
+    let words = |text: &str| -> BTreeSet<String> {
+        let words = folded(text);
+        let words = words
+            .split_whitespace()
+            .map(|w| w.trim_matches(|c: char| !c.is_alphanumeric()));
+        let words = words.filter(|w| !w.is_empty());
+        words.map(str::to_owned).collect()
+    };
+    let asked = words(text);
+    if asked.len() < 2 {
+        return None;
+    }
+    let alike = screen.elements.iter().filter_map(|e| {
+        let texts = [Some(&e.text), e.value.as_ref(), e.placeholder.as_ref()];
+        let shared = texts.into_iter().flatten().map(|t| {
+            let has = words(t);
+            let shared = asked.intersection(&has).count();
+            if has.len() <= asked.len() * 2 {
+                shared
+            } else {
+                0
+            }
+        });
+        let shared = shared.max()?;
+        (shared * 4 >= asked.len() * 3).then_some((shared, e))
+    });
+    let alike: Vec<_> = alike.collect();
+    let most = alike.iter().map(|(shared, _)| *shared).max()?;
+    let mut best = alike.iter().filter(|(shared, _)| *shared == most);
+    let (one, None) = (best.next()?, best.next()) else {
+        return None;
+    };
+    Some(one.1)
+}
+
 /// The largest area that scrolls, else the whole screen.
 pub(super) fn scroll_area(tree: &UiTree, size: [i32; 2]) -> [f32; 4] {
     let whole = [0.0, 0.0, size[0] as f32, size[1] as f32];
@@ -1419,6 +1458,20 @@ mod tests {
                 )
             })
             .collect()
+    }
+
+    #[test]
+    fn an_element_with_most_of_the_words_is_taken_to_be_meant() {
+        let named = tree(vec![
+            node(1, None, "Button", "Alder, Liked, Sloop, 9.8 m, A2"),
+            node(2, None, "Button", "Add to list"),
+        ]);
+        let screen = brief(&named);
+        let like = |asked| most_alike(&screen, asked).map(|e| e.id.as_str());
+        assert_eq!(like("Alder, Sloop, 9.8 m, A2"), Some("e1"));
+        assert_eq!(like("Birch, Sloop, 9.8 m, A3"), None);
+        assert_eq!(like("Sign in to add"), None);
+        assert_eq!(like("Alder"), None);
     }
 
     #[test]

@@ -22,7 +22,8 @@ use std::time::{Duration, Instant, SystemTime};
 
 use chasm_device_protocol::AppOutput;
 use chasm_protocol::{
-    DEVICE_TEXT_SIZES, DeviceAppearance, DeviceData, DeviceLocation, DevicePermission,
+    DEVICE_SERVICES, DEVICE_TEXT_SIZES, DeviceAppearance, DeviceData, DeviceLocation,
+    DevicePermission, DevicePermissionIs,
 };
 use chasm_run::sample::Proc;
 use rusqlite::{Connection, OpenFlags};
@@ -365,6 +366,81 @@ fn all_photos(records: &Path, bundle: &str) -> rusqlite::Result<()> {
     let allowed = "SELECT 1 FROM access WHERE service = 'kTCCServicePhotos' \
                    AND client = ?1 AND auth_value = 2 AND auth_version >= 2";
     db.query_row(allowed, [bundle], |_| Ok(()))
+}
+
+/// What iOS has recorded of `bundle`, by its name of the service: the value
+/// and the version of the record. `None` if that can't be read.
+fn tcc(records: &Path, bundle: &str) -> Option<HashMap<String, (i64, i64)>> {
+    let flags = OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX;
+    let db = Connection::open_with_flags(records, flags).ok()?;
+    db.busy_timeout(Duration::from_secs(2)).ok()?;
+    let select = "SELECT service, auth_value, auth_version FROM access WHERE client = ?1";
+    let mut select = db.prepare(select).ok()?;
+    let rows = select.query_map([bundle], |r| Ok((r.get(0)?, (r.get(1)?, r.get(2)?))));
+    rows.ok()?.collect::<Result<_, _>>().ok()
+}
+
+fn in_tcc(records: Option<&HashMap<String, (i64, i64)>>, service: &str) -> DevicePermissionIs {
+    let name = match service {
+        "camera" => "kTCCServiceCamera",
+        "microphone" => "kTCCServiceMicrophone",
+        "photos" => "kTCCServicePhotos",
+        "photos-add" => "kTCCServicePhotosAdd",
+        "contacts" => "kTCCServiceAddressBook",
+        "calendar" => "kTCCServiceCalendar",
+        "reminders" => "kTCCServiceReminders",
+        "media-library" => "kTCCServiceMediaLibrary",
+        "motion" => "kTCCServiceMotion",
+        "siri" => "kTCCServiceSiri",
+        _ => return DevicePermissionIs::Unknown,
+    };
+    let Some(records) = records else {
+        return DevicePermissionIs::Unknown;
+    };
+    match records.get(name) {
+        // With this one iOS still has the app ask: see `all_photos`.
+        Some((2, 1)) if service == "photos" => DevicePermissionIs::Unknown,
+        Some((0, _)) => DevicePermissionIs::Denied,
+        Some((2, _)) => DevicePermissionIs::Allowed,
+        Some((3, _)) => DevicePermissionIs::Limited,
+        Some(_) => DevicePermissionIs::Unknown,
+        // `simctl` can record one answer for all, and how that counts for
+        // each isn't known.
+        None if records.contains_key("kTCCServiceAll") => DevicePermissionIs::Unknown,
+        None => DevicePermissionIs::NotAsked,
+    }
+}
+
+/// How the location stands for `bundle`, by what `locationd` has recorded.
+fn location(clients: &Path, bundle: &str) -> DevicePermissionIs {
+    let key = format!("i{bundle}:").replace('.', "\\.");
+    let mut cmd = Command::new("/usr/bin/plutil");
+    cmd.args([
+        "-extract",
+        &format!("{key}.Authorization"),
+        "raw",
+        "-o",
+        "-",
+    ])
+    .arg(clients);
+    let Ok((read, out, err)) = output(cmd, "read the location permission", READS, None) else {
+        return DevicePermissionIs::Unknown;
+    };
+    let out = String::from_utf8_lossy(&out);
+    match out.trim() {
+        "1" if read => DevicePermissionIs::Denied,
+        "2" if read => DevicePermissionIs::WhileUsed,
+        "4" if read => DevicePermissionIs::Allowed,
+        // It could read the file, and found no record of an answer.
+        _ if !read
+            && [&*out, &err]
+                .iter()
+                .any(|t| t.contains("No value at that key path")) =>
+        {
+            DevicePermissionIs::NotAsked
+        }
+        _ => DevicePermissionIs::Unknown,
+    }
 }
 
 /// Where `app` keeps its data, if it has any.
@@ -928,6 +1004,26 @@ impl Simulators for Simctl {
             }
             _ => Ok(()),
         }
+    }
+
+    fn permissions(&self, udid: &str, bundle: &str) -> Vec<(&'static str, DevicePermissionIs)> {
+        let data = self.device(udid).join("data/Library");
+        let recorded = tcc(&data.join("TCC/TCC.db"), bundle);
+        let location = location(&data.join("Caches/locationd/clients.plist"), bundle);
+        (DEVICE_SERVICES.iter())
+            .filter(|(service, _)| *service != "all")
+            .map(|(service, _)| {
+                let is = match *service {
+                    "location" => match location {
+                        DevicePermissionIs::WhileUsed => DevicePermissionIs::Allowed,
+                        is => is,
+                    },
+                    "location-always" => location,
+                    service => in_tcc(recorded.as_ref(), service),
+                };
+                (*service, is)
+            })
+            .collect()
     }
 
     fn declares(&self, app: &Path, keys: &[&str]) -> bool {

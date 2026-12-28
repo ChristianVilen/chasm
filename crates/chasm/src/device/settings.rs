@@ -2,14 +2,16 @@
 //! saved.
 
 use std::collections::BTreeMap;
+use std::ffi::OsStr;
 use std::path::PathBuf;
 use std::process::ExitCode;
 
-use anyhow::Result;
+use anyhow::{Result, bail};
 use chasm_protocol::{
     DEVICE_SERVICES, DEVICE_TEXT_SIZES, DeviceAppearance, DeviceLocation, DeviceOutcome,
     DevicePermission, DeviceReport, DeviceSetting, DeviceVerb,
 };
+use clap::builder::{PossibleValue, StringValueParser, TypedValueParser};
 
 use super::verbs::Until;
 use super::{At, Cli, report, utf8};
@@ -35,14 +37,16 @@ pub enum Verb {
         #[command(flatten)]
         at: At,
     },
-    /// Allow or deny an app something, or have it ask again. Without
-    /// arguments, list what for. iOS may end the app.
+    /// Allow or deny an app something, or have it ask again. With a bundle
+    /// ID alone, print how each stands for it; without arguments, list what
+    /// for. iOS may end the app.
     #[command(display_order = 2)]
     Permission {
-        #[arg(requires = "service")]
-        to: Option<Permission>,
+        /// allow, deny, ask (as if the app had never asked) or, alone, a
+        /// bundle ID
+        #[arg(value_name = "allow|deny|ask|BUNDLE", value_parser = FirstParser)]
+        to: Option<First>,
         /// What for, such as photos
-        #[arg(requires = "bundle")]
         service: Option<String>,
         /// The app's bundle ID, such as com.example.App
         bundle: Option<String>,
@@ -98,12 +102,54 @@ pub enum Appearance {
     Dark,
 }
 
-#[derive(Clone, Copy, clap::ValueEnum)]
-pub enum Permission {
-    Allow,
-    Deny,
-    /// As if the app had never asked
-    Ask,
+/// What `permission` begins with.
+#[derive(Clone)]
+pub enum First {
+    To(DevicePermission),
+    App(String),
+}
+
+/// Reads a [`First`], and has clap name the words for help and completion.
+#[derive(Clone)]
+struct FirstParser;
+
+impl TypedValueParser for FirstParser {
+    type Value = First;
+
+    fn parse_ref(
+        &self,
+        cmd: &clap::Command,
+        arg: Option<&clap::Arg>,
+        value: &OsStr,
+    ) -> Result<First, clap::Error> {
+        let text = StringValueParser::new().parse_ref(cmd, arg, value)?;
+        Ok(match text.as_str() {
+            "allow" => First::To(DevicePermission::Allow),
+            "deny" => First::To(DevicePermission::Deny),
+            "ask" => First::To(DevicePermission::Ask),
+            _ => First::App(text),
+        })
+    }
+
+    fn possible_values(&self) -> Option<Box<dyn Iterator<Item = PossibleValue> + '_>> {
+        let words = ["allow", "deny", "ask"].map(PossibleValue::new);
+        Some(Box::new(words.into_iter()))
+    }
+}
+
+enum Asked {
+    Services,
+    Of(String),
+    Set(DevicePermission, String, String),
+}
+
+fn asked(to: Option<First>, service: Option<String>, bundle: Option<String>) -> Result<Asked> {
+    Ok(match (to, service, bundle) {
+        (None, ..) => Asked::Services,
+        (Some(First::App(app)), None, None) => Asked::Of(app),
+        (Some(First::To(to)), Some(service), Some(bundle)) => Asked::Set(to, service, bundle),
+        _ => bail!("expected `permission allow|deny|ask SERVICE BUNDLE` or `permission BUNDLE`"),
+    })
 }
 
 #[derive(Clone, Copy)]
@@ -150,8 +196,22 @@ pub fn run(cli: &mut Cli<'_>, verb: Verb) -> Result<ExitCode> {
             bundle,
             until,
             at,
-        } => {
-            let (Some(to), Some(service), Some(bundle)) = (to, service, bundle) else {
+        } => match asked(to, service, bundle)? {
+            Asked::Set(to, service, bundle) => {
+                let setting = DeviceSetting::Permission {
+                    service,
+                    bundle,
+                    to,
+                };
+                (until, at, setting)
+            }
+            Asked::Of(bundle) => {
+                until.is_none()?;
+                let worktree = cli.worktree(&at)?;
+                let verb = DeviceVerb::Permissions { bundle };
+                return cli.drive(&worktree, verb, at.json, None);
+            }
+            Asked::Services => {
                 until.is_none()?;
                 match at.json {
                     true => println!(
@@ -161,19 +221,8 @@ pub fn run(cli: &mut Cli<'_>, verb: Verb) -> Result<ExitCode> {
                     false => print!("{}", services()),
                 }
                 return Ok(ExitCode::SUCCESS);
-            };
-            let to = match to {
-                Permission::Allow => DevicePermission::Allow,
-                Permission::Deny => DevicePermission::Deny,
-                Permission::Ask => DevicePermission::Ask,
-            };
-            let setting = DeviceSetting::Permission {
-                service,
-                bundle,
-                to,
-            };
-            (until, at, setting)
-        }
+            }
+        },
         Verb::Location { to, until, at } => match to {
             Some(Place(to)) => (until, at, DeviceSetting::Location { to }),
             None => {
@@ -206,7 +255,16 @@ fn tell(cli: &mut Cli<'_>, at: &At, which: Which) -> Result<ExitCode> {
     }
     match at.json {
         true => println!("{}", serde_json::to_string(&told)?),
-        false => print!("{}", report::text(&told)),
+        false => {
+            let code = report::code(told.outcome);
+            // A refusal is marked as an action's is.
+            let mark = if code == 0 {
+                String::new()
+            } else {
+                report::mark(code)
+            };
+            print!("{mark}{}", report::text(&told));
+        }
     }
     Ok(report::code(told.outcome).into())
 }
@@ -239,7 +297,9 @@ fn say(told: &mut DeviceReport, which: Which, json: bool) {
 }
 
 fn services() -> String {
-    let mut out = "chasm device permission allow|deny|ask SERVICE BUNDLE\n".to_owned();
+    let mut out = "chasm device permission allow|deny|ask SERVICE BUNDLE\n\
+                   chasm device permission BUNDLE    how each stands for the app\n"
+        .to_owned();
     for (name, what) in DEVICE_SERVICES {
         out += &format!("  {name:<16} {what}\n");
     }
@@ -285,13 +345,26 @@ mod tests {
     }
 
     #[test]
-    fn a_permission_is_whole_or_a_question_for_the_list() {
+    fn a_permission_is_whole_or_a_question() {
         let ok = |args: &[&str]| {
             let args = ["device", "permission"].iter().chain(args);
-            Args::try_parse_from(args).is_ok()
+            let Ok(args) = Args::try_parse_from(args) else {
+                return false;
+            };
+            match args.verb {
+                Verb::Permission {
+                    to,
+                    service,
+                    bundle,
+                    ..
+                } => asked(to, service, bundle).is_ok(),
+                _ => false,
+            }
         };
         assert!(ok(&[]));
+        assert!(ok(&["com.example.App"]));
         assert!(ok(&["allow", "photos", "com.example.App"]));
+        assert!(!ok(&["com.example.App", "photos"]));
         assert!(!ok(&["allow"]));
         assert!(!ok(&["allow", "photos"]));
         assert!(!ok(&["grant", "photos", "com.example.App"]));

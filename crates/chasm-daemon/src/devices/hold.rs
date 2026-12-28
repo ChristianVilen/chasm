@@ -188,22 +188,24 @@ impl From<Barred> for DeviceProblem {
                 left,
             } => {
                 let title = title.map_or(String::new(), |t| format!(" ({:?})", plain(&t, 60)));
+                let wait = "don't sleep for it: end your turn after `chasm agent heartbeat add \
+                            \"use the device\" --in 5m`";
                 let free = match left {
                     Some(left) => format!(
-                        "It is free in {} s if that agent does nothing more on it",
+                        "It is free in {} s if that agent does nothing more on it: try again \
+                         then. To wait longer, {wait}",
                         left.as_secs().max(1)
                     ),
-                    None => "That agent is doing something on it right now".to_owned(),
+                    None => format!(
+                        "That agent is doing something on it right now. To wait for it, {wait}"
+                    ),
                 };
                 problem(
                     format!(
                         "agent {session}{title} of this worktree is using the device, so nothing \
                          was done"
                     ),
-                    format!(
-                        "{free}. Try again then, or agree with it: `chasm agent send {session} \
-                         \"<message>\"`"
-                    ),
+                    format!("{free}. Or agree with it: `chasm agent send {session} \"<message>\"`"),
                 )
             }
             Barred::Unknown => problem(
