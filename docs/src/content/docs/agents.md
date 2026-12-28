@@ -133,17 +133,17 @@ Chasm notifies you in the sidebar and via system notifications when an agent fin
 Chasm has three ways to have an agent act later without leaving a prompt running. Ask in any chat in plain words and the agent picks the right one for what you want, or name the one you prefer.
 
 - **[Automation](/automations/):** Runs a saved prompt on a repeating schedule, starting a new agent in its own chat each time.
-- **[Background watch](/watches/):** Runs a read-only command on a schedule and wakes this chat's agent only when it finds a match.
+- **[Background watch](/watches/):** Runs a read-only command on a schedule (and optionally a one-shot call to a small model to judge matches) and wakes this chat's agent only when it finds something.
 - **Heartbeat (or wake-up):** Wakes this chat's agent at a set time or on a repeating schedule, whether or not anything changed. A one-time one appears as a **wake-up**; a repeating one as a **heartbeat**.
 
 For GitHub Actions checks on a pull request, branch, tag, or run, an agent can also watch CI directly (`chasm agent ci watch`).
 
 | | Automation | Background watch | Heartbeat / wake-up |
 | --- | --- | --- | --- |
-| **Started by** | Repeating schedule (interval or cron) | Schedule running a lookup command; agent wakes on a match | One time (`--in`, `--at`) or repeating schedule (`--every`, `--cron`) |
+| **Started by** | Repeating schedule (interval or cron) | Schedule running a lookup command (and optionally a small checking model); wakes the agent on a match | One time (`--in`, `--at`) or repeating schedule (`--every`, `--cron`) |
 | **What runs** | A new agent in its own chat (or a new worktree) | This chat's agent | This chat's agent |
 | **Created by** | Ask in chat, or `chasm automation add` | Ask in chat, or `chasm agent watch add` | Usually the agent, or ask in chat (`chasm agent heartbeat add`) |
-| **Cost when nothing happened** | One full agent run each scheduled time | No agent turn (lookup command only, plus a small model call if it judges matches) | One agent turn each scheduled time |
+| **Cost when nothing happened** | One full agent run each scheduled time | No turn in this chat (lookup command only, plus a one-shot small model call if it judges matches) | One agent turn each scheduled time |
 | **How long it lives** | Repeats until paused or deleted; keeps running after you archive the chat you made it in | Once or repeating (optional check limit or expiry); stops when its chat is archived | Once (wake-up) or repeating (optional run limit or expiry); stops when its chat is archived |
 | **See, pause and remove** | **Automations** in the sidebar, its page, or **Automations…** in the command palette; pause or delete | Card in the chat, magnifying glass in the chat header, or **Watches…** in the command palette; pause or stop | Clock or loop button in the chat header, or hover the sidebar clock; cancel or stop (can't pause) |
 
