@@ -59,6 +59,10 @@ The gate runs one checkle group, picked by what the branch changes:
 | Nothing that a GPUI crate depends on or that both halves share | `check`, as `just check` |
 | Anything else | `gate`: `check` and `app` at once |
 
+A merge into another branch than `main` skips the lints for macOS and the
+type check for Windows. That branch's own merge into `main` runs them on
+everything it brings.
+
 A test that fails is tried twice more. If it then passes, the gate goes on and
 adds it to `flaky-tests.tsv` in the repository's Git directory. `just flaky`
 shows how often each test was retried. A successful merge doesn't show the

@@ -1,5 +1,7 @@
 # Checks behind scripts/script-test are skipped by the merge gate when the
-# branch changes nothing outside crates/ and docs/.
+# branch changes nothing outside crates/ and docs/. Those behind
+# scripts/other-platform are skipped by it for a merge into another branch
+# than main.
 
 [[check]]
 name = "format-check"
@@ -64,13 +66,13 @@ command = ["scripts/clippy", "--message-format=json", "--all-targets", "--locked
 [[check]]
 name = "clippy-darwin"
 mode = "cargo"
-command = ["scripts/clippy-darwin", "--message-format=json", "--all-targets", "--locked", "--", "-D", "warnings", "-D", "clippy::all"]
+command = ["scripts/other-platform", "scripts/clippy-darwin", "--message-format=json", "--all-targets", "--locked", "--", "-D", "warnings", "-D", "clippy::all"]
 
 # Type-checks for Windows on the Linux worker, tests included.
 [[check]]
 name = "check-windows"
 mode = "cargo"
-command = ["scripts/check-windows", "--message-format=json", "--locked"]
+command = ["scripts/other-platform", "scripts/check-windows", "--message-format=json", "--locked"]
 
 # check-windows itself reuses a build script's earlier result, so it can pass
 # with a broken windows-cc.
@@ -154,7 +156,7 @@ command = ["scripts/with-gpui-packages", "scripts/clippy", "--message-format=jso
 [[check]]
 name = "clippy-darwin-app"
 mode = "cargo"
-command = ["scripts/with-gpui-packages", "scripts/clippy-darwin", "--message-format=json", "--all-targets", "--locked", "--", "-D", "warnings", "-D", "clippy::all"]
+command = ["scripts/other-platform", "scripts/with-gpui-packages", "scripts/clippy-darwin", "--message-format=json", "--all-targets", "--locked", "--", "-D", "warnings", "-D", "clippy::all"]
 
 # CI runs this in its "Public shell fixtures" jobs, so only the worker's
 # groups do, where the version is pinned.

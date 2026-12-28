@@ -31,6 +31,10 @@
 # merge, but is recorded in flaky-tests.tsv in the repository's Git directory,
 # as time, branch, test and try; `just flaky` counts them.
 #
+# A merge into another branch than main skips the lints for macOS and the type
+# check for Windows: that branch's own merge into main runs them on everything
+# it brings. See scripts/other-platform.
+#
 # The tests of the scripts themselves run only when something outside crates/
 # and docs/ changes; see scripts/script-test.
 #
@@ -189,6 +193,11 @@ say "${#live[@]} of ${#changed[@]} changed files need checks: $why"
 unset CHASM_SCRIPTS_UNCHANGED
 if ! grep -qvE '^(crates|docs)/' < <(printf '%s\n' "${changed[@]}"); then
   export CHASM_SCRIPTS_UNCHANGED=1
+fi
+unset CHASM_LINUX_ONLY
+if [[ $target != main ]]; then
+  say "leaving the checks for macOS and Windows to the merge into main"
+  export CHASM_LINUX_ONLY=1
 fi
 export NEXTEST_PROFILE=gate
 run scripts/route-check run --no-wake "$group"

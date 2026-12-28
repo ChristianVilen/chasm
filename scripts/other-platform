@@ -1,0 +1,12 @@
+#!/usr/bin/env bash
+# Usage: scripts/other-platform COMMAND...
+#
+# Runs a check of the code for macOS or Windows, unless CHASM_LINUX_ONLY is
+# set: the merge gate sets it for a merge into another branch than main. That
+# branch's own merge into main checks everything it brings on every platform.
+set -euo pipefail
+if [[ -n ${CHASM_LINUX_ONLY-} ]]; then
+  echo "skipped: checked when this reaches main" >&2
+  exit 0
+fi
+exec "$@"

@@ -30,6 +30,7 @@ case "$*" in
   'run --no-wake check' | 'run --no-wake gate' | 'run --no-wake gate-app')
     [[ ! ${CHASM_BLESS+x} ]] || exit 2
     [[ -z ${CHASM_SCRIPTS_UNCHANGED-} ]] || echo "scripts unchanged"
+    [[ -z ${CHASM_LINUX_ONLY-} ]] || echo "linux only"
     if [[ -n ${ROUTE_LOST-} && $3 == "$ROUTE_LOST" ]]; then
       echo "rroute: cannot upload checkout: rsync failed: exit status: 23" >&2
       exit 125
@@ -175,6 +176,13 @@ branch lone
 change crates/chasm-lone/src/lib.rs
 RROUTE=0 gate "disabled routing preserves check selection" 0 "local-check"
 probes ""
+git branch feature main
+CHASM_TARGET_BRANCH=feature gate "a merge into another branch checks for Linux only" 0 "check" "^linux only"
+CHASM_LINUX_ONLY=1 gate "a merge into main checks for every platform" 0 "check"
+if grep -q "linux only" <<<"$said"; then
+  echo "FAIL: the checks for macOS and Windows were skipped" >&2
+  failures=$((failures + 1))
+fi
 
 changed_key=$'@    WARNING: REMOTE HOST IDENTIFICATION HAS CHANGED!     @\nOffending ED25519 key in known_hosts:151\nHost key verification failed.'
 PROBE_STATUS=125 PROBE_ERROR="$changed_key" gate "changed key skips the checks" 0 "" "^merge-gate: skipped the checks: fake has another SSH host key"
