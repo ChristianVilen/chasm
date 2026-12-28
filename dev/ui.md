@@ -1,8 +1,10 @@
 # Working on the UI
 
-For the GPUI crates: `chasm-app`, `chasm-app-base`, `chasm-editor`, `chasm-markup-view`, `chasm-terminal-view` and `chasm-ui`.
+For the GPUI crates: `chasm-app`, `chasm-app-base`, `chasm-app-state`, `chasm-editor`, `chasm-markup-view`, `chasm-terminal-view` and `chasm-ui`.
 
 `chasm-app-base` has what the app's views share: icons, `style`, `sheet`, `tooltip`, `ui` (buttons and keycaps) and the keymap. chasm-app reaches them under the same names, as `crate::icons`. It can't name anything of chasm-app. A view's own keys are bound by its `init`, which `crates/chasm-app/src/bindings.rs` calls: the order there decides which binding wins.
+
+`chasm-app-state` has what the app knows without drawing it: machines (`hosts`), topics (`sync`), drafts and other `actions`, the `workspace`, files and attachments on their way in. It never reaches up into views: what it needs of them it is given as a hook at start (`closing::WindowHooks`, `attachments::PreparePreview`). `App::is_test` tells running code a test from the app; `cfg(test)` is false in a crate built for the tests of another, whose helpers are behind the `test-support` feature.
 
 ## Changing what is on screen
 
@@ -123,7 +125,7 @@ chasmd writes one with what it tells and sends it with the automation until
 the app says that it told (`crates/chasm-daemon/src/automation/notices.rs`).
 They show under both values of `notifications.banners`. A run in view, a
 muted project or banners turned off count as told. What counts a run among
-what needs the user is in `crates/chasm-app/src/sidebar/attention.rs`.
+what needs the user is in `crates/chasm-app-state/src/sidebar/attention.rs`.
 
 ## Linux notification banners
 
@@ -260,7 +262,7 @@ and is ignored if another version of the app wrote it. Bump `VERSION` in
 `scripts/launch-demo STATE OUT CASE...` records launches at real speed. Builds
 with the `demo-capture` feature also read `CHASM_DEMO_LAUNCH_SLOW`, which holds
 back the stages of connecting, and `CHASM_DEMO_STILL`, which reduces motion:
-see `launch_demo.rs` and `sync/demo.rs`.
+see `launch_demo.rs` and, in `chasm-app-state`, `sync/demo.rs`.
 
 ## Toasts and banners
 

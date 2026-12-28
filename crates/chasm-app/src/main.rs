@@ -2,10 +2,8 @@
 // closing that window ends the app. Debug builds keep theirs for the log.
 #![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
 
-mod actions;
 mod afterimage;
 mod app_window;
-mod attachments;
 #[cfg(target_os = "linux")]
 mod background;
 mod bindings;
@@ -17,25 +15,15 @@ mod chat;
 mod chooser;
 mod cleanup;
 mod close_project;
-mod closing;
 #[cfg(all(target_os = "macos", any(debug_assertions, feature = "dev-control")))]
 mod demo_clipboard;
 mod dev_control;
-mod file_actions;
 mod file_picker;
-mod file_search;
 mod file_search_window;
-mod files;
-#[cfg(test)]
-mod fixtures;
-mod found_message;
-mod harness;
 mod history;
 mod history_hit;
-mod hosts;
 mod instance;
 mod kept;
-mod last_place;
 #[cfg(feature = "demo-capture")]
 mod launch_demo;
 mod launch_env;
@@ -44,38 +32,29 @@ mod linux;
 #[cfg(target_os = "macos")]
 mod macos;
 mod markdown_demo;
-mod mentions;
 mod menu_bar;
 mod notifications;
 mod open_folder;
-mod open_in;
 mod open_links;
 mod opened_files;
 mod palette;
 mod pickers;
-mod prefill;
 mod prompt;
 mod rebase_busy;
 mod reconnect;
 mod relaunch;
-mod remote_files;
-mod remote_launch;
-mod remote_ports;
 mod remove_worktree;
 mod resources;
 mod review_failure;
 mod root_sheet;
 mod search;
-mod server_files;
 mod servers;
 mod settings;
 mod shell;
 mod sidebar;
 mod status_bar;
 mod status_fade;
-mod subagents;
 mod switcher;
-mod sync;
 mod tabs;
 mod text_search;
 mod text_size;
@@ -89,7 +68,6 @@ mod updates;
 mod usage;
 mod visits;
 mod window_state;
-mod workspace;
 
 use std::path::PathBuf;
 
@@ -98,6 +76,13 @@ use chasm_app_base::{
     control, desktop, display_blob, fmt, folder_dialog, icons, image_clipboard, image_stage,
     link_policy, links, paths, prefix, sheet, side_line, svg_draw, times, titlebar, tooltip, ui,
     window,
+};
+#[cfg(test)]
+use chasm_app_state::fixtures;
+use chasm_app_state::{
+    actions, attachments, closing, file_actions, file_search, files, found_message, harness, hosts,
+    last_place, mentions, open_in, prefill, remote_files, remote_launch, remote_ports,
+    server_files, subagents, sync, workspace,
 };
 use chasm_core::channel::ChannelPaths;
 use gpui::{App, SharedString, WindowBounds, WindowOptions, prelude::*};

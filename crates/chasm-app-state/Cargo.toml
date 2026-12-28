@@ -1,0 +1,51 @@
+[package]
+name = "chasm-app-state"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+license.workspace = true
+
+[features]
+# Lets a launch be slowed down; see `sync::demo`.
+demo-capture = []
+# For the tests of the crates above. Code that runs in the app never needs
+# it: it asks `App::is_test`.
+test-support = ["chasm-app-base/test-support", "gpui/test-support"]
+# An update test's server gets the binaries it is told to.
+update-test = ["chasm-update/update-test"]
+
+[dependencies]
+async-channel.workspace = true
+async-lock = "3"
+chasm-app-base = { path = "../chasm-app-base" }
+chasm-build = { path = "../chasm-build" }
+chasm-client = { path = "../chasm-client" }
+chasm-config = { path = "../chasm-config" }
+chasm-core = { path = "../chasm-core" }
+chasm-editor = { path = "../chasm-editor" }
+chasm-model = { path = "../chasm-model" }
+chasm-protocol = { path = "../chasm-protocol" }
+chasm-run = { path = "../chasm-run" }
+chasm-terminal-view = { path = "../chasm-terminal-view" }
+chasm-ui = { path = "../chasm-ui" }
+chasm-update = { path = "../chasm-update" }
+futures-lite.workspace = true
+glob.workspace = true
+gpui.workspace = true
+image = { workspace = true, features = ["png", "jpeg", "gif", "webp", "tiff", "bmp", "ico"] }
+png = "0.18"
+serde = { workspace = true, features = ["derive"] }
+serde_json.workspace = true
+shlex.workspace = true
+tempfile.workspace = true
+ulid = { workspace = true, features = ["std"] }
+url.workspace = true
+
+[target.'cfg(target_os = "linux")'.dependencies]
+md-5.workspace = true
+
+[dev-dependencies]
+chasm-app-base = { path = "../chasm-app-base", features = ["test-support"] }
+gpui = { workspace = true, features = ["test-support"] }
+minisign.workspace = true
+semver.workspace = true

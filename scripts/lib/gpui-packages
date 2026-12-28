@@ -1,5 +1,6 @@
 chasm-app
 chasm-app-base
+chasm-app-state
 chasm-editor
 chasm-markup-view
 chasm-terminal-view

@@ -4,7 +4,6 @@
 
 pub mod archived;
 mod armed;
-pub(crate) mod attention;
 pub mod automation_acts;
 pub(crate) mod automations;
 pub mod clock;
@@ -14,28 +13,24 @@ mod ease;
 mod emoji;
 pub mod focus;
 pub mod folds;
-pub mod glyph;
 mod headings;
 pub mod hosts;
 pub mod hover_card;
-pub(crate) mod limit;
 mod lines;
 pub mod menu;
 pub mod merge;
 mod merge_card;
-pub mod model;
 pub mod peek;
 pub mod pr_card;
 pub mod project_icon;
-pub mod runs;
 pub(crate) mod sample;
 pub mod snooze_time;
 pub(crate) mod stats;
-pub mod traversal;
 pub(crate) mod upstream;
 mod workers;
 pub mod worktree_hover;
 
+pub use chasm_app_state::sidebar::{attention, glyph, limit, model, runs, traversal};
 pub use ease::{comes, goes};
 
 use std::collections::HashSet;

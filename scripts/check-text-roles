@@ -12,7 +12,7 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
-dirs=(crates/chasm-app/src crates/chasm-app-base/src crates/chasm-ui/src crates/chasm-terminal-view/src crates/chasm-editor/src)
+dirs=(crates/chasm-app/src crates/chasm-app-base/src crates/chasm-app-state/src crates/chasm-ui/src crates/chasm-terminal-view/src crates/chasm-editor/src)
 status=0
 
 hits="$(grep -rnE '\.(text_size|font_family|font_features)\(' "${dirs[@]}" \

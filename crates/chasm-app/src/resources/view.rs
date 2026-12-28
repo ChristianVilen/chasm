@@ -1596,4 +1596,68 @@ mod tests {
             Some("http://localhost:5173")
         );
     }
+
+    /// A small graph in a window filling a 6K display makes the renderer hold
+    /// no texture of the window's size, which would take 80 MB or more.
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn a_graph_takes_no_memory_for_the_whole_window() {
+        use gpui::{
+            Bounds, ContentMask, DevicePixels, PaintedPath, PathBuilder, Quad, Scene, point, px,
+            rgb, size,
+        };
+        use objc2_metal::{MTLCreateSystemDefaultDevice, MTLDevice as _};
+
+        const MB: u64 = 1024 * 1024;
+        let window = size(DevicePixels(6016), DevicePixels(3322));
+        let mask = ContentMask {
+            bounds: Bounds::new(point(px(0.), px(0.)), window.map(|side| px(side.0 as f32))),
+        };
+        let scene = |graph: bool| {
+            let mut scene = Scene::default();
+            scene.insert_primitive(Quad {
+                bounds: mask.bounds.scale(1.),
+                content_mask: mask.scale(1.),
+                background: rgb(0x223344).into(),
+                ..Default::default()
+            });
+            if graph {
+                let mut line = PathBuilder::stroke(px(2.4));
+                line.move_to(point(px(400.), px(3300.)));
+                for i in 1..40 {
+                    line.line_to(point(
+                        px(400. + i as f32 * 2.),
+                        px(3300. - (i * 7 % 23) as f32),
+                    ));
+                }
+                scene.insert_primitive(PaintedPath::new(
+                    line.build().unwrap(),
+                    1.,
+                    mask,
+                    rgb(0x44aaff).into(),
+                ));
+            }
+            scene.finish();
+            scene
+        };
+
+        let mut renderer = gpui_platform::current_headless_renderer().unwrap().unwrap();
+        let device = MTLCreateSystemDefaultDevice().unwrap();
+        let mut held = |scene: Scene| {
+            // Reading the picture back waits for the GPU, which holds what a
+            // frame uses until it has drawn it.
+            for _ in 0..5 {
+                renderer.render_scene_to_image(&scene, window).unwrap();
+            }
+            device.currentAllocatedSize() as u64
+        };
+        let without = held(scene(false));
+        let with = held(scene(true));
+        assert!(
+            with < without + 20 * MB,
+            "{} MB with a graph, {} MB without",
+            with / MB,
+            without / MB
+        );
+    }
 }
