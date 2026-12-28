@@ -36,7 +36,8 @@ chasm device wait --expect-gone "Loading" --limit 60
 - What a sheet, menu or popover hides isn't listed, and doesn't count for
   `--expect`. Close it first. If iOS asks something, as after `open-url`, tap
   a button of the question first.
-- `covered` is what the keyboard or a bar is over: scroll before you tap it.
+- `covered` is what the keyboard, a bar or the status bar is over: scroll before
+  you touch it. What is only half under one can be used.
   What is `disabled` isn't tapped: do first what the app waits for.
 - Web pages, Safari's sign-in sheet, the photo picker and the share sheet are
   read and tapped like the app. If something there is `place-unknown`, tap it

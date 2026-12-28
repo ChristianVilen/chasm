@@ -9,6 +9,7 @@ use chasm_device_input::act::{self, Device};
 use chasm_device_input::geometry;
 use chasm_device_input::input::{self, Contacts};
 use chasm_device_input::keys::Key;
+use chasm_device_input::simulator::Programs;
 use chasm_device_input::tree;
 use chasm_device_input::typing::KeyLayout;
 use chasm_device_protocol::{Aim, InputEvent, Press, TouchPhase};
@@ -34,6 +35,8 @@ pub(super) struct Acting<'a> {
     down: Option<Contacts>,
     /// Elements whose text is a secret, as last read.
     secure: Vec<u32>,
+    /// What the device ran right before the action.
+    programs: Option<Programs>,
 }
 
 impl<'a> Acting<'a> {
@@ -46,6 +49,7 @@ impl<'a> Acting<'a> {
             field: None,
             down: None,
             secure: Vec::new(),
+            programs: None,
         }
     }
 
@@ -222,6 +226,14 @@ impl Device for Acting<'_> {
     fn is_turning(&mut self) -> bool {
         let still = self.device.capture.get().map(Capture::still_for);
         self.device.sim.is_turning(still.unwrap_or(Duration::MAX))
+    }
+
+    fn note_programs(&mut self, front: i32) {
+        self.programs = Programs::beside(front);
+    }
+
+    fn has_new_program(&mut self) -> bool {
+        self.programs.as_ref().is_some_and(Programs::has_new)
     }
 
     fn aim(&mut self, aim: &act::Aim) {

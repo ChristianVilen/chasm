@@ -26,6 +26,7 @@ fn node(number: u32, kind: Kind, frame: Rect) -> Node {
         visible: Some(frame),
         point: None,
         behind: None,
+        layer: None,
         unplaced: false,
         secure: false,
         secret_len: None,

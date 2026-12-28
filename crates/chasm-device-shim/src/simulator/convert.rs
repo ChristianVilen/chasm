@@ -305,12 +305,13 @@ fn unseen(all: &[tree::Unseen]) -> Vec<Unseen> {
 }
 
 pub fn ui_tree(tree: &tree::UiTree, app: Option<String>) -> UiTree {
+    let covers = act::Covers::of(tree);
     UiTree {
         app,
         nodes: (tree.nodes.iter())
             .map(|n| {
                 let mut shown = node(n);
-                if !n.unplaced && act::is_covered(n, tree) {
+                if !n.unplaced && covers.is_covered(n) {
                     shown.traits.0 |= Traits::COVERED;
                 }
                 shown

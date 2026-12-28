@@ -27,7 +27,7 @@ use std::path::PathBuf;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
-pub use core_simulator::{Power, developer_dir};
+pub use core_simulator::{Power, Programs, developer_dir};
 pub use error::{Result, SimulatorError};
 pub use helper::Entry;
 pub use touch::TouchStream;

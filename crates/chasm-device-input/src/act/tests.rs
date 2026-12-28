@@ -25,6 +25,8 @@ struct Script {
     turning: Option<(Duration, Duration)>,
     /// Where it was told that an action goes.
     aimed: Vec<Aim>,
+    /// Whether each action has the device start another program.
+    starts_program: bool,
 }
 
 impl Script {
@@ -43,6 +45,7 @@ impl Script {
             moving_until: Duration::ZERO,
             turning: None,
             aimed: Vec::new(),
+            starts_program: false,
         }
     }
 
@@ -61,6 +64,10 @@ impl Script {
 
 impl Device for Script {
     type Error = &'static str;
+
+    fn has_new_program(&mut self) -> bool {
+        self.starts_program
+    }
 
     fn read_tree(&mut self) -> Result<UiTree, &'static str> {
         self.now += 10 * MS;
@@ -273,7 +280,7 @@ fn a_tab_bar_covers_the_rows_that_go_on_under_it() {
     let covered = app.act(Action::Tap(labelled("Under"))).unwrap_err();
     assert_eq!(
         covered.to_string(),
-        r#""Under" is behind the tab bar; scroll a little further"#
+        r#""Under" is behind the tab bar; scroll down a little"#
     );
     app.act(Action::Tap(labelled("Half"))).unwrap();
     assert_eq!(tapped_at(&app.sent).y, 700.0);
@@ -320,6 +327,250 @@ fn a_tab_bar_at_the_top_leaves_what_is_below_it() {
     assert_eq!(tapped("Half"), Ok(85.0));
     assert!(matches!(tapped("Under"), Err(ActError::Covered { .. })));
     assert_eq!(tapped("Home"), Ok(50.0));
+}
+
+/// A list that fills the screen, with a title bar over it and `rows` in it.
+fn under_a_title(large: bool, rows: &[(&str, f64, f64)]) -> Vec<Node> {
+    let place = |n: &mut Node, parent, area: Rect| {
+        n.frame = Some(area);
+        n.visible = area.intersection(&crate::testing::screen().bounds());
+        n.parent = parent;
+    };
+    let mut nodes = vec![
+        node(1, Kind::NavigationBar, "Settings"),
+        node(2, Kind::Button, "Edit"),
+        node(3, Kind::Table, "List"),
+    ];
+    let height = if large { 106.0 } else { 54.0 };
+    place(&mut nodes[0], None, Rect::new(0.0, 60.0, 400.0, height));
+    place(&mut nodes[1], Some(0), Rect::new(330.0, 64.0, 54.0, 36.0));
+    place(&mut nodes[2], None, Rect::new(0.0, 0.0, 400.0, 800.0));
+    for (number, (name, y, height)) in (10..).zip(rows) {
+        let mut row = node(number, Kind::Slider, name);
+        place(&mut row, Some(2), Rect::new(30.0, *y, 330.0, *height));
+        nodes.push(row);
+    }
+    nodes
+}
+
+#[test]
+fn nothing_is_touched_that_is_under_a_title_bar() {
+    let rows = [
+        ("Lamps", -19.0, 31.0),
+        ("Horn", 72.0, 34.0),
+        ("Half", 100.0, 40.0),
+        ("Free", 200.0, 30.0),
+    ];
+    let lamps = || labelled("Lamps");
+    let free = || labelled("Free");
+    let drag = |from, to| Action::Drag {
+        from,
+        to,
+        time: 300 * MS,
+        hold: Duration::ZERO,
+        rest: Duration::ZERO,
+    };
+    for action in [
+        Action::Tap(lamps()),
+        Action::Tap(labelled("Horn")),
+        Action::DoubleTap(lamps()),
+        Action::LongPress(lamps(), 500 * MS),
+        Action::Pinch(lamps(), 2.0),
+        drag(lamps(), End::Share(0.2)),
+        drag(free(), End::Target(lamps())),
+        type_into(Some(lamps()), "x", false),
+    ] {
+        let mut app = Script::new(tree(under_a_title(false, &rows)), nothing);
+        let error = app.act(action.clone()).unwrap_err().to_string();
+        assert!(
+            error.ends_with("is behind the title bar; scroll up a little"),
+            "{action:?}: {error}"
+        );
+        assert!(app.sent.is_empty(), "{action:?}");
+    }
+    let mut app = Script::new(tree(under_a_title(false, &rows)), nothing);
+    app.act(Action::Tap(labelled("Half"))).unwrap();
+    assert_eq!(tapped_at(&app.sent).y, 127.0);
+    app.sent.clear();
+    app.act(Action::Tap(labelled("Edit"))).unwrap();
+    assert_eq!(tapped_at(&app.sent).y, 82.0);
+}
+
+#[test]
+fn a_large_title_that_scrolled_away_leaves_its_place_free() {
+    let rows = [("Under", 70.0, 30.0), ("Free", 120.0, 30.0)];
+    let covered = |nodes: Vec<Node>| {
+        let tree = tree(nodes);
+        [3, 4].map(|at| Covers::of(&tree).is_covered(&tree.nodes[at]))
+    };
+    assert_eq!(covered(under_a_title(true, &rows)), [true, false]);
+    let mut nodes = under_a_title(true, &rows);
+    let mut title = node(40, Kind::Text, "Settings");
+    title.parent = Some(0);
+    title.visible = Some(Rect::new(16.0, 118.0, 200.0, 41.0));
+    nodes.push(title);
+    assert_eq!(covered(nodes), [true, true]);
+}
+
+#[test]
+fn bars_cover_only_what_is_in_their_own_layer() {
+    let mut nodes = under_a_title(false, &[("Item", 70.0, 30.0)]);
+    for at in [2, 3] {
+        nodes[at].layer = Some(1);
+    }
+    nodes[0].layer = Some(0);
+    let menu = tree(nodes.clone());
+    assert!(!Covers::of(&menu).is_covered(&menu.nodes[3]));
+    // The status bar is over everything that scrolls.
+    nodes[3].visible = Some(Rect::new(30.0, 5.0, 330.0, 20.0));
+    let menu = tree(nodes);
+    assert!(Covers::of(&menu).is_covered(&menu.nodes[3]));
+}
+
+#[test]
+fn a_toolbar_that_floats_covers_with_its_buttons_alone() {
+    let mut nodes = under_a_title(false, &[("Row", 740.0, 30.0), ("Small", 740.0, 30.0)]);
+    nodes[4].visible = Some(Rect::new(40.0, 740.0, 30.0, 30.0));
+    let mut bar = node(50, Kind::Toolbar, "Toolbar");
+    bar.class = "_UIFloatingBarContainerView".into();
+    bar.visible = Some(Rect::new(0.0, 0.0, 400.0, 800.0));
+    let mut share = node(51, Kind::Button, "Share");
+    share.parent = Some(5);
+    share.visible = Some(Rect::new(30.0, 735.0, 70.0, 40.0));
+    nodes.extend([bar, share]);
+    let mut app = Script::new(tree(nodes), nothing);
+    app.act(Action::Tap(labelled("Row"))).unwrap();
+    assert!(tapped_at(&app.sent).x > 100.0);
+    app.sent.clear();
+    let small = app.act(Action::Tap(labelled("Small")));
+    assert!(matches!(small, Err(ActError::Covered { by, .. }) if by == "the toolbar"));
+    app.act(Action::Tap(labelled("Share"))).unwrap();
+}
+
+/// Two items of a floating toolbar, which take touches from 100 to 180 and from
+/// 182 to 398, over what is at 730 to 760.
+fn floating_items() -> Vec<Node> {
+    let mut nodes = under_a_title(false, &[("Row", 730.0, 30.0)]);
+    nodes[3].visible = Some(Rect::new(0.0, 730.0, 400.0, 30.0));
+    nodes[3].frame = nodes[3].visible;
+    let mut bar = node(50, Kind::Toolbar, "Toolbar");
+    bar.class = "_UIFloatingBarContainerView".into();
+    nodes.push(bar);
+    for (number, x, width) in [(51, 118.0, 44.0), (52, 200.0, 180.0)] {
+        let mut item = node(number, Kind::Button, "Item");
+        item.parent = Some(4);
+        item.visible = Some(Rect::new(x, 735.0, width, 40.0));
+        nodes.push(item);
+    }
+    nodes
+}
+
+#[test]
+fn what_several_things_leave_free_is_found() {
+    let mut nodes = floating_items();
+    nodes[3].kind = Kind::Button;
+    let mut app = Script::new(tree(nodes), nothing);
+    app.act(Action::Tap(labelled("Row"))).unwrap();
+    assert_eq!(tapped_at(&app.sent).x, 50.0);
+}
+
+#[test]
+fn a_slider_is_taken_by_its_thumb_or_said_to_be_covered() {
+    let drag = |value: &str| {
+        let mut nodes = floating_items();
+        nodes[3].value = Some(value.into());
+        let mut app = Script::new(tree(nodes), nothing);
+        app.act(Action::Drag {
+            from: labelled("Row"),
+            to: End::Target(Target::Point(Point::new(200.0, 300.0))),
+            time: 300 * MS,
+            hold: Duration::ZERO,
+            rest: Duration::ZERO,
+        })
+    };
+    drag("5%").unwrap();
+    let covered = drag("70%");
+    assert!(matches!(covered, Err(ActError::Covered { by, .. }) if by == "the toolbar"));
+}
+
+#[test]
+fn a_title_bar_of_a_half_sheet_leaves_what_is_below_and_above_it() {
+    for bar in [310.0, 410.0, 600.0] {
+        let rows = [("Above", bar - 60.0, 40.0), ("Below", bar + 80.0, 40.0)];
+        let mut nodes = under_a_title(false, &rows);
+        nodes[0].visible = Some(Rect::new(0.0, bar, 400.0, 54.0));
+        let tree = tree(nodes);
+        let covers = Covers::of(&tree);
+        assert!(!covers.is_covered(&tree.nodes[3]), "above {bar}");
+        assert!(!covers.is_covered(&tree.nodes[4]), "below {bar}");
+    }
+}
+
+#[test]
+fn a_title_bar_covers_up_to_the_top_of_its_sheet() {
+    let mut nodes = under_a_title(false, &[("Row", 402.0, 8.0)]);
+    let mut sheet = node(30, Kind::Sheet, "Sheet");
+    sheet.visible = Some(Rect::new(0.0, 400.0, 400.0, 400.0));
+    nodes[0].visible = Some(Rect::new(0.0, 410.0, 400.0, 54.0));
+    nodes[0].parent = Some(4);
+    nodes[2].parent = Some(4);
+    nodes.push(sheet);
+    let tree = tree(nodes);
+    assert!(Covers::of(&tree).is_covered(&tree.nodes[3]));
+}
+
+#[test]
+fn no_finger_of_a_pinch_lands_on_a_bar_over_its_target() {
+    let mut nodes = under_a_title(false, &[("Photo", 80.0, 100.0)]);
+    nodes[3].visible = Some(Rect::new(150.0, 80.0, 60.0, 100.0));
+    nodes[3].frame = nodes[3].visible;
+    let mut app = Script::new(tree(nodes), nothing);
+    let pinch = app.act(Action::Pinch(labelled("Photo"), 0.5));
+    assert!(matches!(pinch, Err(ActError::Covered { .. })), "{pinch:?}");
+    assert!(app.sent.is_empty());
+}
+
+#[test]
+fn a_covered_field_that_has_the_keyboard_is_typed_into() {
+    let mut nodes = under_a_title(false, &[("Name", 70.0, 30.0)]);
+    nodes[3].kind = Kind::TextField;
+    nodes[3].editing = true;
+    let mut app = Script::new(tree(nodes), nothing);
+    app.act(type_into(Some(labelled("Name")), "x", false))
+        .unwrap();
+    assert!(app.sent.contains(&InputEvent::Text("x".into())));
+}
+
+#[test]
+fn a_bar_at_the_top_says_to_scroll_up() {
+    let mut nodes = under_a_title(false, &[("Row", 30.0, 20.0)]);
+    nodes[0].class = "UITabBar".into();
+    nodes[0].kind = Kind::Other;
+    let mut app = Script::new(tree(nodes), nothing);
+    let error = app.act(Action::Tap(labelled("Row"))).unwrap_err();
+    assert!(
+        error
+            .to_string()
+            .ends_with("the tab bar; scroll up a little")
+    );
+}
+
+#[test]
+fn a_tap_nothing_answers_waits_for_what_a_new_program_shows() {
+    let screen = || tree([node(1, Kind::Button, "Sign in")]);
+    let run = |starts: bool| {
+        let mut app = Script::new(screen(), nothing);
+        app.starts_program = starts;
+        let question = tree([
+            node(1, Kind::Button, "Sign in"),
+            node(2, Kind::Alert, "Continue?"),
+        ]);
+        app.later.push((1500 * MS, question));
+        app.act(Action::Tap(labelled("Sign in"))).unwrap()
+    };
+    assert!(!run(true).unanswered);
+    let without = run(false);
+    assert!(without.unanswered && without.timing.settle < 1000 * MS);
 }
 
 #[test]
@@ -866,10 +1117,10 @@ fn what_is_behind_a_sheet_is_not_touched_and_told_as_that() {
     let error = app.act(Action::Tap(labelled("Add"))).unwrap_err();
     assert_eq!(
         error.to_string(),
-        "\"Add\" is behind a sheet (\"New item\")"
+        "\"Add\" is behind a sheet (\"New item\"); close it first"
     );
     assert!(app.sent.is_empty());
-    let covered = |at: usize| is_covered(&app.screen.nodes[at], &app.screen);
+    let covered = |at: usize| Covers::of(&app.screen).is_covered(&app.screen.nodes[at]);
     assert_eq!([covered(0), covered(1)], [true, false]);
 }
 

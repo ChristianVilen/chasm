@@ -145,6 +145,11 @@ impl Settler {
         (now - self.started >= self.policy.limit).then_some(StopReason::Unreadable)
     }
 
+    /// The last tree read.
+    pub fn last(&self) -> Option<&UiTree> {
+        self.last.as_ref()
+    }
+
     /// The last tree read, the elements in it that were ignored as noise and
     /// the spinners that appeared since the action.
     pub fn finish(self) -> Option<Settled> {

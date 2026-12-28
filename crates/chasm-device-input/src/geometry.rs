@@ -68,20 +68,36 @@ impl Rect {
     /// on one side, if that is more than an edge.
     pub fn without(&self, cover: &Rect) -> Option<Rect> {
         const EDGE: f64 = 12.0;
-        let Some(both) = self.intersection(cover) else {
+        if self.intersection(cover).is_none() {
             return Some(*self);
-        };
+        }
+        (self.beside(cover))
+            .filter(|r| r.width >= EDGE && r.height >= EDGE)
+            .max_by(|a, b| a.area().total_cmp(&b.area()))
+    }
+
+    /// The rectangles that `cover` leaves of it, which overlap at its corners.
+    pub fn beside(&self, cover: &Rect) -> impl Iterator<Item = Rect> + use<> {
         let (right, bottom) = (self.x + self.width, self.y + self.height);
-        let (after, below) = (both.x + both.width, both.y + both.height);
-        [
-            Rect::new(self.x, self.y, self.width, both.y - self.y),
-            Rect::new(self.x, below, self.width, bottom - below),
-            Rect::new(self.x, self.y, both.x - self.x, self.height),
-            Rect::new(after, self.y, right - after, self.height),
-        ]
-        .into_iter()
-        .filter(|r| r.width >= EDGE && r.height >= EDGE)
-        .max_by(|a, b| (a.width * a.height).total_cmp(&(b.width * b.height)))
+        let parts = match self.intersection(cover) {
+            None => vec![*self],
+            Some(both) => {
+                let (after, below) = (both.x + both.width, both.y + both.height);
+                vec![
+                    Rect::new(self.x, self.y, self.width, both.y - self.y),
+                    Rect::new(self.x, below, self.width, bottom - below),
+                    Rect::new(self.x, self.y, both.x - self.x, self.height),
+                    Rect::new(after, self.y, right - after, self.height),
+                ]
+            }
+        };
+        parts
+            .into_iter()
+            .filter(|r| r.width > 0.0 && r.height > 0.0)
+    }
+
+    pub fn area(&self) -> f64 {
+        self.width * self.height
     }
 
     pub fn contains(&self, point: Point) -> bool {

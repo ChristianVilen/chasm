@@ -779,6 +779,7 @@ pub fn build_tree(raw: RawTree, screen: Screen, first_number: u32) -> UiTree {
             visible,
             point,
             behind: None,
+            layer,
             unplaced: lost.is_some(),
             secure,
             secret_len,

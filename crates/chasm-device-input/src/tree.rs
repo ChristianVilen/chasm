@@ -110,6 +110,9 @@ pub struct Node {
     /// What the app opened over it, such as `a sheet ("New item")`, if that
     /// leaves nothing of it to see or to touch.
     pub behind: Option<String>,
+    /// Which of the app's own screen, a sheet, a popover, a menu and so on it
+    /// is in, by a number of its own. Bars lie only over what is in theirs.
+    pub layer: Option<usize>,
     /// Another process draws it and where that is on the screen isn't known,
     /// so it has no frame, and `visible` is all it may be in.
     pub unplaced: bool,
@@ -220,6 +223,12 @@ impl UiTree {
     /// The area of the on-screen keyboard with the bars above and below its
     /// keys, or `None` while it isn't shown.
     pub fn keyboard(&self) -> Option<Rect> {
+        self.keyboard_window().map(|(_, area)| area)
+    }
+
+    /// The window that has the keyboard, or what is in its place, and the
+    /// [keyboard's area](Self::keyboard).
+    pub(crate) fn keyboard_window(&self) -> Option<(usize, Rect)> {
         let keys = self
             .nodes
             .iter()
@@ -244,7 +253,7 @@ impl UiTree {
             }
             area = area.union(&part);
         }
-        Some(area)
+        Some((window, area))
     }
 
     /// Whether the app has laid itself out for another screen than this one,

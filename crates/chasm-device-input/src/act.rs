@@ -8,9 +8,9 @@ mod place;
 use std::fmt;
 use std::time::Duration;
 
-pub use place::is_covered;
+pub use place::Covers;
 
-use place::{Place, TAB_BAR, Track, enabled, fields_at, is_field_at, locate};
+use place::{Place, Track, enabled, fields_at, is_field_at, locate};
 
 use crate::diff::{TreeDiff, diff};
 use crate::geometry::{Edge, Point, Rect};
@@ -45,6 +45,14 @@ pub trait Device {
     /// Whether a turn of the device may still go on. Until it is over, touches
     /// go through the interface as it is while it turns, or are lost.
     fn is_turning(&mut self) -> bool {
+        false
+    }
+    /// Notes which apps and extensions run, `front` being the process in
+    /// front, right before the action.
+    fn note_programs(&mut self, _front: i32) {}
+    /// Whether one has started since and still runs, whose screen may be on
+    /// its way.
+    fn has_new_program(&mut self) -> bool {
         false
     }
     /// Hears where the action is about to touch the screen, for people to
@@ -203,8 +211,12 @@ pub enum ActError<E> {
     Stale { now: Option<Box<Node>> },
     /// The element exists but isn't visible; scroll to it first.
     OffScreen(Box<Node>),
-    /// Something is over the element, as `by` names it.
-    Covered { target: Box<Node>, by: String },
+    /// Something is over the element, as `by` names it. `hint` is what to do.
+    Covered {
+        target: Box<Node>,
+        by: String,
+        hint: &'static str,
+    },
     /// Another process draws the element, and where isn't known.
     Unplaced(Box<Node>),
     /// The device is still turning, and a touch would land elsewhere.
@@ -246,12 +258,8 @@ impl<E: fmt::Display> fmt::Display for ActError<E> {
             ActError::OffScreen(node) => {
                 write!(f, "{:?} is not visible; scroll to it first", node.name())
             }
-            ActError::Covered { target, by } => {
-                write!(f, "{:?} is behind {by}", target.name())?;
-                match by == TAB_BAR {
-                    true => f.write_str("; scroll a little further"),
-                    false => Ok(()),
-                }
+            ActError::Covered { target, by, hint } => {
+                write!(f, "{:?} is behind {by}; {hint}", target.name())
             }
             ActError::Unplaced(node) => write!(
                 f,
@@ -401,6 +409,9 @@ impl<'a, D: Device> Actor<'a, D> {
             return Err(ActError::Interrupted);
         }
         let resolve = self.device.now() - started;
+        if *action != Action::Wait {
+            self.device.note_programs(before.process);
+        }
         self.perform_action(action, &steps)?;
         let confirmation = match typed {
             Some((field, text, replace)) => Some(self.read_back(&field, text, replace)?),
@@ -728,7 +739,9 @@ impl<'a, D: Device> Actor<'a, D> {
         };
         let place = match locate(target, tree) {
             // It needs no touch.
-            Err(ActError::Unplaced(field)) if field.editing && field.kind.is_text_input() => {
+            Err(ActError::Unplaced(field) | ActError::Covered { target: field, .. })
+                if field.editing && field.kind.is_text_input() =>
+            {
                 return Ok(*field);
             }
             place => place?,
@@ -915,9 +928,13 @@ impl<'a, D: Device> Actor<'a, D> {
                 }
                 Err(_) => settler.observe_failure(now),
             };
+            let is_unanswered = || (settler.last()).is_some_and(|tree| is_unanswered(before, tree));
             let waits = stop == Some(StopReason::Settled)
-                && met == Some(false)
-                && now - started < self.policy.limit;
+                && now - started < self.policy.limit
+                && met.map_or_else(
+                    || is_unanswered() && self.device.has_new_program(),
+                    |met| !met,
+                );
             if let Some(reason) = stop.filter(|_| !waits) {
                 break reason;
             }
@@ -925,6 +942,11 @@ impl<'a, D: Device> Actor<'a, D> {
         };
         (stop, met, settler.finish())
     }
+}
+
+/// Whether nothing on the screen tells `tree` from `before`.
+fn is_unanswered(before: &UiTree, tree: &UiTree) -> bool {
+    before.screen == tree.screen && diff(before, tree).is_empty()
 }
 
 /// Keys that leave a field as it is. A page isn't told of a value that was set
@@ -1045,6 +1067,22 @@ fn transition(action: &Action, policy: &SettlePolicy) -> Option<Duration> {
     }
 }
 
+/// Refuses to touch `node` where something is over it.
+fn uncovered<E>(
+    node: &Node,
+    tree: &UiTree,
+    find: impl FnOnce(&Covers) -> Option<(String, &'static str)>,
+) -> Result<(), ActError<E>> {
+    match find(&Covers::of(tree)) {
+        None => Ok(()),
+        Some((by, hint)) => Err(ActError::Covered {
+            target: Box::new(node.clone()),
+            by,
+            hint,
+        }),
+    }
+}
+
 /// The target of an action and the steps that perform it. Typing has a plan of
 /// its own, since it reads the device between steps.
 fn plan<E>(action: &Action, tree: &UiTree) -> Result<(Option<Node>, Vec<Step>), ActError<E>> {
@@ -1070,6 +1108,19 @@ fn plan<E>(action: &Action, tree: &UiTree) -> Result<(Option<Node>, Vec<Step>), 
             let place = locate(target, tree)?;
             enabled(&place)?;
             let steps = input::pinch(&tree.screen, place.area, *scale);
+            // Fingers this far apart may be beside a small part that is free.
+            if let Some(node) = &place.node {
+                let mut fingers = steps.iter().flat_map(|step| match step.event {
+                    InputEvent::TouchDown {
+                        contacts: input::Contacts::Two(a, b),
+                        ..
+                    } => vec![a, b],
+                    _ => Vec::new(),
+                });
+                uncovered(node, tree, |covers| {
+                    fingers.find_map(|at| covers.at(at, node))
+                })?;
+            }
             Ok((place.node, steps))
         }
         Action::Drag {
@@ -1084,6 +1135,7 @@ fn plan<E>(action: &Action, tree: &UiTree) -> Result<(Option<Node>, Vec<Step>), 
             let track = place.node.as_ref().and_then(|n| Track::of(n, &place));
             let start = track.as_ref().map_or(place.point, |track| track.thumb);
             if let Some(node) = place.node.as_ref().filter(|_| !place.area.contains(start)) {
+                uncovered(node, tree, |covers| covers.at(start, node))?;
                 return Err(ActError::OffScreen(Box::new(node.clone())));
             }
             let end = match (to, &place.node) {

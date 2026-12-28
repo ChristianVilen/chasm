@@ -22,7 +22,7 @@ use chasm_device_input::geometry::{Edge, Point, Rotation};
 use chasm_device_input::input::{Contacts, Direction, InputEvent, Orientation};
 use chasm_device_input::keys::{Button, Key};
 use chasm_device_input::settle::{SettlePolicy, StopReason};
-use chasm_device_input::simulator::{Options, Simulator, SimulatorError, TouchStream};
+use chasm_device_input::simulator::{Options, Programs, Simulator, SimulatorError, TouchStream};
 use chasm_device_input::tree::{Kind, Node, Scope, Taker, UiTree};
 use chasm_device_input::typing::{Confirmation, KeyLayout, TypeRefusal};
 use serde_json::Value;
@@ -219,6 +219,7 @@ impl Fixture {
             app: self,
             touches: self.sim.touches(),
             started: Instant::now(),
+            programs: None,
         };
         act::act(&mut acting, action, None, SettlePolicy::default())
     }
@@ -242,6 +243,7 @@ struct Acting<'a> {
     app: &'a Fixture,
     touches: TouchStream,
     started: Instant,
+    programs: Option<Programs>,
 }
 
 impl Device for Acting<'_> {
@@ -299,6 +301,14 @@ impl Device for Acting<'_> {
 
     fn is_turning(&mut self) -> bool {
         self.app.sim.is_turning(self.app.capture.still_for())
+    }
+
+    fn note_programs(&mut self, front: i32) {
+        self.programs = Programs::beside(front);
+    }
+
+    fn has_new_program(&mut self) -> bool {
+        self.programs.as_ref().is_some_and(Programs::has_new)
     }
 }
 
