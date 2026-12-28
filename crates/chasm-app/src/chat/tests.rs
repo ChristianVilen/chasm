@@ -987,6 +987,7 @@ mod forms;
 mod hashing;
 mod history;
 mod lifecycle;
+mod media_menus;
 mod mentioning;
 mod on_send;
 mod projection;

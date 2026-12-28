@@ -2190,21 +2190,22 @@ impl Shell {
     ) {
         let target = crate::sidebar::menu::MenuTarget::Image {
             image: asked.image.clone(),
-            file: asked.file.clone(),
+            source: asked.source.clone(),
         };
         self.sidebar_event(SidebarEvent::OpenMenu(target, asked.at), cx);
     }
 
-    /// Opens the file at `path` in the editor at `line` or reveals it in the
-    /// file manager, saying so if it's gone.
+    /// Opens the file at `path` on `host` in the editor at `line` or reveals
+    /// it in the file manager, saying so if it's gone.
     pub(super) fn open_changed_file(
         &mut self,
+        host: &crate::hosts::HostId,
         path: &str,
         line: Option<u32>,
         how: OpenIn,
         cx: &mut Context<Self>,
     ) {
-        if !self.host.id().is_local() {
+        if !host.is_local() {
             if how == OpenIn::Editor {
                 return self.edit_on_server(path, line, false, cx);
             }

@@ -24,6 +24,7 @@ use gpui::{
 use super::ChatView;
 use super::attachments::images::local::Decoded;
 use super::model::RowKey;
+use crate::file_actions::ImageSource;
 use crate::hosts::HostId;
 use crate::icons::{Icon, icon};
 use crate::server_files::{For, ServerFiles, Want};
@@ -489,23 +490,59 @@ fn shown_from(host: &crate::hosts::HostId, path: &std::path::Path, cx: &App) -> 
 }
 
 impl ChatView {
-    /// Asks the host for the menu of an image whose pixels are in the file
-    /// at `image`, at `at`: a file the chat names where `named`, else one
-    /// the user sent.
+    /// Asks the host for the menu, at `at`, of an image from `source` whose
+    /// pixels are in the file at `image`.
     pub(super) fn ask_image_menu(
         &mut self,
         image: PathBuf,
-        named: bool,
+        source: ImageSource,
         at: Point<Pixels>,
         cx: &mut Context<Self>,
     ) {
-        let file = named.then(|| {
-            let root = self.worktree().map(|w| w.path);
-            let host = self.host_id(cx);
-            let named = named_file(&image, cx);
-            crate::file_actions::FileTarget::linked_on(host, root.as_deref(), &named, None)
-        });
-        cx.emit(crate::file_actions::ImageMenuRequested { image, file, at });
+        cx.emit(crate::file_actions::ImageMenuRequested { image, source, at });
+    }
+
+    /// Asks the host for the menu, at `at`, of the image file at `image`
+    /// that the chat names.
+    pub(super) fn ask_named_image_menu(
+        &mut self,
+        image: PathBuf,
+        at: Point<Pixels>,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(file) = self.image_menu_file(&image, cx) {
+            self.ask_image_menu(image, ImageSource::Named(Box::new(file)), at, cx);
+        }
+    }
+
+    /// Asks the host for the menu, at `at`, of `a`, which the user sent. A
+    /// video or other file copied to a server is the one it was copied
+    /// from while this machine has that as it was.
+    pub(super) fn ask_sent_menu(
+        &mut self,
+        a: &chasm_model::Attachment,
+        at: Point<Pixels>,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(image) = super::attachments::images::stored(a, cx) {
+            let source = ImageSource::sent(&image);
+            return self.ask_image_menu(image, source, at, cx);
+        }
+        let origin = (a.origin()).filter(|_| super::attachments::origin_is_here(a));
+        let (host, path) = match (origin, a.path()) {
+            (Some(origin), _) => (crate::hosts::HostId::Local, origin),
+            (None, Some(path)) => (self.host_id(cx), path),
+            (None, None) => return,
+        };
+        let root = self.worktree().map(|w| w.path);
+        let root = root.filter(|_| host == self.host_id(cx));
+        let file = crate::file_actions::FileTarget::linked_on(
+            host,
+            root.as_deref(),
+            std::path::Path::new(path),
+            None,
+        );
+        cx.emit(crate::file_actions::FileMenuRequested { file, at });
     }
 
     /// The images in the transcript, in order and each once: a prompt's
@@ -852,8 +889,12 @@ pub(crate) trait ImageHost: Sized + 'static {
         let at = self.image_viewer().as_ref()?.menu?;
         let (image, named) = self.viewed_file(cx)?;
         let is_remote = !self.image_host_id(cx).is_local();
-        let file = named.then(|| self.image_menu_file(&image, cx)).flatten();
-        let items = image_menu(&image, file.as_ref(), None);
+        let source = match named.then(|| self.image_menu_file(&image, cx)).flatten() {
+            Some(file) => ImageSource::Named(Box::new(file)),
+            None if named => ImageSource::Tool,
+            None => ImageSource::sent(&image),
+        };
+        let items = image_menu(&image, &source, None);
         let (pick, dismiss) = (cx.entity().downgrade(), cx.entity().downgrade());
         let close = |this: &mut Self| {
             if let Some(viewer) = this.image_viewer_mut() {
@@ -870,7 +911,7 @@ pub(crate) trait ImageHost: Sized + 'static {
                         Pick::Copy(text) => {
                             cx.write_to_clipboard(gpui::ClipboardItem::new_string(text))
                         }
-                        Pick::OpenIn(OpenIn::FileManager) if !is_remote => {
+                        Pick::OpenIn(OpenIn::FileManager) if !is_remote || !named => {
                             crate::shell::reveal(&image, cx)
                         }
                         Pick::OpenIn(OpenIn::Editor) if !is_remote => {

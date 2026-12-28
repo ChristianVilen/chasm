@@ -227,7 +227,8 @@ impl ChatView {
                         cx.listener(move |this, event: &gpui::MouseDownEvent, _, cx| {
                             // Not also the transcript's menu for selected text.
                             cx.stop_propagation();
-                            this.ask_image_menu(named.clone(), false, event.position, cx);
+                            let source = crate::file_actions::ImageSource::Tool;
+                            this.ask_image_menu(named.clone(), source, event.position, cx);
                         }),
                     )
             })

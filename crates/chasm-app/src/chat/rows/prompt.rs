@@ -127,11 +127,8 @@ impl ChatView {
                         .ok();
                 },
                 move |i, at, cx| {
-                    let Some(image) = crate::chat::attachments::images::stored(&sent[i], cx) else {
-                        return;
-                    };
                     asked
-                        .update(cx, |this, cx| this.ask_image_menu(image, false, at, cx))
+                        .update(cx, |this, cx| this.ask_sent_menu(&sent[i], at, cx))
                         .ok();
                 },
                 window,

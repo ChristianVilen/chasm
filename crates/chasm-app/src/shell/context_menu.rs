@@ -3,6 +3,7 @@
 
 use super::*;
 use crate::actions::focus::{Undo, UndoOffer};
+use crate::file_actions::ImageSource;
 use crate::history::HistoryAct;
 use crate::history::filter::Place;
 use crate::prefix::Cmd;
@@ -320,7 +321,14 @@ impl Shell {
                 ))
             }
             MenuTarget::WebLink { url, browser } => Some(menu::web_link_menu(url, *browser)),
-            MenuTarget::File(file) => Some(menu::file_menu(file, self.editor_blocked(false, cx))),
+            MenuTarget::File(file) => {
+                // The editor of a server's window opens files there.
+                let blocked = match file.host.is_local() && !self.host.id().is_local() {
+                    true => Some("not on the server".to_owned()),
+                    false => self.editor_blocked(false, cx),
+                };
+                Some(menu::file_menu(file, blocked))
+            }
             MenuTarget::Commit(of) => {
                 let project = of.commit.as_ref().map(|c| &c.worktree.project);
                 let github = (self.model.projects.iter())
@@ -329,9 +337,9 @@ impl Shell {
                 Some(menu::commit_menu(of, github))
             }
             MenuTarget::Comment(of) => Some(menu::comment_menu(of)),
-            MenuTarget::Image { image, file } => {
+            MenuTarget::Image { image, source } => {
                 let blocked = self.editor_blocked(false, cx);
-                Some(menu::image_menu(image, file.as_ref(), blocked))
+                Some(menu::image_menu(image, source, blocked))
             }
             MenuTarget::Worktrees(worktrees) => {
                 let rows = self.with_kinds(worktrees);
@@ -518,12 +526,21 @@ impl Shell {
                             Some(MenuTarget::Worktree(worktree)) => {
                                 this.open_worktree(&worktree, how, cx)
                             }
-                            Some(
-                                MenuTarget::File(file)
-                                | MenuTarget::Image {
-                                    file: Some(file), ..
-                                },
-                            ) => this.open_changed_file(&file.absolute(), file.line, how, cx),
+                            Some(MenuTarget::File(file)) => {
+                                let path = file.absolute();
+                                this.open_changed_file(&file.host, &path, file.line, how, cx)
+                            }
+                            Some(MenuTarget::Image {
+                                source: ImageSource::Named(file),
+                                ..
+                            }) => {
+                                let path = file.absolute();
+                                this.open_changed_file(&file.host, &path, file.line, how, cx)
+                            }
+                            Some(MenuTarget::Image {
+                                image,
+                                source: ImageSource::Sent { .. },
+                            }) => crate::shell::reveal(&image, cx),
                             _ => {}
                         },
                         menu::Pick::StatusBar(pick) => {

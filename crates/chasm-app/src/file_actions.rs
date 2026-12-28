@@ -140,12 +140,32 @@ pub struct FileMenuRequested {
 }
 
 /// An image's menu is asked for at `at`, in window coordinates: `image`
-/// is the file holding its pixels, and `file` the file the chat names,
-/// where it names one.
+/// is the file holding its pixels.
 pub struct ImageMenuRequested {
     pub image: std::path::PathBuf,
-    pub file: Option<FileTarget>,
+    pub source: ImageSource,
     pub at: Point<Pixels>,
+}
+
+/// Where an image in a chat comes from.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub enum ImageSource {
+    /// A file the chat names.
+    Named(Box<FileTarget>),
+    /// The user sent it, and Chasm's store on this machine has it, or had
+    /// it where not `exists`.
+    Sent { exists: bool },
+    /// A tool call showed it to the agent.
+    Tool,
+}
+
+impl ImageSource {
+    /// Of the image the user sent that the store has at `image`.
+    pub fn sent(image: &std::path::Path) -> Self {
+        Self::Sent {
+            exists: image.is_file(),
+        }
+    }
 }
 
 /// The button copying a file's path, `id`, shown while the pointer is on

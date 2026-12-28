@@ -295,6 +295,7 @@ use png_rows::Size;
 use chasm_core::channel::ChannelPaths;
 use chasm_model::{Attachment, BlobId, TerminalSource};
 use chasm_ui::selectable::Select;
+use chasm_ui::tip::Beside as _;
 use gpui::{
     AnyElement, App, Div, ElementId, Global, MouseButton, ObjectFit, Pixels, SharedString,
     Stateful, Window, div, img, prelude::*,
@@ -1180,7 +1181,8 @@ pub(super) fn thumbnail_size(width: u32, height: u32) -> (f32, f32) {
 /// `on_view` shows at full size by its index, its videos as stills or
 /// chips and its other files as chips, which `on_file` opens, and a chip for
 /// each pasted text, which `on_open` opens or closes by its index, open if `open` says
-/// so. One that `instead` gives something for shows as that.
+/// so. A right click on an image, video or other file asks `on_menu` for
+/// its menu. One that `instead` gives something for shows as that.
 #[allow(clippy::too_many_arguments)]
 pub fn thumbnails(
     attachments: &[Attachment],
@@ -1224,9 +1226,13 @@ pub fn thumbnails(
                 .into_any_element()
         }
         Attachment::Video { .. } | Attachment::File { .. } => {
-            let on_file = on_file.clone();
+            let (on_file, on_menu) = (on_file.clone(), on_menu.clone());
             sent_file(i, a, window, cx)
                 .on_click(move |_, _, cx| on_file(i, cx))
+                .on_mouse_down(MouseButton::Right, move |event, _, cx| {
+                    cx.stop_propagation();
+                    on_menu(i, event.position, cx)
+                })
                 .into_any_element()
         }
     };
@@ -1272,7 +1278,7 @@ fn sent_file(i: usize, a: &Attachment, window: &Window, cx: &mut App) -> Statefu
         .debug_selector(move || format!("sent-file-{i}"))
         .flex_none()
         .cursor_pointer()
-        .tooltip(move |_, cx| crate::tooltip::text(tip.clone(), cx))
+        .tooltip_beside(move |_, cx| crate::tooltip::text(tip.clone(), cx))
 }
 
 /// A file as a chip: its kind's `glyph`, `label` and `detail`.

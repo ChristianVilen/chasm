@@ -174,7 +174,7 @@ impl Preview {
                     // Not also the transcript's menu for selected text.
                     cx.stop_propagation();
                     let _ = asked.update(cx, |chat, cx| {
-                        chat.ask_image_menu(named.clone(), true, event.position, cx)
+                        chat.ask_named_image_menu(named.clone(), event.position, cx)
                     });
                 })
                 // Light behind a transparent diagram. Never behind an opaque

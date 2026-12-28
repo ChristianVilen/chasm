@@ -1983,6 +1983,20 @@ impl RenderOnce for ImageParagraph {
             };
             // A click that ends a drag over the image selected its text.
             let selection = self.select.as_ref().map(|s| s.state.clone());
+            // A card, which doesn't zoom, has the menu of its link. An image
+            // has its own.
+            if zoom.is_none()
+                && let Some(Link::Action(action)) = &link
+                && action.menu.is_some()
+            {
+                let action = action.clone();
+                preview = preview.on_mouse_down(MouseButton::Right, move |event, window, cx| {
+                    if let Some(menu) = &action.menu {
+                        cx.stop_propagation();
+                        menu(event.position, window, cx);
+                    }
+                });
+            }
             if let Some(zoom) = zoom.filter(|_| image.own || link.is_none()) {
                 preview = preview.role(gpui::Role::Button).cursor_pointer().on_click(
                     move |_, window, cx| {
@@ -1997,7 +2011,8 @@ impl RenderOnce for ImageParagraph {
             } else if let Some(link) = link {
                 if let Link::Action(action) = &link {
                     let action = action.clone();
-                    preview = preview.tooltip(move |window, cx| (action.tooltip)(window, cx));
+                    preview =
+                        preview.tooltip_beside(move |window, cx| (action.tooltip)(window, cx));
                 }
                 preview = preview.role(gpui::Role::Link).cursor_pointer().on_click(
                     move |_, window, cx| {

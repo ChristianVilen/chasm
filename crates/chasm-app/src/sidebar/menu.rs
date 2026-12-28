@@ -24,6 +24,7 @@ use super::model::{AgentRow, ProjectGroup};
 use super::project_icon::Automatic;
 use super::snooze_time::Unread;
 use crate::actions::focus::{FocusOp, UndoOffer};
+use crate::file_actions::ImageSource;
 use crate::hosts::Hosted;
 use crate::icons::Icon;
 use crate::remote_ports::ServerPorts;
@@ -356,11 +357,11 @@ pub enum MenuTarget {
     },
     /// A changed file, where one is listed.
     File(crate::file_actions::FileTarget),
-    /// An image in a chat: the file holding its pixels, and the file the
-    /// chat names, where it names one.
+    /// An image in a chat: the file holding its pixels, and where it comes
+    /// from.
     Image {
         image: std::path::PathBuf,
-        file: Option<crate::file_actions::FileTarget>,
+        source: ImageSource,
     },
     /// A row of the changes panel's timeline.
     Commit(crate::changes::CommitMenu),
@@ -1897,7 +1898,8 @@ const OPEN_IN_EDITOR: &str = "Open in editor";
 
 /// A changed or linked file's menu: copy its path from its worktree's
 /// root, its whole path unless that is the path, and a changed file's
-/// diff, open it in the editor and reveal it in the file manager. A file
+/// diff, open it in the editor unless it is a video, and reveal it in the
+/// file manager. A file
 /// gone from disk can only be copied. `editor_blocked` is why the editor
 /// doesn't open a server's file, if it doesn't.
 pub fn file_menu(
@@ -1948,15 +1950,15 @@ pub fn file_menu(
             None => disabled("Copy diff", None, Pick::CopyDiff(String::new())),
         });
     }
-    items.extend([
-        separator(),
-        match editor_blocked {
+    items.push(separator());
+    if !crate::chat::attachments::video::is_video_path(std::path::Path::new(&file.path)) {
+        items.push(match editor_blocked {
             Some(why) => disabled(OPEN_IN_EDITOR, Some(why), Pick::OpenIn(OpenIn::Editor)),
             None if remote => item(OPEN_IN_EDITOR, None, Pick::OpenIn(OpenIn::Editor)),
             None => there(OPEN_IN_EDITOR, OpenIn::Editor),
-        },
-        there(crate::open_in::REVEAL, OpenIn::FileManager),
-    ]);
+        });
+    }
+    items.push(there(crate::open_in::REVEAL, OpenIn::FileManager));
     // The lookup finishes after the menu opens. Keep earlier items in order.
     if file.turn.is_some() {
         items.push(item("Open diff", None, Pick::OpenDiff));
@@ -2040,17 +2042,28 @@ pub fn comment_menu(of: &crate::changes::CommentMenu) -> Vec<MenuItem<Pick>> {
 }
 
 /// An image's menu: copy the image file at `image`, then the menu of
-/// `file` where the image is a file the chat names rather than one the
-/// user sent.
+/// the file the chat names, or for one the user sent, reveal the store's
+/// copy, whose path means nothing to them.
 pub fn image_menu(
     image: &std::path::Path,
-    file: Option<&crate::file_actions::FileTarget>,
+    source: &ImageSource,
     editor_blocked: Option<String>,
 ) -> Vec<MenuItem<Pick>> {
     let mut items = vec![item("Copy Image", None, Pick::CopyImage(image.to_owned()))];
-    if let Some(file) = file {
-        items.push(separator());
-        items.extend(file_menu(file, editor_blocked));
+    match source {
+        ImageSource::Named(file) => {
+            items.push(separator());
+            items.extend(file_menu(file, editor_blocked));
+        }
+        ImageSource::Sent { exists } => {
+            let reveal = Pick::OpenIn(OpenIn::FileManager);
+            items.push(separator());
+            items.push(match exists {
+                true => item(crate::open_in::REVEAL, None, reveal),
+                false => disabled(crate::open_in::REVEAL, Some("missing".into()), reveal),
+            });
+        }
+        ImageSource::Tool => {}
     }
     items
 }
@@ -2656,6 +2669,43 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn an_image_menu_copies_the_image_before_its_file_s_items() {
+        let labels = |items: &[MenuItem<Pick>]| -> Vec<String> {
+            (items.iter())
+                .filter(|i| i.action.is_some())
+                .map(|i| i.label.to_string())
+                .collect()
+        };
+        let image = std::path::Path::new("/store/ab");
+        let read = image_menu(image, &ImageSource::Tool, None);
+        assert_eq!(labels(&read), ["Copy Image"]);
+        let sent = image_menu(image, &ImageSource::Sent { exists: true }, None);
+        assert_eq!(labels(&sent), ["Copy Image", crate::open_in::REVEAL]);
+        assert!(sent.last().unwrap().enabled);
+        let gone = image_menu(image, &ImageSource::Sent { exists: false }, None);
+        assert_eq!(labels(&gone), labels(&sent));
+        assert!(!gone.last().unwrap().enabled);
+        assert_eq!(sent[0].action, Some(Pick::CopyImage("/store/ab".into())));
+        let file = crate::file_actions::FileTarget::linked(
+            Some("/w"),
+            std::path::Path::new("/w/shot.png"),
+            None,
+        );
+        let source = ImageSource::Named(Box::new(file));
+        let named = image_menu(std::path::Path::new("/w/shot.png"), &source, None);
+        assert_eq!(
+            labels(&named),
+            [
+                "Copy Image",
+                "Copy path",
+                "Copy absolute path",
+                "Open in editor",
+                crate::open_in::REVEAL,
+            ]
+        );
+    }
+
+    #[test]
     fn a_linked_files_menu_offers_only_a_verified_turn_and_copies_a_whole_path_once() {
         let labels = |file| -> Vec<String> {
             (file_menu(&file, None).iter())
@@ -2678,6 +2728,11 @@ pub(crate) mod tests {
         assert_eq!(
             labels(linked("/home/me/notes.md")),
             ["Copy path", "Open in editor", crate::open_in::REVEAL]
+        );
+        // An editor has no use for a video.
+        assert_eq!(
+            labels(linked("/w/history/run.mp4")),
+            ["Copy path", "Copy absolute path", crate::open_in::REVEAL]
         );
         let mut file = linked("/w/src/lib.rs");
         let original = labels(file.clone());
