@@ -83,12 +83,14 @@ fn drive(app: &TestAppContext, done: impl Fn(&TestAppContext) -> bool) {
         let now = Instant::now();
         app.advance_clock((now - last).min(Duration::from_millis(100)));
         last = now;
-        if now - ticked >= super::TICK || FRAME.swap(false, Ordering::Relaxed) {
+        let due = now - ticked >= super::TICK || FRAME.swap(false, Ordering::Relaxed);
+        if due {
             ticked = now;
-            app.run_frame();
         }
-        // The scheduler unparks this thread for incoming work.
-        std::thread::park_timeout(Duration::from_millis(5));
+        // The scheduler unparks this thread for incoming work, but not for a
+        // timer, such as that of a request looking for the frame it asked for.
+        let drew = due && app.run_frame();
+        std::thread::park_timeout(Duration::from_millis(if drew { 1 } else { 5 }));
     }
 }
 
