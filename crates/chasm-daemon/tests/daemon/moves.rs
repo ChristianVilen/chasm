@@ -164,12 +164,12 @@ fn refused(result: ActResult) -> String {
 
 /// Starts chasmd anew with `devices` in its config, over pretended
 /// simulators.
-pub(crate) fn with_devices(fx: &mut Fixture, devices: &str) {
+fn with_devices(fx: &mut Fixture, devices: &str) {
     pretend(&mut fx.live, Some(devices), BLANK);
 }
 
 /// What `worktree` has of a device.
-pub(crate) fn device(app: &App, devices: TopicHandle, worktree: &WorktreeRef) -> Option<DeviceRow> {
+fn device(app: &App, devices: TopicHandle, worktree: &WorktreeRef) -> Option<DeviceRow> {
     match &app.store.get(devices)?.view {
         View::Devices(d) => (d.devices.iter())
             .find(|d| d.worktree == *worktree)

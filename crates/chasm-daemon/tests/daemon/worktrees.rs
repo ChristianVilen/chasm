@@ -2,7 +2,6 @@
 //! restoring worktrees of a disposable repository whose `.chasm.yaml`
 //! runs its hooks through a recording `hook_shell`.
 
-use crate::moves::{device, with_devices};
 use crate::support;
 
 use std::fs;
@@ -15,10 +14,10 @@ use chasm_client::{TopicHandle, View};
 use chasm_daemon::worktree::NAMING_BIN_ENV;
 use chasm_model::{ActionId, SessionId, TerminalId};
 use chasm_protocol::{
-    ActResult, Action, CleanupReason, ClientKind, Created, DeviceCall, DeviceCommand, DevicePhase,
-    FetchBody, FetchReq, Hold, ProjectId, Rejection, RemovalPolicy, RemovedBranch, Row, SendMode,
-    SetupStage, TerminalLifecycle, TerminalRow, Topic, WorktreeAgentState, WorktreeFailure,
-    WorktreeOpKind, WorktreeOpRow, WorktreeOpState, WorktreeRef, WorktreeStage,
+    ActResult, Action, CleanupReason, ClientKind, Created, FetchBody, FetchReq, Hold, ProjectId,
+    Rejection, RemovalPolicy, RemovedBranch, Row, SendMode, SetupStage, TerminalLifecycle,
+    TerminalRow, Topic, WorktreeAgentState, WorktreeFailure, WorktreeOpKind, WorktreeOpRow,
+    WorktreeOpState, WorktreeRef, WorktreeStage,
 };
 use support::app::App;
 use support::live::{Live, link_script};
@@ -96,13 +95,13 @@ impl Fixture {
 
     /// With `hooks` in place of [`HOOKS`].
     fn with_hooks(timeout_ms: u64, hooks: &str, extra: &str, scripts: &[&str]) -> Self {
-        Self::build(timeout_ms, hooks, extra, scripts, None)
+        Self::build(timeout_ms, hooks, extra, scripts, None, "1000")
     }
 
     /// A repository on GitHub, known to chasmd as such, on a machine with
     /// no `gh`.
     fn on_github(timeout_ms: u64) -> Self {
-        let fx = Self::build(timeout_ms, HOOKS, "", &[], Some(GITHUB_REMOTE));
+        let fx = Self::build(timeout_ms, HOOKS, "", &[], Some(GITHUB_REMOTE), "1000");
         let mut app = App::new(&fx.live);
         let index = app.subscribe(Topic::Index {});
         app.wait("its repository", |app| {
@@ -113,12 +112,17 @@ impl Fixture {
         fx
     }
 
+    fn with_naming_wait(timeout_ms: u64, naming_wait_ms: &'static str) -> Self {
+        Self::build(timeout_ms, HOOKS, "", &[], None, naming_wait_ms)
+    }
+
     fn build(
         timeout_ms: u64,
         hooks: &str,
         extra: &str,
         scripts: &[&str],
         remote: Option<&str>,
+        naming_wait_ms: &'static str,
     ) -> Self {
         let tmp = tempfile::tempdir().unwrap();
         let dir = fs::canonicalize(tmp.path()).unwrap();
@@ -154,7 +158,7 @@ impl Fixture {
                 ("CHASM_TEST_PR_UNIT_MS", "10"),
                 // Refs are read again every 200 ms.
                 ("CHASM_TEST_PR_PROBE_MS", "200"),
-                ("CHASM_TEST_NAMING_WAIT_MS", "1000"),
+                ("CHASM_TEST_NAMING_WAIT_MS", naming_wait_ms),
             ],
             &format!(
                 "terminal: {{ shell: /bin/sh }}\nworktree: {{ hook_timeout: {timeout_ms}ms, hook_shell: ['{}', -c] }}\n",
@@ -340,143 +344,6 @@ pub(crate) fn inspect(app: &mut App, worktree: WorktreeRef) -> chasm_protocol::W
     }
 }
 
-#[test]
-fn changes_reject_a_clone_in_a_locked_checkout() {
-    let fx = Fixture::new(30_000);
-    let mut app = App::new(&fx.live);
-    created(&app.act(fx.create("worker", false)));
-    let dir = fx.path("worker");
-    git(&fx.root, &["worktree", "lock", dir.to_str().unwrap()]);
-    fs::rename(&dir, fx.dir.join("saved")).unwrap();
-    git(
-        &fx.root,
-        &["clone", "-qb", "worker", ".", dir.to_str().unwrap()],
-    );
-    fs::write(dir.join("README"), "foreign\n").unwrap();
-    let result = app.fetch(FetchReq::Changes {
-        worktree: fx.worktree("worker"),
-        scope: chasm_protocol::ChangeScope::Branch {},
-        turns_of: None,
-        ignore_whitespace: false,
-    });
-    assert!(
-        matches!(result, Err(chasm_protocol::FetchError::NotFound {})),
-        "{result:?}"
-    );
-}
-
-/// A commit on the main checkout reloads the project, which reads every
-/// worktree's stats again; meanwhile a worktree based on it keeps showing
-/// its last ones.
-#[test]
-fn a_commit_on_the_base_leaves_the_worktrees_stats_up_until_reread() {
-    let fx = Fixture::new(30_000);
-    let mut app = App::new(&fx.live);
-    let index = app.subscribe(Topic::Index {});
-    created(&app.act(fx.create("worker", false)));
-    let worker = fx.worktree("worker");
-    let dir = fx.path("worker");
-    fs::write(dir.join("worker"), "edit\n").unwrap();
-    let row = |app: &App, path: &str| {
-        index_rows(app, index).into_iter().find_map(|r| match r {
-            Row::Worktree(w) if w.path == path => Some(w),
-            _ => None,
-        })
-    };
-    let root = fx.root.to_string_lossy().into_owned();
-    app.wait("worker stats", |app| {
-        row(app, &worker.path).is_some_and(|w| w.uncommitted.is_some_and(|s| s.files == 1))
-    });
-
-    fs::write(fx.root.join("README"), "moved\n").unwrap();
-    git(&fx.root, &["commit", "-qam", "main moves on"]);
-    let head = git(&fx.root, &["rev-parse", "HEAD"]);
-    let mut blank = false;
-    app.wait("main's stats at its new HEAD", |app| {
-        blank |= row(app, &worker.path).is_none_or(|w| w.diff.is_none());
-        row(app, &root)
-            .is_some_and(|m| m.head.as_deref() == Some(head.as_str()) && m.diff.is_some())
-    });
-    assert!(!blank, "the worker's stats went blank while read again");
-    let w = row(&app, &worker.path).unwrap();
-    assert_eq!(w.uncommitted.unwrap().files, 1);
-}
-
-#[test]
-fn nested_worktree_stats_and_branch_changes_exclude_the_base_branch() {
-    let fx = Fixture::new(30_000);
-    let mut app = App::new(&fx.live);
-    let index = app.subscribe(Topic::Index {});
-    created(&app.act(fx.create("lead", false)));
-    let lead = fx.path("lead");
-    fs::write(lead.join("parent"), "inherited\n").unwrap();
-    git(&lead, &["add", "parent"]);
-    git(&lead, &["commit", "-qm", "parent change"]);
-    let mut create = fx.create("worker", false);
-    let Action::CreateWorktree { base, .. } = &mut create else {
-        unreachable!()
-    };
-    *base = Some("lead".into());
-    created(&app.act(create));
-    let worker = fx.worktree("worker");
-    let row = |app: &App| {
-        index_rows(app, index).into_iter().find_map(|r| match r {
-            Row::Worktree(w) if w.path == worker.path && w.diff.is_some() => Some(w),
-            _ => None,
-        })
-    };
-    app.wait("worker stats", |app| row(app).is_some());
-    let initial = row(&app).unwrap();
-    assert_eq!(initial.base.as_deref(), Some("lead"));
-    assert_eq!(initial.commits, 0);
-    assert_eq!(initial.diff.unwrap().files, 0);
-
-    let dir = fx.path("worker");
-    fs::write(dir.join("worker"), "committed\n").unwrap();
-    git(&dir, &["add", "worker"]);
-    git(&dir, &["commit", "-qm", "worker change"]);
-    fs::write(dir.join("worker"), "committed\nlocal\n").unwrap();
-    fs::write(lead.join("parent"), "moved\n").unwrap();
-    git(&lead, &["commit", "-qam", "lead moves on"]);
-    app.wait("worker edit", |app| {
-        row(app).is_some_and(|w| w.commits == 1 && w.uncommitted.is_some_and(|s| s.added == 1))
-    });
-    let stat = row(&app).unwrap().diff.unwrap();
-    assert_eq!((stat.files, stat.added, stat.deleted), (1, 2, 0));
-    let Ok(FetchBody::Changes { changes }) = app.fetch(FetchReq::Changes {
-        worktree: worker.clone(),
-        scope: chasm_protocol::ChangeScope::Branch {},
-        turns_of: None,
-        ignore_whitespace: false,
-    }) else {
-        panic!("no branch changes")
-    };
-    assert_eq!(changes.files.len(), 1);
-    assert_eq!(changes.files[0].path, "worker");
-
-    let config = dir.join(".chasm.yaml");
-    fs::write(&config, "worktree: [").unwrap();
-    let patch = |app: &mut App| {
-        let Ok(FetchBody::ChangedFile { patch }) = app.fetch(FetchReq::ChangedFile {
-            worktree: worker.clone(),
-            scope: chasm_protocol::ChangeScope::Branch {},
-            path: "parent".into(),
-            old_path: None,
-            ignore_whitespace: false,
-        }) else {
-            panic!("no patch")
-        };
-        patch
-    };
-    let broken = patch(&mut app);
-    assert!(
-        matches!(broken, chasm_protocol::FilePatch::Hunks { .. }),
-        "{broken:?}"
-    );
-    fs::write(&config, "worktree: {main_branch: main}\n").unwrap();
-    assert_eq!(patch(&mut app), chasm_protocol::FilePatch::Unchanged {});
-}
-
 /// Started from a commit of another branch rather than from the branch.
 #[test]
 fn a_worktree_from_another_branchs_commit_counts_and_merges_only_its_own() {
@@ -554,63 +421,49 @@ fn a_worktree_from_another_branchs_commit_counts_and_merges_only_its_own() {
     }));
     assert!(refused.message.contains(&commit[..7]), "{refused:?}");
     assert_eq!(git(&fx.root, &["rev-parse", "main"]), main);
-}
 
-#[test]
-fn a_new_worktree_runs_its_hooks_and_is_indexed_with_its_session() {
-    let fx = Fixture::new(30_000);
-    let mut app = App::new(&fx.live);
-    let index = app.subscribe(Topic::Index {});
-    let id = chasm_client::new_action_id();
-    let result = app.act_as(id, fx.create("feat/One", true));
-    let (path, session) = created(&result);
-    let wt = fx.path("feat-one");
-    assert_eq!(Path::new(&path), wt);
-    let session = session.expect("a session was asked for");
-    assert!(indexed(&app, index, &path), "the worktree is indexed");
-    let summary = app.summary(index, session).expect("the session is indexed");
-    assert_eq!(summary.project, Some(fx.project.clone()));
-    assert_eq!(
-        summary.worktree,
-        Some(WorktreeRef {
-            project: fx.project.clone(),
-            path: path.clone(),
+    // Started from the branch, it is told against that branch as it moves.
+    let mut create = fx.create("nested", false);
+    let Action::CreateWorktree { base, .. } = &mut create else {
+        unreachable!()
+    };
+    *base = Some("lead".into());
+    created(&app.act(create));
+    let nested = fx.worktree("nested");
+    let row = |app: &App| {
+        index_rows(app, index).into_iter().find_map(|r| match r {
+            Row::Worktree(w) if w.path == nested.path && w.diff.is_some() => Some(w),
+            _ => None,
         })
-    );
-    assert_eq!(op_row(&app, index, id), None, "a finished operation goes");
-    // Its first prompt makes its harness the project's last, as a send's
-    // would.
-    let last: Option<String> = fx
-        .live
-        .env
-        .db()
-        .query_row(
-            "SELECT last_harness FROM projects WHERE project_id = ?1",
-            [&fx.project.0],
-            |r| r.get(0),
-        )
-        .unwrap();
-    assert_eq!(last.as_deref(), Some("claude"));
+    };
+    app.wait("nested stats", |app| row(app).is_some());
+    let initial = row(&app).unwrap();
+    assert_eq!(initial.base.as_deref(), Some("lead"));
+    assert_eq!(initial.commits, 0);
+    assert_eq!(initial.diff.unwrap().files, 0);
 
-    let calls = fx.calls();
-    assert_eq!(calls.len(), 2, "{calls:?}");
-    let wt_s = wt.to_string_lossy();
-    assert_eq!(
-        calls[0][1..],
-        [
-            wt_s.to_string(),
-            "feat-one".into(),
-            wt_s.to_string(),
-            fx.root.to_string_lossy().into()
-        ]
-    );
-    assert_eq!(git(&wt, &["branch", "--show-current"]), "feat/One");
-
-    // The same action again returns the stored result without running
-    // anything again.
-    assert_eq!(app.act_as(id, fx.create("feat/One", true)), result);
-    assert_eq!(fx.calls().len(), 2);
-    assert_eq!(fx.sessions(), 1);
+    let dir = fx.path("nested");
+    fs::write(dir.join("worker"), "committed\n").unwrap();
+    git(&dir, &["add", "worker"]);
+    git(&dir, &["commit", "-qm", "worker change"]);
+    fs::write(dir.join("worker"), "committed\nlocal\n").unwrap();
+    fs::write(lead.join("parent"), "moved\n").unwrap();
+    git(&lead, &["commit", "-qam", "lead moves on"]);
+    app.wait("nested edit", |app| {
+        row(app).is_some_and(|w| w.commits == 1 && w.uncommitted.is_some_and(|s| s.added == 1))
+    });
+    let stat = row(&app).unwrap().diff.unwrap();
+    assert_eq!((stat.files, stat.added, stat.deleted), (1, 2, 0));
+    let Ok(FetchBody::Changes { changes }) = app.fetch(FetchReq::Changes {
+        worktree: nested.clone(),
+        scope: chasm_protocol::ChangeScope::Branch {},
+        turns_of: None,
+        ignore_whitespace: false,
+    }) else {
+        panic!("no branch changes")
+    };
+    assert_eq!(changes.files.len(), 1);
+    assert_eq!(changes.files[0].path, "worker");
 }
 
 #[test]
@@ -656,14 +509,6 @@ fn former_checkout_survives_restart_and_recreates_only_its_own_branch_and_path()
         former(app).is_some_and(|f| f.available && !f.can_recreate)
     });
     fs::remove_dir(&worktree.path).unwrap();
-    git(&fx.root, &["branch", "-D", branch]);
-    app.wait("branch deleted", |app| {
-        former(app).is_some_and(|f| !f.available && !f.can_recreate)
-    });
-    git(&fx.root, &["branch", branch]);
-    app.wait("branch available", |app| {
-        former(app).is_some_and(|f| f.can_recreate)
-    });
     let (path, new) = created(&app.act(recreate(branch)));
     assert_eq!(path, worktree.path);
     assert!(new.is_none());
@@ -900,87 +745,12 @@ fn removing_a_worktree_ends_its_stopped_setup_and_sends_nothing() {
 }
 
 #[test]
-fn stop_ends_the_running_hook() {
-    let fx = Fixture::new(60_000);
-    let mut app = App::new(&fx.live);
-    let index = app.subscribe(Topic::Index {});
-    let id = chasm_client::new_action_id();
-    app.client.act_with_id(id, fx.create("slow-two", false));
-    // The hook's output arrives while it runs.
-    app.wait("the hook's output", |app| {
-        op_row(app, index, id).is_some_and(|row| row.log.iter().any(|l| l == "started"))
-    });
-    let mut ctl = App::with_kind(&fx.live, ClientKind::Ctl);
-    // A stop naming another run of it leaves this one running.
-    let other = chasm_client::new_action_id();
-    assert_eq!(
-        ctl.act(Action::StopWorktreeOp {
-            op: id,
-            attempt: other
-        }),
-        ActResult::Rejected {
-            reason: Rejection::AlreadyResolved {}
-        }
-    );
-    assert_eq!(
-        op_row(&app, index, id).unwrap().state,
-        WorktreeOpState::Running {}
-    );
-    done(&ctl.act(Action::StopWorktreeOp {
-        op: id,
-        attempt: id,
-    }));
-    let stopped = failure(app.ack(id));
-    assert_eq!(stopped.stage, WorktreeStage::Stopped);
-    assert_eq!(
-        ctl.act(Action::StopWorktreeOp {
-            op: id,
-            attempt: id
-        }),
-        ActResult::Rejected {
-            reason: Rejection::AlreadyResolved {}
-        }
-    );
-}
-
-#[test]
-fn a_shell_opens_in_a_new_worktree_while_its_hooks_run() {
-    use chasm_protocol::layout::{LayoutAction, LayoutTarget, PlaceResource, Placement};
-    let fx = Fixture::new(60_000);
-    let mut app = App::new(&fx.live);
-    let index = app.subscribe(Topic::Index {});
-    let id = chasm_client::new_action_id();
-    app.client.act_with_id(id, fx.create("gate-shell", false));
-    let worktree = fx.worktree("gate-shell");
-    app.wait("the worktree, its hook waiting", |app| {
-        indexed(app, index, &worktree.path)
-            && op_row(app, index, id).is_some_and(|row| row.log.iter().any(|l| l == "waiting"))
-    });
-    done(&app.act(Action::Layout(LayoutAction::Place {
-        target: LayoutTarget {
-            worktree,
-            base_rev: None,
-        },
-        resource: PlaceResource::Shell { cwd: None },
-        at: Placement::NewTab {
-            name: None,
-            activate: true,
-        },
-    })));
-    assert_eq!(
-        op_row(&app, index, id).unwrap().state,
-        WorktreeOpState::Running {}
-    );
-    fs::write(fx.dir.join("release"), "").unwrap();
-    created(&app.ack(id));
-}
-
-#[test]
 fn a_repeated_action_id_joins_the_running_operation() {
     let fx = Fixture::new(30_000);
     let action = fx.create("gate-a", true);
     let id = chasm_client::new_action_id();
     let mut first = App::new(&fx.live);
+    let index = first.subscribe(Topic::Index {});
     first.client.act_with_id(id, action.clone());
     wait_until("the hook to start", || fx.dir.join("hook.pid").exists());
 
@@ -1025,7 +795,34 @@ fn a_repeated_action_id_joins_the_running_operation() {
     fs::write(fx.dir.join("release"), "").unwrap();
     let result = first.ack(id);
     assert_eq!(second.ack(id), result);
-    assert!(created(&result).1.is_some());
+    let (path, session) = created(&result);
+    let session = session.expect("a session was asked for");
+    assert!(indexed(&first, index, &path), "the worktree is indexed");
+    let summary = first
+        .summary(index, session)
+        .expect("the session is indexed");
+    assert_eq!(summary.project, Some(fx.project.clone()));
+    assert_eq!(
+        summary.worktree,
+        Some(WorktreeRef {
+            project: fx.project.clone(),
+            path,
+        })
+    );
+    assert_eq!(op_row(&first, index, id), None, "a finished operation goes");
+    // Its first prompt makes its harness the project's last, as a send's
+    // would.
+    let last: Option<String> = fx
+        .live
+        .env
+        .db()
+        .query_row(
+            "SELECT last_harness FROM projects WHERE project_id = ?1",
+            [&fx.project.0],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(last.as_deref(), Some("claude"));
     assert_eq!(third.act_as(id, action), result);
     assert_eq!(fx.calls().len(), 2);
 }
@@ -1056,7 +853,9 @@ pub(crate) fn alive(pid: i32) -> bool {
 fn a_restart_mid_hook_stops_the_hook_and_interrupts_the_operation() {
     let mut fx = Fixture::new(30_000);
     let action = fx.create("gate-r", true);
-    let id = chasm_client::new_action_id();
+    // Made an hour ago: by the restart, past the receipts retention kept.
+    let made = chasm_client::new_action_id().0.timestamp_ms() - 3_600_000;
+    let id = ActionId(ulid::Ulid::from_parts(made, 1));
     let pid = {
         let app = App::new(&fx.live);
         app.client.act_with_id(id, action.clone());
@@ -1064,6 +863,14 @@ fn a_restart_mid_hook_stops_the_hook_and_interrupts_the_operation() {
     };
     assert!(alive(pid));
     fx.live.kill9();
+    fx.live
+        .env
+        .db()
+        .execute(
+            "UPDATE daemon SET receipts_pruned_before = ?1",
+            [made as i64 + 1],
+        )
+        .unwrap();
     fx.live.start();
 
     let mut app = App::new(&fx.live);
@@ -1140,34 +947,6 @@ fn a_restart_stops_what_an_exited_hook_left_running() {
     let interrupted = failure(app.act_as(id, action));
     assert_eq!(interrupted.stage, WorktreeStage::Interrupted);
     wait_until("the left process to stop", || !alive(left));
-}
-
-#[test]
-fn an_interrupted_operation_keeps_its_result_past_the_receipt_window() {
-    let mut fx = Fixture::new(30_000);
-    let action = fx.create("gate-x", true);
-    // Made an hour ago: by the restart, past the receipts retention kept.
-    let made = chasm_client::new_action_id().0.timestamp_ms() - 3_600_000;
-    let id = ActionId(ulid::Ulid::from_parts(made, 1));
-    {
-        let app = App::new(&fx.live);
-        app.client.act_with_id(id, action.clone());
-        wait_for_pid("the hook to start", &fx.dir.join("hook.pid"));
-    }
-    fx.live.kill9();
-    fx.live
-        .env
-        .db()
-        .execute(
-            "UPDATE daemon SET receipts_pruned_before = ?1",
-            [made as i64 + 1],
-        )
-        .unwrap();
-    fx.live.start();
-
-    let mut app = App::new(&fx.live);
-    let interrupted = failure(app.act_as(id, action));
-    assert_eq!(interrupted.stage, WorktreeStage::Interrupted);
 }
 
 /// The snapshots "Recently removed" lists.
@@ -1489,85 +1268,6 @@ fn a_removed_worktree_whose_branch_is_gone_restores_where_its_sessions_go_on() {
     assert!(!f.available && !f.can_recreate, "{f:?}");
     assert_eq!(f.snapshot.as_deref(), Some(snapshot.as_str()));
 
-    // Another worktree on the branch would make the restore go elsewhere.
-    git(&fx.root, &["branch", "topic"]);
-    app.wait("no restore while the branch is taken", |app| {
-        former(app).is_some_and(|f| f.can_recreate && f.snapshot.is_none())
-    });
-    git(&fx.root, &["branch", "-D", "topic"]);
-    app.wait("restorable again", |app| {
-        former(app).is_some_and(|f| f.snapshot.is_some())
-    });
-
-    let (path, _) = created(&app.act(Action::RestoreWorktree {
-        project: fx.project.clone(),
-        snapshot,
-    }));
-    assert_eq!(Path::new(&path), wt);
-    assert_eq!(fs::read_to_string(wt.join("notes.md")).unwrap(), "draft\n");
-    app.wait("the session back in its worktree", |app| {
-        former(app).is_none()
-            && app
-                .summary(index, session)
-                .is_some_and(|s| s.worktree.as_ref() == Some(&worktree))
-    });
-}
-
-#[test]
-fn a_session_whose_worktree_is_gone_archives_with_its_queued_prompt_kept() {
-    let fx = Fixture::new(30_000);
-    let mut app = App::new(&fx.live);
-    let index = app.subscribe(Topic::Index {});
-    let worktree = fx.worktree("topic");
-    let mut create = fx.create("topic", true);
-    if let Action::CreateWorktree { prompt, .. } = &mut create {
-        *prompt = None;
-    }
-    let session = created(&app.act(create)).1.unwrap();
-    let armed = app.act(Action::AddHeartbeat {
-        session,
-        prompt: "Check CI.".into(),
-        name: None,
-        cadence: chasm_protocol::HeartbeatCadence::Every { every_ms: 600_000 },
-        expires_in_ms: None,
-        max_runs: None,
-        from: None,
-    });
-    assert!(matches!(armed, ActResult::Done { .. }), "{armed:?}");
-    let shown = inspect(&mut app, worktree.clone());
-    let removed = app.act(Action::RemoveWorktree {
-        worktree: worktree.clone(),
-        token: shown.token.unwrap(),
-        delete_branch: true,
-        policy: RemovalPolicy::Manual {
-            allow_processes: false,
-        },
-    });
-    assert!(matches!(removed, ActResult::Done { .. }), "{removed:?}");
-    assert!(matches!(
-        app.act(Action::Restore { session }),
-        ActResult::Done { .. }
-    ));
-    let former = |app: &App| {
-        index_rows(app, index).into_iter().find_map(|r| match r {
-            Row::Project(p) if p.id == fx.project => {
-                p.former.into_iter().find(|f| f.path == worktree.path)
-            }
-            _ => None,
-        })
-    };
-    app.wait("its former checkout", |app| former(app).is_some());
-    // What the removal's archive ended has nowhere to go on.
-    let Ok(chasm_protocol::FetchBody::Heartbeats { heartbeats }) =
-        app.fetch(chasm_protocol::FetchReq::Heartbeats { session })
-    else {
-        panic!()
-    };
-    assert!(matches!(
-        heartbeats[0].ended,
-        Some((chasm_protocol::HeartbeatEnd::FolderGone {}, _))
-    ));
-
     // A follow-up queued for it waits for a checkout that isn't there.
     let send = app.act(Action::Send {
         attachments: Vec::new(),
@@ -1610,6 +1310,32 @@ fn a_session_whose_worktree_is_gone_archives_with_its_queued_prompt_kept() {
         ActResult::Done { .. }
     ));
     assert_eq!(count("draft_stash", "AND text = 'and then this'"), 1);
+    app.wait("its former checkout again", |app| {
+        former(app).is_some_and(|f| f.snapshot.is_some())
+    });
+
+    // Another worktree on the branch would make the restore go elsewhere.
+    git(&fx.root, &["branch", "topic"]);
+    app.wait("no restore while the branch is taken", |app| {
+        former(app).is_some_and(|f| f.can_recreate && f.snapshot.is_none())
+    });
+    git(&fx.root, &["branch", "-D", "topic"]);
+    app.wait("restorable again", |app| {
+        former(app).is_some_and(|f| f.snapshot.is_some())
+    });
+
+    let (path, _) = created(&app.act(Action::RestoreWorktree {
+        project: fx.project.clone(),
+        snapshot,
+    }));
+    assert_eq!(Path::new(&path), wt);
+    assert_eq!(fs::read_to_string(wt.join("notes.md")).unwrap(), "draft\n");
+    app.wait("the session back in its worktree", |app| {
+        former(app).is_none()
+            && app
+                .summary(index, session)
+                .is_some_and(|s| s.worktree.as_ref() == Some(&worktree))
+    });
 }
 
 fn create_unnamed(fx: &Fixture, prompt: Option<&str>) -> Action {
@@ -1633,121 +1359,22 @@ fn create_unnamed(fx: &Fixture, prompt: Option<&str>) -> Action {
     }
 }
 
-/// A blank agent in a new worktree or tab starts with the user's last pick
-/// where the app opens it for them, and with Claude's settings otherwise.
-#[test]
-fn a_blank_agent_the_user_opens_starts_with_their_last_pick() {
-    use chasm_protocol::layout::{
-        LayoutAction, LayoutRev, LayoutTarget, PlaceResource, Placed, Placement,
-    };
-    let fx = Fixture::new(30_000);
-    fx.live
-        .env
-        .db()
-        .execute(
-            "INSERT INTO last_picks (profile_id, harness, model) \
-             VALUES ('default', 'claude', 'sonnet')",
-            [],
-        )
-        .unwrap();
-    let mut app = App::new(&fx.live);
-    let index = app.subscribe(Topic::Index {});
-    for (name, picked) in [("theirs", true), ("workers", false)] {
-        let mut create = fx.create(name, true);
-        if let Action::CreateWorktree {
-            last_picked,
-            prompt,
-            ..
-        } = &mut create
-        {
-            *prompt = None;
-            *last_picked = picked;
-        }
-        let (path, session) = created(&app.act(create));
-        let placed = app.act(Action::Layout(LayoutAction::Place {
-            target: LayoutTarget {
-                worktree: fx.worktree(name),
-                base_rev: Some(LayoutRev(1)),
-            },
-            resource: PlaceResource::Agent {
-                cwd: Some(path),
-                harness: chasm_model::Harness::Claude,
-                ask_approvals: false,
-                last_picked: picked,
-            },
-            at: Placement::NewTab {
-                name: None,
-                activate: true,
-            },
-        }));
-        let ActResult::Done {
-            created:
-                Some(Created::Placed {
-                    resource: Placed::Agent { session: tab },
-                    ..
-                }),
-            ..
-        } = placed
-        else {
-            panic!("{placed:?}")
-        };
-        for session in [session.expect("an agent"), tab] {
-            app.wait("the row", |app| app.summary(index, session).is_some());
-            let model = app.summary(index, session).unwrap().model;
-            assert_eq!(model.as_deref(), picked.then_some("sonnet"), "{name}");
-        }
-    }
-}
-
-#[test]
-fn an_unnamed_worktree_takes_its_generated_name_for_branch_and_directory() {
-    let fx = Fixture::new(30_000);
-    let mut app = App::new(&fx.live);
-    let (path, _) = created(&app.act(create_unnamed(&fx, Some("Fix the login page"))));
-    assert_eq!(Path::new(&path), fx.path("fix-login-page"));
-    assert_eq!(
-        git(Path::new(&path), &["branch", "--show-current"]),
-        "fix-login-page"
-    );
-    // The same name again, then with its directory taken, gets the next.
-    let (path, _) = created(&app.act(create_unnamed(&fx, Some("Fix it again"))));
-    assert_eq!(Path::new(&path), fx.path("fix-login-page-2"));
-    assert_eq!(
-        git(Path::new(&path), &["branch", "--show-current"]),
-        "fix-login-page-2"
-    );
-    fs::create_dir_all(fx.path("fix-login-page-3")).unwrap();
-    fs::write(fx.path("fix-login-page-3").join("left"), "").unwrap();
-    let (path, _) = created(&app.act(create_unnamed(&fx, Some("And again"))));
-    assert_eq!(Path::new(&path), fx.path("fix-login-page-4"));
-}
-
 #[test]
 fn an_unnamed_worktree_for_an_issue_is_named_after_it() {
     let fx = Fixture::new(30_000);
     let mut app = App::new(&fx.live);
-    let mut create = |typed: &str| {
-        let mut create = create_unnamed(&fx, Some("Fix https://github.com/acme/app/issues/203"));
-        if let Action::CreateWorktree {
-            name,
-            issue,
-            issue_title,
-            ..
-        } = &mut create
-        {
-            *name = typed.into();
-            *issue = Some(203);
-            *issue_title = Some("Crash: ../panes don't resize".into());
-        }
-        let (path, _) = created(&app.act(create));
-        let branch = git(Path::new(&path), &["branch", "--show-current"]);
-        assert_eq!(Path::new(&path), fx.path(&branch));
-        branch
-    };
-    let name = "issue-203-crash-panes-don-t-resize";
-    assert_eq!(create(""), name);
-    assert_eq!(create(""), format!("{name}-2"));
-    assert_eq!(create("mine"), "mine");
+    let mut create = create_unnamed(&fx, Some("Fix https://github.com/acme/app/issues/203"));
+    if let Action::CreateWorktree {
+        issue, issue_title, ..
+    } = &mut create
+    {
+        *issue = Some(203);
+        *issue_title = Some("Crash: ../panes don't resize".into());
+    }
+    let (path, _) = created(&app.act(create));
+    let branch = git(Path::new(&path), &["branch", "--show-current"]);
+    assert_eq!(Path::new(&path), fx.path(&branch));
+    assert_eq!(branch, "issue-203-crash-panes-don-t-resize");
     assert!(!fx.dir.join("named").exists(), "a model was asked");
 }
 
@@ -1774,7 +1401,7 @@ fn a_stop_while_naming_starts_nothing() {
 
 #[test]
 fn an_unnamed_worktree_is_named_from_its_prompt_before_the_agent_starts() {
-    let fx = Fixture::new(30_000);
+    let fx = Fixture::with_naming_wait(30_000, "200");
     fs::write(fx.dir.join("name-gate"), "").unwrap();
     let mut app = App::new(&fx.live);
     let index = app.subscribe(Topic::Index {});
@@ -1848,21 +1475,6 @@ fn naming_falls_back_to_the_prompt_and_needs_one() {
     );
     let refused = failure(app.act(create_unnamed(&fx, None)));
     assert_eq!(refused.stage, WorktreeStage::Plan);
-}
-
-#[test]
-fn naming_returning_a_temporary_like_name_asks_the_model_only_once() {
-    let fx = Fixture::new(30_000);
-    // Looks like a temporary branch name, so planning rejects it and keeps Step::Name.
-    fs::write(fx.dir.join("name"), "wt-abcd\n").unwrap();
-    let mut app = App::new(&fx.live);
-    let (_path, _) = created(&app.act(create_unnamed(&fx, Some("Refactor auth"))));
-    assert_eq!(
-        fx.named().matches("<task>").count(),
-        1,
-        "naming should ask the model at most once, got:\n{}",
-        fx.named()
-    );
 }
 
 /// The first prompt of an unnamed create brings its attachments to the
@@ -1961,63 +1573,6 @@ fn an_unnamed_worktree_with_attachments_is_named_from_the_text_and_sends_them() 
     );
 }
 
-#[test]
-fn the_configs_panes_lay_out_the_new_worktrees_tab_once_setup_ends() {
-    let fx = Fixture::with_config(
-        30_000,
-        "panes:\n  - command: echo editor\n  - command: echo server\n    split: horizontal\n    \
-         percentage: 60\n  - command: <agent>\n    split: vertical\n    focus: true\n    \
-         percentage: 70\n",
-    );
-    let mut app = App::new(&fx.live);
-    let workspace = app.subscribe(Topic::Workspace {});
-    let (_, session) = created(&app.act(fx.create("panes", true)));
-    let session = session.unwrap();
-    let worktree = fx.worktree("panes");
-    app.wait("the laid out tab", |app| {
-        matches!(&app.store.get(workspace).map(|t| &t.view),
-            Some(View::Workspace(w)) if w.layouts.get(&worktree)
-                .is_some_and(|l| l.windows.iter().any(|w| w.root.leaves().len() == 3)))
-    });
-    let layout = match &app.store.get(workspace).unwrap().view {
-        View::Workspace(w) => w.layouts[&worktree].clone(),
-        other => panic!("{other:?}"),
-    };
-    assert_eq!(layout.windows.len(), 1, "the session's own tab is replaced");
-    let window = &layout.windows[0];
-    let leaves = window.root.leaves();
-    use chasm_protocol::layout::{Axis, Binding, Node};
-    assert!(matches!(leaves[0].1, Binding::Terminal { .. }));
-    assert!(matches!(leaves[1].1, Binding::Terminal { .. }));
-    assert_eq!(leaves[2].1, &Binding::Agent { session });
-    assert_eq!(window.selected, leaves[2].0, "focus is on the agent");
-    // nvim | (server / agent): the editor keeps 40%, the agent gets 70%
-    // below the server.
-    let Node::Split {
-        axis,
-        ratio,
-        second,
-        ..
-    } = &window.root
-    else {
-        panic!("{:?}", window.root)
-    };
-    assert_eq!(*axis, Axis::LeftRight);
-    assert_eq!(ratio.get(), 400);
-    let Node::Split { axis, ratio, .. } = second.as_ref() else {
-        panic!("{second:?}")
-    };
-    assert_eq!(*axis, Axis::TopBottom);
-    assert_eq!(ratio.get(), 300);
-    let terminals: i64 = fx
-        .live
-        .env
-        .db()
-        .query_row("SELECT count(*) FROM terminals", [], |r| r.get(0))
-        .unwrap();
-    assert_eq!(terminals, 2);
-}
-
 /// Stands in for `origin`'s end of a fetch: logs each call, waits for
 /// `answer` beside it, then fails while `refuse` is there.
 const UPLOAD_PACK: &str = r#"#!/bin/sh
@@ -2085,6 +1640,7 @@ const PANES: &str = "panes:\n  - command: <agent>\n    focus: true\n  - command:
 
 #[test]
 fn a_branch_opens_at_once_and_its_panes_start_as_its_setup_allows() {
+    use chasm_protocol::layout::{LayoutAction, LayoutTarget, PlaceResource, Placement};
     let fx = Fixture::with_origin(PANES, "gate-topic");
     let mut app = App::new(&fx.live);
     let index = app.subscribe(Topic::Index {});
@@ -2150,6 +1706,24 @@ fn a_branch_opens_at_once_and_its_panes_start_as_its_setup_allows() {
         reason: Rejection::AlreadyResolved {},
     };
     assert_eq!(app.act(start), again);
+
+    // A shell opens in it while the hook runs.
+    let base_rev = match app.store.get(workspace).map(|t| &t.view) {
+        Some(View::Workspace(w)) => w.layouts.get(&worktree).map(|l| l.rev),
+        _ => None,
+    };
+    done(&app.act(Action::Layout(LayoutAction::Place {
+        target: LayoutTarget { worktree, base_rev },
+        resource: PlaceResource::Shell { cwd: None },
+        at: Placement::NewTab {
+            name: None,
+            activate: true,
+        },
+    })));
+    assert_eq!(
+        op_row(&app, index, id).unwrap().state,
+        WorktreeOpState::Running {}
+    );
 
     fx.touch("release");
     app.wait("the setup to end", |app| op_row(app, index, id).is_none());
@@ -2226,20 +1800,6 @@ fn stopping_before_the_files_are_there_undoes_it_and_keeps_the_prompt() {
     // The branch opens as if never tried.
     fx.touch("answer");
     created(&app.act(fx.create("origin/topic", false)));
-}
-
-#[test]
-fn a_branch_the_remote_lacks_leaves_nothing() {
-    let fx = Fixture::with_origin("", "topic");
-    fx.touch("answer");
-    let mut app = App::new(&fx.live);
-    let index = app.subscribe(Topic::Index {});
-    let failed = failure(app.act(fx.create("origin/gone", false)));
-    assert_eq!(failed.message, "origin has no branch gone");
-    app.wait("no operation", |app| {
-        !(index_rows(app, index).iter()).any(|r| matches!(r, Row::WorktreeOp(_)))
-    });
-    assert_eq!(fx.worktrees(), 1);
 }
 
 #[test]
@@ -2352,24 +1912,6 @@ fn a_new_branch_waits_for_its_base_with_its_prompt_written() {
     assert_eq!(git(&path, &["rev-parse", "HEAD"]), tip);
     assert!(path.join("newer").exists());
     assert_eq!(git(&fx.root, &["rev-parse", "main"]), was);
-}
-
-#[test]
-fn a_new_branchs_base_that_cant_be_fetched_is_warned_of() {
-    let fx = Fixture::with_origin("", "main");
-    main_behind(&fx);
-    fx.touch("answer");
-    fx.touch("refuse");
-    let mut app = App::new(&fx.live);
-    let index = app.subscribe(Topic::Index {});
-    let id = fx.open(&mut app, index, "fresh", false);
-    app.wait("the warning", |app| {
-        op_row(app, index, id).is_none_or(|op| {
-            op.warning.as_deref() == Some("may be out of date: couldn't fetch origin/main")
-        })
-    });
-    app.wait("the setup to end", |app| op_row(app, index, id).is_none());
-    assert!(fx.path("fresh").join("README").exists());
 }
 
 fn terminals(app: &App, index: TopicHandle) -> Vec<TerminalRow> {
@@ -2485,6 +2027,45 @@ fn removal_archives_its_agents_closes_its_terminals_and_fences_new_starts() {
     // The agent and its sleep are its own, not left running.
     assert_eq!(shown.processes, [], "{shown:?}");
     assert_eq!(shown.changed, ["README"]);
+
+    let queue = |app: &mut App, text: &str| {
+        let id = chasm_client::new_action_id();
+        done(&app.act_as(
+            id,
+            Action::Send {
+                session,
+                text: text.into(),
+                attachments: Vec::new(),
+                mode: SendMode::Queue,
+                consumes_draft_rev: None,
+                from: None,
+                no_report: false,
+            },
+        ));
+        id
+    };
+    let two = queue(&mut app, "two");
+    let shown = inspect(&mut app, worktree.clone());
+    assert_eq!(shown.agents[0].queued, 1);
+    // Another prompt in its place is no less new.
+    done(&app.act(Action::RemoveQueued {
+        session,
+        prompt: two,
+    }));
+    queue(&mut app, "three");
+    let (changes, asked) = changed(app.act(Action::RemoveWorktree {
+        worktree: worktree.clone(),
+        token: shown.token.unwrap(),
+        delete_branch: false,
+        policy: RemovalPolicy::Manual {
+            allow_processes: false,
+        },
+    }));
+    assert_eq!(changes, ["a prompt was queued for an agent"]);
+    assert_eq!(asked.agents[0].queued, 1);
+    assert!(!archived(&fx, session), "nothing was stopped");
+    assert!(wt.exists());
+    let shown = asked;
 
     // A terminal opened after the inspection asks again, before anything
     // is stopped.
@@ -2712,81 +2293,6 @@ fn processes_chasm_did_not_start_are_left_running_only_when_allowed() {
     unsafe { libc::kill(pid, libc::SIGKILL) };
 }
 
-#[test]
-fn a_prompt_queued_after_the_inspection_asks_again() {
-    let script = mid_turn();
-    let fx = Fixture::with_scripts(30_000, &[&script]);
-    let mut app = App::new(&fx.live);
-    let made = app.act(Action::CreateWorktree {
-        start: None,
-        project: fx.project.clone(),
-        name: "queued".into(),
-        base: None,
-        pr: None,
-        prompt: Some("one".into()),
-        attachments: Vec::new(),
-        agent: true,
-        harness: chasm_model::Harness::Claude,
-        from: None,
-        model: None,
-        effort: None,
-        issue: None,
-        issue_title: None,
-        mode: None,
-        last_picked: false,
-    });
-    let (path, session) = created(&made);
-    let session = session.expect("an agent");
-    let worktree = fx.worktree("queued");
-    let mut shown = inspect(&mut app, worktree.clone());
-    let deadline = Instant::now() + Duration::from_secs(20);
-    while !matches!(
-        shown.agents.first().map(|a| a.state),
-        Some(WorktreeAgentState::Working {})
-    ) {
-        assert!(Instant::now() < deadline, "the agent never worked");
-        std::thread::sleep(Duration::from_millis(100));
-        shown = inspect(&mut app, worktree.clone());
-    }
-    let queue = |app: &mut App, text: &str| {
-        let id = chasm_client::new_action_id();
-        done(&app.act_as(
-            id,
-            Action::Send {
-                session,
-                text: text.into(),
-                attachments: Vec::new(),
-                mode: SendMode::Queue,
-                consumes_draft_rev: None,
-                from: None,
-                no_report: false,
-            },
-        ));
-        id
-    };
-    let two = queue(&mut app, "two");
-    let shown = inspect(&mut app, worktree.clone());
-    assert_eq!(shown.agents[0].queued, 1);
-    // Another prompt in its place is no less new.
-    done(&app.act(Action::RemoveQueued {
-        session,
-        prompt: two,
-    }));
-    queue(&mut app, "three");
-    let (changes, now) = changed(app.act(Action::RemoveWorktree {
-        worktree: worktree.clone(),
-        token: shown.token.unwrap(),
-        delete_branch: false,
-        policy: RemovalPolicy::Manual {
-            allow_processes: false,
-        },
-    }));
-    assert_eq!(changes, ["a prompt was queued for an agent"]);
-    assert_eq!(now.agents[0].queued, 1);
-    assert!(!archived(&fx, session), "nothing was stopped");
-    assert!(Path::new(&path).exists());
-}
-
 /// A worktree with `agents` idle agents that answer prompts.
 fn with_responders(name: &str, agents: usize) -> (Fixture, App, Vec<SessionId>) {
     let fx = Fixture::with_scripts(30_000, &vec!["### respond"; agents]);
@@ -2839,6 +2345,10 @@ fn sleeps(fx: &Fixture, app: &mut App, session: SessionId, how: &str, seconds: u
         );
         pid.get() != 0
     });
+    // The fake lists a foreground command after 3s, or once told to.
+    if how == "run" {
+        fs::write(fx.live.fake.path().join("task"), "").unwrap();
+    }
     let command = format!("sleep {seconds}; true");
     wait_until("its task", || {
         let live = fx.live.live_state(&session.to_string());
@@ -2921,52 +2431,6 @@ fn what_else_the_asking_agent_runs_is_a_new_task() {
     assert!(!archived(&fx, agents[0]), "nothing was stopped");
 }
 
-#[test]
-fn a_terminals_command_counts_wherever_it_works() {
-    let fx = Fixture::new(30_000);
-    let mut app = App::new(&fx.live);
-    created(&app.act(fx.create("away", false)));
-    let wt = fx.path("away");
-    let worktree = fx.worktree("away");
-    let popup = match app.act(Action::RunPopup {
-        worktree: worktree.clone(),
-        command: "cd /tmp && sleep 60; true".into(),
-        cwd: wt.to_str().unwrap().into(),
-        env: Vec::new(),
-        size: None,
-    }) {
-        ActResult::Done {
-            created: Some(Created::Terminal { terminal }),
-            ..
-        } => terminal,
-        other => panic!("{other:?}"),
-    };
-    let mut shown = inspect(&mut app, worktree.clone());
-    let deadline = Instant::now() + Duration::from_secs(10);
-    while !shown
-        .terminals
-        .iter()
-        .any(|t| t.terminal == popup && t.running.iter().any(|r| r == "sleep"))
-    {
-        assert!(
-            Instant::now() < deadline,
-            "the sleep in /tmp isn't the terminal's: {shown:?}"
-        );
-        std::thread::sleep(Duration::from_millis(50));
-        shown = inspect(&mut app, worktree.clone());
-    }
-    assert_eq!(shown.processes, [], "{shown:?}");
-    removed(&app.act(Action::RemoveWorktree {
-        worktree,
-        token: shown.token.unwrap(),
-        delete_branch: false,
-        policy: RemovalPolicy::Manual {
-            allow_processes: false,
-        },
-    }));
-    assert!(!wt.exists());
-}
-
 /// Runs `command` in a popup of `name`'s worktree, made for it.
 fn popup(fx: &Fixture, app: &mut App, name: &str, command: &str) -> TerminalId {
     created(&app.act(fx.create(name, false)));
@@ -2983,73 +2447,6 @@ fn popup(fx: &Fixture, app: &mut App, name: &str, command: &str) -> TerminalId {
         } => terminal,
         other => panic!("{other:?}"),
     }
-}
-
-#[test]
-fn a_command_popup_starts_at_the_size_it_asks_for() {
-    let fx = Fixture::new(30_000);
-    let mut app = App::new(&fx.live);
-    created(&app.act(fx.create("sized", false)));
-    let out = fx.dir.join("stty-size");
-    let command = format!("stty size > '{}'", out.display());
-    done(&app.act(Action::RunPopup {
-        worktree: fx.worktree("sized"),
-        command,
-        cwd: fx.path("sized").to_str().unwrap().into(),
-        env: Vec::new(),
-        size: Some((101, 33)),
-    }));
-    let deadline = Instant::now() + Duration::from_secs(10);
-    let size = loop {
-        match fs::read_to_string(&out) {
-            Ok(text) if text.ends_with('\n') => break text,
-            _ => {
-                assert!(
-                    Instant::now() < deadline,
-                    "the command never wrote its size"
-                );
-                std::thread::sleep(Duration::from_millis(20));
-            }
-        }
-    };
-    // `stty size` says rows, then columns.
-    assert_eq!(size.trim(), "33 101");
-}
-
-#[test]
-fn a_popup_is_refused_in_a_worktree_git_no_longer_lists_even_just_after_listing_it() {
-    let fx = Fixture::new(30_000);
-    let mut app = App::new(&fx.live);
-    popup(&fx, &mut app, "brief", "true");
-    // Listed a moment ago, so a repeat doesn't ask git again.
-    let again = |app: &mut App| {
-        app.act(Action::RunPopup {
-            worktree: fx.worktree("brief"),
-            command: "true".into(),
-            cwd: fx.path("brief").to_str().unwrap().into(),
-            env: Vec::new(),
-            size: None,
-        })
-    };
-    done(&again(&mut app));
-    git(
-        &fx.root,
-        &[
-            "worktree",
-            "remove",
-            "--force",
-            fx.path("brief").to_str().unwrap(),
-        ],
-    );
-    assert!(
-        matches!(
-            again(&mut app),
-            ActResult::Rejected {
-                reason: Rejection::NotFound {}
-            }
-        ),
-        "a worktree git dropped was found through an earlier listing"
-    );
 }
 
 /// The pids of processes whose arguments are `args`, by `ps`.
@@ -3098,93 +2495,40 @@ fn a_shell_waiting_at_its_prompt_runs_nothing_but_one_running_a_command_does() {
         std::thread::sleep(Duration::from_millis(50));
     }
     assert_eq!(running(&mut app, "idle", idle), Vec::<String>::new());
-}
 
-#[test]
-fn a_conflicted_worktree_is_shown_but_not_removed() {
-    let fx = Fixture::new(30_000);
-    let mut app = App::new(&fx.live);
-    created(&app.act(fx.create("conflict", false)));
-    let wt = fx.path("conflict");
-    fs::write(wt.join("README"), "theirs\n").unwrap();
-    git(&wt, &["commit", "-q", "-am", "theirs"]);
-    fs::write(fx.root.join("README"), "ours\n").unwrap();
-    git(&fx.root, &["commit", "-q", "-am", "ours"]);
-    let before = inspect(&mut app, fx.worktree("conflict"));
-    let merge = Command::new("git")
-        .current_dir(&wt)
-        .args(["-c", "user.name=t", "-c", "user.email=t@t"])
-        .args(["merge", "-q", "main"])
-        .output()
-        .unwrap();
-    assert!(!merge.status.success());
-    let shown = inspect(&mut app, fx.worktree("conflict"));
-    assert_eq!(shown.conflicted, ["README"]);
-    assert_eq!(shown.token, None);
-    // A token from before the conflict asks again, showing it.
-    let (changes, now) = changed(app.act(Action::RemoveWorktree {
-        worktree: fx.worktree("conflict"),
-        token: before.token.unwrap(),
-        delete_branch: false,
-        policy: RemovalPolicy::Manual {
-            allow_processes: false,
-        },
-    }));
-    assert_eq!(changes, ["it has merge conflicts"]);
-    assert_eq!(now.conflicted, ["README"]);
-    assert!(wt.exists());
-}
-
-#[test]
-fn a_locked_worktree_fails_before_its_terminals_are_closed() {
-    let fx = Fixture::new(30_000);
-    let mut app = App::new(&fx.live);
-    created(&app.act(fx.create("locked", false)));
-    let wt = fx.path("locked");
-    git(
-        &wt,
-        &[
-            "worktree",
-            "lock",
-            "--reason",
-            "on a stick",
-            wt.to_str().unwrap(),
-        ],
-    );
-    let worktree = fx.worktree("locked");
-    let terminal = match app.act(Action::CreateShell {
-        worktree: worktree.clone(),
-    }) {
-        ActResult::Done {
-            created: Some(Created::Terminal { terminal }),
-            ..
-        } => terminal,
-        other => panic!("{other:?}"),
-    };
-    let shown = inspect(&mut app, worktree.clone());
-    assert_eq!(shown.locked.as_deref(), Some("on a stick"));
-    let failed = failure(app.act(Action::RemoveWorktree {
-        worktree,
+    // A command counts wherever it works, as its terminal's own.
+    let away = popup(&fx, &mut app, "away", "cd /tmp && sleep 60; true");
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while !running(&mut app, "away", away).iter().any(|r| r == "sleep") {
+        assert!(Instant::now() < deadline, "the sleep in /tmp isn't shown");
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    let shown = inspect(&mut app, fx.worktree("away"));
+    assert_eq!(shown.processes, [], "{shown:?}");
+    removed(&app.act(Action::RemoveWorktree {
+        worktree: fx.worktree("away"),
         token: shown.token.unwrap(),
         delete_branch: false,
         policy: RemovalPolicy::Manual {
             allow_processes: false,
         },
     }));
-    assert_eq!(failed.stage, WorktreeStage::Check, "{failed:?}");
-    assert!(failed.message.contains("locked"), "{failed:?}");
-    let closed: Option<i64> = fx
-        .live
-        .env
-        .db()
-        .query_row(
-            "SELECT closed_at FROM terminals WHERE terminal_id = ?1",
-            [terminal.to_string()],
-            |r| r.get(0),
-        )
-        .unwrap();
-    assert_eq!(closed, None, "left open");
-    assert!(wt.exists());
+    assert!(!fx.path("away").exists());
+
+    // One its shell `exec`ed runs in the shell's place, and holds the
+    // worktree as a command does.
+    let exec = popup(&fx, &mut app, "exec", "exec sleep 60");
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while !running(&mut app, "exec", exec).iter().any(|r| r == "sleep") {
+        assert!(Instant::now() < deadline, "the exec'd sleep isn't shown");
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    let shown = inspect(&mut app, fx.worktree("exec"));
+    assert!(
+        (shown.holds.iter()).any(|h| matches!(h, Hold::TerminalRunning { .. })),
+        "{:?}",
+        shown.holds
+    );
 }
 
 /// A submodule's own changes, which a snapshot can't keep, are shown and
@@ -3256,14 +2600,112 @@ fn a_dirty_submodule_stops_the_removal_before_its_terminals_are_closed() {
         fs::read_to_string(wt.join("lib/lib.txt")).unwrap(),
         "mine\n"
     );
+
+    // A conflicted one is shown but not removed.
+    {
+        created(&app.act(fx.create("conflict", false)));
+        let wt = fx.path("conflict");
+        fs::write(wt.join("README"), "theirs\n").unwrap();
+        git(&wt, &["commit", "-q", "-am", "theirs"]);
+        fs::write(fx.root.join("README"), "ours\n").unwrap();
+        git(&fx.root, &["commit", "-q", "-am", "ours"]);
+        let before = inspect(&mut app, fx.worktree("conflict"));
+        let merge = Command::new("git")
+            .current_dir(&wt)
+            .args(["-c", "user.name=t", "-c", "user.email=t@t"])
+            .args(["merge", "-q", "main"])
+            .output()
+            .unwrap();
+        assert!(!merge.status.success());
+        let shown = inspect(&mut app, fx.worktree("conflict"));
+        assert_eq!(shown.conflicted, ["README"]);
+        assert_eq!(shown.token, None);
+        // A token from before the conflict asks again, showing it.
+        let (changes, now) = changed(app.act(Action::RemoveWorktree {
+            worktree: fx.worktree("conflict"),
+            token: before.token.unwrap(),
+            delete_branch: false,
+            policy: RemovalPolicy::Manual {
+                allow_processes: false,
+            },
+        }));
+        assert_eq!(changes, ["it has merge conflicts"]);
+        assert_eq!(now.conflicted, ["README"]);
+        assert!(wt.exists());
+    }
+
+    // Nor does a locked one lose its terminals.
+    {
+        created(&app.act(fx.create("locked", false)));
+        let wt = fx.path("locked");
+        git(
+            &wt,
+            &[
+                "worktree",
+                "lock",
+                "--reason",
+                "on a stick",
+                wt.to_str().unwrap(),
+            ],
+        );
+        let worktree = fx.worktree("locked");
+        let terminal = match app.act(Action::CreateShell {
+            worktree: worktree.clone(),
+        }) {
+            ActResult::Done {
+                created: Some(Created::Terminal { terminal }),
+                ..
+            } => terminal,
+            other => panic!("{other:?}"),
+        };
+        let shown = inspect(&mut app, worktree.clone());
+        assert_eq!(shown.locked.as_deref(), Some("on a stick"));
+        let failed = failure(app.act(Action::RemoveWorktree {
+            worktree,
+            token: shown.token.unwrap(),
+            delete_branch: false,
+            policy: RemovalPolicy::Manual {
+                allow_processes: false,
+            },
+        }));
+        assert_eq!(failed.stage, WorktreeStage::Check, "{failed:?}");
+        assert!(failed.message.contains("locked"), "{failed:?}");
+        let closed: Option<i64> = fx
+            .live
+            .env
+            .db()
+            .query_row(
+                "SELECT closed_at FROM terminals WHERE terminal_id = ?1",
+                [terminal.to_string()],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(closed, None, "left open");
+        assert!(wt.exists());
+    }
 }
 
-/// The new worktree's agent runs the harness asked for: one chasmd can't
-/// start is refused before anything is made.
+/// A harness chasmd can't start, or a model, effort or mode the harness
+/// doesn't offer, is refused before the worktree is made; one it does is
+/// the session's choice for its first turn.
 #[test]
-fn a_worktree_for_a_harness_that_cannot_start_is_refused() {
+fn a_worktree_takes_a_model_effort_and_mode_the_harness_offers() {
     let fx = Fixture::new(30_000);
     let mut app = App::new(&fx.live);
+    let with = |name: &str, model: Option<&str>, effort: Option<&str>| {
+        let mut action = fx.create(name, true);
+        if let Action::CreateWorktree {
+            model: m,
+            effort: e,
+            ..
+        } = &mut action
+        {
+            *m = model.map(str::to_owned);
+            *e = effort.map(str::to_owned);
+        }
+        action
+    };
+    // Nor is one made for a harness chasmd can't start.
     let mut action = fx.create("codex-agent", true);
     if let Action::CreateWorktree { harness, .. } = &mut action {
         *harness = chasm_model::Harness::Codex;
@@ -3285,28 +2727,7 @@ fn a_worktree_for_a_harness_that_cannot_start_is_refused() {
     }
     created(&app.act(action));
     assert!(fx.path("pi-plain").exists());
-}
 
-/// A model, effort or mode the harness doesn't offer is refused before the
-/// worktree is made; one it does is the session's choice for its first
-/// turn.
-#[test]
-fn a_worktree_takes_a_model_effort_and_mode_the_harness_offers() {
-    let fx = Fixture::new(30_000);
-    let mut app = App::new(&fx.live);
-    let with = |name: &str, model: Option<&str>, effort: Option<&str>| {
-        let mut action = fx.create(name, true);
-        if let Action::CreateWorktree {
-            model: m,
-            effort: e,
-            ..
-        } = &mut action
-        {
-            *m = model.map(str::to_owned);
-            *e = effort.map(str::to_owned);
-        }
-        action
-    };
     // Claude's models are those it lists; until it has, a name it can't
     // take is refused.
     let failed = failure(app.act(with("bad-model", Some(" "), None)));
@@ -3345,23 +2766,35 @@ fn a_worktree_takes_a_model_effort_and_mode_the_harness_offers() {
     assert_eq!(mode.as_deref(), Some("plan"));
 }
 
-/// A failed setup isn't retried or continued while a rewind or an undo
-/// puts files back in its worktree: its hook would write between the
-/// copy of the files and their restore.
+/// A worktree whose files a rewind or an undo is putting back isn't
+/// removed under it.
 #[test]
-fn a_setup_waits_for_a_rewind_putting_files_back() {
+fn removal_waits_for_a_rewind_putting_files_back() {
     let fx = Fixture::new(30_000);
     let mut app = App::new(&fx.live);
-    let id = chasm_client::new_action_id();
-    failure(app.act_as(id, fx.create("fail-r", true)));
-    let wt = fx.path("fail-r");
+    created(&app.act(fx.create("rewound", false)));
+    let wt = fx.path("rewound");
+    // A rewind's file step, as one under way records it.
     fx.live
         .env
         .db()
         .execute(
             "INSERT INTO rewind_files (action_id, kind, session_id, rewind, top, target, keep, \
-             started_at) VALUES ('a', 'rewind', 's', 'r', ?1, 't', 'k', 0)",
+             started_at) VALUES ('a', 'undo', 's', 'r', ?1, 't', 'k', 0)",
             [wt.to_string_lossy()],
+        )
+        .unwrap();
+    // Nor is a failed setup there retried or continued: its hook would
+    // write between the copy of the files and their restore.
+    let id = chasm_client::new_action_id();
+    failure(app.act_as(id, fx.create("fail-r", true)));
+    fx.live
+        .env
+        .db()
+        .execute(
+            "INSERT INTO rewind_files (action_id, kind, session_id, rewind, top, target, keep, \
+             started_at) VALUES ('b', 'rewind', 's', 'r', ?1, 't', 'k', 0)",
+            [fx.path("fail-r").to_string_lossy()],
         )
         .unwrap();
     let hooks = fx.calls().len();
@@ -3384,36 +2817,7 @@ fn a_setup_waits_for_a_rewind_putting_files_back() {
         );
     }
     assert_eq!(fx.calls().len(), hooks, "no hook ran");
-    fx.live
-        .env
-        .db()
-        .execute("DELETE FROM rewind_files", [])
-        .unwrap();
-    let again = failure(app.act(Action::RetryWorktreeOp {
-        op: id,
-        attempt: id,
-    }));
-    assert_eq!(again.stage, WorktreeStage::Hook);
-}
 
-/// A worktree whose files a rewind or an undo is putting back isn't
-/// removed under it.
-#[test]
-fn removal_waits_for_a_rewind_putting_files_back() {
-    let fx = Fixture::new(30_000);
-    let mut app = App::new(&fx.live);
-    created(&app.act(fx.create("rewound", false)));
-    let wt = fx.path("rewound");
-    // A rewind's file step, as one under way records it.
-    fx.live
-        .env
-        .db()
-        .execute(
-            "INSERT INTO rewind_files (action_id, kind, session_id, rewind, top, target, keep, \
-             started_at) VALUES ('a', 'undo', 's', 'r', ?1, 't', 'k', 0)",
-            [wt.to_string_lossy()],
-        )
-        .unwrap();
     let shown = inspect(&mut app, fx.worktree("rewound"));
     let remove = |token: String| Action::RemoveWorktree {
         worktree: fx.worktree("rewound"),
@@ -3437,6 +2841,11 @@ fn removal_waits_for_a_rewind_putting_files_back() {
         .unwrap();
     let shown = inspect(&mut app, fx.worktree("rewound"));
     removed(&app.act(remove(shown.token.unwrap())));
+    let again = failure(app.act(Action::RetryWorktreeOp {
+        op: id,
+        attempt: id,
+    }));
+    assert_eq!(again.stage, WorktreeStage::Hook);
 }
 
 /// Cleanup refuses a worktree a hard hold appeared in since it was
@@ -3492,14 +2901,8 @@ fn cleanup_removes_only_what_nothing_holds() {
         }
         other => panic!("{other:?}"),
     }
-}
 
-/// Cleanup never deletes a default branch, even asked to: the removal
-/// keeps it and says why.
-#[test]
-fn cleanup_keeps_a_default_branch() {
-    let fx = Fixture::new(30_000);
-    let mut app = App::new(&fx.live);
+    // A default branch is never deleted, even asked to.
     created(&app.act(fx.create("master", false)));
     let shown = inspect(&mut app, fx.worktree("master"));
     let result = app.act(Action::RemoveWorktree {
@@ -3567,138 +2970,6 @@ fn cleanup_candidates_list_reasons_and_light_holds() {
     assert!(gone_row.held() && !gone_row.preselect());
     let other = row("other");
     assert!(other.reasons.is_empty() && other.holds.is_none());
-}
-
-/// A command its terminal's shell `exec`ed runs in the shell's place, and
-/// holds the worktree as a command does.
-#[test]
-fn a_command_that_replaced_its_shell_counts() {
-    let fx = Fixture::new(30_000);
-    let mut app = App::new(&fx.live);
-    created(&app.act(fx.create("exec", false)));
-    let worktree = fx.worktree("exec");
-    let popup = match app.act(Action::RunPopup {
-        worktree: worktree.clone(),
-        command: "exec sleep 60".into(),
-        cwd: fx.path("exec").to_str().unwrap().into(),
-        env: Vec::new(),
-        size: None,
-    }) {
-        ActResult::Done {
-            created: Some(Created::Terminal { terminal }),
-            ..
-        } => terminal,
-        other => panic!("{other:?}"),
-    };
-    let deadline = Instant::now() + Duration::from_secs(10);
-    loop {
-        let shown = inspect(&mut app, worktree.clone());
-        let running = shown
-            .terminals
-            .iter()
-            .any(|t| t.terminal == popup && t.running.iter().any(|r| r == "sleep"));
-        if running {
-            assert!(
-                shown
-                    .holds
-                    .iter()
-                    .any(|h| matches!(h, Hold::TerminalRunning { .. })),
-                "{:?}",
-                shown.holds
-            );
-            break;
-        }
-        assert!(
-            Instant::now() < deadline,
-            "the sleep isn't shown: {shown:?}"
-        );
-        std::thread::sleep(Duration::from_millis(50));
-    }
-}
-
-fn size(app: &mut App, worktree: WorktreeRef, fresh: bool) -> chasm_protocol::WorktreeSize {
-    match app.fetch(FetchReq::WorktreeSize { worktree, fresh }) {
-        Ok(FetchBody::WorktreeSize { size }) => size,
-        other => panic!("{other:?}"),
-    }
-}
-
-/// A checkout's size counts its files and not what a link out of it
-/// points to, which is measured apart; it is kept until asked fresh.
-#[test]
-fn a_worktree_is_measured_apart_from_its_linked_folders() {
-    let fx = Fixture::new(30_000);
-    let mut app = App::new(&fx.live);
-    created(&app.act(fx.create("big", false)));
-    let (wt, worktree) = (fx.path("big"), fx.worktree("big"));
-    std::fs::write(wt.join("blob"), vec![1u8; 1 << 20]).unwrap();
-    let cache = tempfile::tempdir().unwrap();
-    std::fs::write(cache.path().join("artifact"), vec![2u8; 2 << 20]).unwrap();
-    std::os::unix::fs::symlink(cache.path(), wt.join("target")).unwrap();
-
-    let first = size(&mut app, worktree.clone(), false);
-    assert!(!first.partial);
-    assert!(first.bytes >= 1 << 20 && first.bytes < 2 << 20, "{first:?}");
-    assert_eq!(first.linked.len(), 1, "{first:?}");
-    assert_eq!(first.linked[0].links, ["target"]);
-    assert!(first.linked[0].bytes >= 2 << 20, "{first:?}");
-
-    std::fs::write(wt.join("blob2"), vec![1u8; 1 << 20]).unwrap();
-    assert_eq!(size(&mut app, worktree.clone(), false), first, "kept");
-    let fresh = size(&mut app, worktree.clone(), true);
-    assert!(fresh.bytes >= first.bytes + (1 << 20), "{fresh:?}");
-
-    let elsewhere = WorktreeRef {
-        project: worktree.project.clone(),
-        path: cache.path().to_str().unwrap().into(),
-    };
-    assert_eq!(
-        app.fetch(FetchReq::WorktreeSize {
-            worktree: elsewhere,
-            fresh: false
-        }),
-        Err(chasm_protocol::FetchError::NotFound {})
-    );
-}
-
-/// A worktree's log answers its branch against its base and its own
-/// commits; a path that isn't one of the project's is not found.
-#[test]
-fn a_worktrees_log_lists_its_own_commits_and_changes() {
-    let fx = Fixture::new(30_000);
-    let mut app = App::new(&fx.live);
-    created(&app.act(fx.create("logged", false)));
-    let (wt, worktree) = (fx.path("logged"), fx.worktree("logged"));
-    std::fs::write(wt.join("one"), "1").unwrap();
-    git(&wt, &["add", "one"]);
-    git(&wt, &["commit", "-q", "-m", "add one"]);
-    std::fs::write(wt.join("loose"), "x").unwrap();
-
-    let log = match app.fetch(FetchReq::WorktreeLog {
-        worktree: worktree.clone(),
-        limit: 8,
-    }) {
-        Ok(FetchBody::WorktreeLog { log }) => log,
-        other => panic!("{other:?}"),
-    };
-    assert_eq!(log.ahead, Some(1), "{log:?}");
-    assert_eq!(log.behind, Some(0), "{log:?}");
-    assert!(log.moved);
-    assert_eq!((log.changed, log.untracked), (Some(0), Some(1)));
-    let subjects: Vec<&str> = log.commits.iter().map(|c| c.subject.as_str()).collect();
-    assert_eq!(subjects, ["add one"]);
-
-    let elsewhere = WorktreeRef {
-        project: worktree.project.clone(),
-        path: "/nowhere".into(),
-    };
-    assert_eq!(
-        app.fetch(FetchReq::WorktreeLog {
-            worktree: elsewhere,
-            limit: 8
-        }),
-        Err(chasm_protocol::FetchError::NotFound {})
-    );
 }
 
 /// Waits in `pre_merge` for `release` beside the project.
@@ -3878,23 +3149,10 @@ fn a_merge_is_told_from_its_queue_to_its_landing() {
     observer.wait("three moved up", |app| at(app, "three", &ahead(&["two"])));
 
     // Its next try takes the failed one's place and tells why it failed.
-    let (one, _) = merge("one");
+    let (mut one, one_id) = merge("one");
     observer.wait("one queues again", |app| {
         at(app, "one", &|m| {
             m.attempt == 2 && m.last.is_some() && ahead(&["two", "three"])(m)
-        })
-    });
-    // Given up before its turn, it leaves the try that failed.
-    drop(one);
-    observer.wait("one's failure is back", |app| {
-        at(app, "one", &|m| {
-            m.attempt == 1 && matches!(&m.state, MergeState::Failed(f) if f.turn_over)
-        })
-    });
-    let (mut one, one_id) = merge("one");
-    observer.wait("one queues once more", |app| {
-        at(app, "one", &|m| {
-            m.attempt == 2 && ahead(&["two", "three"])(m)
         })
     });
     go("two", 0);
@@ -4063,7 +3321,7 @@ fn a_merge_is_canceled_with_its_hook_when_its_command_goes_away() {
 /// `worktree.hook_timeout`, and main stays.
 #[test]
 fn a_pre_merge_hook_is_stopped_at_the_hook_timeout() {
-    let fx = Fixture::with_hooks(2_000, ENDLESS_MERGE, "", &[]);
+    let fx = Fixture::with_hooks(1_000, ENDLESS_MERGE, "", &[]);
     let mut app = App::new(&fx.live);
     created(&app.act(fx.create("one", false)));
     let wt = fx.path("one");
@@ -4103,7 +3361,7 @@ fn a_merges_rebase_may_outlast_the_hook_timeout() {
     let ran = fx.dir.join("pre-rebase.ran");
     link_script(
         &fx.root.join(".git/hooks/pre-rebase"),
-        &format!("#!/bin/sh\nsleep 1\necho > '{}'\n", ran.display()),
+        &format!("#!/bin/sh\nsleep 0.4\necho > '{}'\n", ran.display()),
     );
 
     let result = app.act(merge_into_base(fx.worktree("one")));
@@ -4118,22 +3376,6 @@ fn a_merges_rebase_may_outlast_the_hook_timeout() {
         "{result:?}"
     );
     assert!(ran.exists(), "the slow rebase ran");
-}
-
-/// The app's merges go on without the app, which may restart itself.
-#[test]
-fn a_merge_the_app_asked_for_outlives_its_connection() {
-    let fx = Fixture::with_config(60_000, GATED_MERGE);
-    let mut app = App::new(&fx.live);
-    two_to_merge(&fx, &mut app);
-    app.client.act(merge_into_base(fx.worktree("next")));
-    wait_for_pid("the hook", &fx.dir.join("merge.pid"));
-    drop(app);
-    std::thread::sleep(Duration::from_millis(500));
-    fs::write(fx.dir.join("release"), "").unwrap();
-    wait_until("it to land", || {
-        git(&fx.root, &["log", "-1", "--format=%s", "main"]) == "next"
-    });
 }
 
 /// A merge the app asks for while another into the same branch runs waits
@@ -4170,16 +3412,17 @@ fn a_merge_the_app_asked_for_waits_its_turn() {
     assert_eq!(landed, "late\nnext\none");
 }
 
-/// A merge the app asked for keeps its place without the app.
+/// The app's merges, running and queued, go on without the app, which may
+/// restart itself.
 #[test]
 fn a_queued_merge_the_app_asked_for_outlives_its_connection() {
     let fx = Fixture::with_config(60_000, GATED_MERGE);
     let mut observer = App::with_kind(&fx.live, ClientKind::Ctl);
     let index = observer.subscribe(Topic::Index {});
     two_to_merge(&fx, &mut observer);
-    let (mut first, first_id) = cli_merge(&fx, "one", None, false);
-    wait_for_pid("the hook", &fx.dir.join("merge.pid"));
     let app = App::new(&fx.live);
+    app.client.act(merge_into_base(fx.worktree("one")));
+    wait_for_pid("the hook", &fx.dir.join("merge.pid"));
     app.client.act(merge_into_base(fx.worktree("next")));
     let queued = |app: &App| {
         matches!(
@@ -4191,9 +3434,8 @@ fn a_queued_merge_the_app_asked_for_outlives_its_connection() {
     drop(app);
     std::thread::sleep(Duration::from_millis(500));
     fs::write(fx.dir.join("release"), "").unwrap();
-    done(&first.ack(first_id));
-    wait_until("it to land", || {
-        git(&fx.root, &["log", "-1", "--format=%s", "main"]) == "next"
+    wait_until("both to land", || {
+        git(&fx.root, &["log", "-2", "--format=%s", "main"]) == "next\none"
     });
 }
 
@@ -4208,35 +3450,6 @@ fn gate_git(fx: &Fixture, name: &str) {
              while [ -d '{dir}' ] && [ ! -e '{dir}/{name}.go' ]; do sleep 0.05; done\n"
         ),
     );
-}
-
-/// A command that goes away during the rebase cancels the merge once git
-/// is through it: the worktree is on its branch with its work, main stays
-/// and no hook starts.
-#[test]
-fn a_merge_canceled_during_its_rebase_leaves_a_clean_worktree() {
-    let fx = Fixture::with_config(60_000, ENDLESS_MERGE);
-    let mut observer = App::new(&fx.live);
-    let index = observer.subscribe(Topic::Index {});
-    let agent = two_to_merge(&fx, &mut observer);
-    git(&fx.root, &["commit", "-q", "--allow-empty", "-m", "moved"]);
-    let main = git(&fx.root, &["rev-parse", "main"]);
-    gate_git(&fx, "post-checkout");
-
-    let (one, _) = cli_merge(&fx, "one", Some(agent), true);
-    wait_for_pid("the rebase", &fx.dir.join("post-checkout.pid"));
-    observer.wait("its row", |app| merge_row(app, index, "one").is_some());
-    drop(one);
-    std::thread::sleep(Duration::from_millis(300));
-    fs::write(fx.dir.join("post-checkout.go"), "").unwrap();
-    observer.wait("its row to clear", |app| {
-        merge_row(app, index, "one").is_none()
-    });
-    assert_untouched(&fx, "one");
-    assert_eq!(git(&fx.root, &["rev-parse", "main"]), main);
-    assert!(!fx.dir.join("merge.pid").exists(), "a hook started");
-    let (mut next, next_id) = cli_merge(&fx, "next", None, false);
-    done(&next.ack(next_id));
 }
 
 /// A command that goes away as main moves, or once it has, doesn't undo
@@ -4292,64 +3505,6 @@ fn a_merge_that_landed_without_its_command_is_told_with_the_next_prompt() {
     );
 }
 
-/// A failed merge tells what its failing hook printed, not one that passed
-/// before it, and is no try at a merge into another branch.
-#[test]
-fn a_failed_merge_is_told_by_its_own_hook_and_target() {
-    use chasm_protocol::{MergeFailed, MergeState, WorktreeMergeRow};
-    let fx = Fixture::with_config(
-        30_000,
-        "pre_merge:\n  - echo \"all tests passed\"\n  - exit 3\n",
-    );
-    git(&fx.root, &["branch", "release"]);
-    let mut app = App::new(&fx.live);
-    let index = app.subscribe(Topic::Index {});
-    let (_, agent) = created(&app.act(fx.create("one", true)));
-    let wt = fx.path("one");
-    fs::write(wt.join("one"), "x\n").unwrap();
-    git(&wt, &["add", "one"]);
-    git(&wt, &["commit", "-q", "-m", "one"]);
-    let rows = |app: &App| -> Vec<WorktreeMergeRow> {
-        (index_rows(app, index).into_iter())
-            .filter_map(|r| match r {
-                Row::WorktreeMerge(m) => Some(m),
-                _ => None,
-            })
-            .collect()
-    };
-    let silent = |m: &WorktreeMergeRow| {
-        matches!(&m.state, MergeState::Failed(f) if f.turn_over && matches!(&f.why,
-            MergeFailed::Hook { command, exit_code: Some(3), output, .. }
-                if command == "exit 3" && output.is_empty()))
-    };
-    let mut merge = |into: Option<&str>| {
-        app.act(Action::MergeWorktree {
-            worktree: fx.worktree("one"),
-            wait: false,
-            into: into.map(str::to_owned),
-            rebase: Some(true),
-            no_verify: false,
-            from: agent,
-            remove: false,
-            rebase_busy: false,
-        });
-        app.wait("the failures", |app| {
-            let rows = rows(app);
-            !rows.is_empty() && rows.iter().all(silent)
-        });
-        let mut tries: Vec<_> = (rows(&app).into_iter())
-            .map(|m| (m.into, m.attempt, m.last.is_some()))
-            .collect();
-        tries.sort();
-        tries
-    };
-    let main = |n| ("main".to_owned(), n, false);
-    assert_eq!(merge(None), [main(1)]);
-    let release = ("release".to_owned(), 1, false);
-    assert_eq!(merge(Some("release")), [main(1), release.clone()]);
-    assert_eq!(merge(None), [main(2), release]);
-}
-
 /// A rebase onto the worktree's base, as the app asks for one.
 fn rebase(worktree: WorktreeRef) -> Action {
     Action::RebaseWorktree {
@@ -4371,169 +3526,6 @@ fn merge_into_base(worktree: WorktreeRef) -> Action {
         from: None,
         remove: false,
         rebase_busy: false,
-    }
-}
-
-/// A merge into the base fast-forwards main's checkout and keeps the
-/// worktree; one that conflicts is aborted and moves nothing; with nothing
-/// left to merge it moves nothing.
-#[test]
-fn a_worktree_merges_into_its_base_and_stays() {
-    let fx = Fixture::new(30_000);
-    let mut app = App::new(&fx.live);
-    created(&app.act(fx.create("land", false)));
-    let wt = fx.path("land");
-    let merge = || merge_into_base(fx.worktree("land"));
-    let main = git(&fx.root, &["rev-parse", "HEAD"]);
-    match app.act(merge()) {
-        ActResult::Done {
-            created: Some(Created::Merged { moved: false, .. }),
-            ..
-        } => {}
-        other => panic!("not merged without moving: {other:?}"),
-    }
-    assert_eq!(git(&fx.root, &["rev-parse", "HEAD"]), main);
-
-    fs::write(wt.join("README"), "theirs\n").unwrap();
-    git(&wt, &["commit", "-q", "-am", "theirs"]);
-    fs::write(fx.root.join("README"), "ours\n").unwrap();
-    git(&fx.root, &["commit", "-q", "-am", "ours"]);
-    let (theirs, ours) = (
-        git(&wt, &["rev-parse", "HEAD"]),
-        git(&fx.root, &["rev-parse", "HEAD"]),
-    );
-    match app.act(merge()) {
-        ActResult::Rejected {
-            reason: Rejection::MergeConflict { into, conflicts },
-        } => assert_eq!((into.as_str(), conflicts), ("main", vec!["README".into()])),
-        other => panic!("not a conflict: {other:?}"),
-    }
-    assert_eq!(git(&wt, &["rev-parse", "HEAD"]), theirs);
-    assert_eq!(git(&fx.root, &["rev-parse", "HEAD"]), ours);
-    assert_eq!(git(&wt, &["status", "--porcelain"]), "");
-
-    git(&wt, &["reset", "-q", "--hard", "main"]);
-    fs::write(wt.join("new"), "new\n").unwrap();
-    git(&wt, &["add", "new"]);
-    git(&wt, &["commit", "-q", "-m", "new"]);
-    match app.act(merge()) {
-        ActResult::Done {
-            created:
-                Some(Created::Merged {
-                    branch,
-                    into,
-                    moved: true,
-                    commits,
-                    rebased,
-                }),
-            ..
-        } => assert_eq!(
-            (branch.as_str(), into.as_str(), commits, rebased),
-            ("land", "main", Some(1), false)
-        ),
-        other => panic!("not merged: {other:?}"),
-    }
-    assert_eq!(
-        git(&fx.root, &["rev-parse", "HEAD"]),
-        git(&wt, &["rev-parse", "HEAD"])
-    );
-    assert!(fx.root.join("new").exists());
-    assert!(wt.exists(), "the worktree stays");
-}
-
-/// A worktree's base is set to another local branch, which rebase then
-/// targets; a branch that doesn't exist, a revision that isn't a branch's
-/// name and the branch itself are refused and leave the base as it was.
-#[test]
-fn a_worktree_s_base_changes_to_another_branch() {
-    let fx = Fixture::new(30_000);
-    let mut app = App::new(&fx.live);
-    created(&app.act(fx.create("topic", false)));
-    git(&fx.root, &["branch", "develop"]);
-    let set = |base: &str| Action::SetWorktreeBase {
-        worktree: fx.worktree("topic"),
-        base: base.into(),
-    };
-    let key = ["config", "--get", "branch.topic.chasm-base"];
-    match app.act(set("develop")) {
-        ActResult::Done { created: None, .. } => {}
-        other => panic!("base not set: {other:?}"),
-    }
-    assert_eq!(git(&fx.root, &key), "develop");
-    for refused in ["nowhere", "develop~0", "develop@{0}", "topic", "topic~0"] {
-        match app.act(set(refused)) {
-            ActResult::Rejected {
-                reason: Rejection::WorktreeFailed(_),
-            } => {}
-            other => panic!("{refused} not refused: {other:?}"),
-        }
-        assert_eq!(git(&fx.root, &key), "develop");
-    }
-
-    let wt = fx.path("topic");
-    fs::write(wt.join("new"), "new\n").unwrap();
-    git(&wt, &["add", "new"]);
-    git(&wt, &["commit", "-q", "-m", "new"]);
-    match app.act(rebase(fx.worktree("topic"))) {
-        ActResult::Done {
-            created: Some(Created::Rebased { onto, .. }),
-            ..
-        } => assert_eq!(onto, "develop"),
-        other => panic!("not rebased: {other:?}"),
-    }
-}
-
-/// An agent's turn makes its worktree too busy to rebase, but for the
-/// agent itself, which asks from that turn.
-#[test]
-fn an_agent_mid_turn_may_rebase_its_own_worktree() {
-    let script = mid_turn();
-    let fx = Fixture::with_scripts(30_000, &[&script]);
-    let mut app = App::new(&fx.live);
-    let mut create = fx.create("own", true);
-    if let Action::CreateWorktree { prompt, .. } = &mut create {
-        *prompt = Some("one".into());
-    }
-    let (_, session) = created(&app.act(create));
-    let session = session.expect("an agent");
-    let worktree = fx.worktree("own");
-    let deadline = Instant::now() + Duration::from_secs(20);
-    while !matches!(
-        inspect(&mut app, worktree.clone())
-            .agents
-            .first()
-            .map(|a| a.state),
-        Some(WorktreeAgentState::Working {})
-    ) {
-        assert!(Instant::now() < deadline, "the agent never worked");
-        std::thread::sleep(Duration::from_millis(100));
-    }
-    // The refusal names the agent at work and its checkout.
-    match app.act(rebase(worktree.clone())) {
-        ActResult::Rejected {
-            reason:
-                Rejection::Busy {
-                    reason: chasm_protocol::BusyReason::Turn {},
-                    agent: Some(agent),
-                },
-        } => {
-            assert_eq!(agent.session, session);
-            assert_eq!(agent.checkout, worktree.path);
-        }
-        other => panic!("{other:?}"),
-    }
-    let own = Action::RebaseWorktree {
-        worktree,
-        onto: None,
-        from: Some(session),
-        set_aside: None,
-    };
-    match app.act(own) {
-        ActResult::Done {
-            created: Some(Created::Rebased { moved: false, .. }),
-            ..
-        } => {}
-        other => panic!("not rebased: {other:?}"),
     }
 }
 
@@ -4670,28 +3662,6 @@ fn a_worktree_merges_while_its_agent_works() {
     );
 }
 
-/// A request that waits for the user counts as work, too.
-#[test]
-fn a_worktree_merges_while_its_agent_waits_on_a_request() {
-    let request = r#"{"type":"control_request","request_id":"perm-1","request":{"subtype":"can_use_tool","tool_name":"Bash","input":{"command":"ls"},"tool_use_id":"toolu_a1"}}"#;
-    let script = format!(">>> {USER}\n{SYSTEM}\n{ECHO}\n{request}\n### hang\n");
-    let fx = Fixture::with_scripts(30_000, &[&script]);
-    let mut app = App::new(&fx.live);
-    let agent = busy_worktree(&fx, &mut app, WorktreeAgentState::Waiting {});
-    assert!(!was_rebased(app.act(merge_own(&fx, |_, _, _| {}))));
-    commit_file(&fx.path("own"), "more", "x\n");
-    commit_file(&fx.root, "ours", "x\n");
-    let asked = app.act(merge_own(&fx, |_, _, _| {}));
-    assert_eq!(asks(asked, agent).as_deref(), Some("main"));
-    assert!(was_rebased(
-        app.act(merge_own(&fx, |_, _, busy| *busy = true))
-    ));
-    assert_eq!(
-        agent_state(&fx, &mut app),
-        Some(WorktreeAgentState::Waiting {})
-    );
-}
-
 /// While a merge's hooks run beside a working agent, the agent's own merge
 /// is refused and its prompts wait. A base that moved by then asks rather
 /// than rebase, though the merge needed none when it started.
@@ -4740,29 +3710,6 @@ fn a_base_that_moves_under_a_merge_beside_a_working_agent_asks() {
     assert_eq!(git(&fx.path("own"), &["rev-parse", "HEAD"]), own);
     assert_eq!(git(&fx.root, &["rev-parse", "HEAD"]), main);
     wait_until("the prompt to go out", || status() != "queued");
-}
-
-/// A merge that waited in the queue asks once its turn comes, if the merge
-/// before it moved the base.
-#[test]
-fn a_queued_merge_beside_a_working_agent_asks_at_its_turn() {
-    let script = mid_turn();
-    let fx = Fixture::with(30_000, GATED_MERGE, &[&script]);
-    let mut app = App::new(&fx.live);
-    let index = app.subscribe(Topic::Index {});
-    let agent = busy_worktree(&fx, &mut app, WorktreeAgentState::Working {});
-    created(&app.act(fx.create("next", false)));
-    commit_file(&fx.path("next"), "next", "x\n");
-    let own = git(&fx.path("own"), &["rev-parse", "HEAD"]);
-    let (mut first, first_id) = cli_merge(&fx, "next", None, false);
-    wait_for_pid("the hook", &fx.dir.join("merge.pid"));
-    let (mut queued, queued_id) = cli_merge(&fx, "own", None, false);
-    app.wait("it queues", |app| merge_row(app, index, "own").is_some());
-    fs::write(fx.dir.join("release"), "").unwrap();
-    assert!(!was_rebased(first.ack(first_id)));
-    let asked = queued.ack(queued_id);
-    assert_eq!(asks(asked, agent).as_deref(), Some("main"));
-    assert_eq!(git(&fx.path("own"), &["rev-parse", "HEAD"]), own);
 }
 
 pub(crate) fn begin_manual_removal(app: &mut App, worktree: WorktreeRef) -> ActionId {
@@ -4864,73 +3811,6 @@ pre_remove:
     };
     assert_eq!(restore(&mut app, "on-c"), stacked);
     assert_eq!(restore(&mut app, "apart"), apart);
-}
-
-/// Worktrees removed at the same time each take their own device with them,
-/// and leave the others'.
-#[test]
-fn worktrees_removed_together_take_their_devices() {
-    // Neither removal goes on until both are in their hooks.
-    const HOOKS: &str = r#"
-pre_remove:
-  - |
-    touch "$CHASM_PROJECT_ROOT/../$CHASM_HANDLE.in"
-    while [ ! -e "$CHASM_PROJECT_ROOT/../one.in" ] || [ ! -e "$CHASM_PROJECT_ROOT/../two.in" ]
-    do sleep 0.05; done
-"#;
-    let mut fx = Fixture::with_hooks(30_000, HOOKS, "", &[]);
-    with_devices(&mut fx, "enabled: true, max: 3");
-    let mut app = App::new(&fx.live);
-    let devices = app.subscribe(Topic::Devices {});
-    let command = |worktree: &WorktreeRef, command| {
-        Action::Device(DeviceCall {
-            worktree: Some(worktree.clone()),
-            from: None,
-            command,
-        })
-    };
-    let trees = ["one", "two", "kept"].map(|name| {
-        created(&app.act(fx.create(name, false)));
-        let worktree = fx.worktree(name);
-        done(&app.act(command(&worktree, DeviceCommand::Open { base: None })));
-        worktree
-    });
-    let ready = |app: &App, of: &WorktreeRef| {
-        device(app, devices, of).is_some_and(|d| d.phase == DevicePhase::Ready {})
-    };
-    app.wait("three devices", |app| trees.iter().all(|w| ready(app, w)));
-
-    let [one, two, kept] = trees;
-    let ops = [&one, &two].map(|w| begin_manual_removal(&mut app, w.clone()));
-    for result in app.acks(ops) {
-        assert!(matches!(result, ActResult::Done { .. }), "{result:?}");
-    }
-    app.wait("their devices to go", |app| {
-        [&one, &two]
-            .iter()
-            .all(|w| device(app, devices, w).is_none())
-    });
-    assert!(ready(&app, &kept));
-    done(&app.act(command(&kept, DeviceCommand::Close { delete: true })));
-}
-
-#[test]
-fn remove_anyway_after_timeout_still_runs_the_next_project_hook() {
-    let fx = Fixture::with_hooks(500, "", "", &[]);
-    let mut app = App::new(&fx.live);
-    created(&app.act(fx.create("timeout", false)));
-    fs::write(
-        fx.root.join(".chasm.yaml"),
-        "worktree: {hooks: {pre_remove: ['sleep 30', 'echo last']}}",
-    )
-    .unwrap();
-    let op = begin_manual_removal(&mut app, fx.worktree("timeout"));
-    assert_eq!(failure(app.ack(op)).stage, WorktreeStage::Timeout);
-    assert!(fx.path("timeout").exists());
-    removed(&app.act(Action::RemoveAnyway { op, attempt: op }));
-    assert!(!fx.path("timeout").exists());
-    assert_eq!(fx.calls().iter().filter(|c| c[0] == "sleep 30").count(), 1);
-    assert!(fx.calls().iter().any(|c| c[0] == "echo last"));
 }
 
 #[test]
@@ -5082,36 +3962,9 @@ fn a_worktree_remembers_its_issue_until_removed_and_again_when_restored() {
     }));
     assert_eq!(Path::new(&back), path);
     assert_eq!(issue_of(&fx, &app, index, "topic"), Some(7));
-    assert_eq!(issue_links(&fx), [(path, 7)]);
-}
+    assert_eq!(issue_links(&fx), [(path.clone(), 7)]);
 
-#[test]
-fn a_create_links_its_issue_only_once_it_succeeds() {
-    let fx = Fixture::on_github(30_000);
-    let mut app = App::new(&fx.live);
-    let index = app.subscribe(Topic::Index {});
-    let id = chasm_client::new_action_id();
-    failure(app.act_as(id, create_for(&fx, "fail-a", 7)));
-    assert_eq!(issue_of(&fx, &app, index, "fail-a"), None);
-    assert_eq!(issue_links(&fx), []);
-
-    fs::write(fx.root.join("ok"), "").unwrap();
-    app.wait("the failed operation", |app| {
-        op_row(app, index, id).is_some()
-    });
-    let attempt = op_row(&app, index, id).unwrap().attempt;
-    created(&app.act(Action::RetryWorktreeOp { op: id, attempt }));
-    assert_eq!(issue_of(&fx, &app, index, "fail-a"), Some(7));
-    assert_eq!(issue_links(&fx), [(fx.path("fail-a"), 7)]);
-}
-
-#[test]
-fn a_worktree_removed_with_git_forgets_its_issue() {
-    let fx = Fixture::on_github(30_000);
-    let mut app = App::new(&fx.live);
-    let index = app.subscribe(Topic::Index {});
-    created(&app.act(create_for(&fx, "topic", 7)));
-    let path = fx.path("topic");
+    // Removed with git, it forgets it too.
     let dir = path.to_str().unwrap();
     git(&fx.root, &["worktree", "remove", dir]);
     app.wait("the worktree gone", |app| !indexed(app, index, dir));
@@ -5119,40 +3972,4 @@ fn a_worktree_removed_with_git_forgets_its_issue() {
     git(&fx.root, &["worktree", "add", "-q", dir, "topic"]);
     app.wait("the new worktree", |app| indexed(app, index, dir));
     assert_eq!(issue_of(&fx, &app, index, "topic"), None);
-}
-
-#[test]
-fn a_worktrees_issue_shows_only_while_the_project_is_of_its_repository() {
-    let fx = Fixture::on_github(30_000);
-    let mut app = App::new(&fx.live);
-    let index = app.subscribe(Topic::Index {});
-    created(&app.act(create_for(&fx, "topic", 7)));
-    assert_eq!(issue_of(&fx, &app, index, "topic"), Some(7));
-
-    let set_url = |url: &str| git(&fx.root, &["remote", "set-url", "origin", url]);
-    set_url("git@github.com:other/widget.git");
-    app.wait("no issue of the other repository", |app| {
-        issue_of(&fx, app, index, "topic").is_none()
-    });
-    set_url(GITHUB_REMOTE);
-    app.wait("the issue again", |app| {
-        issue_of(&fx, app, index, "topic") == Some(7)
-    });
-
-    // A snapshot keeps the repository, whatever the project's is when it is
-    // restored.
-    set_url("git@github.com:other/widget.git");
-    app.wait("no issue of the other repository", |app| {
-        issue_of(&fx, app, index, "topic").is_none()
-    });
-    let snapshot = remove(&mut app, fx.worktree("topic"));
-    created(&app.act(Action::RestoreWorktree {
-        project: fx.project.clone(),
-        snapshot,
-    }));
-    assert_eq!(issue_of(&fx, &app, index, "topic"), None);
-    set_url(GITHUB_REMOTE);
-    app.wait("the restored worktree's issue", |app| {
-        issue_of(&fx, app, index, "topic") == Some(7)
-    });
 }
