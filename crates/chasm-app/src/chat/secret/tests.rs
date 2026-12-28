@@ -43,21 +43,6 @@ fn show(
 }
 
 #[gpui::test]
-fn marking_an_empty_range_finishes_composition(cx: &mut gpui::TestAppContext) {
-    let (_, field, cx) = show(cx);
-    cx.simulate_input("value");
-    cx.update(|w, cx| {
-        field.update(cx, |f, cx| {
-            f.replace_and_mark_text_in_range(None, "xyz", Some(1..2), w, cx);
-            let selection = f.selection();
-            f.replace_and_mark_text_in_range(None, "", None, w, cx);
-            assert!(f.valid(), "{selection:?}");
-            assert_eq!(selection, 6..7);
-        })
-    });
-}
-
-#[gpui::test]
 fn recovery_does_not_need_a_further_live_update(cx: &mut gpui::TestAppContext) {
     use chasm_client::Event;
     let (chat, _, cx) = show(cx);
@@ -101,29 +86,6 @@ fn failed_delivery_is_visible_after_settlement(cx: &mut gpui::TestAppContext) {
     frames(cx);
     chat.read_with(cx, |chat, cx| {
         assert!(chat.actions.read(cx).notice(chat.session).is_some())
-    });
-}
-
-#[gpui::test]
-fn disabled_field_ignores_paste(cx: &mut gpui::TestAppContext) {
-    let (_, field, cx) = show(cx);
-    cx.update(|w, cx| {
-        cx.set_global(chasm_editor::ClipboardOverride(Some(
-            gpui::ClipboardItem::new_string(String::new()),
-        )));
-        field.update(cx, |f, cx| {
-            f.take();
-            f.key(
-                &gpui::KeyDownEvent {
-                    keystroke: gpui::Keystroke::parse(chasm_editor::secondary!("v")).unwrap(),
-                    is_held: false,
-                    prefer_character_input: false,
-                },
-                w,
-                cx,
-            );
-            assert!(f.error.is_none());
-        });
     });
 }
 

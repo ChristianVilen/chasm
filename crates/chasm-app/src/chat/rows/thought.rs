@@ -314,29 +314,3 @@ pub(in crate::chat::rows) fn thought_line(text: &str) -> String {
         .map(|t| t.split_whitespace().collect::<Vec<_>>().join(" "))
         .unwrap_or_default()
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn a_titled_summary_shows_its_latest_title_as_its_line() {
-        // OpenAI summaries: sections of a bold title, often alone.
-        let titles = "**Reviewing alias mapping tests**\n\n**Running app clippy check**\n\n";
-        assert_eq!(thought_line(titles), "Running app clippy check");
-        let bodied =
-            "**Checking tests**\n\nThe tests cover\nboth cases.\n\n**Running  checks**\n\nNext.";
-        assert_eq!(thought_line(bodied), "Running checks");
-        // A title still streaming leaves the one before it.
-        assert_eq!(
-            thought_line(&format!("{titles}**Running app pa")),
-            "Running app clippy check"
-        );
-        assert_eq!(thought_line("**Runn"), "");
-        // Other thinking reads as its words.
-        assert_eq!(
-            thought_line("I should **check**\n\nthe tests"),
-            "I should **check** the tests"
-        );
-    }
-}

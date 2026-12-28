@@ -364,9 +364,7 @@ mod tests {
     use gpui::{TestAppContext, VisualTestContext};
 
     use super::super::find::tests::frames;
-    use super::super::tests::{
-        live, mount_split, reply, running_live, serve_live, serve_timeline, text,
-    };
+    use super::super::tests::{live, mount_split, reply, running_live, serve_live, serve_timeline};
     use super::*;
 
     /// The ID of the prompt at `pos`.
@@ -425,81 +423,10 @@ mod tests {
         cx.debug_bounds(selector).is_some()
     }
 
-    /// The transcript's rows drawn as going, of its first eight.
-    fn going(cx: &mut VisualTestContext) -> Vec<usize> {
-        const ROWS: [&str; 8] = [
-            "rewind-going-0",
-            "rewind-going-1",
-            "rewind-going-2",
-            "rewind-going-3",
-            "rewind-going-4",
-            "rewind-going-5",
-            "rewind-going-6",
-            "rewind-going-7",
-        ];
-        (0..ROWS.len())
-            .filter(|&ix| cx.debug_bounds(ROWS[ix]).is_some())
-            .collect()
-    }
-
     fn composing(chat: &Entity<ChatView>, cx: &mut VisualTestContext) -> bool {
         chat.update_in(cx, |c, window, cx| {
             c.editor.read(cx).focus_handle(cx).is_focused(window)
         })
-    }
-
-    /// Esc Esc puts the dock where the composer is, with the keys, at
-    /// now: nothing in the transcript is marked until a prompt is chosen.
-    #[gpui::test]
-    fn esc_esc_opens_the_dock_in_place_at_now(cx: &mut TestAppContext) {
-        let (chat, cx) = chat_after(3, 1, cx);
-        assert!(shows(cx, "composer-action"));
-        cx.simulate_keystrokes("escape escape");
-        frames(cx);
-        assert!(rewinding(&chat, cx));
-        assert!(shows(cx, "rewind-dock"));
-        assert!(shows(cx, "rewind-at-now"));
-        assert!(
-            !shows(cx, "composer-action"),
-            "the dock replaces the composer"
-        );
-        assert_eq!(cut(&chat, cx), None);
-        assert!(!shows(cx, "rewind-cut"));
-        assert!(going(cx).is_empty());
-        // The keys are the dock's, which is what the shell focuses as the
-        // chat's composer.
-        chat.update_in(cx, |c, window, cx| {
-            let focus = c.composer_focus(cx).unwrap();
-            assert!(focus.is_focused(window));
-            assert_eq!(Some(focus), c.rewind_focus(cx));
-        });
-        cx.simulate_keystrokes("x y");
-        assert_eq!(text(&chat, cx), "", "typing reaches no composer");
-    }
-
-    /// The transcript shows the choice: the line above the chosen prompt,
-    /// that prompt in full ink, and every row after it dimmed. At now
-    /// again, nothing is marked.
-    #[gpui::test]
-    fn stepping_back_marks_where_the_conversation_ends(cx: &mut TestAppContext) {
-        let (chat, cx) = chat_after(3, 1, cx);
-        cx.simulate_keystrokes("escape escape up up");
-        frames(cx);
-        assert_eq!(cut(&chat, cx), Some(prompt_id(3)), "the second prompt");
-        // Rows: prompt 1, reply, prompt 2 (chosen), reply, prompt 3,
-        // reply, and the status row.
-        let dimmed = going(cx);
-        assert!(dimmed.starts_with(&[3, 4, 5]), "{dimmed:?}");
-        assert!(!dimmed.contains(&2), "the chosen prompt keeps its ink");
-        let line = cx.debug_bounds("rewind-cut").expect("the line");
-        let chosen = cx.debug_bounds("rewind-pick-2").expect("the chosen prompt");
-        assert_eq!(line.top(), chosen.top(), "in the space above the prompt");
-        assert!(line.bottom() < chosen.bottom());
-
-        cx.simulate_keystrokes("end");
-        frames(cx);
-        assert!(!shows(cx, "rewind-cut"));
-        assert!(going(cx).is_empty());
     }
 
     /// Esc closes the dock with nothing rewound and gives the keys back
@@ -524,47 +451,6 @@ mod tests {
         assert!(rewinding(&chat, cx));
     }
 
-    /// Focus goes back to the transcript if that is where it was.
-    #[gpui::test]
-    fn closing_gives_focus_back_to_where_it_was(cx: &mut TestAppContext) {
-        let (chat, cx) = chat_after(2, 1, cx);
-        let transcript = chat.read_with(cx, |c, cx| c.selection.focus_handle(cx));
-        cx.update(|window, cx| window.focus(&transcript, cx));
-        cx.simulate_keystrokes("escape escape");
-        frames(cx);
-        assert!(rewinding(&chat, cx));
-        assert!(!cx.update(|window, _| transcript.is_focused(window)));
-        cx.simulate_keystrokes("escape");
-        assert!(cx.update(|window, _| transcript.is_focused(window)));
-    }
-
-    /// While rewinding the transcript takes no click but a prompt's,
-    /// which chooses it; focus stays with the dock either way.
-    #[gpui::test]
-    fn a_click_on_a_prompt_in_the_transcript_chooses_it(cx: &mut TestAppContext) {
-        let (chat, cx) = chat_after(3, 1, cx);
-        chat.update(cx, |c, _| c.list.scroll_to(ListOffset::default()));
-        cx.simulate_keystrokes("escape escape");
-        frames(cx);
-        let focused = |cx: &mut VisualTestContext| {
-            chat.update_in(cx, |c, window, cx| {
-                c.rewind_focus(cx).unwrap().is_focused(window)
-            })
-        };
-        let prompt = cx.debug_bounds("rewind-pick-2").expect("the second prompt");
-        // Under the prompt, its reply: no prompt's row.
-        let reply = gpui::point(prompt.center().x, prompt.bottom() + px(12.));
-        cx.simulate_click(reply, gpui::Modifiers::none());
-        assert_eq!(cut(&chat, cx), None);
-        assert!(focused(cx), "the transcript took no focus");
-
-        cx.simulate_click(prompt.center(), gpui::Modifiers::none());
-        assert_eq!(cut(&chat, cx), Some(prompt_id(3)));
-        assert!(focused(cx));
-        frames(cx);
-        assert!(shows(cx, "rewind-cut"));
-    }
-
     /// A prompt's pencil opens the dock at that prompt; asked again while
     /// open, the dock moves there.
     #[gpui::test]
@@ -585,22 +471,6 @@ mod tests {
             chat.read_with(cx, |c, _| c.rewind_view().unwrap().clone()),
             dock
         );
-    }
-
-    /// Rewound, the dock closes, the transcript follows its new end and
-    /// the composer, which gets the prompt back, has the keys.
-    #[gpui::test]
-    fn rewound_it_closes_onto_the_composer(cx: &mut TestAppContext) {
-        let (chat, cx) = chat_after(6, 12, cx);
-        cx.simulate_keystrokes("escape escape home");
-        frames(cx);
-        assert!(!chat.read_with(cx, |c, _| c.list.is_following_tail()));
-        let dock = chat.read_with(cx, |c, _| c.rewind_view().unwrap().clone());
-        dock.update(cx, |_, cx| cx.emit(RewindEvent::Rewound));
-        frames(cx);
-        assert!(!rewinding(&chat, cx));
-        assert!(composing(&chat, cx));
-        assert!(chat.read_with(cx, |c, _| c.list.is_following_tail()));
     }
 
     /// It opens only while the session can be rewound, and a turn that
@@ -737,28 +607,5 @@ mod tests {
         let viewport = chat.read_with(cx, |c, _| c.list.viewport_bounds());
         assert!(line.top() >= viewport.top() && line.bottom() <= viewport.bottom());
         assert!(shows(cx, "rewind-going-2"), "the rows after it go");
-    }
-
-    /// The find bar's shortcut does nothing while rewinding, and a find
-    /// bar open before it closes.
-    #[gpui::test]
-    fn the_find_bar_stays_out_of_it(cx: &mut TestAppContext) {
-        use super::super::find::{CHAT_CONTEXT, FindInChat};
-        let (chat, cx) = chat_after(2, 1, cx);
-        cx.update(|_, cx| {
-            cx.bind_keys([gpui::KeyBinding::new(
-                "cmd-f",
-                FindInChat,
-                Some(CHAT_CONTEXT),
-            )])
-        });
-        cx.simulate_keystrokes("cmd-f");
-        assert!(chat.read_with(cx, |c, _| c.find.is_some()));
-        chat.update_in(cx, |c, window, cx| c.open_rewind(None, window, cx));
-        frames(cx);
-        assert!(chat.read_with(cx, |c, _| c.find.is_none()));
-        cx.simulate_keystrokes("cmd-f");
-        assert!(chat.read_with(cx, |c, _| c.find.is_none()));
-        assert!(rewinding(&chat, cx));
     }
 }

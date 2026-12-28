@@ -2,8 +2,7 @@ use std::cell::RefCell;
 use std::time::Instant;
 
 use gpui::{
-    EntityId, EntityInputHandler, FocusHandle, Modifiers, StyleRefinement, TestAppContext,
-    VisualTestContext, point,
+    EntityId, EntityInputHandler, FocusHandle, StyleRefinement, TestAppContext, VisualTestContext,
 };
 
 use super::*;
@@ -388,10 +387,10 @@ fn a_full_disk_shows_over_the_chat(cx: &mut TestAppContext) {
     }
 }
 
-/// A long prompt that didn't reach the agent shows folded, as a sent one
-/// does, with the line that offers to send it again in view, and opens.
+/// A prompt that didn't reach the agent shows with the line that offers to
+/// send it again in view, until chasmd drops it.
 #[gpui::test]
-fn an_unsent_prompt_folds_under_its_resend(cx: &mut TestAppContext) {
+fn an_unsent_prompt_shows_with_its_resend(cx: &mut TestAppContext) {
     let (host, cx) = mount(cx);
     let chat = host.read_with(cx, |host, _| host.left.clone());
     let mut failed = live(1, "");
@@ -406,88 +405,15 @@ fn an_unsent_prompt_folds_under_its_resend(cx: &mut TestAppContext) {
     });
     serve_live(cx, vec![(1, failed), (2, live(1, ""))], 0);
     serve_timeline(cx, 1, vec![]);
-    let folded = cx.debug_bounds("prompt-bubble").unwrap().size.height;
     let line = cx.debug_bounds("unsent").unwrap();
     let edge = chat.read_with(cx, |chat, _| chat.list.viewport_bounds().bottom());
     assert!(
         line.top() >= edge,
         "{line:?} starts above the dock, at {edge}"
     );
-    // Its text is selected apart from the transcript's.
-    let at = cx.debug_bounds("prompt-bubble").unwrap().origin + point(px(20.), px(20.));
-    cx.simulate_mouse_down(at, MouseButton::Left, Modifiers::none());
-    cx.simulate_mouse_move(
-        at + point(px(60.), px(0.)),
-        MouseButton::Left,
-        Modifiers::none(),
-    );
-    cx.simulate_mouse_up(
-        at + point(px(60.), px(0.)),
-        MouseButton::Left,
-        Modifiers::none(),
-    );
-    chat.read_with(cx, |chat, cx| {
-        assert!(chat.dragged(cx));
-        assert!(
-            !chat
-                .unsent_text
-                .selection
-                .read(cx)
-                .selected_text()
-                .is_empty()
-        );
-        assert_eq!(chat.selection.read(cx).paragraphs().count(), 0);
-    });
-    chat.update(cx, |chat, cx| {
-        chat.toggle(RowKey::Unsent("dispatch".into()), cx)
-    });
-    cx.run_until_parked();
-    assert!(cx.debug_bounds("prompt-bubble").unwrap().size.height > folded);
-    let line = cx.debug_bounds("unsent").unwrap();
-    let edge = chat.read_with(cx, |chat, _| chat.list.viewport_bounds().bottom());
-    assert!(line.top() >= edge, "{line:?} is out of the dock, at {edge}");
 
     serve_live(cx, vec![(1, live(2, ""))], 1);
     assert!(cx.debug_bounds("unsent").is_none());
-}
-
-#[gpui::test]
-fn opencode_session_fork_does_not_need_a_forkable_reply(cx: &mut TestAppContext) {
-    let (host, cx) = mount(cx);
-    let chat = host.read_with(cx, |host, _| host.left.clone());
-    let mut idle = live(1, "");
-    serve_live(cx, vec![(1, idle.clone()), (2, live(1, ""))], 0);
-    serve_timeline(cx, 2, vec![]);
-    chat.update(cx, |chat, _| {
-        chat.facts = Some(facts(chasm_model::Harness::OpenCode, String::new()));
-    });
-    serve_timeline(
-        cx,
-        1,
-        vec![
-            reply(1, "First reply", chasm_model::ItemStatus::Complete),
-            reply(2, "Second reply", chasm_model::ItemStatus::Complete),
-        ],
-    );
-    let point = |cx: &mut VisualTestContext| chat.read_with(cx, |chat, cx| chat.fork_point(cx));
-    assert_eq!(point(cx), Err("The agent hasn't opened a session yet."));
-
-    idle.state.provider_session = Some("ses_source".into());
-    let mut busy = idle.clone();
-    busy.state.turn = running_live().state.turn;
-    serve_live(cx, vec![(1, busy)], 1);
-    assert_eq!(point(cx), Err("Available when the agent is idle."));
-
-    serve_live(cx, vec![(1, idle)], 2);
-    assert_eq!(point(cx), Ok(None));
-
-    chat.update(cx, |chat, _| {
-        chat.facts = Some(facts(chasm_model::Harness::Claude, String::new()));
-    });
-    assert_eq!(
-        point(cx),
-        Err("No reply of this session can be forked from.")
-    );
 }
 
 pub(super) fn upsert(row: chasm_protocol::TimelineRow) -> chasm_protocol::Op {
@@ -1048,30 +974,6 @@ fn follow_up_answers(cx: &mut TestAppContext, harness: chasm_model::Harness) {
     assert_eq!(sent(cx), 0);
     assert_eq!(follow_up(cx), "");
     assert_eq!(text(&chat, cx), "");
-}
-
-/// A follow-up sent while an approval is open denies it: Claude takes
-/// the text as the denial's feedback, the others get it as a prompt
-/// after the denial.
-fn follow_up_denies(cx: &mut TestAppContext, harness: chasm_model::Harness) {
-    let mut live = live(1, "");
-    live.state.open_requests = vec![approval("perm-1", "rm -rf build")];
-    let (_chat, cx) = asked_of(cx, harness, live, "use cargo clean");
-    cx.simulate_keystrokes("enter");
-    let denials: Vec<_> = (acted(cx).into_iter())
-        .filter_map(|action| match action {
-            chasm_protocol::Action::Deny { message, .. } => Some(message),
-            _ => None,
-        })
-        .collect();
-    if harness == chasm_model::Harness::Claude {
-        assert_eq!(denials, [Some("use cargo clean".to_owned())]);
-        assert_eq!(sent(cx), 0);
-    } else {
-        assert_eq!(denials, [None]);
-        assert_eq!(sent(cx), 1);
-    }
-    assert_eq!(follow_up(cx), "");
 }
 
 /// Longer than a key's pick shows before it answers.

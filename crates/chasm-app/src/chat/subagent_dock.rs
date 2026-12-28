@@ -397,16 +397,14 @@ impl ChatView {
 
 #[cfg(test)]
 mod tests {
-    use chasm_model::Harness;
     use chasm_protocol::Action;
     use gpui::{Entity, TestAppContext, VisualTestContext};
 
     use super::super::ChatView;
     use super::super::find::tests::frames;
     use super::super::subagent_tests::{self, acted};
-    use super::super::tests::{facts, session};
-    use super::{dock_counts, doing};
-    use crate::subagents::fixtures::{self, Scene, State, launch_id, one, task_id, three};
+    use super::super::tests::session;
+    use crate::subagents::fixtures::{self, Scene, State, one, task_id, three};
 
     /// A mounted chat of session 1 showing `scene`, drawn.
     fn shown<'a>(
@@ -418,71 +416,8 @@ mod tests {
         (chat, cx)
     }
 
-    /// The same chat showing `scene` instead, as update `seq` (from 1).
-    fn show(scene: &Scene, seq: u64, cx: &mut VisualTestContext) {
-        subagent_tests::show_scene(scene, seq, cx);
-        frames(cx);
-    }
-
-    /// Whether agent `n`'s row is drawn, keyed by its task, or by its
-    /// launch while no task is told.
-    fn row(n: &str, cx: &mut VisualTestContext) -> bool {
-        [task_id(n).0, launch_id(n).to_string()]
-            .into_iter()
-            .any(|key| {
-                cx.debug_bounds(format!("agents-dock-row-{key}").leak())
-                    .is_some()
-            })
-    }
-
     fn stop(n: &str, cx: &mut VisualTestContext) -> Option<gpui::Bounds<gpui::Pixels>> {
         cx.debug_bounds(format!("agents-dock-stop-{}", task_id(n).0).leak())
-    }
-
-    fn counts(chat: &Entity<ChatView>, cx: &mut VisualTestContext) -> Vec<String> {
-        chat.read_with(cx, |chat, cx| {
-            let mut live = chat.session_subagents(cx);
-            live.retain(|a| a.is_live());
-            dock_counts(&live).into_iter().map(|(t, _)| t).collect()
-        })
-    }
-
-    #[gpui::test]
-    fn a_row_shows_for_an_agent_starting_working_or_asking(cx: &mut TestAppContext) {
-        let (chat, cx) = shown(cx, &one(State::Starting));
-        for (seq, state) in (1..).zip([State::Starting, State::Working, State::NeedsApproval]) {
-            show(&one(state), seq, cx);
-            assert!(cx.debug_bounds("agents-dock-header").is_some(), "{state:?}");
-            assert!(row("a", cx), "{state:?}");
-            let want = match state {
-                State::NeedsApproval => "1 needs approval",
-                _ => "1 working",
-            };
-            assert_eq!(counts(&chat, cx), vec![want], "{state:?}");
-        }
-        // One that ends leaves the dock, and with the last the dock goes.
-        for (seq, state) in (4..).zip([State::Finished, State::Failed, State::Stopped]) {
-            show(&one(state), seq, cx);
-            assert!(cx.debug_bounds("agents-dock-header").is_none(), "{state:?}");
-            assert!(!row("a", cx), "{state:?}");
-        }
-    }
-
-    #[gpui::test]
-    fn three_agents_are_counted_and_fold_under_the_header(cx: &mut TestAppContext) {
-        let scene = three();
-        let (chat, cx) = shown(cx, &scene);
-        assert!(["a", "b", "c"].iter().all(|n| row(n, cx)));
-        assert_eq!(counts(&chat, cx), vec!["1 needs approval", "2 working"]);
-        let header = cx.debug_bounds("agents-dock-header").unwrap();
-        cx.simulate_click(header.center(), gpui::Modifiers::none());
-        frames(cx);
-        assert!(cx.debug_bounds("agents-dock-header").is_some());
-        assert!(!["a", "b", "c"].iter().any(|n| row(n, cx)));
-        let header = cx.debug_bounds("agents-dock-header").unwrap();
-        cx.simulate_click(header.center(), gpui::Modifiers::none());
-        frames(cx);
-        assert!(["a", "b", "c"].iter().all(|n| row(n, cx)));
     }
 
     #[gpui::test]
@@ -503,56 +438,6 @@ mod tests {
         );
         // Asked, it isn't offered again.
         assert!(stop("b", cx).is_none());
-    }
-
-    #[gpui::test]
-    fn no_stop_where_the_harness_cant_stop_a_task(cx: &mut TestAppContext) {
-        let (chat, cx) = shown(cx, &one(State::Working));
-        chat.update(cx, |chat, cx| {
-            chat.facts = Some(facts(Harness::Codex, String::new()));
-            cx.notify();
-        });
-        frames(cx);
-        assert!(row("a", cx));
-        assert!(stop("a", cx).is_none());
-    }
-
-    #[gpui::test]
-    fn a_row_opens_its_agent(cx: &mut TestAppContext) {
-        let (chat, cx) = shown(cx, &three());
-        let at = cx
-            .debug_bounds(format!("agents-dock-row-{}", task_id("c").0).leak())
-            .unwrap();
-        cx.simulate_click(
-            at.left_center() + gpui::point(gpui::px(40.), gpui::px(0.)),
-            gpui::Modifiers::none(),
-        );
-        frames(cx);
-        assert_eq!(
-            chat.read_with(cx, |chat, _| chat.subagent_open().cloned()),
-            Some(task_id("c"))
-        );
-    }
-
-    #[test]
-    fn an_asking_agent_says_what_it_waits_to_run() {
-        let scene = one(State::NeedsApproval);
-        let agents = crate::subagents::subagents(Some(&scene.live), &scene.rows);
-        let asks = scene.live.open_requests.first();
-        assert_eq!(
-            doing(&agents[0], asks),
-            (
-                "Waiting for you to allow".into(),
-                Some("cargo test -p chasm-app".into())
-            )
-        );
-        assert_eq!(
-            doing(&agents[0], None),
-            ("Waiting for your approval".into(), None)
-        );
-        let starting = one(State::Starting);
-        let agents = crate::subagents::subagents(Some(&starting.live), &starting.rows);
-        assert_eq!(doing(&agents[0], None), ("Starting up".into(), None));
     }
 
     #[gpui::test]

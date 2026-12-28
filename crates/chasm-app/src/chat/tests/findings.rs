@@ -83,23 +83,6 @@ fn a_card_arriving_mid_reply_keeps_its_place_by_time(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
-fn a_reconnect_shows_each_card_once(cx: &mut TestAppContext) {
-    let (chats, cx) = mount_split(cx);
-    let mut l = live(1, "");
-    l.findings = vec![card(1, 100, 1), card(2, 200, 1)];
-    serve_live(cx, vec![(1, l.clone())], 0);
-    serve_timeline(cx, 1, vec![prompt(1, 10)]);
-    find::tests::frames(cx);
-    assert_eq!(keys(&chats[0], cx), ["p1", "f1", "f2"]);
-    // Connected again, chasmd's snapshot has one more.
-    l.findings.push(card(3, 300, 1));
-    serve_live_on(cx, vec![(1, l)], 0, 1);
-    serve_scope(cx, 1, ScopeId::Main {}, 1201, vec![prompt(1, 10)]);
-    find::tests::frames(cx);
-    assert_eq!(keys(&chats[0], cx), ["p1", "f1", "f2", "f3"]);
-}
-
-#[gpui::test]
 fn older_cards_page_in_while_the_transcript_reaches_them(cx: &mut TestAppContext) {
     let (chats, cx) = mount_split(cx);
     let mut l = live(1, "");

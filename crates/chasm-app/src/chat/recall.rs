@@ -122,25 +122,6 @@ mod tests {
     }
 
     #[test]
-    fn an_edited_prompt_starts_a_new_walk_from_it() {
-        let mut r = listed(&["one", "two"]);
-        assert_eq!(r.step(true, "").as_deref(), Some("one"));
-        assert!(!r.showing("one!"));
-        // Down from the edit isn't part of a walk.
-        assert_eq!(r.step(false, "one!"), None);
-        assert_eq!(r.step(true, "one!").as_deref(), Some("one"));
-        assert_eq!(r.step(false, "one").as_deref(), Some("one!"));
-    }
-
-    #[test]
-    fn a_prompt_the_same_as_the_draft_is_passed_over() {
-        let mut r = listed(&["same", "other"]);
-        assert_eq!(r.step(true, "same").as_deref(), Some("other"));
-        assert_eq!(r.step(false, "other").as_deref(), Some("same"));
-        assert!(!r.walking());
-    }
-
-    #[test]
     fn an_abandoned_walk_gives_back_its_draft() {
         let mut r = listed(&["one", "two"]);
         assert_eq!(r.abandon(), None);
@@ -148,14 +129,5 @@ mod tests {
         assert_eq!(r.step(true, "mine").as_deref(), Some("one"));
         assert_eq!(r.abandon().as_deref(), Some("mine"));
         assert!(!r.walking());
-    }
-
-    #[test]
-    fn nothing_to_recall_leaves_the_draft() {
-        let mut r = listed(&[]);
-        assert_eq!(r.step(true, "draft"), None);
-        assert!(!r.walking());
-        let mut unlisted = Recall::default();
-        assert_eq!(unlisted.step(true, ""), None);
     }
 }

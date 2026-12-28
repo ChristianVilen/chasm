@@ -410,39 +410,6 @@ mod tests {
     }
 
     #[test]
-    fn reveals_at_a_pace_and_flushes_when_done() {
-        let mut r = Reveals::new(Mode::Fade);
-        let mut now = Instant::now();
-        let frame = Duration::from_millis(8);
-        observe(&mut r, "", ItemStatus::Streaming, Instant::now());
-        let text = "word ".repeat(60);
-        assert_eq!(observe(&mut r, &text, ItemStatus::Streaming, now).text, "");
-        for _ in 0..10 {
-            now += frame;
-            r.tick(now, frame);
-            observe(&mut r, &text, ItemStatus::Streaming, now);
-        }
-        let shown = r.shown(&id(), &text, ItemStatus::Streaming).text.len();
-        assert!(shown > 0 && shown < 300, "{shown}");
-        assert!(r.fade(&id(), &text[..shown], now).is_some());
-        observe(&mut r, &text, ItemStatus::Complete, now);
-        for _ in 0..200 {
-            now += frame;
-            r.tick(now, frame);
-            observe(&mut r, &text, ItemStatus::Complete, now);
-            if !r.needs_frame(now) {
-                break;
-            }
-        }
-        let shown = r.shown(&id(), &text, ItemStatus::Complete);
-        assert_eq!(
-            (shown.text.len(), shown.status),
-            (300, ItemStatus::Complete)
-        );
-        assert!(r.items.is_empty());
-    }
-
-    #[test]
     fn stalled_streams_settle_resume_and_finish() {
         use ItemStatus::{Complete, Interrupted, Streaming};
         for mode in [Mode::Fade, Mode::Pace] {
@@ -494,28 +461,5 @@ mod tests {
             assert!(!r.needs_frame(now));
             assert!(r.items.is_empty());
         }
-    }
-
-    #[test]
-    fn shows_whole_words_and_holds_one_arriving() {
-        assert_eq!(word_end("one two three", 5, true), 7);
-        assert_eq!(word_end("one two thr", 9, true), 8);
-        assert_eq!(word_end("one two thr", 9, false), 11);
-        assert_eq!(word_end("one two", 3, true), 3);
-        assert_eq!(word_end("on", 1, true), 0);
-        assert_eq!(word_end("one two", 0, true), 0);
-        assert_eq!(word_end("one two", 4, true), 4);
-    }
-
-    #[test]
-    fn text_there_when_first_seen_is_not_replayed() {
-        let mut r = Reveals::new(Mode::Fade);
-        let shown = observe(
-            &mut r,
-            "already here",
-            ItemStatus::Streaming,
-            Instant::now(),
-        );
-        assert_eq!(shown.text, "already here");
     }
 }

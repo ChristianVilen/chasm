@@ -567,13 +567,6 @@ impl SyncHub {
         self.schedule_linger(cx);
     }
 
-    /// Ends the subscriptions no view holds now, as [`super::leases::LINGER`]
-    /// does in time.
-    #[cfg(test)]
-    pub fn end_lingering(&mut self, cx: &mut Context<Self>) {
-        self.expire(Instant::now() + super::leases::LINGER, cx);
-    }
-
     pub fn state(&self) -> &SyncState {
         &self.state
     }

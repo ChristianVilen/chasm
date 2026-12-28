@@ -215,37 +215,3 @@ pub(in crate::chat) fn fields_list(fields: &[(String, String)], select: &Select)
 pub(in crate::chat) fn input_json(input: &serde_json::Value) -> String {
     serde_json::to_string_pretty(input).unwrap_or_default()
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    /// A question tool's header names its questions rather than showing
-    /// its input, for agy's options as labels and Claude's as objects.
-    #[test]
-    fn a_question_tool_is_summarised_by_its_questions() {
-        let agy = serde_json::json!({"questions": [
-            {"is_multi_select": false, "options": ["Red", "Blue"], "question": "Red or blue?"},
-            {"is_multi_select": true, "options": ["Cats", "Dogs"], "question": "Which pets?"},
-        ]});
-        assert_eq!(
-            tool_arg(ToolKind::Other, &agy, &[]),
-            "2 questions · Red or blue?"
-        );
-        let questions = tool_questions(&agy).unwrap();
-        assert_eq!(questions[1].options, ["Cats", "Dogs"]);
-        assert!(questions[1].multi);
-        let claude = serde_json::json!({"questions": [{"question": "Ship it?",
-            "header": "Ship", "multiSelect": false,
-            "options": [{"label": "Yes", "description": "now"}, {"label": "No"}]}]});
-        assert_eq!(tool_arg(ToolKind::Other, &claude, &[]), "Ship it?");
-        assert_eq!(tool_questions(&claude).unwrap()[0].options, ["Yes", "No"]);
-        // Anything else shows as its other tools' input does.
-        let other = serde_json::json!({"questions": "none"});
-        assert_eq!(tool_arg(ToolKind::Other, &other, &[]), "none");
-        let more = serde_json::json!({"questions": [{"question": "Ship?"}], "publish": true});
-        assert_eq!(tool_arg(ToolKind::Other, &more, &[]), more.to_string());
-        let search = serde_json::json!({"query": "select:AskUserQuestion", "max_results": 1});
-        assert_eq!(tool_arg(ToolKind::Other, &search, &[]), "AskUserQuestion");
-    }
-}

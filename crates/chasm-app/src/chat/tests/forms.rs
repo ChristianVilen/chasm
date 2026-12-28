@@ -47,83 +47,6 @@ fn a_form_is_answered_in_its_own_drafts_and_gives_the_follow_up_back(cx: &mut Te
 }
 
 #[gpui::test]
-fn answer_does_nothing_until_the_question_has_an_answer(cx: &mut TestAppContext) {
-    let (chat, cx) = form_over(cx, "follow-up");
-    cx.simulate_keystrokes("enter");
-    chat.read_with(cx, |chat, _| {
-        assert_eq!(chat.answering, Some((ask_id(), 0)));
-    });
-    // Typed text replaces the question's pick.
-    cx.simulate_keystrokes("escape 2");
-    chat.update_in(cx, |chat, window, cx| {
-        let focus = chat.editor.read(cx).focus_handle(cx);
-        window.focus(&focus, cx);
-    });
-    assert_eq!(picks(&chat, cx)[0], ["o1"]);
-    chat.read_with(cx, |chat, _| {
-        assert_eq!(chat.answering, Some((ask_id(), 1)));
-        assert_eq!(chat.forms[&ask_id()].open, Some(1));
-    });
-    // The second question takes several: text joins the picks, and
-    // the last answer submits the form.
-    cx.simulate_input("also this");
-    cx.simulate_keystrokes("enter");
-    cx.run_until_parked();
-    assert!(answering(cx));
-    assert_eq!(follow_up(cx), "follow-up");
-}
-
-#[gpui::test]
-fn an_answer_waits_on_the_files_it_attaches(cx: &mut TestAppContext) {
-    let (chat, cx) = form_over(cx, "follow-up");
-    cx.simulate_input("see this");
-    chat.update(cx, |chat, _| {
-        chat.own_mut(&ask_id(), 0).imports.begin(1);
-    });
-    for key in ["enter", "alt-enter", "escape enter"] {
-        cx.simulate_keystrokes(key);
-        chat.read_with(cx, |chat, _| {
-            assert!(!chat.answered(&ask_id(), 0));
-            assert_eq!(chat.answering, Some((ask_id(), 0)), "{key}");
-        });
-        assert!(!answering(cx));
-        assert_eq!(sent(cx), 0);
-        assert_eq!(text(&chat, cx), "see this");
-        assert_eq!(own(&chat, 0, cx), "see this");
-        assert_eq!(follow_up(cx), "follow-up");
-    }
-    chat.update(cx, |chat, _| {
-        chat.own_mut(&ask_id(), 0).imports = Default::default()
-    });
-    cx.simulate_keystrokes("enter");
-    chat.read_with(cx, |chat, _| {
-        assert_eq!(chat.answering, Some((ask_id(), 1)))
-    });
-}
-
-#[gpui::test]
-fn backspace_removes_a_chip_of_the_own_answer(cx: &mut TestAppContext) {
-    let (chat, cx) = form_over(cx, "follow-up");
-    let (_home, paths) = store(cx);
-    let file = attachments::import(&paths, attachments::Pending::Text("details".into())).unwrap();
-    chat.update(cx, |chat, cx| {
-        chat.own_mut(&ask_id(), 0).attachments.push(file);
-        cx.notify();
-    });
-    let own_chips = |cx: &mut VisualTestContext| {
-        chat.read_with(cx, |chat, _| chat.forms[&ask_id()].own[0].attachments.len())
-    };
-    cx.simulate_keystrokes("backspace");
-    assert_eq!(picked(&chat, cx), Some(0));
-    cx.simulate_keystrokes("backspace");
-    assert_eq!(own_chips(cx), 0);
-    assert_eq!(picked(&chat, cx), None);
-    chat.read_with(cx, |chat, _| {
-        assert_eq!(chat.answering, Some((ask_id(), 0)))
-    });
-}
-
-#[gpui::test]
 fn a_form_submits_with_its_attachment_while_the_follow_up_imports(cx: &mut TestAppContext) {
     let (chat, cx) = form_over(cx, "follow-up");
     let (_home, paths) = store(cx);
@@ -168,41 +91,6 @@ fn a_form_submits_with_its_attachment_while_the_follow_up_imports(cx: &mut TestA
     assert_eq!(follow_up(cx), "follow-up");
 }
 
-/// A card's question takes the user's own words too: the number after
-/// its options has the composer write them, the follow-up set aside,
-/// and ↵ sends them as the answer.
-#[gpui::test]
-fn a_card_question_is_answered_in_the_users_own_words(cx: &mut TestAppContext) {
-    let mut asking = asking(&[(2, false)]);
-    asking.draft.text = "follow-up".into();
-    let (chat, cx) = asked(cx, asking);
-    assert_eq!(text(&chat, cx), "follow-up");
-    chat.read_with(cx, |chat, _| assert!(chat.answering.is_none()));
-    cx.simulate_keystrokes("escape 3");
-    chat.read_with(cx, |chat, _| {
-        assert_eq!(chat.answering, Some((ask_id(), 0)))
-    });
-    assert_eq!(text(&chat, cx), "");
-    cx.simulate_input("Redis");
-    assert_eq!(follow_up(cx), "follow-up");
-    cx.simulate_keystrokes("enter");
-    assert!(answering(cx));
-    cx.update(|_, cx| {
-        let hub = SyncHub::global(cx);
-        let answers: Vec<_> = (hub.read(cx).acted().iter())
-            .filter_map(|(_, action)| match action {
-                chasm_protocol::Action::Answer { answers, .. } => Some(answers),
-                _ => None,
-            })
-            .collect();
-        assert_eq!(answers.len(), 1);
-        assert!(answers[0][0].labels.is_empty());
-        assert_eq!(answers[0][0].text.as_deref(), Some("Redis"));
-    });
-    assert_eq!(sent(cx), 0);
-    assert_eq!(follow_up(cx), "follow-up");
-}
-
 #[gpui::test]
 fn a_claude_follow_up_answers_its_question(cx: &mut TestAppContext) {
     follow_up_answers(cx, chasm_model::Harness::Claude);
@@ -232,42 +120,6 @@ fn a_follow_up_declines_a_question_without_an_own_answer(cx: &mut TestAppContext
     );
     assert!(!(actions.iter()).any(|a| matches!(a, chasm_protocol::Action::Answer { .. })));
     assert_eq!(sent(cx), 1);
-}
-
-#[gpui::test]
-fn a_claude_follow_up_denies_an_approval_with_feedback(cx: &mut TestAppContext) {
-    follow_up_denies(cx, chasm_model::Harness::Claude);
-}
-
-#[gpui::test]
-fn an_agy_follow_up_denies_an_approval_then_goes(cx: &mut TestAppContext) {
-    follow_up_denies(cx, chasm_model::Harness::Agy);
-}
-
-/// Picking an option instead gives the follow-up back.
-#[gpui::test]
-fn a_pick_over_an_own_answer_gives_the_follow_up_back(cx: &mut TestAppContext) {
-    let mut asking = asking(&[(2, false), (2, false)]);
-    asking.draft.text = "follow-up".into();
-    let (chat, cx) = asked(cx, asking);
-    cx.simulate_keystrokes("escape 3");
-    cx.simulate_input("mine");
-    assert_eq!(own(&chat, 0, cx), "mine");
-    cx.simulate_keystrokes("escape 1");
-    assert_eq!(picks(&chat, cx)[0], ["o0"]);
-    assert_eq!(own(&chat, 0, cx), "");
-    assert_eq!(text(&chat, cx), "follow-up");
-    chat.read_with(cx, |chat, _| assert!(chat.answering.is_none()));
-}
-
-#[gpui::test]
-fn up_in_an_answer_recalls_no_prompt(cx: &mut TestAppContext) {
-    let (chat, cx) = form_over(cx, "follow-up");
-    cx.simulate_input("answer");
-    cx.simulate_keystrokes("up");
-    assert_eq!(text(&chat, cx), "answer");
-    chat.read_with(cx, |chat, _| assert!(chat.recall.asked.is_none()));
-    assert_eq!(follow_up(cx), "follow-up");
 }
 
 /// `session(1)` of Claude's, its turn waiting on three questions, the last

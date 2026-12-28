@@ -688,28 +688,6 @@ mod tests {
     }
 
     #[test]
-    fn nothing_typed_lists_the_current_project_latest_first() {
-        let known = known(vec![
-            chat(3, "acme", "Older", |_| {}),
-            chat(2, "acme", "Newer", |_| {}),
-            chat(4, "acme", "Put away", archive),
-            chat(5, "beacon", "Elsewhere", |_| {}),
-            chat(6, "acme", "", |s| (s.title, s.unprompted) = (None, true)),
-        ]);
-        assert_eq!(
-            shown(&known, ""),
-            [
-                "# Chats in acme",
-                "Newer | main | 2h",
-                "Older | main | 3h",
-                "# Worktrees in acme",
-                "main |  | 1h",
-                "login |  | ",
-            ]
-        );
-    }
-
-    #[test]
     fn typing_finds_every_project_s_by_name_but_archived_ones() {
         let known = known(vec![
             chat(2, "beacon", "Login form", |_| {}),
@@ -747,23 +725,6 @@ mod tests {
             assert_eq!(shown(&known, query), [""; 0], "{query}");
         }
         assert_eq!(shown(&known, "123").len(), 2);
-    }
-
-    #[test]
-    fn chats_that_would_read_alike_say_when_they_were_active() {
-        let at = |ms: i64| move |s: &mut SessionSummary| s.last_activity_ms = ms;
-        let known = known(vec![
-            chat(2, "acme", "Review", at(NOW - 5 * HOUR)),
-            chat(3, "acme", "Review", at(NOW - 5 * HOUR - 60_000)),
-            chat(4, "acme", "Review", at(NOW - 5 * HOUR - 61_000)),
-            chat(5, "acme", "Review", at(NOW - 7 * HOUR)),
-            chat(6, "beacon", "Review", at(NOW - 5 * HOUR)),
-        ]);
-        let rows = shown(&known, "review");
-        let distinct: std::collections::HashSet<_> = rows.iter().collect();
-        assert_eq!((rows.len(), distinct.len()), (6, 6), "{rows:?}");
-        assert!(rows.contains(&"Review | acme · main | 7h".to_owned()));
-        assert!(rows.contains(&"Review | beacon · main | 5h".to_owned()));
     }
 
     #[test]

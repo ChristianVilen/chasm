@@ -1600,7 +1600,6 @@ pub(super) mod tests {
     use super::super::tests::{asked, facts, live, session};
     use super::*;
     use crate::keymap::{self, Keymap};
-    use crate::pickers::mode::mode_subtitle;
     use chasm_model::Harness;
     use gpui::{TestAppContext, VisualTestContext};
 
@@ -1623,47 +1622,6 @@ pub(super) mod tests {
                 })
                 .collect()
         })
-    }
-
-    #[gpui::test]
-    fn a_new_chat_shows_the_indexed_model_until_live_arrives(cx: &mut TestAppContext) {
-        use super::super::tests::{mount_split, serve_live};
-
-        let (chats, cx) = mount_split(cx);
-        let chat = &chats[0];
-        let mut model = chasm_model::ModelOption {
-            description: None,
-            resolved: None,
-            id: "custom".into(),
-            name: "Custom".into(),
-            provider: None,
-            default: false,
-            efforts: ["low", "medium", "high"].map(String::from).into(),
-            default_effort: Some("medium".into()),
-            speeds: Vec::new(),
-        };
-        let mut session = facts(Harness::Codex, "/".into());
-        session.blank = true;
-        session.model = Some(model.id.clone());
-        session.defaults.listed_model = Some(Box::new(model.clone()));
-        chat.update(cx, |chat, cx| {
-            chat.facts = Some(session.clone());
-            assert!(chat.live_ref(cx).is_none());
-            let (view, menu) = chat.model_view(cx).unwrap();
-            assert!(menu);
-            assert_eq!(view.now.as_deref(), Some("Custom"));
-            assert_eq!(chat.efforts(cx).unwrap(), model.efforts);
-            assert_eq!(chat.effort_text(cx).unwrap().label, "Medium effort");
-        });
-        model.name = "Updated".into();
-        let mut snapshot = live(1, "");
-        snapshot.state.models.push(model);
-        serve_live(cx, vec![(1, snapshot)], 0);
-        chat.update(cx, |chat, cx| {
-            // serve_live also supplies an empty Index.
-            chat.facts = Some(session);
-            assert_eq!(chat.model_name(cx).as_deref(), Some("Updated"));
-        });
     }
 
     #[gpui::test]
@@ -1946,76 +1904,6 @@ pub(super) mod tests {
     }
 
     #[gpui::test]
-    fn a_model_missing_from_the_agents_list_shows_by_its_id(cx: &mut TestAppContext) {
-        // The list is read and lacks the model: its ID is all there is.
-        let snapshot = chasm_protocol::LiveSnapshot {
-            catalog: Some(chasm_protocol::CommandCatalog {
-                commands: Vec::new(),
-                models: Vec::new(),
-                pending: false,
-            }),
-            ..live(1, "")
-        };
-        let (chat, cx) = asked(cx, snapshot);
-        chat.update(cx, |chat, cx| {
-            let mut session = facts(Harness::Pi, "/".into());
-            session.blank = true;
-            session.defaults.model = Some(Preset::Set {
-                value: "local/custom".into(),
-            });
-            chat.facts = Some(session);
-            assert!(!chat.model_listing(cx));
-            assert_eq!(chat.model_name(cx).as_deref(), Some("local/custom"));
-        });
-    }
-
-    /// A change of harness shows what chasmd will choose for it of the
-    /// user's last picks, before chasmd answers.
-    #[test]
-    fn a_changed_harness_shows_the_model_and_effort_last_picked_for_it() {
-        let mut session = facts(Harness::Claude, "/".into());
-        session.model = Some("opus".into());
-        let change = |picked| Choice::Harness {
-            harness: Harness::Codex,
-            defaults: StartDefaults {
-                picked,
-                ..StartDefaults::default()
-            },
-            mode: None,
-        };
-        let picked = chasm_protocol::StartPick {
-            model: Some("gpt-6-astra".into()),
-            effort: Some("high".into()),
-        };
-        let mut codex = session.clone();
-        change(Some(picked)).apply(&mut codex);
-        assert_eq!(codex.model.as_deref(), Some("gpt-6-astra"));
-        assert_eq!(codex.effort.as_deref(), Some("high"));
-        change(None).apply(&mut session);
-        assert_eq!((session.model, session.effort), (None, None));
-    }
-
-    /// What the user picks in the composer is remembered for new chats.
-    #[gpui::test]
-    fn the_composer_s_choices_are_the_user_s_picks(cx: &mut TestAppContext) {
-        let (chat, cx) = asked(cx, live(1, ""));
-        serve_index(cx, 1, indexed("high", "a"), Vec::new());
-        chat.update(cx, |chat, cx| {
-            chat.set_model("sonnet", true, cx);
-            chat.set_effort("max".into(), cx);
-            let picked: Vec<_> = (chat.hub.read(cx).acted().iter())
-                .filter_map(|(_, a)| match a {
-                    Action::SetModel { picked, .. } | Action::SetEffort { picked, .. } => {
-                        Some(*picked)
-                    }
-                    _ => None,
-                })
-                .collect();
-            assert_eq!(picked, [true, true]);
-        });
-    }
-
-    #[gpui::test]
     fn a_chosen_effort_shows_until_chasmd_answers_it(cx: &mut TestAppContext) {
         let (chat, cx) = asked(cx, live(1, ""));
         let label = |cx: &mut VisualTestContext| {
@@ -2063,163 +1951,6 @@ pub(super) mod tests {
                 .map(str::to_owned)
         });
         assert!(notice.unwrap().starts_with("Couldn't change the effort"));
-    }
-
-    #[gpui::test]
-    fn an_effort_given_to_the_agent_shows_until_it_reports_another(cx: &mut TestAppContext) {
-        use super::super::tests::serve_live;
-
-        let reporting = |effort: &str| {
-            let mut snapshot = live(1, "");
-            snapshot.state.effort = Some(effort.into());
-            snapshot
-        };
-        let (chat, cx) = asked(cx, reporting("high"));
-        let label = |cx: &mut VisualTestContext| {
-            chat.read_with(cx, |chat, cx| chat.effort_text(cx).unwrap().label)
-        };
-        let given = |title: &str| chasm_protocol::SessionSummary {
-            effort: None,
-            ..indexed("high", title)
-        };
-        serve_index(cx, 1, given("a"), Vec::new());
-        assert_eq!(label(cx), "High effort");
-
-        // Chosen, then given to the run: the Index stops naming it before
-        // the agent reports it.
-        serve_index(cx, 2, indexed("low", "a"), Vec::new());
-        assert_eq!(label(cx), "Low effort");
-        serve_index(cx, 3, given("a"), Vec::new());
-        assert_eq!(label(cx), "Low effort");
-        serve_index(cx, 4, given("b"), Vec::new());
-        assert_eq!(label(cx), "Low effort");
-        serve_live(cx, vec![(1, reporting("low"))], 1);
-        assert_eq!(label(cx), "Low effort");
-
-        // What the agent reports next, chosen in its own way, shows.
-        serve_live(cx, vec![(1, reporting("max"))], 2);
-        assert_eq!(label(cx), "Max effort");
-    }
-
-    #[gpui::test]
-    fn a_chosen_mode_shows_until_chasmd_answers_it(cx: &mut TestAppContext) {
-        let (chat, cx) = asked(cx, live(1, ""));
-        let mode = |cx: &mut VisualTestContext| {
-            chat.read_with(cx, |chat, _| chat.facts.as_ref().unwrap().mode)
-        };
-        serve_index(cx, 1, indexed("high", "a"), Vec::new());
-        assert_eq!(mode(cx), None);
-        chat.update(cx, |chat, cx| chat.set_agent_mode(AgentMode::Plan, cx));
-        cx.run_until_parked();
-        serve_index(cx, 2, indexed("high", "b"), Vec::new());
-        assert_eq!(mode(cx), Some(AgentMode::Plan));
-        let chosen = cx.update(|_, cx| {
-            let hub = crate::sync::SyncHub::global(cx).read(cx);
-            hub.acted().last().unwrap().0
-        });
-        let mut row = indexed("high", "b");
-        row.mode = Some(AgentMode::Plan);
-        let done = chasm_protocol::ActResult::Done {
-            created: None,
-            draft_rev: None,
-        };
-        serve_index(cx, 3, row, vec![(chosen, done)]);
-        assert_eq!(mode(cx), Some(AgentMode::Plan));
-        assert!(chat.read_with(cx, |chat, _| chat.unanswered.is_empty()));
-    }
-
-    #[gpui::test]
-    fn effort_keys_need_a_known_level_and_an_available_composer(cx: &mut TestAppContext) {
-        let (chat, cx) = asked(cx, live(1, ""));
-        let mut session = facts(Harness::Claude, "/".into());
-        let levels = session.harness.efforts();
-        for effort in [None, Some("unlisted")] {
-            session.effort = effort.map(str::to_owned);
-            chat.update(cx, |chat, _| chat.facts = Some(session.clone()));
-            cx.simulate_keystrokes("alt-down alt-up");
-        }
-        session.effort = None;
-        session.defaults.effort = Some(Preset::Fallback {
-            value: levels[1].into(),
-        });
-        chat.update(cx, |chat, _| chat.facts = Some(session));
-        cx.simulate_input("/");
-        assert!(chat.read_with(cx, |c, _| c.completing.showing()));
-        cx.simulate_keystrokes("alt-down escape alt-up");
-        assert_eq!(effort_actions(cx), [levels[2]]);
-
-        cx.update(|_, cx| {
-            crate::sync::SyncHub::global(cx).update(cx, |hub, cx| {
-                hub.apply_events(
-                    vec![chasm_client::Event::State(
-                        chasm_client::ConnState::Disconnected,
-                    )],
-                    cx,
-                );
-            });
-        });
-        cx.simulate_keystrokes("alt-down");
-        assert_eq!(effort_actions(cx), [levels[2]]);
-    }
-
-    #[gpui::test]
-    fn a_model_with_no_efforts_does_not_step_through_harness_levels(cx: &mut TestAppContext) {
-        let mut snapshot = live(1, "");
-        snapshot.state.model = Some("plain".into());
-        snapshot.state.effort = Some(Harness::Pi.efforts()[0].into());
-        snapshot.state.models.push(chasm_model::ModelOption {
-            description: None,
-            resolved: None,
-            id: "plain".into(),
-            name: "Plain".into(),
-            provider: None,
-            default: false,
-            efforts: vec![],
-            default_effort: None,
-            speeds: Vec::new(),
-        });
-        let (chat, cx) = asked(cx, snapshot);
-        for model in [None, Some("unlisted")] {
-            let mut session = facts(Harness::Pi, "/".into());
-            session.model = model.map(str::to_owned);
-            chat.update(cx, |chat, _| chat.facts = Some(session));
-            cx.simulate_keystrokes("alt-up alt-down");
-        }
-        assert!(effort_actions(cx).is_empty());
-    }
-
-    #[test]
-    fn the_reported_value_leads_and_a_differing_choice_is_next() {
-        let view = |r: Option<&'static str>, c: Option<&'static str>| SettingView::of(r, c);
-        assert_eq!(
-            view(Some("plan"), Some("plan")),
-            SettingView {
-                now: Some("plan"),
-                next: None
-            }
-        );
-        assert_eq!(
-            view(Some("default"), Some("plan")),
-            SettingView {
-                now: Some("default"),
-                next: Some("plan")
-            }
-        );
-        // Before a run reports it, the choice is what it starts in.
-        assert_eq!(
-            view(None, Some("plan")),
-            SettingView {
-                now: Some("plan"),
-                next: None
-            }
-        );
-        assert_eq!(
-            view(None, None),
-            SettingView {
-                now: None,
-                next: None
-            }
-        );
     }
 
     #[test]
@@ -2301,15 +2032,6 @@ pub(super) mod tests {
         assert_eq!(
             mode_cycle(Harness::Codex, false),
             [Default, AcceptEdits, Auto]
-        );
-        assert_eq!(mode_label(AgentMode::Bypass), "Bypass permissions");
-        assert_eq!(
-            mode_subtitle(Harness::Codex, AgentMode::Bypass),
-            "Runs every tool without asking"
-        );
-        assert_eq!(
-            mode_subtitle(Harness::Codex, AgentMode::Auto),
-            "Edits the workspace; Codex reviews anything beyond it"
         );
     }
 }

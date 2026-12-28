@@ -190,8 +190,6 @@ fn ring(percent: u8, tone: Rgba) -> impl IntoElement {
     canvas(
         |_, _, _| {},
         move |bounds: Bounds<Pixels>, _, window: &mut Window, cx: &mut App| {
-            #[cfg(test)]
-            tests::PAINTS.with(|n| n.set(n.get() + 1));
             let side = bounds.size.width.min(bounds.size.height);
             let square = Bounds::centered_at(bounds.center(), gpui::size(side, side));
             let circle = |color: Rgba| {
@@ -250,8 +248,6 @@ fn arc_svg(side: Pixels, percent: u8) -> SharedString {
 }
 
 fn build_arc_svg(side: f32, percent: u8) -> SharedString {
-    #[cfg(test)]
-    tests::BUILDS.with(|n| n.set(n.get() + 1));
     let center = side / 2.;
     let radius = (side - RING_STROKE) / 2.;
     let circumference = TAU * radius;
@@ -443,17 +439,5 @@ pub(crate) fn ktok(n: u64) -> String {
         500..999_500 => format!("{}k", (n + 500) / 1_000),
         999_500..999_950_000 => tenths(100_000, "M"),
         _ => tenths(100_000_000, "B"),
-    }
-}
-
-#[cfg(test)]
-pub(super) mod tests {
-    use std::cell::Cell;
-
-    thread_local! {
-        /// Context rings painted on this thread.
-        pub static PAINTS: Cell<usize> = const { Cell::new(0) };
-        /// Ring arc SVGs built on this thread.
-        pub static BUILDS: Cell<usize> = const { Cell::new(0) };
     }
 }

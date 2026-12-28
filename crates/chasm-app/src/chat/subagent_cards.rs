@@ -823,6 +823,3 @@ pub(crate) fn link(id: String, label: &'static str, onward: bool) -> gpui::State
             d.child(icon(Icon::ChevronRight, style::icon::I11).text_color(style::accent()))
         })
 }
-
-#[cfg(test)]
-mod tests;

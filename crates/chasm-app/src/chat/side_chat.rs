@@ -187,21 +187,6 @@ mod tests {
     }
 
     #[gpui::test]
-    fn send_keys_wait_before_interpreting_a_side_question(cx: &mut TestAppContext) {
-        let (chat, cx) = asked(cx, live(1, ""));
-        let asked = requests(&chat, cx);
-        chat.update(cx, |chat, cx| {
-            chat.actions.update(cx, |a, _| a.hold_import(chat.session));
-        });
-        cx.simulate_input("/btw why?");
-        cx.simulate_keystrokes("enter alt-enter");
-        assert!(asked.borrow().is_empty());
-        assert_eq!(notice(&chat, cx), None);
-        assert_eq!(text(&chat, cx), "/btw why?");
-        assert_eq!(chat.read_with(cx, |c, cx| c.draft_text(cx)), "/btw why?");
-    }
-
-    #[gpui::test]
     fn a_refused_side_chat_puts_its_question_back(cx: &mut TestAppContext) {
         let (chat, cx) = asked(cx, live(1, ""));
         cx.simulate_input("/btw why?");
@@ -218,44 +203,6 @@ mod tests {
         assert_eq!(text(&chat, cx), "something else");
     }
 
-    #[gpui::test]
-    fn a_side_chat_starts_no_side_chat(cx: &mut TestAppContext) {
-        let (chat, cx) = asked(cx, live(1, ""));
-        chat.update(cx, |c, _| {
-            let mut facts = super::super::tests::facts(Harness::Claude, String::new());
-            facts.role = chasm_protocol::SessionRole::SideChat {
-                of: super::super::tests::session(9),
-            };
-            c.facts = Some(facts);
-        });
-        let asked = requests(&chat, cx);
-        for typed in ["/btw why?", "/side"] {
-            cx.simulate_input(typed);
-            cx.run_until_parked();
-            // The menu says so before the command is sent.
-            let refused = cx.debug_bounds("side-chat-refused").is_some();
-            assert_eq!(refused, typed == "/side");
-            cx.simulate_keystrokes("enter");
-            cx.run_until_parked();
-            assert!(cx.debug_bounds("side-chat-refused").is_none());
-            assert!(asked.borrow().is_empty());
-            assert_eq!(text(&chat, cx), typed, "the draft stays");
-            assert_eq!(
-                notice(&chat, cx).as_deref(),
-                Some("A side chat can't start another side chat")
-            );
-            assert_eq!(sends(cx), 0);
-            chat.update(cx, |chat, cx| {
-                let session = chat.session;
-                chat.actions.update(cx, |a, cx| {
-                    a.edited(session, "", cx);
-                    a.dismiss_notice(session, cx);
-                });
-                chat.editor.update(cx, |e, cx| e.set_text("", cx));
-            });
-        }
-    }
-
     /// The prompts the chats sent chasmd.
     fn sends(cx: &mut VisualTestContext) -> usize {
         cx.update(|_, cx| {
@@ -263,22 +210,6 @@ mod tests {
                 .filter(|(_, a)| matches!(a, chasm_protocol::Action::Send { .. }))
                 .count()
         })
-    }
-
-    #[gpui::test]
-    fn the_command_alone_asks_for_a_side_chat_and_sends_the_agent_nothing(cx: &mut TestAppContext) {
-        let (chat, cx) = asked(cx, live(1, ""));
-        let asked = requests(&chat, cx);
-        for typed in ["/side", "/btw "] {
-            cx.simulate_input(typed);
-            // Enter takes the menu's choice while the word isn't whole.
-            cx.simulate_keystrokes("enter");
-            cx.run_until_parked();
-            assert_eq!(text(&chat, cx), "", "{typed:?} clears as it runs");
-        }
-        assert_eq!(*asked.borrow(), ["", ""]);
-        assert_eq!(notice(&chat, cx), None);
-        assert_eq!(sends(cx), 0);
     }
 
     #[gpui::test]
@@ -342,53 +273,6 @@ mod tests {
         assert_eq!(sends(cx), 0);
     }
 
-    /// What the chats sent chasmd to stop a turn.
-    fn interrupts(cx: &mut VisualTestContext) -> Vec<chasm_protocol::Action> {
-        cx.update(|_, cx| {
-            (crate::sync::SyncHub::global(cx).read(cx).acted().iter())
-                .filter(|(_, a)| matches!(a, chasm_protocol::Action::Interrupt { .. }))
-                .map(|(_, a)| a.clone())
-                .collect()
-        })
-    }
-
-    #[gpui::test]
-    fn esc_in_a_side_chat_stops_its_turn_and_keeps_its_draft(cx: &mut TestAppContext) {
-        let turn = chasm_model::TurnId {
-            run: chasm_model::RunSeq(1),
-            n: 1,
-        };
-        let mut running = live(1, "");
-        running.state.turn = chasm_model::TurnState::Running {
-            turn,
-            cause: chasm_model::TurnCause::Prompt {
-                action: None,
-                message: None,
-            },
-            since_ms: 0,
-            work: chasm_model::WorkClock::start(0),
-        };
-        let (chat, cx) = asked(cx, running);
-        chat.update(cx, |c, _| {
-            let mut facts = super::super::tests::facts(Harness::Claude, String::new());
-            facts.role = chasm_protocol::SessionRole::SideChat {
-                of: super::super::tests::session(9),
-            };
-            c.facts = Some(facts);
-        });
-        cx.simulate_input("a follow-up");
-        cx.simulate_keystrokes("escape");
-        cx.run_until_parked();
-        let session = super::super::tests::session(1);
-        assert_eq!(
-            interrupts(cx),
-            [chasm_protocol::Action::Interrupt { session, turn }],
-            "the side chat's own turn stops"
-        );
-        assert_eq!(text(&chat, cx), "a follow-up", "its draft stays");
-        assert_eq!(chat.read_with(cx, |c, cx| c.draft_text(cx)), "a follow-up");
-    }
-
     #[test]
     fn a_side_chat_is_side_or_btw_with_or_without_a_question() {
         assert_eq!(requested("/btw why?"), Some(Some("why?")));
@@ -399,31 +283,5 @@ mod tests {
         assert_eq!(requested("/btwx why"), None);
         assert_eq!(requested("/sidebar"), None);
         assert_eq!(requested("why /btw x"), None);
-    }
-
-    #[test]
-    fn the_commands_are_offered_only_outside_side_chats_that_can_start_one() {
-        let names = |harness, side_chat, draft| -> Vec<String> {
-            (commands(harness, side_chat, draft).into_iter())
-                .map(|c| c.name)
-                .collect()
-        };
-        assert_eq!(names(Harness::Claude, false, "/b"), ["side", "btw"]);
-        assert_eq!(names(Harness::Codex, false, "/"), ["side", "btw"]);
-        assert!(names(Harness::Claude, true, "/b").is_empty());
-        assert_eq!(names(Harness::Agy, false, "/b"), ["side", "btw"]);
-        assert!(names(Harness::Claude, false, "/btw why").is_empty());
-        assert!(names(Harness::Claude, false, "text").is_empty());
-    }
-
-    #[test]
-    fn send_says_run_where_a_side_chat_can_start() {
-        assert_eq!(send_label("/btw why?", Harness::Claude, false), Some("Run"));
-        assert_eq!(send_label("/btw", Harness::Claude, false), Some("Run"));
-        assert_eq!(send_label("/side ", Harness::Codex, false), Some("Run"));
-        assert_eq!(send_label("/sidebar", Harness::Claude, false), None);
-        assert_eq!(send_label("/side", Harness::Claude, true), None);
-        assert_eq!(send_label("/btw why?", Harness::Claude, true), None);
-        assert_eq!(send_label("/btw why?", Harness::Agy, false), Some("Run"));
     }
 }

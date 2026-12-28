@@ -326,20 +326,6 @@ impl Commits {
         let commit = self.find(place, text)?;
         Some(commit_link(commit, place.1.clone(), chat.clone()))
     }
-
-    /// Makes every answer stale, as time passing does.
-    #[cfg(test)]
-    fn age(&self) {
-        for answer in self
-            .0
-            .borrow_mut()
-            .known
-            .values_mut()
-            .flat_map(HashMap::values_mut)
-        {
-            answer.at -= FOUND_FRESH;
-        }
-    }
 }
 
 /// Opens `commit` in the changes panel, with its menu on a right-click.

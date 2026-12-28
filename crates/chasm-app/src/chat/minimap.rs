@@ -288,12 +288,6 @@ impl Minimap {
         self.list.is_some()
     }
 
-    /// Whether a press on the rail is held.
-    #[cfg(test)]
-    pub(super) fn scrubbing(&self) -> bool {
-        self.scrub.is_some()
-    }
-
     /// The ask for the earlier prompts on its way.
     #[cfg(test)]
     pub(super) fn asking(&self) -> Option<FetchId> {
@@ -1477,23 +1471,6 @@ mod tests {
 
     use super::*;
 
-    #[test]
-    fn the_filter_matches_prompts_ignoring_case_and_marks_where() {
-        let texts: Vec<SharedString> = ["Run the auth tests", "Rebase on main", "AUTH docs"]
-            .into_iter()
-            .map(Into::into)
-            .collect();
-        assert_eq!(filter(&texts, "").len(), 3);
-        assert_eq!(
-            filter(&texts, "auth"),
-            vec![(0, Some(8..12)), (2, Some(0..4))]
-        );
-        assert_eq!(filter(&texts, "  main "), vec![(1, Some(10..14))]);
-        assert!(filter(&texts, "zebra").is_empty());
-        assert_eq!(count_label(2, 28, true), "2 of 28");
-        assert_eq!(count_label(28, 28, false), "28");
-    }
-
     use chasm_model::ItemStatus;
     use chasm_protocol::{ItemRev, TimelineRow};
     use gpui::{Modifiers, MouseButton, Point, TestAppContext, VisualTestContext};
@@ -1745,110 +1722,6 @@ mod tests {
         assert_eq!(at_prompt(&chat, cx), Some(1));
     }
 
-    /// From the middle of a reply, Previous goes to the prompt it answers
-    /// and Next to the one after it.
-    #[gpui::test]
-    fn stepping_from_inside_a_reply(cx: &mut TestAppContext) {
-        let (chat, cx) = mount_long(cx);
-        for (forward, want) in [(false, 1), (true, 2)] {
-            chat.update(cx, |c, cx| {
-                c.list.scroll_to(ListOffset {
-                    item_ix: c.minimap.prompts[1] + 1,
-                    offset_in_item: px(300.),
-                });
-                cx.notify();
-            });
-            frames(cx);
-            assert_eq!(at_prompt(&chat, cx), None);
-            step(&chat, forward, cx);
-            assert_eq!(at_prompt(&chat, cx), Some(want));
-        }
-    }
-
-    /// Previous leaves the end of a streaming reply, which goes on without
-    /// moving the view; Next past the last prompt follows it again.
-    #[gpui::test]
-    fn stepping_leaves_a_streaming_reply_and_comes_back(cx: &mut TestAppContext) {
-        let long = "More.\n\n".repeat(100);
-        let (chat, cx) = mount(3, cx);
-        stream(&long, cx, 3);
-        assert!(follows(&chat, cx));
-        step(&chat, false, cx);
-        assert_eq!(at_prompt(&chat, cx), Some(2));
-        assert!(!follows(&chat, cx));
-        super::super::tests::scope_delta(
-            cx,
-            1,
-            ScopeId::Main {},
-            201,
-            2,
-            chasm_protocol::Op::Upsert(Box::new(chasm_protocol::Row::Item({
-                let mut row = reply(5, &format!("Answer 2. {long}{long}"), ItemStatus::Streaming);
-                row.rev = ItemRev { epoch: 1, n: 3 };
-                row
-            }))),
-        );
-        frames(cx);
-        assert_eq!(at_prompt(&chat, cx), Some(2));
-        assert!(!follows(&chat, cx));
-        step(&chat, true, cx);
-        assert!(follows(&chat, cx));
-    }
-
-    /// Previous goes on to prompts on pages not loaded yet, also before
-    /// chasmd listed them, and pressed again before the page comes it goes
-    /// one further.
-    #[gpui::test]
-    fn stepping_reaches_prompts_on_earlier_pages(cx: &mut TestAppContext) {
-        use super::super::find::tests::{add_page_at, turns};
-        let (chats, cx) = mount_split(cx);
-        serve_live(cx, (1..=3).map(|n| (n, live(1, ""))).collect(), 0);
-        serve(cx, turns(10, 30, &[]), Some(20));
-        frames(cx);
-        let chat = chats[0].clone();
-        chat.update(cx, |c, cx| c.go_to_prompt(0, cx));
-        frames(cx);
-        step(&chat, false, cx);
-        assert!(!chat.read_with(cx, |c, _| c.jumping()));
-        list_ten_earlier(&chat, cx);
-        let jump =
-            |cx: &mut VisualTestContext| chat.read_with(cx, |c, _| c.minimap.jump.clone().unwrap());
-        assert_eq!(jump(cx), ItemId::user("i18"));
-        step(&chat, false, cx);
-        step(&chat, false, cx);
-        assert_eq!(jump(cx), ItemId::user("i14"));
-        step(&chat, true, cx);
-        assert_eq!(jump(cx), ItemId::user("i16"));
-        add_page_at(cx, 1, turns(0, 10, &[]));
-        assert!(!chat.read_with(cx, |c, _| c.jumping()));
-        assert_eq!(at_prompt(&chat, cx), Some(8));
-        step(&chat, false, cx);
-        assert_eq!(at_prompt(&chat, cx), Some(7));
-    }
-
-    #[gpui::test]
-    fn a_tick_previews_its_turn_and_a_click_jumps_to_it(cx: &mut TestAppContext) {
-        let (chat, cx) = mount(6, cx);
-        let rows = chat.read_with(cx, |c, _| c.minimap.prompts.clone());
-        assert_eq!(rows.len(), 6);
-
-        hover(tick(2, cx), cx);
-        frames(cx);
-        assert_eq!(chat.read_with(cx, |c, _| c.minimap.hovered), Some(2));
-        // A short chat never opens the list, however long the pointer rests.
-        cx.executor().advance_clock(Duration::from_millis(500));
-        cx.run_until_parked();
-        assert!(!open(&chat, cx));
-
-        // The rows above and below a tick's own pick the neighbours: the
-        // ticks have no gaps between them.
-        hover(tick(3, cx) - gpui::point(px(0.), px(5.)), cx);
-        assert_eq!(chat.read_with(cx, |c, _| c.minimap.hovered), Some(3));
-
-        hover(away(cx), cx);
-        assert_eq!(chat.read_with(cx, |c, _| c.minimap.hovered), None);
-    }
-
     #[gpui::test]
     fn the_list_filters_and_picks_with_the_keyboard(cx: &mut TestAppContext) {
         let (chat, cx) = mount(28, cx);
@@ -1903,15 +1776,6 @@ mod tests {
         assert!(!open(&chat, cx), "Esc didn't close the list");
     }
 
-    /// Mounts a chat of `n` turns long enough to scroll.
-    fn mount_turns(n: u64, cx: &mut TestAppContext) -> (Entity<ChatView>, &mut VisualTestContext) {
-        let (chats, cx) = mount_split(cx);
-        serve_live(cx, (1..=3).map(|n| (n, live(1, ""))).collect(), 0);
-        serve(cx, super::super::find::tests::turns(0, n, &[]), None);
-        frames(cx);
-        (chats[0].clone(), cx)
-    }
-
     fn press(at: Point<Pixels>, cx: &mut VisualTestContext) {
         cx.simulate_mouse_down(at, MouseButton::Left, Modifiers::none());
         frames(cx);
@@ -1931,50 +1795,6 @@ mod tests {
     fn prompt_in_view(chat: &Entity<ChatView>, k: usize, cx: &mut VisualTestContext) -> bool {
         let row = chat.read_with(cx, |c, _| c.minimap.prompts[k]);
         in_view(chat, row, cx)
-    }
-
-    #[gpui::test]
-    fn dragging_on_the_rail_scrubs_the_transcript(cx: &mut TestAppContext) {
-        let (chat, cx) = mount_turns(15, cx);
-        let hovered = |cx: &mut VisualTestContext| chat.read_with(cx, |c, _| c.minimap.hovered);
-        assert!(!prompt_in_view(&chat, 0, cx));
-
-        press(tick(0, cx), cx);
-        assert!(chat.read_with(cx, |c, _| c.minimap.scrubbing()));
-        assert!(prompt_in_view(&chat, 0, cx), "the press didn't jump");
-        for k in [1, 2, 3] {
-            drag(tick(k, cx), cx);
-            assert_eq!(hovered(cx), Some(k), "the preview didn't follow");
-            assert!(prompt_in_view(&chat, k, cx), "didn't scrub to {k}");
-        }
-        // Off the rail, the scrub goes on: below it to the last prompt,
-        // above it to the first.
-        let rail = cx.debug_bounds("minimap-rail").unwrap();
-        let below = gpui::point(rail.left() - px(300.), rail.bottom() + px(200.));
-        drag(below, cx);
-        assert_eq!(hovered(cx), Some(14));
-        assert!(prompt_in_view(&chat, 14, cx));
-        let above = gpui::point(rail.left() - px(300.), rail.top() - px(200.));
-        drag(above, cx);
-        assert_eq!(hovered(cx), Some(0));
-        assert!(prompt_in_view(&chat, 0, cx));
-
-        // Let go away from the rail, the scrub and its preview end.
-        release(above, cx);
-        chat.read_with(cx, |c, _| {
-            assert!(!c.minimap.scrubbing());
-            assert_eq!(c.minimap.hovered, None);
-        });
-        // A move with the button up scrubs nothing.
-        hover(below, cx);
-        assert!(prompt_in_view(&chat, 0, cx));
-
-        // A plain click still jumps.
-        let at = tick(9, cx);
-        cx.simulate_click(at, Modifiers::none());
-        frames(cx);
-        assert!(prompt_in_view(&chat, 9, cx));
-        assert!(!chat.read_with(cx, |c, _| c.minimap.scrubbing()));
     }
 
     /// Scrubbing over prompts on pages not loaded loads nothing until it

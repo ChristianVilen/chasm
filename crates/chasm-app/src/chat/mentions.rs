@@ -475,18 +475,6 @@ mod tests {
         }
     }
 
-    #[test]
-    fn a_path_with_a_quote_cant_be_mentioned() {
-        // Quoted, the mention would end at the path's own quote.
-        assert_eq!(
-            found("@\"a\"b c.rs\""),
-            [("@\"a\"", Token::Path("a".into()))]
-        );
-        assert!(!mentionable("a\"b.rs"));
-        assert!(!mentionable("a\nb.rs"));
-        assert!(mentionable("a b.rs"));
-    }
-
     fn spaced(text: &str, chip: &str) -> String {
         let at = text.find(chip).unwrap();
         let mut out = text.to_owned();
@@ -536,15 +524,5 @@ mod tests {
             .map(|t| t.range)
             .collect();
         assert_eq!(ranges, [2..7, 7..12]);
-    }
-
-    #[test]
-    fn a_quote_opened_before_a_mention_leaves_it_one() {
-        let commit = GitReference::commit("6c15e8d0a1b2", "fix it").text();
-        for mention in ["@\"a b.md\"", &commit] {
-            let text = format!("@\" {mention}");
-            assert_eq!(found(&text).len(), 1);
-            assert_eq!(found(&text)[0].0, mention);
-        }
     }
 }

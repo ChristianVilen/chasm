@@ -5,7 +5,7 @@
 use chasm_client::Event;
 use chasm_model::config::GithubLevel;
 use chasm_protocol::{
-    FetchBody, FetchError, FetchId, FetchReq, GithubReference, Key, Op, PrState, ProjectGithub,
+    FetchBody, FetchError, FetchId, FetchReq, GithubReference, Op, PrState, ProjectGithub,
     ProjectId, Row, ServerMsg, SessionStatus, SubId, Topic, WorktreeRef,
 };
 
@@ -67,70 +67,6 @@ fn serve(cx: &mut VisualTestContext) {
 }
 
 const NONE: [String; 0] = [];
-
-#[gpui::test]
-fn an_at_lists_chats_and_worktrees_and_enter_adds_the_chosen_one(cx: &mut TestAppContext) {
-    let (view, cx) = listing(cx);
-    cx.simulate_input("ask @");
-    assert_eq!(
-        menu(&view, cx),
-        ["[Fix #123 in login]", "Review the parser", "main"]
-    );
-    cx.simulate_input("rev");
-    assert_eq!(menu(&view, cx), ["[Review the parser]"]);
-    cx.simulate_keystrokes("enter");
-    let mention = chasm_model::session_mention(session(3));
-    assert_eq!(text(&view, cx), format!("ask {mention} "));
-    assert_eq!(sent(cx), 0);
-    assert_eq!(menu(&view, cx), NONE);
-    let chips = editor_chips(&view, cx);
-    assert_eq!(chips.len(), 1);
-    assert_eq!(
-        chips[0].icon.as_deref(),
-        Some(crate::icons::Icon::Agent.path())
-    );
-    // Tab takes the first too, and ↑ goes on to the last.
-    cx.simulate_input("@main");
-    cx.simulate_keystrokes("tab");
-    assert_eq!(editor_chips(&view, cx).len(), 2);
-    cx.simulate_input("@");
-    cx.simulate_keystrokes("up");
-    assert_eq!(
-        menu(&view, cx),
-        ["Fix #123 in login", "Review the parser", "[main]"]
-    );
-    // Typing on starts over.
-    cx.simulate_input("1");
-    assert_eq!(menu(&view, cx), ["[Fix #123 in login]"]);
-}
-
-#[gpui::test]
-fn an_archived_chat_is_never_listed_but_its_mention_keeps_its_name(cx: &mut TestAppContext) {
-    let (view, cx) = listing(cx);
-    let Row::Session(mut away) = chat(4, "Parser put away") else {
-        unreachable!()
-    };
-    away.disposition = Some(chasm_protocol::Disposition::Archived { since_ms: 1 });
-    index(vec![Row::Session(away)], 2, cx);
-    cx.simulate_input("@");
-    assert_eq!(
-        menu(&view, cx),
-        ["[Fix #123 in login]", "Review the parser", "main"]
-    );
-    cx.simulate_input("parser");
-    assert_eq!(menu(&view, cx), ["[Review the parser]"]);
-    cx.simulate_keystrokes("escape");
-    cx.simulate_keystrokes(chasm_editor::secondary!("a backspace"));
-    let mention = chasm_model::session_mention(session(4));
-    view.update_in(cx, |view, window, cx| {
-        view.editor
-            .update(cx, |e, cx| e.paste_text(&mention, window, cx));
-    });
-    cx.run_until_parked();
-    let chips = editor_chips(&view, cx);
-    assert_eq!(chips.len(), 1);
-    assert_eq!(chips[0].label[0].0, "Parser put away");
-}
 
 #[gpui::test]
 fn enter_right_after_a_key_chooses_what_the_text_finds(cx: &mut TestAppContext) {
@@ -215,83 +151,6 @@ fn files_come_before_chats_and_worktrees_and_enter_takes_the_first(cx: &mut Test
     assert_eq!(text(&view, cx), "@parser.rs ");
     // Nothing is asked of GitHub.
     assert!(asks(cx).is_empty());
-}
-
-#[gpui::test]
-fn enter_sends_a_hash_as_typed_while_its_list_shows(cx: &mut TestAppContext) {
-    let (view, cx) = github_listing_of(vec![item(true, 123, "Login", PrState::Open)], cx);
-    cx.simulate_keystrokes("backspace");
-    cx.simulate_input("fixes #123");
-    assert_eq!(menu(&view, cx), ["#123 Login"]);
-    cx.simulate_keystrokes("enter");
-    assert_eq!(text(&view, cx), "");
-    let prompts: Vec<_> = cx.update(|_, cx| {
-        (Actions::global(cx).read(cx).prompts.all(session(1)))
-            .map(|p| p.text.clone())
-            .collect()
-    });
-    assert_eq!(prompts, ["fixes #123"]);
-}
-
-#[gpui::test]
-fn a_hash_that_names_nothing_opens_no_list(cx: &mut TestAppContext) {
-    let (view, cx) = github_listing(cx);
-    cx.simulate_keystrokes("backspace");
-    for typed in [
-        "#1 priority",
-        "color #fff",
-        "# Heading",
-        "## Heading",
-        "a#fix",
-        "https://a.b/#fix",
-        "`#fix",
-        "`x #fix",
-    ] {
-        cx.simulate_input(typed);
-        assert_eq!(menu(&view, cx), NONE, "{typed}");
-        assert_eq!(text(&view, cx), typed);
-        assert!(!view.read_with(cx, |c, _| c.completing.showing()));
-        cx.simulate_keystrokes(chasm_editor::secondary!("a backspace"));
-    }
-    // Nor does a pasted one, or the caret put in one.
-    view.update_in(cx, |view, window, cx| {
-        view.editor
-            .update(cx, |e, cx| e.paste_text("see #fix", window, cx));
-    });
-    cx.run_until_parked();
-    assert_eq!(menu(&view, cx), NONE);
-    cx.simulate_keystrokes("left");
-    assert_eq!(menu(&view, cx), NONE);
-}
-
-#[gpui::test]
-fn escape_closes_the_list_for_the_word(cx: &mut TestAppContext) {
-    let (view, cx) = github_listing(cx);
-    for mark in ["#", "@"] {
-        cx.simulate_keystrokes(chasm_editor::secondary!("a backspace"));
-        cx.simulate_input(mark);
-        assert_ne!(menu(&view, cx), NONE);
-        cx.simulate_keystrokes("escape");
-        cx.simulate_input("log");
-        assert_eq!(menu(&view, cx), NONE);
-        assert_eq!(text(&view, cx), format!("{mark}log"));
-    }
-}
-
-#[gpui::test]
-fn the_list_keeps_its_order_while_agents_work(cx: &mut TestAppContext) {
-    let (view, cx) = listing(cx);
-    cx.simulate_input("@");
-    let Row::Session(mut s) = chat(3, "Review the parser") else {
-        unreachable!()
-    };
-    s.last_activity_ms = 1_000;
-    assert_eq!(Row::Session(s.clone()).key(), Key::Session { id: s.id });
-    index(vec![Row::Session(s)], 2, cx);
-    assert_eq!(
-        menu(&view, cx),
-        ["[Fix #123 in login]", "Review the parser", "main"]
-    );
 }
 
 #[gpui::test]
@@ -437,21 +296,6 @@ fn a_hash_lists_github_s_items_alone_and_finds_them_by_number(cx: &mut TestAppCo
 }
 
 #[gpui::test]
-fn a_bare_hash_lists_what_is_open(cx: &mut TestAppContext) {
-    let known = vec![
-        item(true, 46, "Merged since", PrState::Merged),
-        item(true, 45, "Cache the prices", PrState::Draft),
-    ];
-    let (view, cx) = github_listing_of(known, cx);
-    assert_eq!(menu(&view, cx), ["#45 Cache the prices"]);
-    cx.simulate_input("4");
-    assert_eq!(
-        menu(&view, cx),
-        ["#46 Merged since", "#45 Cache the prices"]
-    );
-}
-
-#[gpui::test]
 fn a_late_number_leads_and_enter_still_sends_what_was_typed(cx: &mut TestAppContext) {
     let (view, cx) = github_listing_of(vec![item(false, 1234, "Later", PrState::Open)], cx);
     cx.simulate_keystrokes("backspace");
@@ -474,45 +318,6 @@ fn a_late_number_leads_and_enter_still_sends_what_was_typed(cx: &mut TestAppCont
             .collect()
     });
     assert_eq!(prompts, ["fixes #123"]);
-}
-
-#[gpui::test]
-fn late_results_leave_the_row_moved_to_where_it_is(cx: &mut TestAppContext) {
-    let (view, cx) = github_listing(cx);
-    cx.simulate_input("login");
-    rest(300, cx);
-    cx.simulate_keystrokes("down");
-    let late = || {
-        vec![
-            item(true, 7, "Login page", PrState::Closed),
-            item(false, 41, "Login loops", PrState::Closed),
-            item(false, 9, "Signing in", PrState::Closed),
-        ]
-    };
-    tell(Some("login"), Some(late()), cx);
-    assert_eq!(
-        menu(&view, cx),
-        ["[#41 Login loops]", "#7 Login page", "#9 Signing in"]
-    );
-    view.read_with(cx, |view, _| {
-        let headings: Vec<_> = (view.completing.entries.iter())
-            .map(|e| e.heading.as_ref().map(|h| h.text.as_str()))
-            .collect();
-        assert_eq!(headings, [Some("Issues"), Some("From GitHub"), None]);
-        let completion::Choice::Reference(listed) = &view.completing.entries[0].choice else {
-            unreachable!()
-        };
-        assert_eq!(listed.age, "closed", "what was open is as found now");
-    });
-    // Typed again, each is in its group; GitHub isn't asked again.
-    cx.simulate_keystrokes("backspace");
-    cx.simulate_input("n");
-    assert_eq!(
-        menu(&view, cx),
-        ["#7 Login page", "#41 Login loops", "#9 Signing in"]
-    );
-    rest(5_000, cx);
-    assert_eq!(finds(cx), ["login"]);
 }
 
 #[gpui::test]

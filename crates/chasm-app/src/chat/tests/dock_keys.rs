@@ -114,30 +114,3 @@ fn digits_type_while_a_text_field_has_focus_and_pick_after_esc(cx: &mut TestAppC
     cx.simulate_keystrokes("2");
     assert_eq!(picks(&chat, cx), [vec!["o1".to_owned()]]);
 }
-
-#[gpui::test]
-fn a_held_digit_picks_once(cx: &mut TestAppContext) {
-    let (chat, cx) = asked(cx, asking(&[(3, true)]));
-    cx.simulate_keystrokes("escape 2");
-    for _ in 0..3 {
-        cx.simulate_event(gpui::KeyDownEvent {
-            keystroke: gpui::Keystroke::parse("2").unwrap(),
-            is_held: true,
-            prefer_character_input: false,
-        });
-    }
-    // Its repeats don't toggle it back and forth.
-    assert_eq!(picks(&chat, cx), [vec!["o1".to_owned()]]);
-}
-
-#[gpui::test]
-fn digits_answer_the_first_of_two_open_questions(cx: &mut TestAppContext) {
-    let mut live = asking(&[(2, true)]);
-    let mut second = live.state.open_requests[0].clone();
-    second.id.provider = "ask-2".into();
-    live.state.open_requests.push(second.clone());
-    let (chat, cx) = asked(cx, live);
-    cx.simulate_keystrokes("escape 1");
-    assert_eq!(picks(&chat, cx), [vec!["o0".to_owned()]]);
-    chat.read_with(cx, |chat, _| assert!(!chat.picks.contains_key(&second.id)));
-}

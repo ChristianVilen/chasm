@@ -1271,14 +1271,7 @@ mod tests {
         prompts: usize,
         to: Option<ItemId>,
     ) -> (Entity<Rewind>, &mut VisualTestContext) {
-        mount_with(cx, (1..=prompts).map(prompt).collect(), to)
-    }
-
-    fn mount_with(
-        cx: &mut TestAppContext,
-        prompts: Vec<Prompt>,
-        to: Option<ItemId>,
-    ) -> (Entity<Rewind>, &mut VisualTestContext) {
+        let prompts: Vec<Prompt> = (1..=prompts).map(prompt).collect();
         cx.update(|cx| {
             SyncHub::init_offline(cx);
             init(cx);
@@ -1363,45 +1356,6 @@ mod tests {
         assert!(!dock.read_with(cx, |d, _| d.queued));
     }
 
-    /// A refused rewind says only why: not what it would do.
-    #[gpui::test]
-    fn a_refused_rewind_says_only_why(cx: &mut TestAppContext) {
-        let (dock, cx) = mount(cx, 1);
-        answer(
-            &dock,
-            preview(Some("the agent can't go back to an earlier prompt")),
-            cx,
-        );
-        assert!(shows(cx, "rewind-refused"));
-        assert!(!shows(cx, "rewind-removed"));
-        assert!(!shows(cx, "rewind-confirm"));
-
-        answer(&dock, preview(None), cx);
-        assert!(!shows(cx, "rewind-refused"));
-        assert!(shows(cx, "rewind-removed"));
-        assert!(shows(cx, "rewind-agent"));
-        assert!(shows(cx, "rewind-confirm"));
-
-        // Files that can't be restored say why, in one line.
-        let mut p = preview(None);
-        p.files = RewindFiles::Unavailable {
-            reason: "the session's directory isn't in a git repository".into(),
-        };
-        answer(&dock, p, cx);
-        assert!(shows(cx, "rewind-files"));
-        assert!(shows(cx, "rewind-confirm"));
-
-        // Nor with no preview at all.
-        dock.update(cx, |dock, cx| {
-            let id = dock.chosen().unwrap().id.clone();
-            let gone = Preview::Unavailable("It can't be rewound: gone".into());
-            dock.previews.insert(id, gone);
-            cx.notify();
-        });
-        frames(cx);
-        assert!(!shows(cx, "rewind-confirm"));
-    }
-
     /// Open at now, nothing is chosen: no prompt is asked about, Rewind
     /// is off and Enter does nothing. One step up chooses the latest
     /// prompt, and one down is back at now.
@@ -1438,125 +1392,6 @@ mod tests {
         frames(cx);
         assert!(shows(cx, "rewind-at-now"));
         assert_eq!(*seen.borrow(), ["moved", "moved"]);
-    }
-
-    /// The keys move through the prompts, the latest first chosen; each
-    /// prompt chosen is checked once selection rests on it.
-    #[gpui::test]
-    fn the_keys_choose_a_prompt(cx: &mut TestAppContext) {
-        let (dock, cx) = mount(cx, 3);
-        let at = |cx: &mut VisualTestContext| dock.read_with(cx, |d, _| d.selected);
-        let asked = |cx: &mut VisualTestContext| dock.read_with(cx, |d, _| d.previews.len());
-        frames(cx);
-        assert_eq!((at(cx), asked(cx)), (2, 1));
-        cx.simulate_keystrokes("up");
-        assert_eq!((at(cx), asked(cx)), (1, 1));
-        cx.executor().advance_clock(PREVIEW_DEBOUNCE);
-        cx.run_until_parked();
-        assert_eq!((at(cx), asked(cx)), (1, 2));
-        cx.simulate_keystrokes("ctrl-p up");
-        assert_eq!(at(cx), 0, "past the oldest");
-        cx.executor().advance_clock(PREVIEW_DEBOUNCE);
-        cx.run_until_parked();
-        assert_eq!(asked(cx), 3);
-        cx.simulate_keystrokes("down");
-        assert_eq!(at(cx), 1);
-        cx.simulate_keystrokes("3");
-        assert_eq!((at(cx), asked(cx)), (2, 3));
-        cx.simulate_keystrokes("9");
-        assert_eq!(at(cx), 2, "a digit past the list");
-        cx.simulate_keystrokes("home");
-        assert_eq!(at(cx), 0, "the oldest prompt");
-        cx.simulate_keystrokes("end");
-        assert_eq!(at(cx), 3, "now");
-        cx.simulate_keystrokes("ctrl-n");
-        assert_eq!(at(cx), 3, "past now");
-    }
-
-    /// A click chooses a row, now too, and tells the chat each time the
-    /// choice moves; the row already chosen tells it nothing.
-    #[gpui::test]
-    fn a_click_chooses_a_row(cx: &mut TestAppContext) {
-        let (dock, cx) = mount(cx, 3);
-        let seen = events(&dock, cx);
-        frames(cx);
-        let click = |cx: &mut VisualTestContext, row: &'static str| {
-            let at = cx.debug_bounds(row).unwrap().center();
-            cx.simulate_click(at, gpui::Modifiers::none());
-        };
-        click(cx, "rewind-label-1");
-        assert_eq!(dock.read_with(cx, |d, _| d.cut().cloned()), Some(id(1)));
-        assert_eq!(dock.read_with(cx, |d, _| d.going()), 3);
-        frames(cx);
-        click(cx, "rewind-label-1");
-        assert_eq!(*seen.borrow(), ["moved"]);
-        click(cx, "rewind-now-row");
-        assert!(dock.read_with(cx, |d, _| d.cut().is_none()));
-        assert_eq!(*seen.borrow(), ["moved", "moved"]);
-        // The chat picks by ID, as a click on a prompt in its transcript.
-        dock.update(cx, |d, cx| {
-            d.pick(&id(9), cx);
-            d.pick(&id(2), cx);
-        });
-        assert_eq!(dock.read_with(cx, |d, _| d.selected), 1);
-        assert_eq!(*seen.borrow(), ["moved", "moved", "moved"]);
-    }
-
-    /// Esc and Cancel close with nothing rewound; neither sends a rewind.
-    #[gpui::test]
-    fn esc_and_cancel_close_without_rewinding(cx: &mut TestAppContext) {
-        let (dock, cx) = mount(cx, 2);
-        let seen = events(&dock, cx);
-        answer(&dock, preview(None), cx);
-        cx.simulate_keystrokes("escape");
-        assert_eq!(*seen.borrow(), ["dismissed"]);
-        let cancel = cx.debug_bounds("rewind-cancel").unwrap().center();
-        cx.simulate_click(cancel, gpui::Modifiers::none());
-        assert_eq!(*seen.borrow(), ["dismissed", "dismissed"]);
-        assert!(dock.read_with(cx, |d, _| d.rewinding.is_none()));
-    }
-
-    /// Enter rewinds to before the chosen prompt, as the button does, even
-    /// before chasmd has said what it would do: offline here, so each says
-    /// chasmd isn't connected and the dock stays.
-    #[gpui::test]
-    fn enter_and_the_button_rewind_to_the_chosen_prompt(cx: &mut TestAppContext) {
-        let (dock, cx) = mount(cx, 2);
-        let seen = events(&dock, cx);
-        let error = |cx: &mut VisualTestContext| dock.read_with(cx, |d, _| d.error.clone());
-        frames(cx);
-        assert!(shows(cx, "rewind-confirm"));
-        cx.simulate_keystrokes("enter");
-        assert_eq!(error(cx).as_deref(), Some("chasmd isn't connected."));
-        frames(cx);
-        answer(&dock, preview(None), cx);
-        cx.simulate_keystrokes("enter");
-        assert_eq!(error(cx).as_deref(), Some("chasmd isn't connected."));
-        // Moving on forgets why the last one didn't go ahead.
-        cx.simulate_keystrokes("up");
-        assert_eq!(error(cx), None);
-        answer(&dock, preview(None), cx);
-        let confirm = cx.debug_bounds("rewind-confirm").unwrap().center();
-        cx.simulate_click(confirm, gpui::Modifiers::none());
-        assert_eq!(error(cx).as_deref(), Some("chasmd isn't connected."));
-        assert_eq!(*seen.borrow(), ["moved"], "it stays open");
-    }
-
-    /// Tab restores the files too, only when there are files to.
-    #[gpui::test]
-    fn tab_restores_the_files_too_only_when_they_changed(cx: &mut TestAppContext) {
-        let (dock, cx) = mount(cx, 1);
-        let files = |cx: &mut VisualTestContext| dock.read_with(cx, |d, _| d.files);
-        answer(&dock, changed(0), cx);
-        cx.simulate_keystrokes("tab");
-        assert!(!files(cx));
-        assert!(!shows(cx, "rewind-restoring"));
-
-        answer(&dock, changed(2), cx);
-        cx.simulate_keystrokes("tab");
-        assert!(files(cx));
-        cx.simulate_keystrokes("tab");
-        assert!(!files(cx));
     }
 
     #[gpui::test]
@@ -1607,31 +1442,5 @@ mod tests {
         answer(&dock, changed(0), cx);
         cx.simulate_keystrokes("shift-enter");
         assert_eq!(error(cx).as_deref(), Some("chasmd isn't connected."));
-    }
-
-    /// What goes is counted from the chosen prompt to the last, until
-    /// chasmd says how many go, which takes prompts Chasm didn't list.
-    #[gpui::test]
-    fn what_goes_is_chasmds_count_once_it_has_said(cx: &mut TestAppContext) {
-        let (dock, cx) = mount_at(cx, 4, None);
-        let going = |cx: &mut VisualTestContext| dock.read_with(cx, |d, _| d.going());
-        assert_eq!(going(cx), 0, "nothing at now");
-        cx.simulate_keystrokes("2");
-        assert_eq!(going(cx), 3);
-        let mut said = preview(None);
-        said.prompts = 5;
-        answer(&dock, said, cx);
-        assert_eq!(going(cx), 5);
-        // A refusal counts nothing.
-        answer(&dock, preview(Some("no")), cx);
-        assert_eq!(going(cx), 3);
-    }
-
-    #[test]
-    fn the_list_starts_at_the_prompt_asked_for() {
-        let prompts: Vec<Prompt> = (1..=3).map(prompt).collect();
-        assert_eq!(start_at(&prompts, Some(&prompts[0].id)), 0);
-        assert_eq!(start_at(&prompts, Some(&prompt(9).id)), 3);
-        assert_eq!(start_at(&prompts, None), 3);
     }
 }

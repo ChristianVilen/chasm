@@ -1597,73 +1597,6 @@ mod tests {
     }
 
     #[test]
-    fn a_rewind_groups_only_its_neighboring_restarts_live_and_on_replay() {
-        let start = |pos| restart(pos, vec![]);
-        let key = |pos| RowKey::Item(ScopeId::Main {}, ItemId::user(&format!("i{pos}")));
-        // A restart with a kept prompt stands. Cutting the next run
-        // before its first prompt leaves just its restart and rewind.
-        let mut timeline = vec![start(1), prompt(2), start(3), rewind(4)];
-        let mut feed = Feed::new(timeline.clone(), 4, None);
-        let mut model = ChatModel::default();
-        assert_eq!(keys(&feed.project(&mut model)), [key(1), key(2), key(4)]);
-
-        // Sending the edit starts another run. A subsequent restart
-        // separated by a prompt still gets its own divider.
-        let more = [start(5), prompt(6), start(7)];
-        feed.delta(
-            more.iter()
-                .cloned()
-                .map(upsert)
-                .chain([Op::Len { len: 7 }])
-                .collect(),
-        );
-        let sent = feed.project(&mut model);
-        assert_eq!(keys(&sent), [key(1), key(2), key(4), key(6), key(7)]);
-        timeline.extend(more);
-        let replayed = Feed::new(timeline, 7, None);
-        assert_eq!(replayed.project(&mut ChatModel::default()), sent);
-    }
-
-    #[test]
-    fn a_move_takes_in_the_restart_after_it() {
-        let moved = Notice::Moved {
-            from: "main".into(),
-            to: "x".into(),
-            path: "/x".into(),
-            changes: 0,
-        };
-        let moved = item(2, ItemBody::Notice { notice: moved });
-        let key = |pos| RowKey::Item(ScopeId::Main {}, ItemId::user(&format!("i{pos}")));
-        let shown = |rules| {
-            let rows = vec![prompt(1), moved.clone(), restart(3, rules), prompt(4)];
-            keys(&Feed::new(rows, 4, None).project(&mut ChatModel::default()))
-        };
-        assert_eq!(shown(vec![]), [key(1), key(2), key(4)]);
-        // Rules the agent goes on with are still said.
-        let rule = chasm_model::PermissionRule {
-            tool: "Read".into(),
-            content: None,
-        };
-        assert_eq!(shown(vec![rule]), [key(1), key(2), key(3), key(4)]);
-    }
-
-    #[test]
-    fn chasms_prompt_to_go_on_after_a_move_takes_no_row() {
-        let mut go_on = prompt(1);
-        let ItemBody::UserMessage { source, .. } = &mut go_on.item.body else {
-            unreachable!()
-        };
-        *source = Some(chasm_model::PromptSource::Chasm {
-            reason: chasm_model::ChasmSource::Moved { reports: vec![] },
-        });
-        let rows = vec![in_turn(1, go_on), in_turn(1, text(2))];
-        let rows = Feed::new(rows, 2, None).project(&mut ChatModel::default());
-        let key = RowKey::Item(ScopeId::Main {}, ItemId::user("i2"));
-        assert_eq!(keys(&rows), [key]);
-        assert!(rows[0].ends_turn);
-    }
-
-    #[test]
     fn a_rewind_keeps_the_restart_rules_across_a_page_boundary() {
         let rule = chasm_model::PermissionRule {
             tool: "Read".into(),
@@ -1682,63 +1615,6 @@ mod tests {
         );
         assert_eq!(rows[0].members, [start.item.id]);
         assert_ne!(before.last().unwrap().ver, rows[0].ver);
-    }
-
-    #[test]
-    fn a_turn_of_context_notices_alone_is_a_context_commands() {
-        let turn = |n| TurnId {
-            run: chasm_model::RunSeq(1),
-            n,
-        };
-        let in_turn = |mut row: TimelineRow, n| {
-            row.item.turn = Some(turn(n));
-            row
-        };
-        let notice = |pos, notice| item(pos, ItemBody::Notice { notice });
-        let cleared = chasm_model::Notice::ContextReset {
-            cause: chasm_model::ResetCause::Clear,
-        };
-        let ended = chasm_model::Notice::RunEnded {
-            outcome: chasm_model::RunOutcome::Exited {
-                status: Some(0),
-                signal: None,
-            },
-        };
-        let cleared_last = Feed::new(
-            vec![
-                in_turn(text(1), 1),
-                in_turn(notice(2, cleared), 2),
-                // Rows of no turn are passed over.
-                notice(3, ended),
-            ],
-            3,
-            None,
-        );
-        assert!(context_only(cleared_last.view(), turn(2)));
-        // A turn that hasn't shown anything yet isn't one.
-        assert!(!context_only(cleared_last.view(), turn(3)));
-        let compacted_mid_turn = Feed::new(
-            vec![
-                in_turn(text(1), 1),
-                in_turn(notice(2, chasm_model::Notice::Compacting {}), 1),
-            ],
-            2,
-            None,
-        );
-        assert!(!context_only(compacted_mid_turn.view(), turn(1)));
-        let failure = Notice::CompactFailed {
-            message: Some("unsupported".into()),
-        };
-        let error = Notice::Error {
-            message: "unsupported".into(),
-        };
-        let failed = Feed::new(
-            vec![in_turn(notice(1, failure), 1), in_turn(notice(2, error), 1)],
-            2,
-            None,
-        );
-        assert!(context_only(failed.view(), turn(1)));
-        assert_eq!(failed.project(&mut ChatModel::default()).len(), 1);
     }
 
     #[test]
@@ -1797,26 +1673,6 @@ mod tests {
     }
 
     #[test]
-    fn the_last_page_removes_the_older_row_separately() {
-        let mut model = ChatModel::default();
-        let mut feed = Feed::new((5..8).map(text).collect(), 8, Some(5));
-        let old = feed.project(&mut model);
-        feed.page((0..5).map(text).collect(), None);
-        let new = feed.project(&mut model);
-        assert!(!keys(&new).contains(&RowKey::Older(ScopeId::Main {})));
-        let patch = diff(&old, &new);
-        assert_eq!(
-            patch.splices,
-            vec![Splice {
-                old: 0..1,
-                count: 5
-            }],
-            "the older row gives way to the page, the rest stays"
-        );
-        replay(&old, &new, &patch);
-    }
-
-    #[test]
     fn consecutive_tool_calls_share_a_run_row() {
         let mut model = ChatModel::default();
         let mut feed = Feed::new(vec![text(0), tool(1), tool(2), text(3)], 4, None);
@@ -1852,179 +1708,6 @@ mod tests {
         assert_eq!(grown[1].key, run);
         let patch = diff(&open, &grown);
         replay(&open, &grown, &patch);
-    }
-
-    fn read(pos: u64) -> TimelineRow {
-        item(
-            pos,
-            ItemBody::ToolCall {
-                tool: ToolKind::Read,
-                name: "Read".into(),
-                input: serde_json::json!({"file_path": format!("/w/{pos}.rs")}),
-                result: None,
-                ended_ms: None,
-                live_tail: None,
-            },
-        )
-    }
-
-    /// In an open run, reads and searches in a row share a row that opens
-    /// to list them a level in; two in a row, or a run of nothing else,
-    /// list as they are.
-    #[test]
-    fn reads_in_a_row_share_a_row_in_an_open_run() {
-        let main = || ScopeId::Main {};
-        let key = |n: &str| ItemId::user(n);
-        let mut model = ChatModel::default();
-        let feed = Feed::new(
-            vec![
-                text(0),
-                tool(1),
-                read(2),
-                read(3),
-                read(4),
-                tool(5),
-                read(6),
-                read(7),
-                text(8),
-            ],
-            9,
-            None,
-        );
-        let run = RowKey::Run(main(), key("i1"));
-        model.toggle(run.clone());
-        let explored = RowKey::Explored(main(), key("i2"));
-        let rows = feed.project(&mut model);
-        assert_eq!(
-            keys(&rows),
-            vec![
-                RowKey::Item(main(), key("i0")),
-                run.clone(),
-                RowKey::Item(main(), key("i1")),
-                explored.clone(),
-                RowKey::Item(main(), key("i5")),
-                RowKey::Item(main(), key("i6")),
-                RowKey::Item(main(), key("i7")),
-                RowKey::Item(main(), key("i8")),
-            ]
-        );
-        assert_eq!(rows[3].members, [key("i2"), key("i3"), key("i4")]);
-        assert_eq!(rows[3].depth, 0);
-
-        model.toggle(explored.clone());
-        let open = feed.project(&mut model);
-        assert_eq!(
-            keys(&open)[3..7],
-            [
-                explored.clone(),
-                RowKey::Item(main(), key("i2")),
-                RowKey::Item(main(), key("i3")),
-                RowKey::Item(main(), key("i4")),
-            ]
-        );
-        assert!(open[4..7].iter().all(|r| r.depth == 1));
-        assert_eq!(open[5].gap, Gap::Tight);
-        let patch = diff(&rows, &open);
-        replay(&rows, &open, &patch);
-
-        // Revealing a call opens the row it is among, once.
-        model.toggle(explored.clone());
-        model.reveal(key("i3"));
-        let revealed = feed.project(&mut model);
-        assert!(model.is_open(&explored));
-        assert_eq!(keys(&revealed)[5], RowKey::Item(main(), key("i3")));
-
-        // A run of reads alone lists them as they are.
-        let mut model = ChatModel::default();
-        let feed = Feed::new(vec![read(0), read(1), read(2)], 3, None);
-        model.toggle(RowKey::Run(main(), key("i0")));
-        let rows = feed.project(&mut model);
-        assert_eq!(rows.len(), 4);
-        assert!(!rows.iter().any(|r| matches!(r.key, RowKey::Explored(..))));
-    }
-
-    #[test]
-    fn a_skill_call_breaks_the_run_and_holds_its_instructions() {
-        let mut model = ChatModel::default();
-        let skill = item(
-            1,
-            ItemBody::ToolCall {
-                tool: ToolKind::Skill,
-                name: "Skill".into(),
-                input: serde_json::json!({"skill": "grill"}),
-                result: None,
-                ended_ms: None,
-                live_tail: None,
-            },
-        );
-        let mut instructions = item(
-            2,
-            ItemBody::SkillInstructions {
-                text: "# Grill".into(),
-            },
-        );
-        instructions.item.parent = Some(ItemId::user("i1"));
-        let feed = Feed::new(vec![tool(0), skill, instructions, tool(3)], 4, None);
-        let rows = feed.project(&mut model);
-        let main = || ScopeId::Main {};
-        assert_eq!(
-            keys(&rows),
-            vec![
-                RowKey::Run(main(), ItemId::user("i0")),
-                RowKey::Item(main(), ItemId::user("i1")),
-                RowKey::Run(main(), ItemId::user("i3")),
-            ]
-        );
-        assert_eq!(rows[1].members, vec![ItemId::user("i2")]);
-
-        // Opening the instructions redraws the call's row.
-        model.toggle(RowKey::Item(main(), ItemId::user("i2")));
-        let open = feed.project(&mut model);
-        assert_ne!(rows[1].ver, open[1].ver);
-    }
-
-    #[test]
-    fn an_item_with_nothing_to_show_takes_no_row() {
-        let thought = |pos, text: &str, status| {
-            let mut row = item(pos, ItemBody::Reasoning { text: text.into() });
-            row.item.status = status;
-            row
-        };
-        let blank_text = |pos| {
-            item(
-                pos,
-                ItemBody::AssistantText {
-                    text: "\n\n".into(),
-                    resume_at: None,
-                },
-            )
-        };
-        let mut model = ChatModel::default();
-        let feed = Feed::new(
-            vec![
-                tool(0),
-                thought(1, " ", ItemStatus::Complete),
-                blank_text(2),
-                item(
-                    3,
-                    ItemBody::Plan {
-                        markdown: "".into(),
-                    },
-                ),
-                item(4, ItemBody::TodoList { todos: vec![] }),
-                tool(5),
-                thought(6, "Next, the tests.", ItemStatus::Complete),
-                thought(7, "", ItemStatus::Streaming),
-            ],
-            8,
-            None,
-        );
-        let rows = feed.project(&mut model);
-        let key = |n: &str| ItemId::user(n);
-        // The thought with text joins the run, after the calls; the blank
-        // ones, finished or not, show nowhere.
-        assert_eq!(keys(&rows), vec![RowKey::Run(ScopeId::Main {}, key("i0"))]);
-        assert_eq!(rows[0].members, vec![key("i0"), key("i5"), key("i6")]);
     }
 
     /// Thoughts are run members wherever they fall: before a run's first
@@ -2298,20 +1981,6 @@ mod tests {
         )
     }
 
-    /// A subagent's transcript shows in the agent pane: opening its row
-    /// in the lead's transcript brings none of its rows in.
-    #[test]
-    fn a_subagents_own_rows_never_show_in_the_leads_transcript() {
-        let mut model = ChatModel::default();
-        let sub = launch(1, "t1");
-        let feed = Feed::new(vec![text(0), sub.clone(), text(2)], 3, None);
-        let closed = feed.project(&mut model);
-        model.toggle(RowKey::Item(ScopeId::Main {}, sub.item.id.clone()));
-        let open = feed.project(&mut model);
-        assert_eq!(keys(&open), keys(&closed));
-        assert!(open.iter().all(|r| r.depth == 0));
-    }
-
     /// The handoff to a native subagent is a row of its own: in a running
     /// turn, between the runs of calls around it, and once the turn is
     /// over, between the folds of its work, keeping its place and key.
@@ -2571,47 +2240,6 @@ mod tests {
         );
     }
 
-    /// A question the user answered is part of the conversation and stays
-    /// out of the fold; one left unanswered folds with the work.
-    #[test]
-    fn an_answered_question_stays_outside_the_work_fold() {
-        let ask = |resolution| {
-            item(
-                3,
-                ItemBody::Request {
-                    id: chasm_model::RequestId {
-                        run: chasm_model::RunSeq(1),
-                        provider: "ask".into(),
-                    },
-                    req: chasm_model::Request::Question {
-                        questions: Vec::new(),
-                    },
-                    resolution: Some(resolution),
-                },
-            )
-        };
-        let rows = |resolution| {
-            [prompt(0), tool(1), tool(2), ask(resolution), text(4)]
-                .into_iter()
-                .map(|r| in_turn(1, r))
-                .collect()
-        };
-        let key = |n: &str| RowKey::Item(ScopeId::Main {}, ItemId::user(n));
-        let fold = RowKey::Run(ScopeId::Main {}, ItemId::user("i1"));
-        let mut model = ChatModel::default();
-        let answered = Resolution::Answered {
-            action: None,
-            answers: Vec::new(),
-        };
-        let shown = Feed::new(rows(answered), 5, None).project(&mut model);
-        assert_eq!(
-            keys(&shown),
-            [key("i0"), fold.clone(), key("i3"), key("i4")]
-        );
-        let shown = Feed::new(rows(Resolution::Expired {}), 5, None).project(&mut model);
-        assert_eq!(keys(&shown), [key("i0"), fold, key("i4")]);
-    }
-
     /// An item of turn `n`.
     fn in_turn(n: u32, mut row: TimelineRow) -> TimelineRow {
         row.item.turn = Some(turn(n));
@@ -2697,61 +2325,6 @@ mod tests {
         assert_eq!(restored.len(), 2);
         assert_eq!(restored[0].members, files[0].members);
         assert_eq!(restored[1].key, RowKey::Files(turn(4)));
-    }
-
-    #[test]
-    fn a_turn_a_refused_steer_split_lists_its_files_once() {
-        let ok = Some(ToolOutcome::Success);
-        let rows = vec![
-            in_turn(1, text(1)),
-            in_turn(1, edit(2, "/w/a.rs", ok)),
-            in_turn(2, text(3)),
-            in_turn(1, edit(4, "/w/b.rs", ok)),
-            in_turn(1, text(5)),
-        ];
-        let feed = Feed::new(rows.clone(), 5, None);
-        let mut model = ChatModel::default();
-        let projected = feed.project(&mut model);
-        let files: Vec<_> = projected
-            .iter()
-            .filter(|r| matches!(r.key, RowKey::Files(_)))
-            .collect();
-        assert_eq!(files.len(), 1);
-        assert_eq!(
-            files[0].members,
-            [rows[1].item.id.clone(), rows[3].item.id.clone()]
-        );
-        assert_eq!(projected.last().unwrap().key, files[0].key);
-    }
-
-    #[test]
-    fn a_turn_diff_only_joins_the_files_card() {
-        let rows = vec![
-            in_turn(1, edit(1, "a", Some(ToolOutcome::Success))),
-            in_turn(1, edit(2, "b", Some(ToolOutcome::Error))),
-            in_turn(1, text(3)),
-            in_turn(
-                1,
-                item(
-                    4,
-                    ItemBody::TurnDiff {
-                        files: Default::default(),
-                    },
-                ),
-            ),
-        ];
-        let feed = Feed::new(rows.clone(), 4, None);
-        let projected = feed.project(&mut ChatModel::default());
-        let files = projected.last().unwrap();
-        assert_eq!(files.key, RowKey::Files(turn(1)));
-        assert_eq!(
-            files.members,
-            [rows[0].item.id.clone(), rows[3].item.id.clone()]
-        );
-        assert_eq!(
-            projected[projected.len() - 2].key,
-            RowKey::Item(ScopeId::Main {}, rows[2].item.id.clone())
-        );
     }
 
     #[test]

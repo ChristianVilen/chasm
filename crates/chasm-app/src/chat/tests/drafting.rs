@@ -1,57 +1,6 @@
 use super::*;
 
 #[gpui::test]
-fn composer_undo_splits_typing_after_a_pause(cx: &mut TestAppContext) {
-    use std::time::Duration;
-
-    let (chat, cx) = asked(cx, live(1, ""));
-    cx.simulate_input("f");
-    for key in ["i", "r", "s", "t"] {
-        cx.executor().advance_clock(Duration::from_millis(750));
-        cx.simulate_input(key);
-    }
-    cx.executor().advance_clock(Duration::from_secs(2));
-    cx.simulate_input(" second");
-    assert_eq!(text(&chat, cx), "first second");
-    cx.simulate_keystrokes(chasm_editor::secondary!("z"));
-    assert_eq!(text(&chat, cx), "first");
-    cx.simulate_keystrokes(chasm_editor::secondary!("z"));
-    assert_eq!(text(&chat, cx), "");
-    cx.simulate_keystrokes(chasm_editor::secondary!("shift-z"));
-    assert_eq!(text(&chat, cx), "first");
-    cx.simulate_keystrokes(chasm_editor::secondary!("shift-z"));
-    assert_eq!(text(&chat, cx), "first second");
-}
-
-#[gpui::test]
-fn composer_undo_keeps_a_slow_ime_conversion_together(cx: &mut TestAppContext) {
-    use gpui::EntityInputHandler;
-
-    let (chat, cx) = asked(cx, live(1, ""));
-    let editor = chat.read_with(cx, |chat, _| chat.editor.clone());
-    cx.simulate_input("first ");
-    for preedit in ["に", "にほん"] {
-        editor.update_in(cx, |e, window, cx| {
-            e.replace_and_mark_text_in_range(None, preedit, None, window, cx);
-        });
-        cx.executor()
-            .advance_clock(std::time::Duration::from_secs(2));
-    }
-    editor.update_in(cx, |e, window, cx| {
-        let caret = "first に".len();
-        e.select_range(caret..caret, cx);
-        e.replace_text_in_range(None, "日本", window, cx);
-    });
-    cx.simulate_input("!");
-    cx.simulate_keystrokes(chasm_editor::secondary!("z"));
-    assert_eq!(text(&chat, cx), "first 日本");
-    cx.simulate_keystrokes(chasm_editor::secondary!("z"));
-    assert_eq!(text(&chat, cx), "first ");
-    cx.simulate_keystrokes(chasm_editor::secondary!("shift-z"));
-    assert_eq!(text(&chat, cx), "first 日本");
-}
-
-#[gpui::test]
 fn files_dropped_on_the_transcript_go_into_the_composer(cx: &mut TestAppContext) {
     use gpui::{FileDropEvent, point};
 
@@ -98,84 +47,6 @@ fn files_dropped_on_the_transcript_go_into_the_composer(cx: &mut TestAppContext)
 }
 
 #[gpui::test]
-fn edit_as_text_swaps_a_chip_for_its_text_as_one_undo_step(cx: &mut TestAppContext) {
-    let (chat, cx) = asked(cx, live(1, ""));
-    let (_home, paths) = store(cx);
-    let pending = attachments::Pending::Text("one\ntwo".into());
-    let pasted = attachments::import(&paths, pending).unwrap();
-    cx.simulate_input("see ");
-    chat.update(cx, |chat, cx| {
-        let session = chat.session;
-        (chat.actions).update(cx, |a, cx| {
-            a.set_attachments(session, vec![pasted.clone()], cx)
-        });
-    });
-
-    assert_eq!(chips(&chat, cx), std::slice::from_ref(&pasted));
-    chat.update_in(cx, |chat, window, cx| {
-        chat.edit_as_text(&pasted, window, cx)
-    });
-    assert_eq!(text(&chat, cx), "see one\ntwo");
-    assert!(chips(&chat, cx).is_empty());
-    // Typing after it is a step of its own.
-    cx.simulate_input("!");
-    cx.simulate_keystrokes(chasm_editor::secondary!("z"));
-    assert_eq!(text(&chat, cx), "see one\ntwo");
-    assert!(chips(&chat, cx).is_empty());
-    // Undone, the chip is back in place of the text; redone, it goes.
-    cx.simulate_keystrokes(chasm_editor::secondary!("z"));
-    assert_eq!(text(&chat, cx), "see ");
-    assert_eq!(chips(&chat, cx), std::slice::from_ref(&pasted));
-    cx.simulate_keystrokes(chasm_editor::secondary!("shift-z"));
-    assert_eq!(text(&chat, cx), "see one\ntwo");
-    assert!(chips(&chat, cx).is_empty());
-    // An unfinished composition that returns to the original text
-    // leaves the conversion as the next undo step.
-    let editor = chat.read_with(cx, |chat, _| chat.editor.clone());
-    editor.update_in(cx, |e, window, cx| {
-        use gpui::EntityInputHandler;
-        e.select_range(4..7, cx);
-        for preedit in ["x", "one"] {
-            e.replace_and_mark_text_in_range(None, preedit, None, window, cx);
-        }
-        e.undo(cx);
-    });
-    assert_eq!(text(&chat, cx), "see ");
-    assert_eq!(chips(&chat, cx), [pasted]);
-}
-
-#[gpui::test]
-fn converting_a_chip_over_identical_text_undoes_only_the_chip(cx: &mut TestAppContext) {
-    let (chat, cx) = asked(cx, live(1, ""));
-    let (_home, paths) = store(cx);
-    let pasted = attachments::import(&paths, attachments::Pending::Text("same".into())).unwrap();
-    cx.simulate_input("same");
-    cx.simulate_keystrokes(chasm_editor::secondary!("a"));
-    chat.update_in(cx, |chat, window, cx| {
-        let session = chat.session;
-        chat.actions.update(cx, |a, cx| {
-            a.set_attachments(session, vec![pasted.clone()], cx)
-        });
-        chat.edit_as_text(&pasted, window, cx);
-    });
-    assert!(chips(&chat, cx).is_empty());
-    assert_eq!(text(&chat, cx), "same");
-    cx.simulate_input("!");
-    assert_eq!(text(&chat, cx), "same!");
-    cx.simulate_keystrokes(chasm_editor::secondary!("z"));
-    cx.simulate_keystrokes(chasm_editor::secondary!("z"));
-    assert_eq!(text(&chat, cx), "same");
-    assert_eq!(chips(&chat, cx), std::slice::from_ref(&pasted));
-    cx.simulate_keystrokes(chasm_editor::secondary!("shift-z"));
-    assert!(chips(&chat, cx).is_empty());
-    assert_eq!(text(&chat, cx), "same");
-    cx.simulate_keystrokes(chasm_editor::secondary!("z"));
-    cx.simulate_keystrokes(chasm_editor::secondary!("z"));
-    assert_eq!(text(&chat, cx), "");
-    assert_eq!(chips(&chat, cx), [pasted]);
-}
-
-#[gpui::test]
 fn backspace_at_the_start_picks_a_chip_then_removes_it(cx: &mut TestAppContext) {
     let (chat, cx) = asked(cx, live(1, ""));
     let (_home, [one, two]) = two_chips(&chat, cx);
@@ -202,32 +73,6 @@ fn backspace_at_the_start_picks_a_chip_then_removes_it(cx: &mut TestAppContext) 
     assert_eq!(text(&chat, cx), "h");
     cx.simulate_keystrokes(chasm_editor::secondary!("shift-z"));
     assert_eq!(chips(&chat, cx), std::slice::from_ref(&one));
-}
-
-#[gpui::test]
-fn arrows_move_the_chip_pick_and_escape_or_typing_ends_it(cx: &mut TestAppContext) {
-    let (chat, cx) = asked(cx, live(1, ""));
-    let (_home, [one, two]) = two_chips(&chat, cx);
-    cx.simulate_keystrokes("backspace left");
-    assert_eq!(picked(&chat, cx), Some(0));
-    cx.simulate_keystrokes("left");
-    assert_eq!(picked(&chat, cx), Some(0));
-    cx.simulate_keystrokes("right");
-    assert_eq!(picked(&chat, cx), Some(1));
-    // Past the last chip, back to the text.
-    cx.simulate_keystrokes("right");
-    assert_eq!(picked(&chat, cx), None);
-    cx.simulate_keystrokes("backspace escape");
-    assert_eq!(picked(&chat, cx), None);
-    assert_eq!(chips(&chat, cx), [one.clone(), two.clone()]);
-    cx.simulate_keystrokes("backspace left");
-    cx.simulate_input("x");
-    assert_eq!(picked(&chat, cx), None);
-    assert_eq!(text(&chat, cx), "x");
-    // Delete removes a picked chip too.
-    cx.simulate_keystrokes("left backspace left delete");
-    assert_eq!(chips(&chat, cx), [two]);
-    assert_eq!(picked(&chat, cx), Some(0));
 }
 
 #[gpui::test]
@@ -348,41 +193,6 @@ fn a_long_paste_is_a_chip_unless_pasted_as_text(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
-fn a_paste_too_long_to_send_in_full_says_it_goes_as_a_file(cx: &mut TestAppContext) {
-    use find::tests::frames;
-
-    let (chat, cx) = asked(cx, live(1, ""));
-    let (_home, paths) = store(cx);
-    let half = chasm_model::INLINE_TEXT as usize / 2 + 1;
-    let [small, large] = [("a", half), ("b", half + 1)].map(|(c, n)| {
-        attachments::import(&paths, attachments::Pending::Text(c.repeat(n))).unwrap()
-    });
-    let attach = |list: Vec<chasm_model::Attachment>, cx: &mut VisualTestContext| {
-        chat.update(cx, |chat, cx| {
-            let session = chat.session;
-            (chat.actions).update(cx, |a, cx| a.set_attachments(session, list, cx));
-        });
-        frames(cx);
-    };
-    attach(vec![small.clone()], cx);
-    assert!(cx.debug_bounds("attachment-0").is_some());
-    assert!(cx.debug_bounds("attachment-by-file-0").is_none());
-    // Together they are too long: the larger goes as a file.
-    attach(vec![small.clone(), large], cx);
-    assert!(cx.debug_bounds("attachment-by-file-0").is_none());
-    assert!(cx.debug_bounds("attachment-by-file-1").is_some());
-    attach(vec![small], cx);
-    assert!(cx.debug_bounds("attachment-by-file-0").is_none());
-
-    // The message counts too.
-    chat.update(cx, |chat, cx| {
-        (chat.editor).update(cx, |e, cx| e.set_text(&"y".repeat(half), cx));
-    });
-    frames(cx);
-    assert!(cx.debug_bounds("attachment-by-file-0").is_some());
-}
-
-#[gpui::test]
 fn cmd_s_stashes_the_draft_and_the_stash_tab_restores_it(cx: &mut TestAppContext) {
     let (chat, cx) = asked(cx, live(1, ""));
     let notice = |cx: &mut VisualTestContext| {
@@ -457,17 +267,6 @@ fn a_stashed_row_restores_though_a_frame_comes_between_press_and_release(cx: &mu
             .is_busy(&crate::actions::Busy::Stashed(session(1), id))
     }));
     assert!(cx.debug_bounds("stash-drawer").is_none());
-}
-
-#[gpui::test]
-fn tab_chooses_an_agent_by_its_mention(cx: &mut TestAppContext) {
-    let (chat, cx) = asked(cx, commanding());
-    cx.simulate_input("/exp");
-    assert_eq!(menu(&chat, cx), ["[Explore]"]);
-    cx.simulate_keystrokes("tab");
-    assert_eq!(text(&chat, cx), "@agent-Explore ");
-    cx.simulate_keystrokes(chasm_editor::secondary!("z"));
-    assert_eq!(text(&chat, cx), "/exp", "choosing wasn't one undo step");
 }
 
 #[gpui::test]

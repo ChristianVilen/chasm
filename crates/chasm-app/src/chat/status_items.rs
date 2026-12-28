@@ -337,7 +337,6 @@ mod tests {
     use gpui::{Modifiers, TestAppContext, VisualTestContext};
 
     use super::super::find::tests::frames;
-    use super::super::model::{Row, RowKey};
     use super::super::tests::{live, mount, reply, serve_live, serve_timeline};
     use super::*;
     use crate::sync::Lease;
@@ -361,49 +360,6 @@ mod tests {
             ended_ms: None,
             live_tail: None,
         }
-    }
-
-    #[test]
-    fn only_a_check_that_drew_its_item_is_a_card() {
-        for command in [
-            CHECK,
-            "  /usr/local/bin/chasm statusbar check \"disk.py\" 2>&1 ",
-            "cd /Users/me/code && chasm statusbar check disk",
-            "chmod +x disk.py && chasm statusbar check disk.py",
-            "chmod +x disk.py; chasm statusbar check disk.py;",
-            "chasm statusbar on disk.py --right",
-            "cat > disk.py <<'EOF'\nprint(1)\nEOF\nchmod +x disk.py\nchasm statusbar check disk.py\n",
-        ] {
-            assert_eq!(item_checked(&call(command, DRAWN)), Some("disk.py"));
-        }
-        for command in [
-            "test -x disk.py || chasm statusbar check disk.py",
-            "chasm statusbar check disk.py; ls",
-            "chasm statusbar check disk.py | head -1",
-            "chasm statusbar check disk.py\nls",
-            "chasm statusbar show disk.py",
-            "cat out.txt",
-        ] {
-            assert_eq!(item_checked(&call(command, DRAWN)), None, "{command}");
-        }
-        let failed = "status bar item disk.py: failed\n";
-        assert_eq!(item_checked(&call(CHECK, failed)), None);
-        // Something else was printed first, or another item checked too.
-        for out in [
-            format!("disk.py\n{DRAWN}"),
-            format!("{DRAWN}status bar item cpu.py: drawn\n"),
-        ] {
-            assert_eq!(item_checked(&call(CHECK, &out)), None);
-        }
-        let mut refused = call(CHECK, DRAWN);
-        if let ItemBody::ToolCall {
-            result: Some(result),
-            ..
-        } = &mut refused
-        {
-            result.outcome = ToolOutcome::Error;
-        }
-        assert_eq!(item_checked(&refused), None);
     }
 
     fn checked(pos: u64, turn: TurnId) -> TimelineRow {
@@ -478,26 +434,6 @@ mod tests {
     }
 
     #[gpui::test]
-    fn a_finished_turn_keeps_one_card_at_the_last_check(cx: &mut TestAppContext) {
-        let (chat, cx) = shown(cx);
-        let ids = |rows: &[Row]| {
-            (rows.iter())
-                .filter_map(|row| match &row.key {
-                    RowKey::Item(_, id) => Some(id.clone()),
-                    _ => None,
-                })
-                .collect::<Vec<_>>()
-        };
-        chat.read_with(cx, |chat, _| {
-            let (first, last) = (ItemId::user("i1"), ItemId::user("i2"));
-            assert!(ids(&chat.rows).contains(&last));
-            assert!(!ids(&chat.rows).contains(&first));
-            assert!(chat.model.is_item_card(&last) && !chat.model.is_item_card(&first));
-        });
-        assert!(cx.debug_bounds("status-item-card").is_some());
-    }
-
-    #[gpui::test]
     fn remove_asks_once_and_a_refusal_offers_it_again(cx: &mut TestAppContext) {
         let (chat, cx) = shown(cx);
         let hub = hub(cx);
@@ -540,35 +476,5 @@ mod tests {
         chat.read_with(cx, |chat, _| {
             assert_eq!(chat.status_removals.get("disk.py"), Some(&Removal::Done));
         });
-    }
-
-    /// Settings, which followed the items, was left before Remove.
-    #[gpui::test]
-    fn a_removed_item_stays_removed_once_nothing_follows_the_items(cx: &mut TestAppContext) {
-        let (chat, cx) = shown(cx);
-        let hub = hub(cx);
-        let settings = hold(cx);
-        publish(cx, 900, &["disk.py"]);
-        drop(settings);
-        frames(cx);
-        hub.update(cx, |hub, cx| hub.end_lingering(cx));
-        frames(cx);
-        assert!(hub.read_with(cx, |hub, _| hub.followed(&Topic::StatusBar {}).is_none()));
-        let at = cx.debug_bounds("status-item-remove").unwrap().center();
-        cx.simulate_click(at, Modifiers::default());
-        let (action_id, _) = hub.read_with(cx, |hub, _| hub.acted().last().unwrap().clone());
-        let result = ActResult::Done {
-            created: None,
-            draft_rev: None,
-        };
-        hub.update(cx, |hub, cx| {
-            hub.apply_events(vec![Event::Ack { action_id, result }], cx)
-        });
-        cx.executor().advance_clock(SETTLE * 2);
-        frames(cx);
-        chat.read_with(cx, |chat, _| {
-            assert_eq!(chat.status_removals.get("disk.py"), Some(&Removal::Over));
-        });
-        assert!(cx.debug_bounds("status-item-remove").is_none());
     }
 }

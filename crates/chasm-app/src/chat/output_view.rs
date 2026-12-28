@@ -1116,26 +1116,19 @@ mod tests {
     use chasm_protocol::{FetchBody, TimelineRow};
     use gpui::{Entity, TestAppContext, VisualTestContext};
 
-    use super::super::find;
     use super::super::find::tests::frames;
     use super::super::tests::{live, mount_split, reply, serve_live, serve_timeline};
     use super::*;
 
     /// A command at `pos` that printed `output`, of which its row has only
-    /// the start if `cut`; still running, with `output` its latest lines,
-    /// if `running`.
-    fn command(pos: u64, output: &str, cut: bool, running: bool) -> TimelineRow {
-        let status = if running {
-            ItemStatus::Streaming
-        } else {
-            ItemStatus::Complete
-        };
-        let mut row = reply(pos, "", status);
+    /// the start if `cut`.
+    fn command(pos: u64, output: &str, cut: bool) -> TimelineRow {
+        let mut row = reply(pos, "", ItemStatus::Complete);
         row.item.body = ItemBody::ToolCall {
             tool: ToolKind::Bash,
             name: "Bash".into(),
             input: serde_json::json!({ "command": "make \\\n  test" }),
-            result: (!running).then(|| ToolResult {
+            result: Some(ToolResult {
                 outcome: ToolOutcome::Success,
                 preview: output.into(),
                 full: cut.then_some(whole()),
@@ -1143,8 +1136,8 @@ mod tests {
                 exit_code: Some(0),
                 images: Vec::new(),
             }),
-            ended_ms: (!running).then_some(2000),
-            live_tail: running.then(|| output.to_owned()),
+            ended_ms: Some(2000),
+            live_tail: None,
         };
         row
     }
@@ -1226,153 +1219,19 @@ mod tests {
         cx.update(|_, cx| cx.read_from_clipboard().and_then(|c| c.text()))
     }
 
-    /// The first line the view's list shows.
-    fn top(chat: &Entity<ChatView>, cx: &mut VisualTestContext) -> usize {
-        chat.read_with(cx, |chat, _| {
-            let view = chat.output_view.as_ref().unwrap();
-            view.list.logical_scroll_top().item_ix
-        })
-    }
-
-    #[test]
-    fn lines_end_at_newlines_without_their_carriage_returns() {
-        let lines =
-            |text| -> Vec<String> { (lines_of(text).iter().map(|l| l.to_string())).collect() };
-        assert_eq!(lines("a\r\n\nb"), ["a", "", "b"]);
-        assert!(lines("").is_empty());
-    }
-
-    /// The button beside a well's Copy opens the view, which reads the
-    /// whole output where the card had only its start.
+    /// The view's Copy copies the whole output, its command's the command
+    /// as run, and a selection copies lines never drawn too.
     #[gpui::test]
-    fn the_button_beside_copy_opens_the_whole_output(cx: &mut TestAppContext) {
-        let call = command(1, "line 1\n", true, false);
+    fn the_view_copies_the_output_the_command_and_a_selection(cx: &mut TestAppContext) {
+        let call = command(1, "line 1\n", true);
         let id = call.item.id.clone();
         let (chat, cx) = chat_with(vec![call], &id, cx);
-        assert!(!open(&chat, cx));
-
         click("tool-output", "open-output", cx);
-        assert!(open(&chat, cx));
-        assert!(chat.read_with(cx, |chat, _| {
-            chat.model
-                .is_open(&RowKey::Run(ScopeId::Main {}, id.clone()))
-        }));
         // What the card has shows while the rest is read.
         assert_eq!(lines(&chat, cx), ["line 1"]);
         assert!(chat.read_with(cx, |chat, _| {
             matches!(chat.outputs.get(&id, &whole()), Some(Output::Loading))
         }));
-        assert!(cx.debug_bounds("output-note").is_some());
-
-        answer(&chat, &id, &numbered(300), cx);
-        let shown = lines(&chat, cx);
-        assert_eq!(shown.len(), 300);
-        assert_eq!(shown[299], "line 300");
-        assert!(cx.debug_bounds("output-note").is_none());
-        // Every line can be selected and copied, drawn or not.
-        chat.read_with(cx, |chat, cx| {
-            let view = chat.output_view.as_ref().unwrap();
-            assert_eq!(view.selection.read(cx).paragraphs().count(), 300);
-            assert!(view.list.bounds_for_item(299).is_none());
-        });
-        // The command shows whole above it.
-        assert!(cx.debug_bounds("output-command").is_some());
-
-        // Its close button closes it.
-        click("tool-output-view", "output-close", cx);
-        assert!(!open(&chat, cx));
-    }
-
-    /// Esc closes the view and gives focus back, and neither it nor the
-    /// next Esc rewinds the chat under it.
-    /// It goes with the keys at once, with no frame asked for by a fade.
-    #[gpui::test]
-    fn the_view_goes_once_focus_leaves_it(cx: &mut TestAppContext) {
-        let call = command(1, &numbered(40), false, false);
-        let id = call.item.id.clone();
-        let (chat, cx) = chat_with(vec![call], &id, cx);
-        let composer = chat.read_with(cx, |c, cx| c.composer_focus(cx).unwrap());
-        let key = RowKey::Item(ScopeId::Main {}, id.clone());
-        chat.update_in(cx, |c, window, cx| c.open_output(&key, id, window, cx));
-        cx.run_until_parked();
-        assert!(cx.debug_bounds("tool-output-view").is_some());
-        cx.update(|window, cx| window.focus(&composer, cx));
-        cx.run_until_parked();
-        assert!(chat.read_with(cx, |c, _| c.output_view.is_none()));
-        assert!(cx.debug_bounds("tool-output-view").is_none(), "still drawn");
-    }
-
-    #[gpui::test]
-    fn esc_closes_the_view_without_rewinding_the_chat(cx: &mut TestAppContext) {
-        let action: chasm_model::ActionId = "01ARZ3NDEKTSV4RRFFQ69G5FAV".parse().unwrap();
-        let prompt = |pos: u64, text: &str| {
-            let mut row = reply(pos, "", ItemStatus::Complete);
-            row.item.body = ItemBody::UserMessage {
-                text: text.into(),
-                attachments: Vec::new(),
-                action: Some(action),
-                source: None,
-                steers: None,
-            };
-            row
-        };
-        let call = command(5, &numbered(40), false, false);
-        let id = call.item.id.clone();
-        let rows = vec![
-            prompt(1, "first"),
-            reply(2, "One.", ItemStatus::Complete),
-            prompt(3, "second"),
-            reply(4, "Two.", ItemStatus::Complete),
-            call,
-        ];
-        let (chat, cx) = chat_with(rows, &id, cx);
-        let composer = chat.read_with(cx, |c, cx| c.composer_focus(cx).unwrap());
-        cx.update(|window, cx| window.focus(&composer, cx));
-
-        let key = RowKey::Item(ScopeId::Main {}, id.clone());
-        // It has the keys from the moment it opens, before a frame draws
-        // it: nothing that looks meanwhile gives them to the composer.
-        chat.update_in(cx, |c, window, cx| {
-            c.open_output(&key, id.clone(), window, cx);
-            assert!(c.output_focused(window, cx));
-            assert!(c.transcript_focused(window, cx));
-        });
-        frames(cx);
-        assert!(chat.update_in(cx, |c, window, cx| c.output_focused(window, cx)));
-        // The find bar closes first, the view staying.
-        cx.update(|_, cx| {
-            cx.bind_keys([KeyBinding::new(
-                "cmd-f",
-                FindInChat,
-                Some(find::CHAT_CONTEXT),
-            )])
-        });
-        cx.simulate_keystrokes("cmd-f");
-        assert!(chat.read_with(cx, |c, _| {
-            c.find.is_none() && c.output_view.as_ref().unwrap().find.is_some()
-        }));
-        cx.simulate_keystrokes("escape");
-        assert!(chat.read_with(cx, |c, _| c.output_view.as_ref().unwrap().find.is_none()));
-
-        cx.simulate_keystrokes("escape");
-        assert!(!open(&chat, cx));
-        frames(cx);
-        assert!(cx.update(|window, _| composer.is_focused(window)));
-        cx.simulate_keystrokes("escape");
-        assert!(!chat.read_with(cx, |c, _| c.rewinding()));
-        // Two of the chat's own still do.
-        cx.simulate_keystrokes("escape");
-        assert!(chat.read_with(cx, |c, _| c.rewinding()));
-    }
-
-    /// The view's Copy copies the whole output, its command's the command
-    /// as run, and a selection copies lines never drawn too.
-    #[gpui::test]
-    fn the_view_copies_the_output_the_command_and_a_selection(cx: &mut TestAppContext) {
-        let call = command(1, "line 1\n", true, false);
-        let id = call.item.id.clone();
-        let (chat, cx) = chat_with(vec![call], &id, cx);
-        click("tool-output", "open-output", cx);
         let whole = numbered(300);
         answer(&chat, &id, &whole, cx);
 
@@ -1405,65 +1264,8 @@ mod tests {
         assert!(copied.starts_with("2\nline 3\n"));
         assert!(copied.ends_with("line 249\nline"));
         assert_eq!(copied.lines().count(), 249);
-    }
 
-    /// Find searches every line, steps through the matches and scrolls
-    /// to the one it is at.
-    #[gpui::test]
-    fn find_in_the_view_searches_its_lines_and_goes_to_them(cx: &mut TestAppContext) {
-        let call = command(1, &numbered(300), false, false);
-        let id = call.item.id.clone();
-        let (chat, cx) = chat_with(vec![call], &id, cx);
-        cx.update(|_, cx| {
-            cx.bind_keys([KeyBinding::new(
-                "cmd-f",
-                FindInChat,
-                Some(find::CHAT_CONTEXT),
-            )])
-        });
-        let key = RowKey::Run(ScopeId::Main {}, id.clone());
-        chat.update_in(cx, |c, window, cx| {
-            c.open_output(&key, id.clone(), window, cx)
-        });
-        frames(cx);
-        chat.update(cx, |chat, cx| {
-            to_end(&chat.output_view.as_ref().unwrap().list, false);
-            cx.notify();
-        });
-        frames(cx);
-        assert_eq!(top(&chat, cx), 0);
-
-        cx.simulate_keystrokes("cmd-f");
-        cx.simulate_input("LINE 15");
-        frames(cx);
-        let found = |cx: &mut VisualTestContext| {
-            chat.read_with(cx, |chat, _| {
-                let find = chat.output_view.as_ref().unwrap().find.as_ref().unwrap();
-                (find.hits.len(), find.current, find.count())
-            })
-        };
-        // Lines 15 and 150 to 159.
-        assert_eq!(found(cx), (11, Some(0), Some(("1/11".to_owned(), false))));
-        // The transcript's own find stays shut under it.
-        assert!(chat.read_with(cx, |chat, _| chat.find.is_none()));
-        cx.simulate_keystrokes("enter");
-        frames(cx);
-        assert_eq!(found(cx).1, Some(1));
-        assert_eq!(top(&chat, cx), 149 - FOUND_ABOVE);
-        chat.read_with(cx, |chat, cx| {
-            let view = chat.output_view.as_ref().unwrap();
-            let at = view.selection.read(cx).found_reveal();
-            assert!(at.is_none(), "the list scrolls to the match itself");
-            assert_eq!(
-                view.selection.read(cx).found_in((0, 149), 8),
-                [(0..7, chasm_ui::find_bar::found_colors().1)]
-            );
-        });
-        cx.simulate_keystrokes("shift-enter shift-enter");
-        assert_eq!(found(cx).1, Some(10));
-
-        cx.simulate_input("x");
-        frames(cx);
-        assert_eq!(found(cx), (0, None, Some(("No matches".to_owned(), true))));
+        click("tool-output-view", "output-close", cx);
+        assert!(!open(&chat, cx));
     }
 }

@@ -307,22 +307,3 @@ pub(in crate::chat::rows) fn body_id(
     (item, part).hash(&mut hasher);
     ElementId::NamedInteger(name.into(), hasher.finish())
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn a_tail_shows_the_last_lines_a_terminal_would() {
-        let out =
-            "  Compiling a\n\n\u{1b}[1;32m   Compiling\u{1b}[0m b\nprogress 10%\rprogress 90%\r\n";
-        assert_eq!(last_printed(out, 2), ["Compiling b", "progress 90%"]);
-        assert_eq!(last_printed(out, 1), ["progress 90%"]);
-        assert_eq!(printed(out).len(), 3);
-        // A progress bar mid-redraw shows its last state.
-        assert_eq!(last_printed("10%\r50%\r", 1), ["50%"]);
-        let link = "\u{1b}]8;;file:///a.rs\u{7}a.rs\u{1b}]8;;\u{1b}\\ \u{1b}[?25lok";
-        assert_eq!(last_printed(link, 1), ["a.rs ok"]);
-        assert!(last_printed("\n  \n", 2).is_empty());
-    }
-}

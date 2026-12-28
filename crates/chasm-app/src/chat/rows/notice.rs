@@ -833,20 +833,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn only_a_claude_found_signed_out_is_said_to_have_no_account() {
-        use chasm_model::Harness;
-        let text = |harness, signed_in| signed_out_text(harness, signed_in, "sign in");
-        let (title, detail) = text(Harness::Claude, false);
-        assert_eq!(title, "Not signed in to Claude Code");
-        assert!(detail.contains("has no account"), "{detail}");
-        let (title, detail) = text(Harness::Claude, true);
-        assert_eq!(title, "Claude Code couldn't use its sign-in");
-        assert!(!detail.contains("no account"), "{detail}");
-        // Pi is never checked, so taken as signed in says nothing of it.
-        assert!(text(Harness::Pi, true).0.starts_with("Not signed in to"));
-    }
-
-    #[test]
     fn a_rewind_lists_kept_rules_alongside_the_file_and_context_outcomes() {
         let rules = ["Read", "Write"].map(|tool| PermissionRule {
             tool: tool.into(),

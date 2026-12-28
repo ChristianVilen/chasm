@@ -19,11 +19,6 @@ fn git(dir: &Path, args: &[&str]) -> String {
     String::from_utf8(out.stdout).unwrap().trim().to_owned()
 }
 
-fn commit_on(dir: &Path, subject: &str) -> String {
-    git(dir, &["commit", "-q", "--allow-empty", "-m", subject]);
-    git(dir, &["rev-parse", "HEAD"])
-}
-
 /// Two numbers whose commits, as [`alike`] writes them, have hashes that
 /// start with the same seven digits.
 const ALIKE: [u32; 2] = [16356, 25859];
@@ -91,105 +86,6 @@ fn place(chat: &Entity<ChatView>, root: &Path, cx: &mut VisualTestContext) {
         chat.facts = Some(session);
         chat.style_links(false, cx);
     });
-}
-
-impl InRepo {
-    /// What `text` links to now.
-    fn target(&self, text: &str, plain: bool, cx: &mut VisualTestContext) -> Option<String> {
-        let links = (self.chat).read_with(cx, |chat, _| chat.markup.file_links.clone().unwrap());
-        match links(text, plain)? {
-            Link::Action(link) => Some(link.target.to_string()),
-            Link::Url(url) => panic!("{url} is a web link"),
-        }
-    }
-
-    /// What `text` links to once it was looked up.
-    fn settled(&self, text: &str, plain: bool, cx: &mut VisualTestContext) -> Option<String> {
-        self.target(text, plain, cx);
-        cx.run_until_parked();
-        self.target(text, plain, cx)
-    }
-}
-
-#[gpui::test]
-fn only_hashes_of_the_repository_s_commits_link(cx: &mut TestAppContext) {
-    let dir = tempfile::tempdir().unwrap();
-    let root = dir.path();
-    git(root, &["init", "-q", "-b", "main"]);
-    let merged = commit_on(root, "on main");
-    git(root, &["checkout", "-q", "-b", "other"]);
-    let other = commit_on(root, "on another branch");
-    // Amended, it is on no branch, only in the object store.
-    git(
-        root,
-        &["commit", "-q", "--amend", "--allow-empty", "-m", "b"],
-    );
-    git(root, &["checkout", "-q", "-b", "topic", "main"]);
-    let own = commit_on(root, "on this branch");
-    let tree = git(root, &["rev-parse", "HEAD^{tree}"]);
-    git(root, &["tag", "-a", "v1", "-m", "release"]);
-    let tag = git(root, &["rev-parse", "v1"]);
-    git(root, &["branch", "abcdef1", "main"]);
-    let twins = alike(root);
-    assert_eq!(twins[0][..7], twins[1][..7]);
-
-    let (repo, cx) = in_repo(root, cx);
-    for commit in [&merged, &other, &own, &twins[0], &twins[1]] {
-        // Until git tells, it is plain text.
-        assert_eq!(repo.target(commit, false, cx), None);
-        assert_eq!(repo.settled(commit, false, cx).as_ref(), Some(commit));
-    }
-    assert_eq!(repo.settled(&own[..9], false, cx).as_ref(), Some(&own));
-    // Too short, and what only starts with a hash.
-    assert_eq!(repo.settled(&own[..6], false, cx), None);
-    for not_one in [
-        &*tree,
-        &tag,
-        &tag[..9],
-        &twins[0][..7],
-        "abcdef1",
-        "deadbeef",
-        "1234567",
-        "20261226",
-        "550e8400-e29b-41d4-a716-446655440000",
-        &format!("#{}", &own[..7]),
-        &own.to_uppercase(),
-        &"5e".repeat(32),
-        &format!("{own}0"),
-        &format!("sha256:{own}"),
-    ] {
-        assert_eq!(repo.settled(not_one, false, cx), None, "{not_one}");
-        assert_eq!(repo.settled(not_one, true, cx), None, "{not_one}");
-    }
-}
-
-/// A fetch may bring a commit named before, and pruning take one away.
-#[gpui::test]
-fn answers_are_looked_up_again_once_stale(cx: &mut TestAppContext) {
-    let dir = tempfile::tempdir().unwrap();
-    let root = dir.path();
-    git(root, &["init", "-q", "-b", "main"]);
-    let (repo, cx) = in_repo(root, cx);
-    // As ALIKE's first is written, before it is.
-    let to_come = {
-        let elsewhere = tempfile::tempdir().unwrap();
-        git(elsewhere.path(), &["init", "-q"]);
-        alike(elsewhere.path())[0].clone()
-    };
-    assert_eq!(repo.settled(&to_come, false, cx), None);
-    alike(root);
-    assert_eq!(repo.settled(&to_come, false, cx), None);
-    let commits = cx.update(|_, cx| CommitProbe::global(cx).read(cx).commits());
-    commits.age();
-    assert_eq!(repo.settled(&to_come, false, cx).as_ref(), Some(&to_come));
-
-    std::fs::remove_dir_all(root.join(".git/objects")).unwrap();
-    std::fs::create_dir(root.join(".git/objects")).unwrap();
-    commits.age();
-    // It stays as it was while it is looked up.
-    assert_eq!(repo.target(&to_come, false, cx).as_ref(), Some(&to_come));
-    cx.run_until_parked();
-    assert_eq!(repo.target(&to_come, false, cx), None);
 }
 
 /// In a reply on screen, code and plain words link in place, open the

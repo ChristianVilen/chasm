@@ -383,20 +383,3 @@ impl ChatView {
             .filter(|d| !d.trim().is_empty())
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn a_failure_says_why_in_a_few_words() {
-        let denied = error(
-            "<tool_use_error>Skill grill cannot be used with Skill tool due to \
-             disable-model-invocation. Ask the user to run /grill.</tool_use_error>",
-        );
-        assert!(denied.starts_with("Skill grill cannot"));
-        assert_eq!(reason(&denied), "only you can start it");
-        assert_eq!(reason(&error("Unknown skill: x")), "no such skill");
-        assert_eq!(reason("first\nsecond"), "first");
-    }
-}

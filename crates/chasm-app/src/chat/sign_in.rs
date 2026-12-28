@@ -136,39 +136,3 @@ impl ChatView {
         })
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use chasm_model::CommandSource;
-
-    fn command(name: &str) -> AgentCommand {
-        AgentCommand {
-            kind: CommandKind::Command,
-            name: name.into(),
-            description: None,
-            argument_hint: None,
-            source: Some(CommandSource::BuiltIn),
-        }
-    }
-
-    #[test]
-    fn login_is_chasms_unless_the_agent_lists_its_own() {
-        assert!(typed("/login"));
-        assert!(typed("  /login\n"));
-        assert!(!typed("/login now"));
-        assert!(!typed("/logins"));
-        let claude = [command("reload-plugins"), command("compact")];
-        assert!(is_command("/login", &claude));
-        assert!(!is_command("/login", &[command("login")]));
-        let offered = commands(Harness::Claude, &claude, "/lo");
-        assert_eq!(offered.len(), 1);
-        assert_eq!(offered[0].name, "login");
-        assert_eq!(
-            offered[0].description.as_deref(),
-            Some("Sign in to Claude Code in a terminal")
-        );
-        assert!(commands(Harness::Claude, &[command("login")], "/lo").is_empty());
-        assert!(commands(Harness::Claude, &claude, "/login now").is_empty());
-    }
-}

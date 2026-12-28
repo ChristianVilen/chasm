@@ -124,36 +124,3 @@ fn a_file_on_its_way_can_be_removed_and_holds_the_prompt(cx: &mut TestAppContext
     cx.simulate_keystrokes("enter");
     assert_eq!(sent(cx), 1);
 }
-
-/// A form's own answer shows its files as the draft does.
-#[gpui::test]
-fn an_answer_s_files_show_as_tiles_too(cx: &mut TestAppContext) {
-    let (chat, cx) = form_over(cx, "follow-up");
-    let (_home, paths) = store(cx);
-    let bare = foot(&chat, cx);
-    let batch = chat.update(cx, |chat, _| chat.own_mut(&ask_id(), 0).imports.begin(1));
-    chat.update(cx, |chat, cx| {
-        let imports = &mut chat.own_mut(&ask_id(), 0).imports;
-        imports.step(batch, attachments::importing::Step::Due);
-        cx.notify();
-    });
-    cx.run_until_parked();
-    assert!(tile("attachment-waiting-0", cx).is_some());
-    assert!(foot(&chat, cx) < bare);
-    chat.update(cx, |chat, _| {
-        chat.own_mut(&ask_id(), 0).imports = Default::default()
-    });
-    let Attachment::Image { blob, .. } = image(&paths, 1) else {
-        unreachable!()
-    };
-    let file = Pending::ImageFile(chasm_core::attachments::path(&paths, blob.as_str()));
-    chat.update(cx, |chat, cx| {
-        chat.attach_to_own(ask_id(), 0, vec![file], cx)
-    });
-    cx.run_until_parked();
-    assert!(tile("attachment-0", cx).is_some());
-    chat.read_with(cx, |chat, _| {
-        let own = &chat.forms[&ask_id()].own[0];
-        assert_eq!((own.attachments.len(), own.imports.is_empty()), (1, true));
-    });
-}

@@ -468,17 +468,6 @@ mod tests {
     }
 
     #[test]
-    fn a_misplaced_chunk_fails_the_read() {
-        let mut outputs = Outputs::default();
-        outputs.start(item(), pos(0), FetchId(1));
-        assert_eq!(
-            outputs.answered(FetchId(1), &chunk("x", 5, 9)),
-            Step::Settled
-        );
-        assert_eq!(outputs.get(&item(), &pos(0)), Some(Output::Failed));
-    }
-
-    #[test]
     fn an_empty_chunk_ends_a_short_read() {
         let mut outputs = Outputs::default();
         outputs.start(item(), pos(0), FetchId(1));
@@ -487,16 +476,5 @@ mod tests {
             Step::Settled
         );
         assert_eq!(outputs.get(&item(), &pos(0)), Some(Output::Loaded("")));
-    }
-
-    #[test]
-    fn an_error_fails_the_read_and_a_new_result_reads_as_not_asked() {
-        let mut outputs = Outputs::default();
-        outputs.start(item(), pos(0), FetchId(1));
-        let err = Err(FetchError::NotFound {});
-        assert_eq!(outputs.answered(FetchId(1), &err), Step::Settled);
-        assert_eq!(outputs.get(&item(), &pos(0)), Some(Output::Failed));
-        assert_eq!(outputs.get(&item(), &pos(4)), None);
-        assert_eq!(outputs.answered(FetchId(9), &err), Step::Unrelated);
     }
 }

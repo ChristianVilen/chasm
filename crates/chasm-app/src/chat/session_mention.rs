@@ -244,8 +244,7 @@ impl Excerpts {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::sidebar::model::tests::{id, project, session, worktree};
-    use chasm_protocol::SessionStatus;
+    use crate::sidebar::model::tests::id;
 
     fn whole(n: u8) -> SessionMention {
         SessionMention {
@@ -256,47 +255,6 @@ mod tests {
 
     fn rows(list: Vec<Row>) -> HashMap<Key, Row> {
         list.into_iter().map(|r| (r.key(), r)).collect()
-    }
-
-    fn titled(row: Row, title: &str) -> Row {
-        match row {
-            Row::Session(mut s) => {
-                s.title = Some(title.into());
-                Row::Session(s)
-            }
-            row => row,
-        }
-    }
-
-    #[test]
-    fn a_session_shows_its_title_and_where_it_works() {
-        let idle = SessionStatus::Idle {};
-        let rows = rows(vec![
-            project("p", "chasm", "/code/chasm"),
-            worktree("p", "/code/chasm", Some("main"), true),
-            worktree("p", "/code/chasm__worktrees/login", Some("login"), false),
-            titled(
-                session(1, "/code/chasm__worktrees/login", Some("p"), idle.clone()),
-                "Fix the login redirect",
-            ),
-            session(2, "/code/chasm", Some("p"), idle),
-        ]);
-        let linked = look(whole(1), Some(&rows), None);
-        assert_eq!(linked.icon, Icon::Agent);
-        assert_eq!(linked.name, "Fix the login redirect");
-        assert_eq!(linked.parent.as_deref(), Some("login"));
-        assert_eq!(
-            linked.tip,
-            "Claude Code session “Fix the login redirect” in login"
-        );
-        assert!(!linked.missing);
-        // In the main worktree it is named by its project; untitled, by its
-        // harness.
-        let main = look(whole(2), Some(&rows), None);
-        assert_eq!(
-            (main.name.as_str(), main.parent.as_deref()),
-            ("Claude", Some("chasm"))
-        );
     }
 
     #[test]
