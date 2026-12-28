@@ -28,7 +28,7 @@ use chasm_device_protocol::{
 use chasm_protocol::{
     DEVICE_OLDER, DeviceExpect, DeviceExpected, DeviceInput, DeviceInspection, DeviceLogLine,
     DeviceLogs, DeviceOutcome, DevicePart, DevicePicture, DeviceProblem, DeviceReport,
-    DeviceSettings, DeviceSide, DeviceTurn, DeviceVerb, SourceCertainty, WorktreeRef,
+    DeviceScreen, DeviceSettings, DeviceSide, DeviceTurn, DeviceVerb, SourceCertainty, WorktreeRef,
 };
 
 mod by_hand;
@@ -70,6 +70,11 @@ const LINKED: Duration = Duration::from_secs(3);
 const MAY_QUIT: Duration = Duration::from_secs(1);
 /// The least time a screen that came has to be still.
 const SETTLES: Duration = Duration::from_secs(2);
+/// What was cut off has come to rest once the screen is the same for this
+/// long: a lifted finger drops what it held, which then has to find its place.
+const AT_REST: Duration = Duration::from_secs(1);
+/// How long the screen is given to come to rest after that.
+const REST_LIMIT: Duration = Duration::from_secs(5);
 const HOME: &str = "com.apple.springboard";
 const SAFARI: &str = "com.apple.mobilesafari";
 const SCROLLING: Duration = Duration::from_secs(90);
@@ -562,6 +567,37 @@ impl Driver<'_> {
             self.tell_screen(&mut report, tree, false, Moves::Told(&[]));
         }
         report
+    }
+
+    /// The screen once it has come to rest after something that was cut off.
+    /// It is only read, so whoever has the device now isn't held up. `Err`
+    /// says why it isn't known how the screen ended up.
+    fn at_rest(&self) -> Result<UiTree, &'static str> {
+        let until = Instant::now() + REST_LIMIT;
+        let mut last: Option<(DeviceScreen, Instant)> = None;
+        loop {
+            // One reading may fail while the screen changes.
+            let read = self.run.tree(false);
+            let failed = read.is_err();
+            if let Ok(tree) = read {
+                let screen = self.brief(&tree).show();
+                match &last {
+                    Some((same, since)) if *same == screen && !tree.closing => {
+                        if since.elapsed() >= AT_REST {
+                            return Ok(tree);
+                        }
+                    }
+                    _ => last = Some((screen, Instant::now())),
+                }
+            }
+            if Instant::now() >= until || self.gone.load(Ordering::SeqCst) {
+                return Err(match failed {
+                    true => "it can't be read anymore",
+                    false => "it was still changing",
+                });
+            }
+            thread::sleep(LOOKS);
+        }
     }
 
     /// Adds to a report what the session doesn't know of the screen: how it
@@ -2310,6 +2346,9 @@ impl Driver<'_> {
             count_errors(&mut errors, result.counted());
             result.set_errors(errors.clone());
             if !result.stop.ran_its_course() {
+                if n > 1 && result.delivered == Delivered::Nothing {
+                    result.delivered = Delivered::Partly;
+                }
                 let answer = verdict(&self.run.shown.scrub(), &result, false, limit_ms);
                 return Ok(self.with_changes(answer, &result, false, Moves::Untold).0);
             }
@@ -2369,9 +2408,27 @@ impl Driver<'_> {
         if matches!(result.stop, Stop::DeviceLost) {
             return (answer, None);
         }
-        let Ok(tree) = self.tree(false) else {
-            notes.push("The screen can't be read now: `chasm device screenshot`".into());
-            return (noted(answer, notes), None);
+        // A gesture that was cut off may still be taking effect.
+        let cut = !result.stop.ran_its_course()
+            && (result.delivered != Delivered::Nothing
+                || matches!(
+                    result.stop,
+                    Stop::TakenOver { .. } | Stop::Cancelled | Stop::Interrupted
+                ));
+        let tree = match cut {
+            true => self.at_rest().map_err(|why| {
+                answer.message += &format!(" Where it ended isn't known: {why}.");
+                "See it with `chasm device screenshot`"
+            }),
+            false => (self.tree(false))
+                .map_err(|_| "The screen can't be read now: `chasm device screenshot`"),
+        };
+        let tree = match tree {
+            Ok(tree) => tree,
+            Err(note) => {
+                notes.push(note.into());
+                return (noted(answer, notes), None);
+            }
         };
         let puzzling = result.unanswered || answer.outcome != DeviceOutcome::Done;
         let unseen = tree.unseen.iter().map(|u| plain(&u.why, 80)).next();

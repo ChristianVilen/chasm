@@ -5,6 +5,8 @@ use std::fs;
 use std::io::BufReader;
 use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 use chasm_client::{TopicHandle, View};
@@ -1632,5 +1634,100 @@ fn a_link_is_recorded_without_its_secrets() {
     for secret in ["hunter2horse", "hunter3horse", "hunter4horse"] {
         assert!(!has(secret), "{secret}");
         assert!(!format!("{told:?}").contains(secret), "{told:?}");
+    }
+}
+
+/// What the screen does once the user has taken a drag over.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum After {
+    Nothing,
+    /// What was lifted takes a moment to find its place.
+    Drops,
+    KeepsChanging,
+}
+
+#[test]
+fn a_drag_the_user_cuts_off_is_told_by_where_the_screen_comes_to_rest() {
+    for after in [After::Nothing, After::Drops, After::KeepsChanging] {
+        let holds = tempfile::NamedTempFile::new().unwrap();
+        let held = json!({"what": {"Log": {
+            "level": "Error", "process": "App", "message": "finger is down",
+        }}});
+        let hold = json!({"what": {"Hold": holds.path()}});
+        let show = |s: &str| json!({"what": {"Show": s}});
+        let mut script = gestures_script();
+        let rules = script["rules"].as_array_mut().unwrap();
+        rules.push(rule(json!({"Down": "Ada"}), &[held, hold]));
+        // What the user touches to have the screen change.
+        rules.push(rule(json!({"Down": "title"}), &[show("moved")]));
+        rules.push(rule(json!({"Down": "volume"}), &[show("list")]));
+        let w = World::showing(&script, &["### respond"]);
+        let (mut user, _reader) = w.user();
+        w.look();
+        let journal = w.run_dir().join(run::JOURNAL_DIR);
+        let answered = Arc::new(AtomicBool::new(false));
+        let done = answered.clone();
+        let takes_over = std::thread::spawn(move || {
+            wait_until("the finger to be down", || {
+                let mut reader = JournalReader::open(&journal, Cursor::Start).unwrap();
+                std::iter::from_fn(|| reader.read_next().unwrap())
+                    .any(|item| format!("{item:?}").contains("finger is down"))
+            });
+            let mut touch_at = |y| {
+                for phase in [TouchPhase::Down, TouchPhase::Up] {
+                    let event = InputEvent::Touch {
+                        finger: 0,
+                        phase,
+                        at: Point::new(1.0, y),
+                        edge: None,
+                    };
+                    let actor = Actor::User;
+                    let input = Request::Input { actor, event };
+                    write_gated(&mut user, Features::EMPTY, &input).unwrap();
+                }
+            };
+            // Where nothing is, which takes over and changes nothing.
+            touch_at(1.0);
+            let pause = || std::thread::sleep(Duration::from_millis(200));
+            match after {
+                After::Nothing => {}
+                After::Drops => {
+                    pause();
+                    touch_at(41.0);
+                }
+                After::KeepsChanging => {
+                    for y in [41.0, 81.0].into_iter().cycle() {
+                        if done.load(Ordering::SeqCst) {
+                            break;
+                        }
+                        touch_at(y);
+                        pause();
+                    }
+                }
+            }
+            user
+        });
+        let cut = w.act(
+            DeviceInput::Drag {
+                from: "Ada".into(),
+                to: "Ben".into(),
+                hold_ms: Some(700),
+            },
+            None,
+        );
+        answered.store(true, Ordering::SeqCst);
+        takes_over.join().unwrap();
+        assert_eq!(cut.outcome, DeviceOutcome::NotInControl, "{cut:?}");
+        assert!(cut.message.contains("Part of it was done"), "{cut:?}");
+        let unknown = cut.message.contains("Where it ended isn't known");
+        assert_eq!(unknown, after == After::KeepsChanging, "{cut:?}");
+        let moved: Option<Vec<_>> = (cut.changes.as_ref())
+            .map(|c| c.moved.iter().map(|m| m.element.text.as_str()).collect());
+        let expected = match after {
+            After::Nothing => Some(vec![]),
+            After::Drops => Some(vec!["Ada"]),
+            After::KeepsChanging => None,
+        };
+        assert_eq!(moved, expected, "{after:?}: {cut:?}");
     }
 }
