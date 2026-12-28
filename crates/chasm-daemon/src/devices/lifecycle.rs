@@ -282,9 +282,16 @@ impl Core {
         if let Some(place) = device.location
             && let Err(e) = self.sims.set_location(&udid, Some(place))
         {
-            // Nobody is to be told of a place that the device isn't at.
             eprintln!("chasmd: cannot set the location of {udid} again: {e:?}");
-            store::set_location(&self.db(), id, None)?;
+            // It may be there all the same. Else nobody is to be told of a
+            // place that the device isn't at.
+            if !runs && !matches!(e, SimError::TimedOut(_)) {
+                store::set_location(&self.db(), id, None)?;
+                note.get_or_insert(problem(
+                    "the device's location couldn't be set again",
+                    "It says it is nowhere in particular. Set it with `chasm device location`",
+                ));
+            }
         }
 
         progress.step(DeviceStep::Connect {})?;

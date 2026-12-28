@@ -226,10 +226,12 @@ pub(super) fn session_of(actor: &Actor) -> Option<&str> {
 impl Run {
     /// Takes control from the agent of `session`, if it has it.
     pub(super) fn release_agent(&self, session: &str) {
-        self.release(&Actor::Agent {
+        let agent = Actor::Agent {
             session: session.to_owned(),
             turn: None,
-        });
+        };
+        self.release(&agent);
+        self.let_go(&agent);
     }
 }
 

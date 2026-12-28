@@ -34,11 +34,14 @@ use chasm_protocol::{
 mod by_hand;
 mod settings;
 
+use by_hand::in_words;
+
 use super::core::{Core, lock};
 use super::hold::{Barred, Holder, Permit, THEIRS, session_of};
 use super::runs::{self, Answer, NoAnswer, NotBegun, Run};
 use super::screen::{self, Found, Moves, Said, Screen, plain};
 use super::scrub::Scrub;
+use super::sim::SimError;
 use super::slim::Profile;
 
 /// How long an action waits for its turn at the device.
@@ -95,6 +98,8 @@ pub(super) struct Shown {
     /// What was typed as a secret on the device.
     secrets: Mutex<VecDeque<String>>,
     settings: settings::Changing,
+    /// By the bundle ID.
+    ended: Mutex<HashMap<String, EndedBy>>,
 }
 
 impl Shown {
@@ -102,6 +107,51 @@ impl Shown {
     /// it in values, but an element's label is part of its reference.
     fn scrub(&self) -> Scrub {
         Scrub::new(lock(&self.secrets).iter().cloned())
+    }
+
+    /// Notes that a command ends an app, until the answer is dropped, for an
+    /// action that goes on meanwhile not to take it for a crash.
+    pub(super) fn ending(&self, bundle: &str) -> Ending<'_> {
+        lock(&self.ended).entry(bundle.to_owned()).or_default().now += 1;
+        Ending {
+            shown: self,
+            bundle: bundle.to_owned(),
+            ends: true,
+        }
+    }
+
+    /// Whether a command ended the app since then, or is at it.
+    fn was_ended(&self, bundle: &str, since: Instant) -> bool {
+        let ended = lock(&self.ended);
+        let by = |by: &EndedBy| by.now > 0 || by.last.is_some_and(|at| at >= since);
+        ended.get(bundle).is_some_and(by)
+    }
+}
+
+/// The commands that end an app.
+#[derive(Default)]
+struct EndedBy {
+    /// How many are at it.
+    now: usize,
+    /// When the last one was over.
+    last: Option<Instant>,
+}
+
+pub(super) struct Ending<'a> {
+    shown: &'a Shown,
+    bundle: String,
+    /// Not if the app outlived it.
+    ends: bool,
+}
+
+impl Drop for Ending<'_> {
+    fn drop(&mut self) {
+        let mut ended = lock(&self.shown.ended);
+        let by = ended.entry(std::mem::take(&mut self.bundle)).or_default();
+        by.now = by.now.saturating_sub(1);
+        if self.ends {
+            by.last = Some(Instant::now());
+        }
     }
 }
 
@@ -231,6 +281,7 @@ pub(super) fn run(core: &Arc<Core>, asked: &Asked<'_>) -> DeviceReport {
                 by_hand: asked.by_hand,
                 gone: asked.gone,
                 step: ulid::Ulid::generate().0,
+                why: Mutex::default(),
             };
             let mut report = match asked.verb {
                 DeviceVerb::Look { of, all, source } => driver.with_settings(|| {
@@ -375,6 +426,9 @@ struct Driver<'a> {
     gone: &'a AtomicBool,
     /// What people follow the command by.
     step: u128,
+    /// Why it wasn't done, or isn't sure to be, in the words for people who
+    /// follow it, where the answer's own don't do.
+    why: Mutex<Option<String>>,
 }
 
 /// An answer that ends the request early.
@@ -641,6 +695,7 @@ impl Driver<'_> {
                 .map(|n| n.frame)
                 .or(frame)
                 .map(|f| [f.x, f.y, f.width, f.height]);
+            self.check_placed(of, &tree, element.as_ref())?;
             let inspection = self.inspection(&tree);
             let (at, frame) = match (target, node) {
                 (Target::Point(at), _) => ([at.x, at.y], None),
@@ -867,13 +922,8 @@ impl Driver<'_> {
             }
             thread::sleep(LOOKS);
         };
+        self.check_placed(asked, &tree, element.as_ref())?;
         let node = (tree.nodes.iter()).find(|n| Some(&n.element) == element.as_ref());
-        if node.is_some_and(|n| n.traits.has(chasm_device_protocol::Traits::UNPLACED)) {
-            return Err(Box::new(not_done(
-                format!("Where {} is on the screen isn't known.", quoted(asked)),
-                "Nothing was touched. Take a `chasm device screenshot` and go by place",
-            )));
-        }
         let area = node.map(|n| screen::on_screen(n, size));
         area.filter(|a| a[2] >= 1.0 && a[3] >= 1.0).ok_or_else(|| {
             Box::new(self.with_screen(not_done(
@@ -883,6 +933,21 @@ impl Driver<'_> {
         })
     }
 
+    /// Refuses an element of `tree` that has no place.
+    fn check_placed(&self, asked: &str, tree: &UiTree, element: Option<&ElementRef>) -> Early<()> {
+        // What it says may have changed.
+        let is_it =
+            |n: &&chasm_device_protocol::Node| element.is_some_and(|e| e.id == n.element.id);
+        let node = tree.nodes.iter().find(is_it);
+        if node.is_some_and(|n| n.traits.has(chasm_device_protocol::Traits::UNPLACED)) {
+            return Err(Box::new(not_done(
+                format!("Where {} is on the screen isn't known.", quoted(asked)),
+                "Nothing was touched. Take a `chasm device screenshot` and go by place",
+            )));
+        }
+        Ok(())
+    }
+
     // Acting
 
     /// Leave for the actor to act ([`super::hold`]).
@@ -890,6 +955,43 @@ impl Driver<'_> {
         let worktree = self.worktree.to_string_lossy();
         let permit = self.core.permit(&worktree, session_of(self.actor));
         permit.map_err(barred)
+    }
+
+    /// Why the command may not go on after it had to wait, if so.
+    fn kept_from(&self) -> Option<&'static str> {
+        if self.gone.load(Ordering::SeqCst) {
+            return Some("nobody waits for it anymore");
+        }
+        match self.run.holder() {
+            _ if *self.actor == Actor::User => None,
+            Holder::User => Some("the user has control now"),
+            Holder::Agent(by) if by != self.holder() => Some("another agent has control now"),
+            _ => None,
+        }
+    }
+
+    /// To be asked after each wait, before the device is changed.
+    fn may_go_on(&self) -> Early<()> {
+        self.not_gone()?;
+        match self.actor {
+            Actor::User => Ok(()),
+            Actor::Agent { .. } => self.others_hold(),
+        }
+    }
+
+    fn not_gone(&self) -> Early<()> {
+        match self.gone.load(Ordering::SeqCst) {
+            true => Err(Box::new(not_done(
+                "Nobody waits for it anymore, so nothing was done.",
+                "",
+            ))),
+            false => Ok(()),
+        }
+    }
+
+    /// Has people told `why` as the reason.
+    fn because(&self, why: impl Into<String>) {
+        *lock(&self.why) = Some(why.into());
     }
 
     fn perform(&self, action: Action, limit_ms: u32) -> Early<ActionResult> {
@@ -946,8 +1048,13 @@ impl Driver<'_> {
             matches!(&doing, Doing::Drag { to: Some(to), .. } if screen::share(to).is_some());
         self.begin(doing)?;
         let done = work().unwrap_or_else(|early| *early);
-        self.tell_step(ended(&done, sets));
+        self.tell_end(&done, sets);
         Ok(done)
+    }
+
+    fn tell_end(&self, done: &DeviceReport, sets: bool) {
+        let why = lock(&self.why).clone();
+        self.tell_step(ended(done, sets, why));
     }
 
     fn tell_awaited(&self, expect: &DeviceExpect) {
@@ -1153,11 +1260,12 @@ impl Driver<'_> {
         limit_ms: Option<u32>,
     ) -> DeviceReport {
         let _turn = lock(&self.run.shown.acting);
+        let begun = Instant::now();
         let not_begun = |mut early: Box<DeviceReport>| {
             self.tell_crash(&mut early, self.crash());
             *early
         };
-        let permit = match self.permit() {
+        let permit = match self.not_gone().and_then(|()| self.permit()) {
             Ok(permit) => permit,
             Err(early) => return not_begun(early),
         };
@@ -1176,7 +1284,9 @@ impl Driver<'_> {
             Err(early) => return not_begun(early),
         };
         let launched = matches!(input, DeviceInput::Launch { .. });
-        if !self.app_after(&mut done, app.as_deref(), launched) {
+        // One whose launch failed needn't have run.
+        let failed = launched && lock(&self.why).is_some();
+        if failed || !self.app_after(&mut done, app.as_deref(), launched, begun) {
             self.tell_crash(&mut done, earlier);
         }
         if *self.actor == Actor::User && had != Some(Actor::User) {
@@ -1190,8 +1300,15 @@ impl Driver<'_> {
     /// before it, is no more. Its end is seen at once, and what it died of
     /// is waited for. The report of a crash before the action may come only
     /// now, so one that `launched` the app led to it only if that is gone.
-    /// Whether anything was told.
-    fn app_after(&self, answer: &mut DeviceReport, app: Option<&str>, launched: bool) -> bool {
+    /// Whether anything was told of a crash: an app that another command ended
+    /// since the action has `begun` had none.
+    fn app_after(
+        &self,
+        answer: &mut DeviceReport,
+        app: Option<&str>,
+        launched: bool,
+        begun: Instant,
+    ) -> bool {
         use DeviceOutcome::*;
         let acted = matches!(answer.outcome, Done | Unmet | Unsure);
         let ended = app.filter(|app| {
@@ -1202,11 +1319,13 @@ impl Driver<'_> {
                 && self.core.sims.app(self.udid, app).is_some()
                 && self.core.sims.pid(self.udid, app).is_none()
         });
-        let begun = Instant::now();
+        let waited = Instant::now();
+        let by_command = || ended.is_some_and(|app| self.run.shown.was_ended(app, begun));
         let crash = loop {
             let crash = self.crash();
-            let waits = ended.is_some() && begun.elapsed() < CRASH_REPORT;
-            if crash.is_some() || !waits || self.gone.load(Ordering::SeqCst) {
+            let waits = ended.is_some() && waited.elapsed() < CRASH_REPORT;
+            let over = !waits || by_command() || self.gone.load(Ordering::SeqCst);
+            if crash.is_some() || over {
                 break crash;
             }
             thread::sleep(NEWS);
@@ -1223,6 +1342,13 @@ impl Driver<'_> {
                     "Where it was, and what was logged before it: `chasm device logs`".into();
                 // The shim tells of it among the errors too.
                 answer.errors.retain(|e| !e.contains(" crashed: "));
+            }
+            (None, Some(app)) if by_command() => {
+                answer.message += &format!(
+                    " {} was ended meanwhile by another command, such as `chasm device quit`.",
+                    plain(app, 120)
+                );
+                return false;
             }
             (None, Some(app)) => {
                 answer.outcome = Crashed;
@@ -1368,8 +1494,14 @@ impl Driver<'_> {
                 },
             },
             DeviceInput::OpenUrl { url } => {
+                self.may_go_on()?;
                 let shown = shown_link(url);
                 self.open_link(url).map_err(|e| {
+                    // The tool's own words may have more of the link.
+                    self.because(in_words(&e));
+                    if undone(&e) == DeviceOutcome::Unsure {
+                        return self.unread(&e);
+                    }
                     let mut p = e.problem();
                     if p.hint.is_empty() {
                         p.hint = self.installed();
@@ -1389,8 +1521,14 @@ impl Driver<'_> {
             DeviceInput::Launch { bundle, args, env } => {
                 super::check_bundle(bundle).map_err(|p| self.failed(&p))?;
                 super::check_env(env).map_err(|p| self.failed(&p))?;
-                let running = (self.launch(bundle, args, env))
-                    .map_err(|e| self.not_launched(bundle, &e.problem()))?;
+                self.may_go_on()?;
+                let running = self.launch(bundle, args, env).map_err(|e| {
+                    if undone(&e) == DeviceOutcome::Unsure {
+                        self.because(in_words(&e));
+                        return self.unread(&e);
+                    }
+                    self.not_launched(bundle, &e.problem())
+                })?;
                 said = format!("Launched {bundle} (pid {}).", running.pid);
                 if let Some(note) = running.note {
                     said = format!("{said} {note}");
@@ -2052,21 +2190,43 @@ fn hide(scrub: &Scrub, report: &mut DeviceReport) {
     }
 }
 
-/// How the step that `done` answers for came out. One that `sets` something
-/// expects that to be so.
-fn ended(done: &DeviceReport, sets: bool) -> StepPart {
+/// How the step that `done` answers for came out: `why`, or else by the
+/// answer's first sentence. One that `sets` something expects that to be so.
+fn ended(done: &DeviceReport, sets: bool, why: Option<String>) -> StepPart {
     use DeviceOutcome::*;
-    let not_done = matches!(done.outcome, NotDone | NotInControl | NoDevice).then(|| {
-        let first = done.message.split(". ").next().unwrap_or_default();
-        first.trim_end_matches('.').to_owned()
-    });
+    let or = |why: String, general: &str| match why.trim_end_matches('.') {
+        "" => general.to_owned(),
+        why => why.to_owned(),
+    };
+    let (mut not_done, mut unsure) = (None, None);
+    match done.outcome {
+        NotDone | NotInControl | NoDevice => {
+            let why = why.unwrap_or_else(|| first_sentence(&done.message));
+            not_done = Some(or(why, "The simulator didn't do it"));
+        }
+        // Of an action its result tells.
+        Unsure => unsure = why.map(|why| or(why, "It may not be done")),
+        Done | Unmet | Crashed => {}
+    }
     StepPart::Ended {
         met: match &done.expected {
             Some(expected) => expected.held,
             None => (sets && done.outcome == Done).then_some(true),
         },
         not_done,
-        unsure: None,
+        unsure,
+    }
+}
+
+fn first_sentence(text: &str) -> String {
+    text.split(". ").next().unwrap_or_default().to_owned()
+}
+
+/// What an operation that ended with `e` may have done.
+fn undone(e: &SimError) -> DeviceOutcome {
+    match e {
+        SimError::TimedOut(_) | SimError::Half(_) => DeviceOutcome::Unsure,
+        _ => DeviceOutcome::NotDone,
     }
 }
 
@@ -2599,6 +2759,51 @@ mod tests {
     }
 
     #[test]
+    fn a_command_that_ends_an_app_is_known_from_its_beginning_on() {
+        let shown = Shown::default();
+        let begun = Instant::now();
+        assert!(!shown.was_ended("a", begun));
+        let ending = shown.ending("a");
+        assert!(shown.was_ended("a", Instant::now()) && !shown.was_ended("b", begun));
+        drop(ending);
+        assert!(shown.was_ended("a", begun));
+        assert!(!shown.was_ended("a", Instant::now()));
+        // The app outlived it.
+        shown.ending("b").ends = false;
+        assert!(!shown.was_ended("b", begun));
+    }
+
+    #[test]
+    fn a_step_that_failed_without_words_still_has_a_reason() {
+        let end = |outcome, message: &str, why: Option<&str>| match ended(
+            &report(outcome, message, ""),
+            false,
+            why.map(Into::into),
+        ) {
+            StepPart::Ended {
+                not_done, unsure, ..
+            } => (not_done, unsure),
+            other => panic!("{other:?}"),
+        };
+        let some = |text: &str| Some(text.to_owned());
+        use DeviceOutcome::*;
+        let general = some("The simulator didn't do it");
+        assert_eq!(end(NotDone, "", None), (general.clone(), None));
+        assert_eq!(end(NotDone, "", Some("")), (general, None));
+        assert_eq!(
+            end(NotDone, "It is off. Try.", None),
+            (some("It is off"), None)
+        );
+        assert_eq!(
+            end(Unsure, "x", Some("")),
+            (None, some("It may not be done"))
+        );
+        // The result of its action tells.
+        assert_eq!(end(Unsure, "x", None), (None, None));
+        assert_eq!(end(Done, "x", None), (None, None));
+    }
+
+    #[test]
     fn a_scroll_goes_on_until_what_it_is_for_can_be_tapped() {
         let mut app = Node::default();
         app.frame.height = 800.0;
@@ -2815,6 +3020,7 @@ mod old_shim {
             by_hand: false,
             gone: &gone,
             step: 1,
+            why: Mutex::default(),
         };
         let at = || Target::Point(Point::new(1.0, 1.0));
         let drag = |hold_ms, rest_ms, share| Action::Drag {
@@ -2897,6 +3103,12 @@ mod old_shim {
         let done = driver.perform(tap(false), 60_000).unwrap();
         assert_eq!(done.stop, Stop::Settled);
         driver.perform(drag(None, None, None), 60_000).unwrap();
+        // A setting was made, and the connection broke in the wait after it.
+        let then = driver.only_unawaited(report(DeviceOutcome::Unsure, "It broke.", ""));
+        assert_eq!(then.outcome, DeviceOutcome::Unsure);
+        assert!(then.next.starts_with("Don't set it again"), "{then:?}");
+        let why = lock(&driver.why).take();
+        assert_eq!(why.unwrap(), "Whether what was expected came isn't known");
         run.leave();
         // Which shim there is isn't known now.
         let told = driver.begin(Doing::Quit { app: app() }).unwrap_err();

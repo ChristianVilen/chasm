@@ -11,7 +11,6 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
-use std::sync::atomic::Ordering;
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -29,14 +28,16 @@ use super::super::sim::SimError;
 use super::super::{check_bundle, store};
 use super::by_hand::in_words;
 use super::{
-    Driver, ERROR_TEXT, Early, LOOK, STEP_TEXT, not_done, plain, quoted, report, shown_expectation,
-    verdict,
+    Driver, ERROR_TEXT, Early, LOOK, STEP_TEXT, first_sentence, not_done, plain, quoted, report,
+    shown_expectation, undone, verdict,
 };
 use chasm_device_protocol::Actor;
 
 /// How long an app may take to quit, and added photos to be in the library.
 const QUITS: Duration = Duration::from_secs(5);
 const ARRIVES: Duration = Duration::from_secs(15);
+/// The same after an error, which some may have come in before.
+const ARRIVES_LATE: Duration = Duration::from_secs(2);
 /// How long a look waits for what is being changed.
 const READS: Duration = Duration::from_secs(5);
 const POLL: Duration = Duration::from_millis(50);
@@ -59,6 +60,10 @@ struct ByUser {
     appearance: bool,
     text_size: bool,
     location: bool,
+}
+
+fn adds_photos(setting: &DeviceSetting) -> bool {
+    matches!(setting, DeviceSetting::AddPhotos { .. })
 }
 
 /// Whether iOS ends a running app as this changes for it.
@@ -226,12 +231,23 @@ impl Driver<'_> {
         limit_ms: u32,
     ) -> DeviceReport {
         // An agent's commands take turns; the user's waits for none of them.
-        let _turn = (*self.actor != Actor::User).then(|| lock(&self.run.shown.acting));
-        let earlier = self.crash();
+        // Photos can take minutes, and have a turn of their own.
+        let takes_turn = *self.actor != Actor::User && !adds_photos(setting);
+        let _turn = takes_turn.then(|| lock(&self.run.shown.acting));
+        // The pane tells of a crash by itself.
+        let earlier = (!self.by_hand).then(|| self.crash()).flatten();
         let had = self.run.state().and_then(|s| s.control);
-        let done = self.permit().and_then(|permit| {
+        let leave = self.not_gone().and_then(|()| self.permit());
+        let done = leave.and_then(|permit| {
             self.as_step(&permit, self.doing_of(setting), || {
-                self.set_now(setting, expect, limit_ms)
+                let done = self.set_now(setting, expect, limit_ms);
+                let done = done.unwrap_or_else(|early| *early);
+                if done.outcome == DeviceOutcome::Unsure {
+                    // There may be no action whose result tells.
+                    let why = || first_sentence(&done.message);
+                    lock(&self.why).get_or_insert_with(why);
+                }
+                Ok(done)
             })
         });
         let mut done = done.unwrap_or_else(|early| *early);
@@ -308,12 +324,15 @@ impl Driver<'_> {
             DeviceSetting::Quit { bundle } => self.quit(bundle)?,
         };
         if let Ok(since) = since {
-            self.seen(|seen| seen.since = Some(since));
+            // Another command may have begun after this one.
+            self.seen(|seen| seen.since = seen.since.max(Some(since)));
         }
         let (Some(expect), DeviceOutcome::Done) = (expect, answer.outcome) else {
             return Ok(answer);
         };
         let before = before.unwrap_or_default();
+        let late = *self.actor != Actor::User && adds_photos(setting);
+        let _turn = late.then(|| lock(&self.run.shown.acting));
         self.tell_awaited(expect);
         let until = Instant::now() + Duration::from_millis(limit_ms.into());
         let waited = self
@@ -325,12 +344,7 @@ impl Driver<'_> {
         };
         let result = match waited {
             Ok(result) => result,
-            Err(mut early) => {
-                if early.outcome == DeviceOutcome::NotInControl {
-                    early.message = "Then the device was taken over, so nobody waited.".to_owned();
-                }
-                return Ok(after(*early));
-            }
+            Err(early) => return Ok(after(self.only_unawaited(*early))),
         };
         let mut then = verdict(&self.run.shown.scrub(), &result, true, limit_ms);
         if then.message == "Waited." {
@@ -349,21 +363,42 @@ impl Driver<'_> {
         if then.next.is_empty() {
             then.next.clone_from(&answer.next);
         }
-        let mut then = after(self.with_changes(then, &result, false, Moves::Told(&[])).0);
+        let moves = Moves::Told(&[]);
+        let then = self.with_changes(then, &result, false, moves).0;
+        let mut then = after(self.only_unawaited(then));
         then.message.truncate(then.message.trim_end().len());
         Ok(then)
     }
 
+    /// The answer where the wait after a setting ended with `then`. That
+    /// nothing was done is only true of the wait: the setting was made.
+    pub(super) fn only_unawaited(&self, mut then: DeviceReport) -> DeviceReport {
+        let why = match then.outcome {
+            DeviceOutcome::NotInControl => "somebody else took control",
+            DeviceOutcome::NoDevice => "the device couldn't be reached",
+            DeviceOutcome::NotDone => "the wait was cut short",
+            // It says itself why.
+            DeviceOutcome::Unsure => "",
+            _ => return then,
+        };
+        let theirs = then.outcome == DeviceOutcome::NotInControl;
+        then.outcome = DeviceOutcome::Unsure;
+        if !why.is_empty() {
+            then.message = format!("Then {why}, so whether what you expect came isn't known.");
+        }
+        then.next = match theirs {
+            true => format!("Don't set it again. {}", then.next),
+            false => "Don't set it again, only look: `chasm device look`".to_owned(),
+        };
+        self.because("Whether what was expected came isn't known");
+        then
+    }
+
     /// Why a setting couldn't be made.
     fn not_set(&self, e: &SimError) -> Box<DeviceReport> {
-        let mut p = e.problem();
+        let p = e.problem();
         if self.by_hand {
-            p.message = in_words(e);
-            let outcome = match e {
-                SimError::TimedOut(_) | SimError::Half(_) => DeviceOutcome::Unsure,
-                _ => DeviceOutcome::NotDone,
-            };
-            return Box::new(report(outcome, p.message, p.hint));
+            return Box::new(report(undone(e), in_words(e), p.hint));
         }
         match e {
             SimError::TimedOut(_) => self.unread(e),
@@ -372,8 +407,9 @@ impl Driver<'_> {
         }
     }
 
-    /// What to say of a setting that was made and can't be read back.
-    fn unread(&self, e: &SimError) -> Box<DeviceReport> {
+    /// What to say of a setting that was made and can't be read back, or of
+    /// anything else that may be done.
+    pub(super) fn unread(&self, e: &SimError) -> Box<DeviceReport> {
         if self.by_hand {
             return Box::new(report(DeviceOutcome::Unsure, in_words(e), ""));
         }
@@ -389,6 +425,7 @@ impl Driver<'_> {
 
     fn set_appearance(&self, to: DeviceAppearance) -> Early<DeviceReport> {
         let _turn = lock(&self.run.shown.settings.turn);
+        self.may_go_on()?;
         let sims = &self.core.sims;
         let set = sims.set_appearance(self.udid, to);
         set.map_err(|e| self.not_set(&e))?;
@@ -411,6 +448,7 @@ impl Driver<'_> {
             )));
         }
         let _turn = lock(&self.run.shown.settings.turn);
+        self.may_go_on()?;
         let sims = &self.core.sims;
         let set = sims.set_text_size(self.udid, to);
         set.map_err(|e| self.not_set(&e))?;
@@ -431,6 +469,7 @@ impl Driver<'_> {
 
     fn set_location(&self, to: Option<DeviceLocation>) -> Early<DeviceReport> {
         let _turn = lock(&self.run.shown.settings.turn);
+        self.may_go_on()?;
         let set = self.core.set_location(self.udid, to);
         if self.core.settings_of(self.udid).location == to {
             self.changes(|set| set.location = to, |by| &mut by.location);
@@ -483,16 +522,30 @@ impl Driver<'_> {
         let sims = &self.core.sims;
         let pid = || sims.pid_at(self.udid, bundle, &app);
         let ran = pid();
+        let ends = ran.is_some() && ends_apps(service);
+        let mut ending = ends.then(|| self.run.shown.ending(bundle));
         // The system's own word for all doesn't reach each.
         let all: Vec<_> = match service {
             "all" => services().filter(|name| *name != "all").collect(),
             service => vec![service],
         };
         let mut set = Vec::new();
-        let failed = all.iter().find_map(|service| {
-            let done = sims.set_permission(self.udid, service, bundle, to);
-            done.map(|()| set.push(*service)).err()
-        });
+        let (mut failed, mut kept_from) = (None, None);
+        for service in &all {
+            if set.is_empty() {
+                self.may_go_on()?;
+            } else if let Some(why) = self.kept_from() {
+                kept_from = Some(why);
+                break;
+            }
+            match sims.set_permission(self.udid, service, bundle, to) {
+                Ok(()) => set.push(*service),
+                Err(e) => {
+                    failed = Some(e);
+                    break;
+                }
+            }
+        }
         let half = matches!(failed, Some(SimError::TimedOut(_) | SimError::Half(_)));
         if let (Some(e), true, false) = (&failed, set.is_empty(), half) {
             return Err(self.not_set(e));
@@ -502,6 +555,9 @@ impl Driver<'_> {
             service => service,
         };
         let mut said = match (&failed, to) {
+            _ if let Some(why) = kept_from => {
+                format!("Only {} was changed, and then: {why}.", set.join(", "))
+            }
             (Some(e), _) if set.is_empty() => self.not_set(e).message,
             (Some(e), _) => format!(
                 "Only {} was changed, and then: {}.",
@@ -532,14 +588,15 @@ impl Driver<'_> {
             };
         }
         let mut next = String::new();
-        let ends = all.iter().any(|service| ends_apps(service));
-        if ran.is_some() && ends && has_ended(pid, ran, self.core.t.ends) {
+        let ended = ends && has_ended(pid, ran, self.core.t.ends);
+        ending.iter_mut().for_each(|ending| ending.ends = ended);
+        if ended {
             said += " iOS ended the app for it.";
             next = format!("Launch it again: `chasm device launch {bundle}`");
         }
-        let outcome = match failed {
-            None => DeviceOutcome::Done,
-            Some(_) => DeviceOutcome::Unsure,
+        let outcome = match failed.is_some() || kept_from.is_some() {
+            false => DeviceOutcome::Done,
+            true => DeviceOutcome::Unsure,
         };
         Ok(report(outcome, said, next))
     }
@@ -553,10 +610,15 @@ impl Driver<'_> {
                 Some(DeviceMedia::Photo) => photos.push(path.to_owned()),
                 Some(DeviceMedia::Video) => videos.push(path.to_owned()),
                 None => {
-                    let why = match is_file {
-                        true => "isn't a photo or a video",
-                        false => "isn't a file",
+                    let (why, for_people) = match is_file {
+                        true => (
+                            "isn't a photo or a video",
+                            "A file isn't a photo or a video",
+                        ),
+                        false => ("isn't a file", "A file isn't there"),
                     };
+                    // Who sees the recording is told no path.
+                    self.because(for_people);
                     let what = format!("Nothing was added: {} {why}.", plain(file, ERROR_TEXT));
                     return Err(Box::new(not_done(what, "")));
                 }
@@ -566,10 +628,8 @@ impl Driver<'_> {
             return Err(Box::new(not_done("No file was named.", "")));
         }
         let _turn = lock(&self.run.shown.settings.adding);
-        if self.gone.load(Ordering::SeqCst) {
-            // Whoever asked may have taken the files away.
-            return Err(Box::new(not_done("Nobody waited for them.", "")));
-        }
+        // Whoever asked and is gone may have taken the files away.
+        self.may_go_on()?;
         let sims = &self.core.sims;
         let all: Vec<PathBuf> = photos.iter().chain(&videos).cloned().collect();
         let names = all.iter().filter_map(|f| f.file_name());
@@ -584,8 +644,13 @@ impl Driver<'_> {
             }
         }
         let least: u64 = stems.values().map(|[p, v]| p.max(v)).sum();
+        self.may_go_on()?;
         let added = sims.add_photos(self.udid, &all);
-        let end = Instant::now() + ARRIVES;
+        let end = Instant::now()
+            + match added {
+                Ok(()) => ARRIVES,
+                Err(_) => ARRIVES_LATE,
+            };
         let came = loop {
             let now = sims.photos(self.udid, &names);
             let came = now.zip(before.as_ref()).map(|(now, before)| {
@@ -595,7 +660,7 @@ impl Driver<'_> {
                     .map(|(now, b)| now.saturating_sub(*b));
                 more.collect::<Vec<_>>()
             });
-            let over = added.is_err() && came.is_some() || Instant::now() >= end;
+            let over = Instant::now() >= end;
             // Setting its library up for the first ones, the device can't have
             // it read.
             let all = (came.as_ref()).is_some_and(|c| c.iter().sum::<u64>() >= least);
@@ -622,9 +687,29 @@ impl Driver<'_> {
         };
         let missing = came.as_deref().map(missing).unwrap_or_default();
         let came = came.map(|came| came.iter().sum::<u64>());
+        if let Some(e) = &why {
+            // The tool's own words have the paths of the files.
+            let why = in_words(e);
+            self.because(match why.is_empty() {
+                true => "The device couldn't take a file".to_owned(),
+                false => why,
+            });
+        }
         let mut answer = match (came, &why) {
-            (Some(0) | None, Some(e)) => *self.not_set(e),
-            (Some(came), _) if came >= least => {
+            (Some(0), Some(e)) => *self.not_set(e),
+            (None, Some(e)) => {
+                let what = match self.by_hand {
+                    true => in_words(e),
+                    false => format!(
+                        "The device reported an error, and its library can't be read, so some of \
+                         them may be in it: {}.",
+                        self.plain(&e.problem().message, ERROR_TEXT)
+                    ),
+                };
+                let next = "See in the app's photo picker whether they are there";
+                report(DeviceOutcome::Unsure, what, next)
+            }
+            (Some(came), None) if came >= least => {
                 let what = format!(
                     "Added {what} to the library. The photo picker shows the newest first, by \
                      when each was taken."
@@ -645,6 +730,15 @@ impl Driver<'_> {
                     }
                     None => String::new(),
                 };
+                if came < least {
+                    self.because(format!("Only {came} of {what} came into the library"));
+                }
+                let of = match came < least {
+                    true => format!("Of {what} only {came} came into the library."),
+                    false => format!(
+                        "The device reported an error. Of {what} the library has {came} more."
+                    ),
+                };
                 let named: BTreeSet<_> = missing.iter().collect();
                 let named: Vec<_> = named.iter().map(|name| plain(name, STEP_TEXT)).collect();
                 let named = match &named[..] {
@@ -653,7 +747,7 @@ impl Driver<'_> {
                 };
                 report(
                     DeviceOutcome::Unsure,
-                    format!("Of {what} only {came} came into the library.{named}{why}"),
+                    format!("{of}{named}{why}"),
                     "Add those that are missing one by one, to see which the device can't read",
                 )
             }
@@ -671,8 +765,11 @@ impl Driver<'_> {
             let what = format!("{bundle} isn't running.");
             return Ok(report(DeviceOutcome::Done, what, ""));
         }
+        self.may_go_on()?;
+        let mut ending = self.run.shown.ending(bundle);
         let quit = sims.quit(self.udid, bundle);
-        if !has_ended(pid, ran, QUITS) {
+        ending.ends = has_ended(pid, ran, QUITS);
+        if !ending.ends {
             quit.map_err(|e| self.not_set(&e))?;
             return Err(Box::new(report(
                 DeviceOutcome::Unsure,

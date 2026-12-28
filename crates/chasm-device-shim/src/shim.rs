@@ -654,11 +654,12 @@ impl Shim {
     pub fn step(&self, client: u64, mut step: Step) -> Result<(), Refused> {
         let mut gate = self.enter(client, true)?;
         gate.check_unlocked()?;
-        check_control(gate.control.as_ref(), &step.actor)?;
-        if let StepPart::Began { doing } = &step.part
-            && takes_control(doing, &step.actor)
-        {
-            self.take(&mut gate, &step.actor)?;
+        // How one that began came out is told whoever has control by then.
+        if let StepPart::Began { doing } = &step.part {
+            check_control(gate.control.as_ref(), &step.actor)?;
+            if takes_control(doing, &step.actor) {
+                self.take(&mut gate, &step.actor)?;
+            }
         }
         if self.backend.text_focus(false).hides_targets() {
             // It may be a key that enters a secret.

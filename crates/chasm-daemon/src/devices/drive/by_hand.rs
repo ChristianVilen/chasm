@@ -15,7 +15,7 @@ use super::super::core::{Core, lock};
 use super::super::probe::{Launch, Running};
 use super::super::sim::SimError;
 use super::super::store::{self, Launched};
-use super::{Driver, ended, not_done, plain, report};
+use super::{Driver, not_done, plain, report, undone};
 
 /// How much of a link's scheme or of a reason is told.
 const TOLD: usize = 200;
@@ -49,17 +49,26 @@ impl Driver<'_> {
         let done = {
             let _turn = lock(&self.run.shown.acting);
             match input {
-                _ if self.gone.load(Ordering::SeqCst) => Err(String::new()),
-                DeviceInput::OpenUrl { url } => self.open_link(url).map_err(|e| in_words(&e)),
-                DeviceInput::Launch { bundle, args, env } => self.launch_by_hand(bundle, args, env),
-                _ => Err("That can't be done by hand.".to_owned()),
+                _ if self.gone.load(Ordering::SeqCst) => {
+                    Err(not_done("Nobody waits for it anymore.", ""))
+                }
+                DeviceInput::OpenUrl { url } => self
+                    .open_link(url)
+                    .map_err(|e| report(undone(&e), in_words(&e), "")),
+                DeviceInput::Launch { bundle, args, env } => self
+                    .launch_by_hand(bundle, args, env)
+                    .map_err(|(outcome, why)| report(outcome, why, "")),
+                _ => Err(not_done("That can't be done by hand.", "")),
             }
         };
         let done = match done {
             Ok(()) => report(DeviceOutcome::Done, "", ""),
-            Err(why) => not_done(why, ""),
+            Err(failed) => {
+                self.because(&*failed.message);
+                failed
+            }
         };
-        self.tell_step(ended(&done, false));
+        self.tell_end(&done, false);
         done
     }
 
@@ -68,18 +77,19 @@ impl Driver<'_> {
         bundle: &str,
         args: &[String],
         env: &BTreeMap<String, String>,
-    ) -> Result<(), String> {
+    ) -> Result<(), (DeviceOutcome, String)> {
         let launched = self.launch(bundle, args, env);
         launched.map(drop).map_err(|e| {
             let is_there =
                 bundle.starts_with("com.apple.") || self.core.sims.app(self.udid, bundle).is_some();
             if is_there {
-                return in_words(&e);
+                return (undone(&e), in_words(&e));
             }
             let known = self.core.launched(self.udid);
             let name = known.filter(|app| app.bundle == bundle).map(|app| app.name);
             let name = name.unwrap_or_else(|| self.app_name(bundle));
-            format!("{name} isn't installed on the device anymore.")
+            let what = format!("{name} isn't installed on the device anymore.");
+            (DeviceOutcome::NotDone, what)
         })
     }
 

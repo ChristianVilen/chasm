@@ -526,6 +526,15 @@ impl Run {
         });
     }
 
+    /// Counts `actor`, whose control was taken from it, as without it from
+    /// now on: the shim tells so only a moment later.
+    pub fn let_go(&self, actor: &Actor) {
+        let control = &mut self.inner().state.control;
+        if control.as_ref().is_some_and(|c| c.same_holder(actor)) {
+            *control = None;
+        }
+    }
+
     /// Has the shim record this of a step, for people to follow it by.
     pub fn note_step(&self, step: Step) {
         self.tell(&Request::Step(Box::new(step)));

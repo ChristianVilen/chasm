@@ -766,6 +766,10 @@ impl Simulators for Simctl {
         Ok(memory::taken(&String::from_utf8_lossy(&top), &pids, ratio))
     }
 
+    fn bundle(&self, app: &Path) -> Result<String, SimError> {
+        bundle_id(app)
+    }
+
     fn install(&self, udid: &str, app: &Path) -> Result<String, SimError> {
         let id = bundle_id(app)?;
         let mut cmd = self.command();
@@ -819,7 +823,9 @@ impl Simulators for Simctl {
         Ok(app.and_then(|app| app.path).map(|path| real(&path)))
     }
 
-    fn pid_at(&self, _udid: &str, _bundle: &str, app: &Path) -> Option<u32> {
+    fn pid_at(&self, udid: &str, _bundle: &str, app: &Path) -> Option<u32> {
+        // An app of the system has one path on all simulators.
+        let own = processes_of(udid).ok()?;
         // Processes tell their path without links.
         let app = fs::canonicalize(app).ok()?;
         let mut args = chasm_run::sample::ArgsReader::new().ok()?;
@@ -832,7 +838,7 @@ impl Simulators for Simctl {
         };
         let found = all
             .iter()
-            .filter(|p| is_app(p))
+            .filter(|p| own.contains(&p.pid) && is_app(p))
             .max_by_key(|p| p.start_us)?;
         u32::try_from(found.pid).ok()
     }
@@ -1290,6 +1296,26 @@ mod tests {
         }
     }
 
+    #[cfg(target_os = "macos")]
+    struct Quiet;
+    #[cfg(target_os = "macos")]
+    impl Watch for Quiet {
+        fn stopped(&self) -> bool {
+            false
+        }
+        fn says(&self, _: &str) {}
+    }
+    /// A simulator that goes once this is dropped.
+    #[cfg(target_os = "macos")]
+    struct Made<'a>(&'a Simctl, String);
+    #[cfg(target_os = "macos")]
+    impl Drop for Made<'_> {
+        fn drop(&mut self) {
+            let _ = self.0.shutdown(&self.1);
+            let _ = self.0.delete(&self.1);
+        }
+    }
+
     /// On a real simulator, which it makes and deletes. Run it with the
     /// system's version in `CHASM_LIVE_IOS` and an app bundle that writes
     /// where it can in `CHASM_LIVE_APP`.
@@ -1297,20 +1323,6 @@ mod tests {
     #[test]
     #[ignore = "boots real simulators"]
     fn live_a_detached_clone_leaves_its_base_alone() {
-        struct Quiet;
-        impl Watch for Quiet {
-            fn stopped(&self) -> bool {
-                false
-            }
-            fn says(&self, _: &str) {}
-        }
-        struct Made<'a>(&'a Simctl, String);
-        impl Drop for Made<'_> {
-            fn drop(&mut self) {
-                let _ = self.0.shutdown(&self.1);
-                let _ = self.0.delete(&self.1);
-            }
-        }
         fn files(home: &Path) -> BTreeMap<PathBuf, (u64, SystemTime)> {
             let mut found = BTreeMap::new();
             let mut dirs = vec![home.to_owned()];
@@ -1377,5 +1389,79 @@ mod tests {
         let found = sims.containment(&clone.1).unwrap();
         assert_eq!((&found.outside[..], &found.strays[..]), (&[][..], &[][..]));
         assert!(before == all(), "the base changed");
+    }
+
+    #[cfg(target_os = "macos")]
+    fn live_booted(sims: &Simctl) -> Made<'_> {
+        let ios = std::env::var("CHASM_LIVE_IOS").expect("such as 27.3");
+        let system = ios.replace('.', "-");
+        let system = format!("com.apple.CoreSimulator.SimRuntime.iOS-{system}");
+        let model = "com.apple.CoreSimulator.SimDeviceType.iPhone-17";
+        let made = Made(
+            sims,
+            sims.create("Chasm live test", model, &system).unwrap(),
+        );
+        let limit = Duration::from_secs(900);
+        sims.boot(&made.1, limit, &Quiet).unwrap();
+        made
+    }
+
+    /// Run it with the system's version in `CHASM_LIVE_IOS`.
+    #[cfg(target_os = "macos")]
+    #[test]
+    #[ignore = "boots real simulators"]
+    fn live_an_app_of_the_system_is_told_apart_on_two_simulators() {
+        let dir = tempfile::tempdir_in("/private/var/tmp").unwrap();
+        let sims = Simctl::new(dir.path().join("set"));
+        let (one, other) = std::thread::scope(|scope| {
+            let other = scope.spawn(|| live_booted(&sims));
+            (live_booted(&sims), other.join().unwrap())
+        });
+        let safari = "com.apple.mobilesafari";
+        let app = sims.system_app(&one.1, safari).unwrap().unwrap();
+        let ran = [&one, &other].map(|on| {
+            let none = BTreeMap::new();
+            sims.launch(&on.1, safari, &[], &none, None).unwrap()
+        });
+        let runs = || [&one, &other].map(|on| sims.pid_at(&on.1, safari, &app));
+        assert_eq!(runs(), ran.map(Some));
+        sims.quit(&one.1, safari).unwrap();
+        let end = Instant::now() + Duration::from_secs(5);
+        while runs()[0].is_some() && Instant::now() < end {
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        assert_eq!(runs(), [None, Some(ran[1])]);
+    }
+
+    /// Run it with the system's version in `CHASM_LIVE_IOS` and a photo in
+    /// `CHASM_LIVE_PHOTO`.
+    #[cfg(target_os = "macos")]
+    #[test]
+    #[ignore = "boots real simulators"]
+    fn live_a_photo_beside_one_that_is_broken_is_soon_in_the_library() {
+        let dir = tempfile::tempdir_in("/private/var/tmp").unwrap();
+        let sims = Simctl::new(dir.path().join("set"));
+        let photo = PathBuf::from(std::env::var("CHASM_LIVE_PHOTO").expect("a photo"));
+        let on = live_booted(&sims);
+        for round in 0..3 {
+            let good = dir.path().join(format!("good{round}.jpg"));
+            let broken = dir.path().join(format!("broken{round}.jpg"));
+            fs::copy(&photo, &good).unwrap();
+            fs::write(&broken, "no photo").unwrap();
+            let names = [&good, &broken].map(|f| f.file_name().unwrap().to_string_lossy().into());
+            let added = sims.add_photos(&on.1, &[good, broken]);
+            let begun = Instant::now();
+            eprintln!("round {round}: {added:?}");
+            assert!(added.is_err());
+            let came = || {
+                sims.photos(&on.1, &names)
+                    .is_some_and(|came| came == [1, 0])
+            };
+            while !came() && begun.elapsed() < Duration::from_secs(2) {
+                std::thread::sleep(Duration::from_millis(20));
+            }
+            eprintln!("in the library after {:?}", begun.elapsed());
+            assert!(came());
+        }
     }
 }

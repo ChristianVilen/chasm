@@ -391,6 +391,39 @@ fn only_a_step_that_acts_by_itself_takes_control() {
     assert_eq!(daemon.refusal().0, Refusal::NotInControl);
 }
 
+/// The user may take control while it goes on, and what came of it is still
+/// to be known.
+#[test]
+fn how_a_step_came_out_is_recorded_whoever_has_control() {
+    let run = Run::start(script());
+    let (mut daemon, _) = run.connect(Role::Daemon, 1);
+    let (mut viewer, _) = run.connect(Role::Viewer, 0);
+    let step = |part| {
+        Request::Step(Box::new(Step {
+            id: 9,
+            actor: agent(),
+            part,
+        }))
+    };
+    let app = "Todo".to_owned();
+    daemon.send(&step(StepPart::Began {
+        doing: Doing::Launch { app },
+    }));
+    viewer.state(|s| s.control == Some(agent()));
+    viewer.touch();
+    viewer.state(|s| s.control == Some(Actor::User));
+    daemon.send(&step(StepPart::Ended {
+        met: None,
+        not_done: Some("It isn't installed".into()),
+        unsure: None,
+    }));
+    run.wait_entries(|entries| {
+        let ended =
+            |e: &Entry| matches!(e, Entry::Step(s) if matches!(s.part, StepPart::Ended { .. }));
+        entries.iter().any(ended)
+    });
+}
+
 /// An agent's change of a setting is its use of the device. The user's
 /// leaves an agent at its work.
 #[test]

@@ -175,6 +175,8 @@ pub(crate) trait Simulators: Send + Sync {
     /// The physical memory a booted one takes, in bytes.
     fn memory(&self, udid: &str) -> Result<u64, SimError>;
 
+    /// The ID of an app bundle.
+    fn bundle(&self, app: &Path) -> Result<String, SimError>;
     /// Installs an app bundle and returns its ID.
     fn install(&self, udid: &str, app: &Path) -> Result<String, SimError>;
     /// Launches an app, ending the one that runs, and returns its pid. It

@@ -1535,6 +1535,286 @@ fn a_permission_that_is_half_done_is_told_so() {
     assert_eq!(nowhere.outcome, DeviceOutcome::NotDone, "{nowhere:?}");
 }
 
+/// Waits until `op` was called on the simulators.
+fn called(w: &World, op: &str) {
+    w.wait_for(op, || w.fake.calls().iter().any(|c| c.starts_with(op)));
+}
+
+fn held_back(w: &World, op: &'static str) -> std::sync::mpsc::Sender<()> {
+    let (go, wait) = std::sync::mpsc::channel::<()>();
+    let wait = std::sync::Mutex::new(wait);
+    w.fake.after(op, move |_| {
+        let _ = wait.lock().unwrap().recv_timeout(Duration::from_secs(20));
+        Ok(())
+    });
+    go
+}
+
+fn photos(w: &World, names: &[&str]) -> DeviceSetting {
+    let file = |name: &&str| {
+        let file = w.dir.path().join(name);
+        std::fs::write(&file, "x").unwrap();
+        file.display().to_string()
+    };
+    DeviceSetting::AddPhotos {
+        files: names.iter().map(file).collect(),
+    }
+}
+
+fn opens(url: &str) -> DeviceVerb {
+    DeviceVerb::Act {
+        input: DeviceInput::OpenUrl { url: url.into() },
+        expect: None,
+        limit_ms: Some(10),
+    }
+}
+
+#[test]
+fn photos_that_take_long_hold_up_no_other_command() {
+    let w = World::new();
+    w.opened("a");
+    let go = held_back(&w, "add-photos");
+    let me = Some(agent());
+    thread::scope(|s| {
+        let adds = s.spawn(|| w.sets(me, photos(&w, &["long.mov"])));
+        called(&w, "add-photos");
+        s.spawn(|| w.uses(me, &opens("app://x")));
+        let opened = || w.fake.calls().iter().any(|c| c.starts_with("openurl"));
+        let end = Instant::now() + Duration::from_secs(5);
+        while !opened() && Instant::now() < end {
+            thread::sleep(Duration::from_millis(5));
+        }
+        let in_time = opened();
+        go.send(()).unwrap();
+        assert!(in_time, "it waited for the video");
+        assert_eq!(adds.join().unwrap().outcome, DeviceOutcome::Done);
+    });
+}
+
+#[test]
+fn an_agent_changes_nothing_more_once_another_has_control() {
+    let other = Actor::Agent {
+        session: agent().to_string(),
+        turn: None,
+    };
+    for (taker, told) in [
+        (Actor::User, "the user has control"),
+        (other, "another agent has control"),
+    ] {
+        let w = World::new();
+        w.opened("a");
+        w.install("a").unwrap();
+        let path = w.worktree("a").path;
+        w.wait_row("a", "without a viewer", |r| {
+            let link = r.run.as_ref().map(|r| &r.link);
+            matches!(link, Some(DeviceLink::Unavailable { .. }))
+        });
+        let run = w.core.run_of(&path).unwrap().1;
+        // While the second of twelve is set.
+        w.fake.after("set-permission", |_| Ok(()));
+        w.fake.after("set-permission", move |_| {
+            run.pretend(Some(Some(taker.clone())), Duration::ZERO);
+            Ok(())
+        });
+        let all = DeviceSetting::Permission {
+            service: "all".into(),
+            bundle: APP.into(),
+            to: DevicePermission::Allow,
+        };
+        let half = w.sets(Some(agent()), all);
+        let calls = w.fake.calls();
+        let set = calls.iter().filter(|c| c.starts_with("set-permission"));
+        assert_eq!(set.count(), 2, "{half:?}");
+        assert_eq!(half.outcome, DeviceOutcome::Unsure, "{half:?}");
+        assert!(half.message.contains(told), "{half:?}");
+    }
+}
+
+#[test]
+fn an_agents_photos_that_waited_for_the_users_are_not_added_against_the_user() {
+    let w = World::new();
+    w.opened("a");
+    let path = w.worktree("a").path;
+    w.wait_row("a", "without a viewer", |r| {
+        let link = r.run.as_ref().map(|r| &r.link);
+        matches!(link, Some(DeviceLink::Unavailable { .. }))
+    });
+    let run = w.core.run_of(&path).unwrap().1;
+    let go = held_back(&w, "add-photos");
+    let theirs = thread::scope(|s| {
+        s.spawn(|| w.sets(None, photos(&w, &["mine.png"])));
+        called(&w, "add-photos");
+        let theirs = s.spawn(|| w.sets(Some(agent()), photos(&w, &["theirs.png"])));
+        thread::sleep(Duration::from_millis(200));
+        run.pretend(Some(Some(Actor::User)), Duration::ZERO);
+        go.send(()).unwrap();
+        theirs.join().unwrap()
+    });
+    assert_eq!(theirs.outcome, DeviceOutcome::NotInControl, "{theirs:?}");
+    let has = |name: &str| {
+        w.fake
+            .sims()
+            .iter()
+            .any(|s| s.photos.iter().any(|p| p == name))
+    };
+    assert!(has("mine.png") && !has("theirs.png"));
+}
+
+#[test]
+fn a_command_whose_caller_left_while_it_waited_is_not_carried_out() {
+    let w = World::new();
+    w.opened("a");
+    let me = agent();
+    for verb in [
+        DeviceVerb::Set {
+            setting: DeviceSetting::Location {
+                to: "1,2".parse().ok(),
+            },
+            expect: None,
+            limit_ms: None,
+        },
+        opens("app://x"),
+    ] {
+        let before = w.fake.calls().len();
+        let go = held_back(&w, "set-appearance");
+        let gone = AtomicBool::new(false);
+        let asked = drive::Asked {
+            worktree: &w.worktree("a"),
+            actor: Actor::Agent {
+                session: me.to_string(),
+                turn: None,
+            },
+            verb: &verb,
+            probe: false,
+            by_hand: false,
+            gone: &gone,
+        };
+        let told = thread::scope(|s| {
+            s.spawn(|| w.sets(Some(me), dark()));
+            w.wait_for("the first", || {
+                w.fake.calls()[before..]
+                    .iter()
+                    .any(|c| c.starts_with("set-appearance"))
+            });
+            let told = s.spawn(|| drive::run(&w.core, &asked));
+            thread::sleep(Duration::from_millis(100));
+            gone.store(true, Ordering::SeqCst);
+            go.send(()).unwrap();
+            told.join().unwrap()
+        });
+        assert_eq!(told.outcome, DeviceOutcome::NotDone, "{told:?}");
+        let calls = w.fake.calls();
+        let did = |op: &str| calls[before..].iter().any(|c| c.starts_with(op));
+        assert!(!did("set-location") && !did("openurl"), "{calls:?}");
+    }
+}
+
+#[test]
+fn photos_the_device_complained_about_are_neither_done_nor_undone() {
+    let w = World::new();
+    w.opened("a");
+    let failed = || SimError::Failed("it couldn't read one".into());
+    // A photo and a video of one name that aren't one live photo.
+    w.fake.after("add-photos", move |f| {
+        f.lose_photo("pair.mov");
+        Err(failed())
+    });
+    let half = w.sets(None, photos(&w, &["pair.heic", "pair.mov"]));
+    assert_eq!(half.outcome, DeviceOutcome::Unsure, "{half:?}");
+    assert!(half.message.contains("couldn't read one"), "{half:?}");
+
+    // The library shows the first only some time after.
+    w.fake.after("add-photos", move |f| {
+        f.lose_photo("late.png");
+        f.lose_photo("bad.png");
+        Err(failed())
+    });
+    for _ in 0..5 {
+        w.fake.after("photos", |_| Ok(()));
+    }
+    w.fake.after("photos", |f| {
+        f.get_photo("late.png");
+        Ok(())
+    });
+    let told = w.sets(None, photos(&w, &["late.png", "bad.png"]));
+    assert_eq!(told.outcome, DeviceOutcome::Unsure, "{told:?}");
+    assert_eq!(told.left_out, ["bad.png"]);
+
+    // Whether any came can't be told.
+    w.fake.fails("photos", failed());
+    w.fake.fault("add-photos", Fault::Fail(failed()));
+    let blind = w.sets(None, photos(&w, &["x.png"]));
+    assert_eq!(blind.outcome, DeviceOutcome::Unsure, "{blind:?}");
+}
+
+#[test]
+fn a_link_or_a_launch_that_took_too_long_may_be_done() {
+    let w = World::new();
+    w.opened("a");
+    w.install("a").unwrap();
+    let launch = DeviceVerb::Act {
+        input: DeviceInput::Launch {
+            bundle: APP.into(),
+            args: Vec::new(),
+            env: Default::default(),
+        },
+        expect: None,
+        limit_ms: Some(10),
+    };
+    for (op, verb) in [("openurl", opens("app://x")), ("launch", launch)] {
+        w.fake.fault(op, Fault::Hang);
+        let told = w.uses(Some(agent()), &verb);
+        assert_eq!(told.outcome, DeviceOutcome::Unsure, "{told:?}");
+        assert!(!told.message.contains("Nothing was done"), "{told:?}");
+    }
+}
+
+#[test]
+fn a_link_is_told_without_its_secrets_and_opened_with_them() {
+    let w = World::new();
+    w.opened("a");
+    let url = "myapp://ada:pw@login/in?token=hunter2#frag";
+    let why = format!("Simulator device failed to open {url}.");
+    w.fake.fault("openurl", Fault::Fail(SimError::Failed(why)));
+    let told = w.uses(Some(agent()), &opens(url));
+    assert!(told.message.contains("myapp://login/in"), "{told:?}");
+    for secret in ["hunter2", "pw", "frag"] {
+        assert!(!told.message.contains(secret), "{told:?}");
+    }
+}
+
+#[test]
+fn a_location_that_could_not_be_set_again_is_forgotten_only_if_it_is_gone() {
+    let mut w = World::new();
+    w.opened("a");
+    let place = "60.17,24.94".parse().ok();
+    w.sets(None, DeviceSetting::Location { to: place });
+    let failed = || SimError::Failed("the simulator couldn't".into());
+    let told = |w: &World| w.row("a").unwrap().settings.location;
+
+    // It ran all the while, and is still there.
+    w.fake.fails("set-location", failed());
+    w.restart();
+    w.ready("a");
+    assert_eq!(told(&w), place);
+
+    // It may be there.
+    w.fake
+        .fails("set-location", SimError::TimedOut("change its location"));
+    w.close("a");
+    w.off("a");
+    w.opened("a");
+    assert_eq!(told(&w), place);
+
+    w.fake.fails("set-location", failed());
+    w.close("a");
+    w.off("a");
+    w.opened("a");
+    assert_eq!(told(&w), None);
+    let problem = w.row("a").unwrap().problem.expect("it is told");
+    assert!(problem.message.contains("location"), "{problem:?}");
+}
+
 /// Whether `who`, or the user, gets to do it.
 fn gets_to(doing: Doing, held: Held, by_user: bool) -> bool {
     let w = World::new();
@@ -1828,26 +2108,4 @@ fn a_project_that_turns_into_one_for_devices_is_told_of() {
         .execute("DELETE FROM projects WHERE project_id = 'app'", [])
         .unwrap();
     w.wait("none", told(&[]));
-}
-
-fn opens(url: &str) -> DeviceVerb {
-    DeviceVerb::Act {
-        input: DeviceInput::OpenUrl { url: url.into() },
-        expect: None,
-        limit_ms: Some(10),
-    }
-}
-
-#[test]
-fn a_link_is_told_without_its_secrets_and_opened_with_them() {
-    let w = World::new();
-    w.opened("a");
-    let url = "myapp://ada:pw@login/in?token=hunter2#frag";
-    let why = format!("Simulator device failed to open {url}.");
-    w.fake.fault("openurl", Fault::Fail(SimError::Failed(why)));
-    let told = w.uses(Some(agent()), &opens(url));
-    assert!(told.message.contains("myapp://login/in"), "{told:?}");
-    for secret in ["hunter2", "pw", "frag"] {
-        assert!(!told.message.contains(secret), "{told:?}");
-    }
 }

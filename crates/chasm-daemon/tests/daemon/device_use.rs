@@ -1377,6 +1377,20 @@ fn what_was_there_before_is_met_by_an_expectation_once_it_moved() {
     assert_eq!(last, Some(end));
 }
 
+/// The user does it with the CLI.
+fn in_terminal(w: &World, verb: DeviceVerb) -> DeviceReport {
+    let request = ctl::Request::Device(Box::new(DeviceUse {
+        worktree: w.row().map(|r| r.worktree),
+        from: None,
+        by_hand: false,
+        verb,
+    }));
+    match w.fx.live.ctl(request) {
+        ctl::Response::Device(report) => *report,
+        other => panic!("{other:?}"),
+    }
+}
+
 /// The end of the last step, once it is written.
 fn last_end(w: &World, steps: usize) -> StepPart {
     let mut end = None;
@@ -1387,6 +1401,147 @@ fn last_end(w: &World, steps: usize) -> StepPart {
         matches!(end, Some(StepPart::Ended { .. }))
     });
     end.unwrap()
+}
+
+/// A device that stands still in the next wait after a tap on Help, while
+/// the file is there.
+fn holding() -> (World, tempfile::NamedTempFile) {
+    let file = tempfile::NamedTempFile::new().unwrap();
+    let hold = json!({"after_ms": 2000, "what": {"Hold": file.path()}});
+    let mut script = app_script();
+    let rules = script["rules"].as_array_mut().unwrap();
+    rules.push(rule(json!({"Tap": "help"}), &[hold]));
+    (World::showing(&script, &["### respond"]), file)
+}
+
+#[test]
+fn a_setting_whose_wait_was_cut_off_was_made_all_the_same() {
+    let (w, _hold) = holding();
+    w.look();
+    w.tap("Help", None);
+    let (mut user, _reader) = w.user();
+    let told = std::thread::scope(|s| {
+        let told = s.spawn(|| {
+            w.ask(DeviceVerb::Set {
+                setting: appearance(DeviceAppearance::Dark),
+                expect: Some(DeviceExpect::Appears("Nowhere".into())),
+                limit_ms: Some(20_000),
+            })
+        });
+        wait_until("it to wait", || {
+            steps_of(&w).last().is_some_and(|(_, actions)| *actions > 1)
+        });
+        touch(&mut user);
+        told.join().unwrap()
+    });
+    assert_eq!(told.outcome, DeviceOutcome::Unsure, "{told:?}");
+    assert!(told.message.starts_with("The appearance is dark."));
+    assert!(!told.message.contains("othing was done"), "{told:?}");
+    let StepPart::Ended {
+        not_done: None,
+        unsure: Some(why),
+        ..
+    } = last_end(&w, 2)
+    else {
+        panic!("{:?}", steps_of(&w));
+    };
+    assert!(!why.contains("dark"), "{why}");
+}
+
+#[test]
+fn a_step_says_why_a_file_was_refused_and_not_where_it_is() {
+    let w = World::new();
+    let files = vec![media(&w, "me.vcf")];
+    let refused = w.set(DeviceSetting::AddPhotos { files });
+    assert!(refused.message.contains("me.vcf"), "{refused:?}");
+    let StepPart::Ended {
+        not_done: Some(why),
+        ..
+    } = last_end(&w, 1)
+    else {
+        panic!("{:?}", steps_of(&w));
+    };
+    assert_eq!(why, "A file isn't a photo or a video");
+    // What came in only in part is told as that.
+    let files = ["a.png", "broken.png"].map(|n| media(&w, n)).into();
+    w.set(DeviceSetting::AddPhotos { files });
+    let StepPart::Ended {
+        not_done: None,
+        unsure: Some(why),
+        ..
+    } = last_end(&w, 2)
+    else {
+        panic!("{:?}", steps_of(&w));
+    };
+    assert_eq!(why, "Only 1 of 2 photos came into the library");
+}
+
+#[test]
+fn an_app_that_another_command_ended_did_not_crash() {
+    let (mut w, hold) = holding();
+    let app = || "/build/App.app".to_owned();
+    w.command(Some(w.agent), DeviceCommand::Install { app: app() });
+    w.look();
+    w.tap("Help", None);
+    let bundle = || "test.App".to_owned();
+    let quits = DeviceVerb::Set {
+        setting: DeviceSetting::Quit { bundle: bundle() },
+        expect: None,
+        limit_ms: None,
+    };
+    let told = std::thread::scope(|s| {
+        let told = s.spawn(|| {
+            let (args, env) = Default::default();
+            let bundle = bundle();
+            w.ask(DeviceVerb::Act {
+                input: DeviceInput::Launch { bundle, args, env },
+                expect: Some(DeviceExpect::Appears("Nowhere".into())),
+                limit_ms: Some(20_000),
+            })
+        });
+        wait_until("it to wait", || {
+            steps_of(&w).last().is_some_and(|(_, actions)| *actions > 1)
+        });
+        let quit = in_terminal(&w, quits);
+        assert_eq!(quit.outcome, DeviceOutcome::Done, "{quit:?}");
+        drop(hold);
+        told.join().unwrap()
+    });
+    assert_eq!(told.outcome, DeviceOutcome::Unmet, "{told:?}");
+    assert!(told.message.contains("test.App was ended"), "{told:?}");
+}
+
+#[test]
+fn an_old_crash_is_no_reason_why_the_users_setting_failed() {
+    let mut script = app_script();
+    let crash = json!({"what": {"Crash": {
+        "process": "App", "bundle": "other.app", "reason": "EXC_BREAKPOINT (SIGTRAP)",
+        "frames": [], "report": "{}",
+    }}});
+    let rules = script["rules"].as_array_mut().unwrap();
+    rules.push(rule(json!({"Tap": "help"}), &[crash]));
+    let w = World::showing(&script, &["### respond"]);
+    w.user_sets(appearance(DeviceAppearance::Dark));
+    w.tap("Help", None);
+    let to = "huge".to_owned();
+    let failed = w.user_sets(DeviceSetting::TextSize { to });
+    assert_eq!(failed.outcome, DeviceOutcome::NotDone, "{failed:?}");
+    assert!(!failed.message.contains("crashed"), "{failed:?}");
+}
+
+#[test]
+fn a_source_is_not_looked_for_where_an_element_may_not_be() {
+    let mut script = app_script();
+    let remote = &mut script["screens"]["login"][3];
+    remote["frame"] = json!({"x": 0.0, "y": 0.0, "width": 0.0, "height": 0.0});
+    remote["traits"] = json!(1 | 1 << 9);
+    let w = World::showing(&script, &["### respond"]);
+    w.look();
+    let of = "Help".to_owned();
+    let told = w.ask(DeviceVerb::Source { of });
+    assert_eq!(told.outcome, DeviceOutcome::NotDone, "{told:?}");
+    assert!(told.message.contains("isn't known"), "{told:?}");
+    assert!(told.message.starts_with("Where \"Help\" is on the screen"));
 }
 
 #[test]

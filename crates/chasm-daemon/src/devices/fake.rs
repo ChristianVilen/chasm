@@ -316,6 +316,19 @@ impl Fake {
         self.world().free = Some(bytes);
     }
 
+    /// Takes a photo out of the libraries, as if it hadn't come in.
+    pub fn lose_photo(&self, name: &str) {
+        let mut w = self.world();
+        (w.sims.iter_mut()).for_each(|s| s.photos.retain(|p| p != name));
+    }
+
+    /// A photo comes into the library of each that is booted.
+    pub fn get_photo(&self, name: &str) {
+        let mut w = self.world();
+        let on = w.sims.iter_mut().filter(|s| s.boot.is_some());
+        on.for_each(|s| s.photos.push(name.to_owned()));
+    }
+
     pub fn set_leaky(&self) {
         self.world().leaky = true;
     }
@@ -508,10 +521,14 @@ impl Simulators for Fake {
         Ok(self.world().each)
     }
 
+    fn bundle(&self, app: &Path) -> Result<String, SimError> {
+        let name = app.file_stem().unwrap_or_default().to_string_lossy();
+        Ok(format!("test.{name}"))
+    }
+
     fn install(&self, udid: &str, app: &Path) -> Result<String, SimError> {
         let then = self.call("install", udid)?;
-        let bundle = app.file_stem().unwrap_or_default().to_string_lossy();
-        let bundle = format!("test.{bundle}");
+        let bundle = self.bundle(app)?;
         self.with(udid, |s| s.apps.insert(bundle.clone(), udid.to_owned()))?;
         self.told(then).map(|()| bundle)
     }
@@ -629,6 +646,9 @@ impl Simulators for Fake {
     }
 
     fn photos(&self, udid: &str, names: &[String]) -> Option<Vec<u64>> {
+        self.call("photos", udid)
+            .and_then(|then| self.told(then))
+            .ok()?;
         let has = |s: &FakeSim, name| s.photos.iter().filter(|p| *p == name).count() as u64;
         let each = |s: &mut FakeSim| {
             let busy = std::mem::take(&mut s.library_busy);
