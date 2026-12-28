@@ -56,6 +56,7 @@ pub fn chat_markup(syntax: bool, zoom: f32) -> chasm_markup_view::MarkupStyle {
     s.heading_color = Some(strong().into());
     s.strong_color = Some(strong().into());
     s.tight_item_gap = design_px(space::S4);
+    s.tight_block_gap = design_px(space::S8);
     // `padding-left: 21px` on the list and 2px on each item; the faint
     // marker sits in the space before, centred on the first line.
     s.list_indent = gpui::px(23.);
@@ -191,6 +192,7 @@ pub fn thought_markup(syntax: bool, zoom: f32) -> chasm_markup_view::MarkupStyle
     s.marker_color = Some(faint().into());
     s.block_gap = design_px(space::S8);
     s.text_gap = design_px(space::S6);
+    s.tight_block_gap = design_px(space::S6);
     s.heading_gap = design_px(space::S8);
     s.code_header = None;
     s.code_copy = None;
@@ -232,6 +234,7 @@ pub fn prompt_markup(zoom: f32) -> chasm_markup_view::MarkupStyle {
     s.background = panel2().into();
     s.block_gap = design_px(space::S8);
     s.text_gap = design_px(space::S8);
+    s.tight_block_gap = design_px(space::S6);
     s.inline_code.chip.background = bg().into();
     s.code_background = bg().into();
     s.code_header = None;

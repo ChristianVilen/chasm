@@ -172,6 +172,8 @@ impl Parsed {
         match (part.part, self.block(part)) {
             (Part::Item(ix), Block::List(list)) => {
                 (ix, list.tight, list.start, &list.items[ix]).hash(&mut h);
+                // The gap above it.
+                chasm_markup_view::follows_box(list, ix).hash(&mut h);
             }
             (_, block) => block.hash(&mut h),
         }

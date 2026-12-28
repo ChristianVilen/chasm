@@ -66,6 +66,9 @@ pub struct MarkupStyle {
     pub strong_color: Option<Hsla>,
     /// Gap between items of a tight list.
     pub tight_item_gap: Pixels,
+    /// Gap between a tight list item's text and a block in it that isn't
+    /// running text, and between such a block and the next item.
+    pub tight_block_gap: Pixels,
     /// Gap between two blocks of running text (paragraphs, headings and
     /// lists); other blocks are `block_gap` apart.
     pub text_gap: Pixels,
@@ -430,6 +433,16 @@ impl MarkupStyle {
         }
     }
 
+    /// [`Self::gap_before`] among the blocks of a tight list's item.
+    fn tight_gap_before(&self, block: &Block, prev: Option<&Block>) -> Pixels {
+        match (unaligned(block), prev) {
+            (_, None) => px(0.),
+            (Block::Heading { .. }, _) => self.heading_gap,
+            (block, Some(prev)) if is_text(block) && !ends_in_box(prev) => self.tight_item_gap,
+            _ => self.tight_block_gap,
+        }
+    }
+
     /// The style with its text and the space between and around blocks
     /// scaled by `zoom`. Rules, borders and corners keep their size.
     pub fn zoomed(self, zoom: f32) -> Self {
@@ -439,6 +452,7 @@ impl MarkupStyle {
             block_gap: self.block_gap * zoom,
             heading_gap: self.heading_gap * zoom,
             tight_item_gap: self.tight_item_gap * zoom,
+            tight_block_gap: self.tight_block_gap * zoom,
             text_gap: self.text_gap * zoom,
             list_indent: self.list_indent * zoom,
             bullet: Bullet {
@@ -505,6 +519,7 @@ impl MarkupStyle {
             strong_weight: FontWeight::SEMIBOLD,
             strong_color: None,
             tight_item_gap: px(3.5),
+            tight_block_gap: px(10.),
             text_gap: px(16.),
             list_indent: px(28.),
             bullet: Bullet {
@@ -896,11 +911,22 @@ impl<'a> Renderer<'a> {
 
     /// Renders sibling blocks, separated by `gap` (wider above headings).
     fn blocks(&mut self, blocks: &[Block], gap: Pixels) -> Vec<AnyElement> {
+        self.blocks_spaced(blocks, |style, block, prev| {
+            style.gap_before(block, prev, gap)
+        })
+    }
+
+    /// Renders sibling blocks, each `gap` below the one before it.
+    fn blocks_spaced(
+        &mut self,
+        blocks: &[Block],
+        gap: impl Fn(&MarkupStyle, &Block, Option<&Block>) -> Pixels,
+    ) -> Vec<AnyElement> {
         let mut prev: Option<&Block> = None;
         blocks
             .iter()
             .map(|block| {
-                let gap = self.gap_before(block, prev, gap);
+                let gap = gap(self.style, block, prev);
                 prev = Some(block);
                 let block = self.block(block);
                 div().w_full().pt(gap).child(block).into_any_element()
@@ -1255,10 +1281,10 @@ impl<'a> Renderer<'a> {
     fn list_item(&mut self, list: &List, ix: usize) -> AnyElement {
         let style = self.style;
         let item = &list.items[ix];
-        let (item_gap, inner_gap) = if list.tight {
-            (style.tight_item_gap, px(0.))
-        } else {
-            (style.block_gap, style.block_gap)
+        let item_gap = match list.tight {
+            true if follows_box(list, ix) => style.tight_block_gap,
+            true => style.tight_item_gap,
+            false => style.block_gap,
         };
         let bullet_kind = self.list_depth % 3;
         let numbering = style.numbering[self.list_depth % 3];
@@ -1282,7 +1308,10 @@ impl<'a> Renderer<'a> {
                 style.marker_color.unwrap_or(style.text_color),
             ),
         };
-        let blocks = self.blocks(&item.blocks, inner_gap);
+        let blocks = match list.tight {
+            true => self.blocks_spaced(&item.blocks, MarkupStyle::tight_gap_before),
+            false => self.blocks(&item.blocks, style.block_gap),
+        };
         self.list_depth -= 1;
         div()
             .when(ix > 0, |this| this.pt(item_gap))
@@ -1715,6 +1744,26 @@ fn is_text(block: &Block) -> bool {
         block,
         Block::Paragraph(_) | Block::Heading { .. } | Block::List(_)
     )
+}
+
+/// Whether `block` ends in something other than running text, such as code
+/// or a table, looking into the last item of a list.
+fn ends_in_box(block: &Block) -> bool {
+    match unaligned(block) {
+        Block::List(list) => list.items.last().is_some_and(item_ends_in_box),
+        block => !is_text(block),
+    }
+}
+
+fn item_ends_in_box(item: &markup::ListItem) -> bool {
+    item.blocks.last().is_some_and(ends_in_box)
+}
+
+/// Whether the item before item `ix` of `list` ends in something other than
+/// running text, which sets the gap between them in a tight list.
+pub fn follows_box(list: &List, ix: usize) -> bool {
+    ix.checked_sub(1)
+        .is_some_and(|prev| item_ends_in_box(&list.items[prev]))
 }
 
 /// A disc, ring or square (`kind` 0, 1, 2) in CSS list marker style.
