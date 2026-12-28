@@ -15,6 +15,7 @@ use gpui::{
 
 use super::{COMPACT_TICKS, Tape};
 use crate::style;
+use crate::times::AsOf;
 
 /// How much of a tape shows.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -46,7 +47,13 @@ const RADIUS: f32 = 1.;
 
 /// `tape` as ticks in `form`, its tooltip saying what the steps were;
 /// `id` keys it among its siblings.
-pub fn step_tape(id: impl Into<ElementId>, tape: &Tape, form: TapeForm, cx: &App) -> AnyElement {
+pub fn step_tape(
+    id: impl Into<ElementId>,
+    tape: &Tape,
+    form: TapeForm,
+    as_of: AsOf,
+    cx: &App,
+) -> AnyElement {
     let id: ElementId = id.into();
     let shown = match form {
         TapeForm::Compact => COMPACT_TICKS,
@@ -54,7 +61,7 @@ pub fn step_tape(id: impl Into<ElementId>, tape: &Tape, form: TapeForm, cx: &App
     };
     let marks = tape.last(shown);
     let over = tape.total() as usize > marks.len();
-    let still = cx.reduce_motion();
+    let still = cx.reduce_motion() || as_of.lost();
     let fading = if over {
         ((marks.len() as f32 * FADE_SHARE).ceil() as usize).max(1)
     } else {

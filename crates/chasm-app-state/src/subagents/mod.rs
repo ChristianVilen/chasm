@@ -23,6 +23,8 @@ use chasm_protocol::TimelineRow;
 use chasm_protocol::{Action, SessionId};
 use gpui::{AnyElement, IntoElement as _, Styled as _};
 
+use crate::times::AsOf;
+
 pub use status::{Crew, Status};
 pub use tape::{TapeForm, step_tape};
 
@@ -512,8 +514,10 @@ pub fn model_name_in(
 }
 
 /// The word for where a subagent is: `Working`, `Needs approval`.
-pub fn phase_word(phase: SubagentPhase) -> &'static str {
+pub fn phase_word(phase: SubagentPhase, as_of: AsOf) -> &'static str {
     match phase {
+        SubagentPhase::Starting if as_of.lost() => "Was starting",
+        SubagentPhase::Working if as_of.lost() => "Was working",
         SubagentPhase::Starting => "Starting",
         SubagentPhase::Working => "Working",
         SubagentPhase::NeedsApproval => "Needs approval",
@@ -524,8 +528,9 @@ pub fn phase_word(phase: SubagentPhase) -> &'static str {
 }
 
 /// The colour a subagent's phase is told in, in words.
-pub fn phase_color(phase: SubagentPhase) -> gpui::Rgba {
+pub fn phase_color(phase: SubagentPhase, as_of: AsOf) -> gpui::Rgba {
     match phase {
+        SubagentPhase::Starting | SubagentPhase::Working if as_of.lost() => crate::style::soft(),
         SubagentPhase::Starting | SubagentPhase::Working => crate::style::working_text(),
         SubagentPhase::NeedsApproval | SubagentPhase::Stopped => crate::style::wait(),
         SubagentPhase::Finished => crate::style::muted(),
@@ -534,14 +539,14 @@ pub fn phase_color(phase: SubagentPhase) -> gpui::Rgba {
 }
 
 /// The glyph of an agent in `phase`, in the phase's colour; a working one
-/// turns.
-pub fn phase_glyph(phase: SubagentPhase) -> AnyElement {
-    use crate::icons::{Icon, icon, status_icon};
+/// turns while its machine is there.
+pub fn phase_glyph(phase: SubagentPhase, as_of: AsOf) -> AnyElement {
+    use crate::icons::{Icon, icon};
     use crate::style::icon::I12;
-    let color = phase_color(phase);
+    let color = phase_color(phase, as_of);
     let glyph = match phase {
         SubagentPhase::Starting | SubagentPhase::Working => {
-            return status_icon(Icon::StatusRunning, I12, crate::style::working());
+            return chasm_app_base::ui::working(I12, as_of);
         }
         SubagentPhase::NeedsApproval => Icon::StatusApproval,
         SubagentPhase::Finished => Icon::StatusDone,

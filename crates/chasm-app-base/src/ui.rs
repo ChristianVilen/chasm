@@ -3,14 +3,15 @@
 
 use chasm_ui::menu::MenuItem;
 use gpui::{
-    AnyElement, Div, ElementId, FontWeight, Pixels, Rgba, SharedString, Stateful, div, prelude::*,
-    px,
+    AnimationExt as _, AnyElement, Div, ElementId, FontWeight, Pixels, Rgba, SharedString,
+    Stateful, div, prelude::*, px,
 };
 
 use crate::control::maybe_target;
 use crate::icons::{Icon, icon, status_icon};
 use crate::style;
 use crate::style::{Pressable as _, Typed as _};
+use crate::times::AsOf;
 
 /// How a key cap sits on what holds it.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -255,6 +256,39 @@ pub fn halo_dot(color: Rgba) -> Div {
 /// A turning ring (`.st.running`), `size` square.
 pub fn spinner(size: gpui::Rems, color: Rgba) -> AnyElement {
     status_icon(Icon::StatusRunning, size, color)
+}
+
+/// What stands by an agent's work under way: a turning ring, or a still one
+/// where the work was only last known to go on.
+pub fn working(size: gpui::Rems, as_of: AsOf) -> AnyElement {
+    match as_of {
+        AsOf::Now => spinner(size, style::working()),
+        AsOf::Lost(_) => icon(Icon::StatusIdle, size)
+            .text_color(style::muted())
+            .into_any_element(),
+    }
+}
+
+/// `el` as `tell` completes it for the time in Unix milliseconds, again each
+/// second unless the time stands still.
+pub fn timed(
+    id: impl Into<ElementId>,
+    as_of: AsOf,
+    el: Div,
+    tell: impl Fn(Div, i64) -> Div + 'static,
+) -> AnyElement {
+    match as_of {
+        AsOf::Now => el
+            .with_animation(
+                id,
+                gpui::Animation::new(std::time::Duration::from_secs(1))
+                    .repeat()
+                    .with_max_fps(1.),
+                move |el, _| tell(el, crate::times::now_ms()),
+            )
+            .into_any_element(),
+        AsOf::Lost(ms) => tell(el, ms).into_any_element(),
+    }
 }
 
 /// `text` with a highlight sweeping across it (`.shimmer`), from muted

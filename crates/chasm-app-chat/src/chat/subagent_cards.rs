@@ -10,10 +10,7 @@ use chasm_model::{FileStat, Item, ItemBody, MoreFiles, SubagentOutcome, Subagent
 use chasm_protocol::TimelineRow;
 use chasm_ui::fade::Hover;
 use chasm_ui::tip::Beside as _;
-use gpui::{
-    AnimationExt as _, AnyElement, Context, Div, ElementId, FontWeight, SharedString, div,
-    prelude::*,
-};
+use gpui::{AnyElement, Context, Div, ElementId, FontWeight, SharedString, div, prelude::*};
 
 use super::ChatView;
 use super::model::RowKey;
@@ -23,6 +20,7 @@ use crate::icons::{Icon, icon};
 use crate::style;
 use crate::style::Typed as _;
 use crate::subagents::{self, Subagent};
+use crate::times::AsOf;
 
 /// The most of a report its gist shows, in bytes.
 const GIST_MAX: usize = 280;
@@ -331,7 +329,7 @@ impl ChatView {
         let result =
             (agent.report_text.clone()).filter(|_| opens.is_none() && agent.report.is_none());
         let group = SharedString::from(format!("handoff-{}", item.id));
-        let tail = handoff_tail(&group, &item.id, &facts, opens.is_some());
+        let tail = handoff_tail(&group, &item.id, &facts, opens.is_some(), self.as_of);
         let line = div()
             .id(ElementId::Name(format!("handoff-{}", item.id).into()))
             .debug_selector(|| "subagent-handoff".to_owned())
@@ -383,7 +381,7 @@ impl ChatView {
                     .text_color(style::text2()),
             )
             .children(facts.kind.clone().map(ui::kind_chip))
-            .child(phase_label(facts.phase))
+            .child(phase_label(facts.phase, self.as_of))
             .children(tail)
             .when_some(target(opens.as_ref(), "subagent-handoff"), |d, t| {
                 d.child(t)
@@ -637,6 +635,7 @@ fn handoff_tail(
     id: &chasm_model::ItemId,
     facts: &Handoff,
     opens: bool,
+    as_of: AsOf,
 ) -> Option<AnyElement> {
     if !opens && facts.since_ms.is_none() && facts.took.is_none() {
         return None;
@@ -648,18 +647,12 @@ fn handoff_tail(
         .text_color(style::faint())
         .when(opens, |d| d.group_hover(group.clone(), |s| s.invisible()));
     let clock = match (facts.since_ms, &facts.took) {
-        (Some(since), _) => clock
-            .with_animation(
-                ElementId::Name(format!("handoff-clock-{id}").into()),
-                gpui::Animation::new(std::time::Duration::from_secs(1))
-                    .repeat()
-                    .with_max_fps(1.),
-                move |el, _| {
-                    let now = crate::times::now_ms();
-                    el.child(crate::fmt::duration((now - since).max(0) / 1000))
-                },
-            )
-            .into_any_element(),
+        (Some(since), _) => ui::timed(
+            ElementId::Name(format!("handoff-clock-{id}").into()),
+            as_of,
+            clock,
+            move |el, now| el.child(crate::fmt::duration((now - since).max(0) / 1000)),
+        ),
         (None, Some(took)) => clock
             .child(SharedString::from(took.clone()))
             .into_any_element(),
@@ -707,16 +700,16 @@ fn target(task: Option<&chasm_model::TaskId>, name: &str) -> Option<impl IntoEle
 }
 
 /// A subagent's phase as a glyph and a word, in its colour.
-fn phase_label(phase: SubagentPhase) -> Div {
-    let color = subagents::phase_color(phase);
+fn phase_label(phase: SubagentPhase, as_of: AsOf) -> Div {
+    let color = subagents::phase_color(phase, as_of);
     div()
         .flex_none()
         .flex()
         .items_center()
         .gap(style::space::S7)
         .text_color(color)
-        .child(subagents::phase_glyph(phase))
-        .child(subagents::phase_word(phase))
+        .child(subagents::phase_glyph(phase, as_of))
+        .child(subagents::phase_word(phase, as_of))
 }
 
 /// "+42 −7", in the colours of what was added and removed.

@@ -247,6 +247,8 @@ pub struct Table<'a> {
     pub host: &'a HostId,
     pub model: &'a SidebarModel,
     pub listed: OutsideProcesses,
+    /// When what it shows of agents is from.
+    pub as_of: crate::times::AsOf,
     /// The agent a nested row's card tells of above the table, which lists
     /// it by what it does: its title is right there.
     pub told: Option<Told>,
@@ -375,7 +377,8 @@ impl Table<'_> {
             }
             let glyph = match first.owner {
                 JobOwner::Agent { session } => {
-                    let (glyph, color) = sidebar::agent_glyph(self.model.agent(session));
+                    let (glyph, color) =
+                        sidebar::agent_glyph_as_of(self.model.agent(session), self.as_of);
                     lead(status_icon(glyph, style::icon::I12, color))
                 }
                 _ => lead(icon(Icon::Terminal, style::icon::I12).text_color(style::muted())),
@@ -450,7 +453,7 @@ impl Table<'_> {
                 }
             }
             let status = unsampled_status(a, self.group.folder);
-            let (glyph, color) = sidebar::agent_glyph(Some(a));
+            let (glyph, color) = sidebar::agent_glyph_as_of(Some(a), self.as_of);
             rows.push(
                 row()
                     .child(lead(status_icon(glyph, style::icon::I12, color)))

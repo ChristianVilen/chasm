@@ -22,8 +22,9 @@ use crate::sidebar::attention::{RunAttention, Why};
 use crate::sidebar::automations as words;
 use crate::sidebar::model::AgentRow;
 use crate::sidebar::traversal::Key;
-use crate::sidebar::{SidebarModel, agent_glyph_tone, clock, detail, status_label};
+use crate::sidebar::{SidebarModel, agent_glyph_tone, clock, detail, glyph_as_of, status_label};
 use crate::style::{self, GlyphTone, Typed as _};
+use crate::times::AsOf;
 use crate::workspace::Selection;
 
 /// The card's width, in design pixels.
@@ -39,11 +40,13 @@ pub struct Machine {
     pub name: Option<SharedString>,
     /// Its index as the sidebar has it.
     pub model: Rc<SidebarModel>,
+    /// When that is from.
+    pub as_of: AsOf,
 }
 
 impl PartialEq for Machine {
     fn eq(&self, other: &Self) -> bool {
-        (&self.host, &self.name) == (&other.host, &other.name)
+        (&self.host, &self.name, self.as_of) == (&other.host, &other.name, other.as_of)
             && Rc::ptr_eq(&self.model, &other.model)
     }
 }
@@ -322,12 +325,15 @@ impl Agents {
             Entry::Agent(row) => Line {
                 host: machine.host.clone(),
                 opens: Selection::Agent(row.id),
-                glyph: agent_glyph_tone(Some(row)),
+                glyph: glyph_as_of(agent_glyph_tone(Some(row)), machine.as_of),
                 title: row.title.clone(),
                 server: machine.name.clone(),
                 project: project(row, &machine.model),
-                detail: says(&machine.host, row, group, told),
-                age: clock::slot(row, now_ms).map(|slot| slot.text),
+                detail: says(&machine.host, row, group, told).or_else(|| {
+                    (group == Group::Working && machine.as_of.lost())
+                        .then(|| "last known".to_owned())
+                }),
+                age: clock::slot_as_of(row, machine.as_of, now_ms).map(|slot| slot.text),
             },
             Entry::Run(run, ended) => Line {
                 host: machine.host.clone(),
@@ -566,6 +572,7 @@ pub(crate) mod tests {
             host,
             name: name.map(SharedString::from),
             model: Rc::new(SidebarModel::build_placed(&rows)),
+            as_of: AsOf::Now,
         }
     }
 

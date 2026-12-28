@@ -196,14 +196,16 @@ impl Workers {
     ) -> Self {
         let index = hub.update(cx, |hub, cx| hub.acquire(Topic::Index {}, cx));
         let mut could_act = hub.read(cx).state().can_act();
+        let mut told_as_of = hub.read(cx).as_of();
         let observed = [
             cx.observe(index.cell(), |this, _, cx| this.sync(cx)),
             // Its buttons work while chasmd takes actions, and what it
             // couldn't be asked is asked once it is back.
             cx.observe(&hub, move |this, hub, cx| {
                 let can_act = hub.read(cx).state().can_act();
-                if can_act != could_act {
-                    could_act = can_act;
+                let as_of = hub.read(cx).as_of();
+                if (can_act, as_of) != (could_act, told_as_of) {
+                    (could_act, told_as_of) = (can_act, as_of);
                     this.sync(cx);
                     if this.shows() {
                         cx.notify();
@@ -911,7 +913,11 @@ impl Workers {
                 .child("Just appeared. Read it, then click.")
                 .into_any_element()
         } else {
-            dock::elapsed(&format!("worker-{key:?}"), row.opened_ms)
+            dock::elapsed(
+                &format!("worker-{key:?}"),
+                self.hub.read(cx).as_of(),
+                row.opened_ms,
+            )
         };
         let head = div()
             .flex()

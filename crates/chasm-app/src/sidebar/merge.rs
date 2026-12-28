@@ -12,6 +12,7 @@ use chasm_protocol::{MergeFailed, MergeFailure, MergeState, WorktreeMergeRow};
 
 use super::*;
 use crate::hosts::HostId;
+use crate::times::AsOf;
 
 /// How long the count of landed merges takes to fade before its time is up.
 const FADE_MS: i64 = 600;
@@ -280,7 +281,7 @@ impl Merge {
 
     /// The glyph for its line, while a merge rather than its agent's turn
     /// is what the line is about.
-    pub(super) fn glyph(&self, size: gpui::Rems) -> Option<AnyElement> {
+    pub(super) fn glyph(&self, size: gpui::Rems, as_of: AsOf) -> Option<AnyElement> {
         let still = |glyph, color| {
             icon(glyph, size)
                 .flex_none()
@@ -289,9 +290,7 @@ impl Merge {
         };
         match self.row.state {
             MergeState::Queued { .. } => Some(still(Icon::Clock, style::faint())),
-            MergeState::Running { .. } => {
-                Some(status_icon(Icon::StatusRunning, size, style::working()))
-            }
+            MergeState::Running { .. } => Some(crate::chat::ui::working(size, as_of)),
             MergeState::Landed { .. } => Some(still(Icon::StatusDone, style::merged())),
             MergeState::Failed(_) => None,
         }
@@ -299,7 +298,8 @@ impl Merge {
 
     /// What a card says of it: the changes of `group`, its worktree, and
     /// what it waits for, does or came to.
-    pub fn section(&self, group: &super::model::WorktreeGroup, now_ms: i64) -> Div {
+    pub fn section(&self, group: &super::model::WorktreeGroup, as_of: AsOf) -> Div {
+        let now_ms = as_of.ms();
         let row = &self.row;
         let name = |text: &str, shrinks: bool| {
             div()
@@ -367,7 +367,7 @@ impl Merge {
                         None,
                     ));
                 }
-                let spinner = || status_icon(Icon::StatusRunning, SMALL, style::working());
+                let spinner = || crate::chat::ui::working(SMALL, as_of);
                 c = match hook {
                     Some(hook) => {
                         let of = match hook.count {
@@ -409,7 +409,7 @@ impl Merge {
                 };
                 c.child(match self.follow {
                     Follow::Working => step(
-                        status_icon(Icon::StatusRunning, SMALL, style::working()),
+                        crate::chat::ui::working(SMALL, as_of),
                         "The agent is still working".to_owned(),
                         None,
                     ),

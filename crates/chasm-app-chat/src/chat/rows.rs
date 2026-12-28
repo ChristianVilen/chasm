@@ -29,6 +29,7 @@ use super::ui;
 use crate::icons::{Icon, icon};
 use crate::style;
 use crate::style::Typed as _;
+use crate::times::AsOf;
 use chasm_markup_view::{MarkupStyle, SelectBody};
 use chasm_ui::inline_text::{Fade, InlineText, Segment};
 use chasm_ui::selectable::Select;
@@ -53,7 +54,9 @@ use thought::*;
 use tool::*;
 use tool::{card::*, input::*, title::*};
 
-pub(super) use frame::{DOT, centered, column, plain, row_gap, running_for, toggle, whole_secs};
+pub(super) use frame::{
+    DOT, WAS_RUNNING, centered, column, plain, row_gap, running_for, toggle, whole_secs,
+};
 pub use frame::{ellipsis, fold_header};
 pub use notice::{context_row, context_text};
 use prompt::Sender;
@@ -542,9 +545,13 @@ impl ChatView {
                         ..
                     },
             } => self.render_note(key, notice, detail, open, ix, cx),
-            ItemBody::Notice { notice } if notice.is_context() => {
-                context_row(notice, item.status, item.at_ms, self.select_at(ix, 0))
-            }
+            ItemBody::Notice { notice } if notice.is_context() => context_row(
+                notice,
+                item.status,
+                item.at_ms,
+                self.as_of,
+                self.select_at(ix, 0),
+            ),
             ItemBody::Notice { notice } => notice_row(notice, None, self.select_at(ix, 0)),
             ItemBody::Raw { preview, .. } => self.render_raw(preview, ix),
             ItemBody::SubagentReport { .. } => self.subagent_report(row, ix, cx),
@@ -598,7 +605,7 @@ impl ChatView {
         let streaming = item.status == ItemStatus::Streaming;
         let styles = (self.markup.clone(), self.markup_plain.clone());
         let body = self.markdown_body(&item.id, streaming, text, ix, styles);
-        text_end(body, item.status, true).into_any_element()
+        text_end(body, item.status, !self.as_of.lost()).into_any_element()
     }
 
     /// `text` as Markdown under cache key `id`, styled `(settled, tail)`:

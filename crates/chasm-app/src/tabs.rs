@@ -20,6 +20,7 @@ use crate::sidebar::folds::TabDropAt;
 use crate::sidebar::{self, DragChip, Mark, TabDrag};
 use crate::style;
 use crate::style::Typed as _;
+use crate::times::AsOf;
 use crate::titlebar;
 use crate::workspace::Tab;
 
@@ -69,6 +70,8 @@ pub struct Props {
     /// once seen over a tab or line: `None` in it where it would stay.
     pub drop: Option<Option<TabDropAt>>,
     pub can_act: bool,
+    /// When what the tabs show of their agents is from.
+    pub as_of: AsOf,
     /// The tab being renamed and its editor.
     pub renaming: Option<(WindowId, AnyElement)>,
     /// The worktree's popup shell: what it runs and whether it runs.
@@ -135,6 +138,7 @@ pub fn render(
             &props.worktree,
             editor,
             props.can_act,
+            props.as_of,
             &on_event,
         );
         let element = drop_target(element, tab.id, &props, &on_event);
@@ -349,6 +353,7 @@ fn tab_element(
     worktree: &WorktreeRef,
     editor: Option<AnyElement>,
     can_act: bool,
+    as_of: AsOf,
     on_event: &OnEvent,
 ) -> AnyElement {
     let id = tab.id;
@@ -370,7 +375,7 @@ fn tab_element(
     };
     let mark = match &tab.agent {
         Some(agent) => {
-            let (glyph, color) = sidebar::agent_glyph(Some(agent));
+            let (glyph, color) = sidebar::agent_glyph_as_of(Some(agent), as_of);
             crate::status_fade::status_glyph(agent.id, "tab", glyph, style::icon::I13, color)
         }
         None => icon(Icon::Terminal, style::icon::I13)
@@ -631,6 +636,7 @@ mod tests {
                 drop: None,
                 opening: None,
                 can_act: true,
+                as_of: AsOf::Now,
                 renaming: self.1.map(|n| {
                     let editor = div().debug_selector(|| "rename-editor".into()).h(px(14.));
                     (w(n), editor.into_any_element())

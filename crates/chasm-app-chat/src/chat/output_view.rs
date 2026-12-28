@@ -659,10 +659,12 @@ impl ChatView {
                 .child("Preparing")
                 .into_any_element(),
             ToolState::Running => {
-                rows::running_for(format!("output-time-{item}"), shown.at_ms).into_any_element()
+                rows::running_for(format!("output-time-{item}"), self.as_of, shown.at_ms)
+                    .into_any_element()
             }
             ToolState::Done if let Some(since) = shown.left_running => {
-                rows::running_for(format!("output-time-{item}"), since).into_any_element()
+                rows::running_for(format!("output-time-{item}"), self.as_of, since)
+                    .into_any_element()
             }
             state => div()
                 .text_color(style::faint())

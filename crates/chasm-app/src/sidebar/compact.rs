@@ -123,7 +123,7 @@ pub(super) fn row(card: &Card, l: &Line, a: &AgentLine, cx: &Ctx) -> Div {
     let under = {
         let badge = worktree_badge(group, worktree, cx);
         // The rows of a chasmd that isn't there say nothing of now.
-        let now = op.is_none() && cx.props.lists_current && !cx.props.offline;
+        let now = op.is_none() && cx.props.lists_current && !cx.props.as_of.lost();
         let name = group.label.chars().count().min(stats::NAME_KEPT) as f32 * stats::CHAR;
         let taken = if badge.is_some() { stats::BADGE } else { 0. };
         let room = cx.props.width - UNDER_CHROME - name - taken;

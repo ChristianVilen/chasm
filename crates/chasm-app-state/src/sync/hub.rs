@@ -1,7 +1,7 @@
 //! [`SyncHub`]: the GPUI side of the connection to chasmd.
 
 use std::collections::HashMap;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use chasm_client::{
     ChannelConnector, Client, Config, Connector, Event, Events, JobsWatch, TopicHandle, View,
@@ -15,6 +15,7 @@ use chasm_protocol::{
 use gpui::{App, AppContext as _, Context, Entity, EntityId, EventEmitter, Task, WeakEntity};
 
 use crate::hosts::{HostId, HostRegistry};
+use crate::times::{AsOf, now_ms};
 
 use super::leases::Leases;
 use super::stages::Stages;
@@ -23,6 +24,20 @@ use super::state::{AttentionEdge, Budget, SyncState};
 /// Events in flight between the event thread and the foreground pump.
 /// When it is full the thread waits, and so in turn does the socket.
 const PUMP_CAPACITY: usize = 256;
+
+/// How long a connection may be gone before the app shows it, so that one
+/// that is back at once doesn't make every agent at work blink.
+const DROP_GRACE: Duration = Duration::from_secs(2);
+
+/// Whether what the views hold of the machine's agents is still so.
+enum Link {
+    /// It is, or the machine wasn't reached yet.
+    Up,
+    /// The connection just ended, at `lost_ms`.
+    Dropped { lost_ms: i64, _grace: Task<()> },
+    /// It stays away, or is back with views yet to catch up.
+    Away { lost_ms: i64 },
+}
 
 /// What to do with one action's result.
 type AckReply = Box<dyn FnOnce(ActResult, &mut App)>;
@@ -40,6 +55,9 @@ pub struct SyncHub {
     /// [`Fetched`].
     fetch_replies: HashMap<FetchId, FetchReply>,
     state: SyncState,
+    /// Whether the machine was reached since the app started.
+    reached: bool,
+    link: Link,
     leases: Leases,
     /// The cell of every live or lingering subscription.
     cells: HashMap<TopicHandle, Entity<TopicCell>>,
@@ -249,7 +267,60 @@ impl SyncHub {
 
     pub fn set_explicitly_disconnected(&mut self, disconnected: bool, cx: &mut Context<Self>) {
         if self.state.set_explicitly_disconnected(disconnected) {
+            self.follow_link(cx);
             cx.notify();
+        }
+    }
+
+    /// When what the views hold of the machine's agents is from.
+    pub fn as_of(&self) -> AsOf {
+        match self.link {
+            Link::Up | Link::Dropped { .. } => AsOf::Now,
+            Link::Away { lost_ms } => AsOf::Lost(lost_ms),
+        }
+    }
+
+    /// Whether the connection ended a moment ago, which the app doesn't show
+    /// yet.
+    pub fn just_dropped(&self) -> bool {
+        matches!(self.link, Link::Dropped { .. })
+    }
+
+    /// Whether the app says that chasmd is out of reach.
+    pub fn shows_offline(&self) -> bool {
+        self.state.offline() && !self.just_dropped()
+    }
+
+    /// Brings [`Self::link`] up to date with the state.
+    fn follow_link(&mut self, cx: &mut Context<Self>) {
+        self.reached |= self.state.connected();
+        let gone = self.reached && self.state.offline();
+        match self.link {
+            Link::Up if gone => {
+                let grace = cx.spawn(async move |this, cx| {
+                    cx.background_executor().timer(DROP_GRACE).await;
+                    let _ = this.update(cx, |hub, cx| {
+                        if let Link::Dropped { lost_ms, .. } = hub.link {
+                            hub.link = Link::Away { lost_ms };
+                            cx.notify();
+                        }
+                    });
+                });
+                self.link = Link::Dropped {
+                    lost_ms: now_ms(),
+                    _grace: grace,
+                };
+            }
+            Link::Dropped { .. } if !gone => self.link = Link::Up,
+            // Its views are from before until each has its snapshot.
+            Link::Away { .. } if self.state.can_act() => self.link = Link::Up,
+            _ => {}
+        }
+        // The user's own doing needs no grace.
+        if let Link::Dropped { lost_ms, .. } = self.link
+            && self.state.explicitly_disconnected()
+        {
+            self.link = Link::Away { lost_ms };
         }
     }
 
@@ -305,6 +376,8 @@ impl SyncHub {
             ack_replies: HashMap::new(),
             fetch_replies: HashMap::new(),
             state: SyncState::default(),
+            reached: false,
+            link: Link::Up,
             leases: Leases::default(),
             cells: HashMap::new(),
             releases,
@@ -383,6 +456,7 @@ impl SyncHub {
     /// Tells the views' cells and the hub's observers what the last batch
     /// changed. `could_act`: whether actions could be sent before it.
     fn publish_changes(&mut self, could_act: bool, cx: &mut Context<Self>) {
+        self.follow_link(cx);
         let changes = self.state.take_changes();
         for (handle, appended) in changes.topics {
             if let Some(cell) = self.cells.get(&handle) {
@@ -562,6 +636,7 @@ impl SyncHub {
             self.cells.remove(&handle);
         }
         if self.state.can_act() != could_act {
+            self.follow_link(cx);
             cx.notify();
         }
         self.schedule_linger(cx);
@@ -913,6 +988,80 @@ mod tests {
             ui_state: "{}".into(),
             profile: None,
         }
+    }
+
+    /// What was known when a connection went stands until every view is
+    /// current again, and a drop that heals at once never shows.
+    #[gpui::test]
+    fn only_a_connection_that_stays_away_holds_the_time(cx: &mut TestAppContext) {
+        use chasm_client::ConnState;
+        use chasm_protocol::DaemonPhase;
+        let (hub, seen) = setup(cx);
+        let told = seen.clone();
+        let _sub = cx.update(|cx| {
+            cx.observe(&hub, move |hub, cx| {
+                let lost = hub.read(cx).as_of().lost();
+                told.update(cx, |seen, _| seen.0.push(lost.to_string()));
+            })
+        });
+        let apply = |events: Vec<Event>, cx: &mut TestAppContext| {
+            hub.update(cx, |hub, cx| hub.apply_events(events, cx));
+            cx.run_until_parked();
+        };
+        let up = || {
+            vec![
+                Event::Welcome {
+                    instance: "01JEB6Q8Z3M4N5P6Q7R8S9T0VW".parse().unwrap(),
+                    build_id: "x".into(),
+                    build_seq: 1,
+                    projection_epoch: 1,
+                    phase: DaemonPhase::Ready {},
+                    store_id: String::new(),
+                },
+                Event::State(ConnState::Ready),
+            ]
+        };
+        let down = || vec![Event::State(ConnState::Disconnected)];
+        let as_of = |cx: &mut TestAppContext| hub.read_with(cx, |hub, _| hub.as_of());
+        let wait = |by: Duration, cx: &mut TestAppContext| {
+            cx.advance_clock(by);
+            cx.run_until_parked();
+        };
+        // Never reached, it has nothing to hold.
+        apply(vec![Event::State(ConnState::Connecting)], cx);
+        apply(down(), cx);
+        wait(DROP_GRACE * 2, cx);
+        assert!(!as_of(cx).lost());
+
+        apply(up(), cx);
+        apply(down(), cx);
+        wait(DROP_GRACE / 2, cx);
+        apply(up(), cx);
+        wait(DROP_GRACE * 2, cx);
+        seen.read_with(cx, |seen, _| assert!(!seen.0.contains(&"true".to_owned())));
+
+        apply(down(), cx);
+        wait(DROP_GRACE * 2, cx);
+        let held = as_of(cx);
+        assert!(held.lost());
+        seen.read_with(cx, |seen, _| assert_eq!(seen.0.last().unwrap(), "true"));
+        // Attempts change nothing, nor does a connection whose views are
+        // still from before.
+        apply(vec![Event::State(ConnState::Connecting)], cx);
+        assert_eq!(as_of(cx), held);
+        hub.update(cx, |hub, _| {
+            let handle = TopicHandle(7);
+            hub.state.store_mut().track(handle, Topic::Index {});
+        });
+        apply(up(), cx);
+        assert_eq!(as_of(cx), held);
+        hub.update(cx, |hub, _| hub.state.store_mut().untrack(TopicHandle(7)));
+        apply(up(), cx);
+        assert!(!as_of(cx).lost());
+
+        // The user's own disconnecting shows at once.
+        hub.update(cx, |hub, cx| hub.set_explicitly_disconnected(true, cx));
+        assert!(as_of(cx).lost());
     }
 
     #[gpui::test]

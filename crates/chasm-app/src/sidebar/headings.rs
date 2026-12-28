@@ -156,6 +156,7 @@ pub(super) fn folded_summary(
     agents: &[&AgentRow],
     terminals: usize,
     empty: bool,
+    as_of: AsOf,
     fits: impl Fn(&str) -> bool,
 ) -> Option<HeadingSummary> {
     let summary = |text: String, color| Some(HeadingSummary::Text(text, color));
@@ -195,6 +196,10 @@ pub(super) fn folded_summary(
             SessionStatus::Failed { .. } => "failed",
         };
         *counts.entry(label).or_insert(0usize) += 1;
+    }
+    if working > 0 && as_of.lost() {
+        let were = if working == 1 { "was" } else { "were" };
+        return summary(format!("{working} {were} working"), style::faint());
     }
     if working > 0 {
         return summary(format!("{working} working"), style::working_text());
@@ -554,6 +559,7 @@ pub(super) fn project_heading(project: &FocusProject, cx: &Ctx, window: &Window)
             &agents,
             project.terminals(),
             project.empty,
+            cx.props.as_of,
             |text| caption(text) + marker(required.len()) <= room,
         );
         let summary = summary.map(|summary| {
@@ -993,29 +999,16 @@ pub(crate) fn needs_text(n: usize) -> String {
 
 /// An agent of a folded project, which opens it.
 pub(super) fn pip(agent: &AgentRow, cx: &Ctx) -> Stateful<Div> {
-    let (raw_glyph, raw_color) = agent_glyph(Some(agent));
-    let (glyph, color) = if cx.props.offline && raw_glyph == Icon::StatusRunning {
-        (Icon::StatusIdle, style::muted())
-    } else {
-        (raw_glyph, raw_color)
-    };
+    let as_of = cx.props.as_of;
+    let (glyph, color) = agent_glyph_as_of(Some(agent), as_of);
     let selected = cx.props.selected == Some(Selection::Agent(agent.id));
     let on_select = cx.on_event.clone();
     let id = agent.id;
-    let offline = cx.props.offline;
-    let frozen_ms = cx.props.frozen_ms;
-    // Its turn's times as of the hover (frozen when offline).
+    // Its turn's times as of the hover.
     let row = agent.clone();
-    let tip = move || {
-        let now = if offline {
-            frozen_ms
-        } else {
-            Some(super::now_ms())
-        };
-        match now.and_then(|now| super::clock::words(&row, now)) {
-            Some(words) => format!("{} · {words}", row.title),
-            None => row.title.clone(),
-        }
+    let tip = move || match super::clock::words(&row, as_of.ms()) {
+        Some(words) => format!("{} · {words}", row.title),
+        None => row.title.clone(),
     };
     div()
         .id(SharedString::from(format!("pip-{id}")))
@@ -1226,8 +1219,8 @@ fn snooze_words(row: &AgentRow, now: &chrono::DateTime<chrono::Local>) -> (Strin
 
 /// What snoozed `row` starts with: an ordinary row's spinner while one would
 /// turn there, else the alarm clock, whatever its state.
-fn snoozed_mark(row: &AgentRow) -> (Icon, gpui::Rems, Rgba) {
-    match agent_glyph(Some(row)) {
+fn snoozed_mark(row: &AgentRow, as_of: AsOf) -> (Icon, gpui::Rems, Rgba) {
+    match agent_glyph_as_of(Some(row), as_of) {
         (Icon::StatusRunning, color) => (Icon::StatusRunning, style::icon::I14, color),
         _ => (Icon::Alarm, style::icon::I13, style::accent()),
     }
@@ -1246,7 +1239,7 @@ pub(super) fn snoozed_row(focus: &FocusModel, row: &AgentRow, cx: &Ctx) -> State
     let on_wake = cx.on_event.clone();
     let (until, tip) = snooze_words(row, &now);
     let tip = SharedString::from(tip);
-    let (mark, mark_size, mark_color) = snoozed_mark(row);
+    let (mark, mark_size, mark_color) = snoozed_mark(row, cx.props.as_of);
     let group_name = SharedString::from(format!("zz-{id}"));
     let actions = cx.props.lists_current.then(|| {
         let wake = row_button(SharedString::from(format!("wake-{id}")), Icon::Undo, "Wake")

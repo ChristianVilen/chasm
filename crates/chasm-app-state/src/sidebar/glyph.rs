@@ -7,6 +7,7 @@ use gpui::Rgba;
 use super::model::{AgentRow, Setup};
 use crate::icons::Icon;
 use crate::style;
+use crate::times::AsOf;
 
 /// The glyph and semantic colour role of an agent's state: what it waits on,
 /// else what it or a subagent of its does. A subagent at work shows its
@@ -90,6 +91,17 @@ pub fn agent_glyph_tone(row: Option<&AgentRow>) -> (Icon, style::GlyphTone) {
         // user to look.
         SessionStatus::Idle {} if row.finished_for_agents() => (Icon::StatusDone, GlyphTone::Muted),
         SessionStatus::Idle {} | SessionStatus::Blocked {} => (Icon::StatusIdle, GlyphTone::Muted),
+    }
+}
+
+/// `glyph` as an agent has it that was last heard `as_of`: what ran when its
+/// machine was lost shows as a still, quiet ring.
+pub fn glyph_as_of(glyph: (Icon, style::GlyphTone), as_of: AsOf) -> (Icon, style::GlyphTone) {
+    match glyph.0 {
+        Icon::StatusRunning | Icon::StatusBackground if as_of.lost() => {
+            (Icon::StatusIdle, style::GlyphTone::Muted)
+        }
+        _ => glyph,
     }
 }
 

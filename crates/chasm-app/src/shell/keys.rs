@@ -987,10 +987,12 @@ impl Shell {
                     project: project.as_ref(),
                     visits: &self.visits,
                 };
-                let rows = chooser::window_rows(&self.model, place);
+                let as_of = self.hub.read(cx).as_of();
+                let rows = chooser::rows_as_of(chooser::window_rows(&self.model, place), as_of);
                 // With profiles to tell apart, every profile's too.
                 let scopes = (self.profile.clone().filter(|_| self.all.multi())).map(|shown| {
                     let other = chooser::every_profile_rows(&self.all, &shown, place);
+                    let other = chooser::rows_as_of(other, as_of);
                     chooser::Scopes {
                         all: self.all.clone(),
                         shown,
@@ -1015,6 +1017,7 @@ impl Shell {
                     crate::sidebar::now_ms(),
                 );
                 let host = self.host.id().clone();
+                let rows = chooser::rows_as_of(rows, self.hub.read(cx).as_of());
                 cx.new(|cx| Chooser::new(mode, rows, window, cx).on(host))
             }
             chooser::Mode::Projects(opens) => {
@@ -1993,10 +1996,12 @@ impl Shell {
         let mut seen = HashSet::new();
         rows.retain(|a| self.takes_comments(a, worktree) && seen.insert(a.id));
         let now = sidebar::now_ms();
+        let as_of = self.hub.read(cx).as_of();
         let chats = rows.into_iter().map(|row| crate::changes::Chat {
             to: recipient(row),
-            glyph: sidebar::agent_glyph(Some(row)),
+            glyph: sidebar::agent_glyph_as_of(Some(row), as_of),
             detail: match row.status {
+                SessionStatus::Working {} if as_of.lost() => "was working".to_owned(),
                 SessionStatus::Working {} => "working".to_owned(),
                 SessionStatus::Blocked {} => "waiting".to_owned(),
                 _ => sidebar::ago(row.changed_at_ms(), now),

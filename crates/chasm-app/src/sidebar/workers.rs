@@ -142,6 +142,8 @@ pub(super) fn folded_badge(w: &Workers, short: bool, cx: &Ctx) -> Stateful<Div> 
             .and_then(|op| op.merge.as_ref())
             .is_some_and(|m| matches!(m.row.state, chasm_protocol::MergeState::Running { .. }))
     });
+    // How many work isn't known of a machine that is away.
+    let working = if cx.props.as_of.lost() { 0 } else { working };
     let on_event = cx.on_event.clone();
     let badge = div()
         .id(SharedString::from(format!("workers-badge-{}", w.lead)))
@@ -397,12 +399,7 @@ fn compact_row(w: &Worker, tight: bool, cx: &Ctx) -> AnyElement {
     };
     let row = a.row;
     let selected = cx.props.selected.is_some_and(|s| l.shows(s));
-    let (raw_glyph, raw_color) = agent_glyph(row);
-    let (glyph, color) = if cx.props.offline && raw_glyph == Icon::StatusRunning {
-        (Icon::StatusIdle, style::muted())
-    } else {
-        (raw_glyph, raw_color)
-    };
+    let (glyph, color) = agent_glyph_as_of(row, cx.props.as_of);
     let needs = row.is_some_and(|r| r.needs_attention() && r.needs_you);
     let shrinks = |mut d: Div, by: f32| {
         d.style().flex_shrink = Some(by);
@@ -443,7 +440,7 @@ fn compact_row(w: &Worker, tight: bool, cx: &Ctx) -> AnyElement {
     let merge = op.and_then(|op| op.merge.as_ref());
     // Its glyph moves only while the merge does.
     let lead = (merge.filter(|_| !needs))
-        .and_then(|m| m.glyph(style::icon::I14))
+        .and_then(|m| m.glyph(style::icon::I14, cx.props.as_of))
         .unwrap_or_else(|| status_icon(glyph, style::icon::I14, color));
     // The branch takes the title's place, so spell out an open question,
     // unless there are stats to make room for: the card has its words.
@@ -458,12 +455,9 @@ fn compact_row(w: &Worker, tight: bool, cx: &Ctx) -> AnyElement {
             Some((label.to_owned(), color))
         }
         // No tooltip: the card says it in full.
-        false => if cx.props.offline {
-            cx.props.frozen_ms.and_then(|ms| clock::slot(r, ms))
-        } else {
-            clock::slot(r, cx.now_ms)
+        false => {
+            clock::slot_as_of(r, cx.props.as_of, cx.now_ms).map(|slot| (slot.text, slot.color))
         }
-        .map(|slot| (slot.text, slot.color)),
     });
     let group = SharedString::from(format!("ag-{}", a.id));
     let highlighted = selected || cx.props.chosen.contains(&a.id);

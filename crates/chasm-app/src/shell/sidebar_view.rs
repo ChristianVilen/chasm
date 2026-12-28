@@ -58,6 +58,8 @@ pub(super) struct SidebarInputs {
     pub chosen_worktrees: Vec<WorktreeRef>,
     pub worktree: Option<WorktreeRef>,
     pub can_act: bool,
+    /// When what the rows show is from.
+    pub as_of: crate::times::AsOf,
     /// chasmd takes actions, whatever is still loading.
     pub connected: bool,
     /// The buttons of rows and headings show: chasmd takes actions and what
@@ -1131,6 +1133,7 @@ impl Shell {
             chosen_worktrees: self.chosen_worktrees.ids().to_vec(),
             worktree: self.drawn_worktree().cloned(),
             can_act: self.hub.read(cx).state().can_act(),
+            as_of: self.hub.read(cx).as_of(),
             connected: self.hub.read(cx).state().connected(),
             lists_current: self.lists_current(cx),
             marks,
@@ -1646,8 +1649,7 @@ impl Rows {
         });
         let props = sidebar::Props {
             host: crate::hosts::HostId::Local,
-            offline: false,
-            frozen_ms: None,
+            as_of: inputs.as_of,
             cold_empty_message: None,
             in_host_section: false,
             loaded: inputs.loaded,

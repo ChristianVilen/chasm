@@ -2526,6 +2526,7 @@ impl ChatView {
         let follow_up = self.show_follow_up(&turn);
         let sync = self.hub.read(cx).state();
         let can_act = sync.can_act();
+        let just_dropped = self.hub.read(cx).just_dropped();
         let actions = self.actions.read(cx);
         let draft = actions.composing(self.session);
         let empty = self.blank_follow_up(cx);
@@ -2598,7 +2599,11 @@ impl ChatView {
                 } else {
                     "stop-disabled"
                 };
-                stop_button(key.clone(), self.stoppable(&turn), Press::when(enabled))
+                let press = match just_dropped && !stopping {
+                    true => Press::Idle,
+                    false => Press::when(enabled),
+                };
+                stop_button(key.clone(), self.stoppable(&turn), press)
                     .debug_selector(move || selector.to_owned())
                     .when(enabled, |b| {
                         b.on_click(cx.listener(|this, _, _, cx| this.interrupt(cx)))
@@ -2687,7 +2692,7 @@ impl ChatView {
             ))
         } else if sync.superseded() {
             Some(hint_text("Restart Chasm to send", style::accent()))
-        } else if sync.offline() {
+        } else if self.hub.read(cx).shows_offline() {
             let hub = self.hub.read(cx);
             let server = crate::hosts::HostRegistry::try_global(cx);
             let says = match server.filter(|_| !hub.host().is_local()) {

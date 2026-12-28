@@ -489,10 +489,16 @@ pub(in crate::chat::rows) fn notice_with_rules(
 /// A change to the agent's context, its text selectable as `select`: a
 /// compaction while it runs and once it ended, or a reset. Hovered, it
 /// tells when it happened.
-pub fn context_row(notice: &Notice, status: ItemStatus, at_ms: i64, select: Select) -> AnyElement {
+pub fn context_row(
+    notice: &Notice,
+    status: ItemStatus,
+    at_ms: i64,
+    as_of: AsOf,
+    select: Select,
+) -> AnyElement {
     let (text, color) = context_text(notice, status);
     let glyph = match (notice, status) {
-        (Notice::Compacting {}, ItemStatus::Streaming) => {
+        (Notice::Compacting {}, ItemStatus::Streaming) if !as_of.lost() => {
             Some(crate::chat::ui::spinner(style::icon::I12, style::faint()))
         }
         _ => notice_glyph(notice),

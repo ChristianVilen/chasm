@@ -57,3 +57,36 @@ fn leaving_active_saves_the_draft_now(cx: &mut TestAppContext) {
         assert_eq!(actions.draft(session(2)).unwrap().text(), "right draft");
     });
 }
+
+/// What the agent does isn't known once its machine is away: the turn's row
+/// says what was last known, and runs on once every view is current again.
+#[gpui::test]
+fn a_lost_connection_stops_the_working_row(cx: &mut TestAppContext) {
+    let (_, mut cx) = mount_split(cx);
+    let cx = &mut cx;
+    serve_live(
+        cx,
+        vec![(1, running_live()), (2, live(1, "")), (3, live(1, ""))],
+        0,
+    );
+    for n in 1..=3 {
+        serve_timeline(cx, n, Vec::new());
+    }
+    cx.run_until_parked_with_frame();
+    assert!(cx.debug_bounds("working").is_some());
+
+    let hub = cx.update(|_, cx| SyncHub::global(cx));
+    hub.update(cx, |hub, cx| {
+        let gone = chasm_client::ConnState::Disconnected;
+        hub.apply_events(vec![chasm_client::Event::State(gone)], cx)
+    });
+    cx.run_until_parked_with_frame();
+    assert!(
+        cx.debug_bounds("working").is_some(),
+        "it may be back at once"
+    );
+    cx.advance_clock(std::time::Duration::from_secs(5));
+    cx.run_until_parked_with_frame();
+    assert!(cx.debug_bounds("working").is_none());
+    assert!(cx.debug_bounds("was-working").is_some());
+}

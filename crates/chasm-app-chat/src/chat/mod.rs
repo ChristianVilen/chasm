@@ -272,6 +272,8 @@ pub struct ChatView {
     mcp: mcp::Panel,
     /// The room a popover has in the window, as of the last frame.
     room: gpui::Pixels,
+    /// When what the chat shows of its agent is from, as of this draw.
+    as_of: crate::times::AsOf,
     /// Whether the pointer is on a header mark, which toggles the popover.
     wakeup_mark_hovered: bool,
     /// The wake-ups whose prompts the popover shows in full.
@@ -1024,6 +1026,7 @@ impl ChatView {
             automations: automations::Cards::default(),
             mcp: Default::default(),
             room: gpui::Pixels::MAX,
+            as_of: Default::default(),
             wakeup_mark_hovered: false,
             wakeup_prompts_open: Default::default(),
             foot_room: foot::Room::default(),
@@ -2904,6 +2907,7 @@ impl Render for ChatView {
         #[cfg(any(test, feature = "test-support"))]
         fixtures::RENDERS.with_borrow_mut(|r| *r.entry(cx.entity_id()).or_default() += 1);
         self.room = chasm_ui::menu::room(window);
+        self.as_of = self.hub.read(cx).as_of();
         // A toast's Undo asked for the markup back without a window.
         self.reopen_discarded(window, cx);
         self.take_picked(window, cx);

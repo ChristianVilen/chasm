@@ -458,7 +458,7 @@ pub fn hook(
     let card = (hooks.shown.as_ref())
         .filter(|s| s.session == line.id)
         .map(|s| {
-            card(s, row, now_ms, props.idle_stop)
+            card(s, row, props.as_of.at(now_ms), props.idle_stop)
                 .debug_selector(|| "hover-card".into())
                 .children(crate::dev_control::maybe_target(|| "hover-card"))
                 // Over a native page too, which would draw over it.

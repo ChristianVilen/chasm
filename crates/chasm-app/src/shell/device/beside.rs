@@ -269,7 +269,7 @@ impl Shell {
         let session = device.read(cx).controlling_session().map(str::to_owned);
         let row = (session.as_deref()).and_then(|s| self.all.agent(s.parse().ok()?));
         let work = match row.map(|row| &row.status) {
-            Some(SessionStatus::Working {}) => Work::Turn,
+            Some(SessionStatus::Working {}) if !self.hub.read(cx).as_of().lost() => Work::Turn,
             Some(SessionStatus::Blocked {}) => Work::Asks,
             _ => Work::None,
         };

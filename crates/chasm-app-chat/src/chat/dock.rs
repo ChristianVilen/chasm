@@ -21,9 +21,9 @@ use std::time::{Duration, Instant};
 
 use chasm_model::{ItemBody, ScopeId};
 use gpui::{
-    AnimationExt as _, AnyElement, App, ClickEvent, Context, DefiniteLength, Div, ElementId,
-    Entity, Focusable, FontWeight, HighlightStyle, KeyDownEvent, Rgba, ScrollHandle, SharedString,
-    Stateful, StyledText, Window, div, prelude::*, px, relative,
+    AnyElement, App, ClickEvent, Context, DefiniteLength, Div, ElementId, Entity, Focusable,
+    FontWeight, HighlightStyle, KeyDownEvent, Rgba, ScrollHandle, SharedString, Stateful,
+    StyledText, Window, div, prelude::*, px, relative,
 };
 
 use super::approval::Review;
@@ -40,6 +40,7 @@ use crate::sidebar::limit::Limit;
 use crate::sidebar::model::still_to_move;
 use crate::style;
 use crate::style::Typed as _;
+use crate::times::AsOf;
 use crate::window::key_contexts;
 
 /// The text of the prompts that weren't sent, which is selected apart from
@@ -288,7 +289,7 @@ impl ChatView {
     }
 
     pub(super) fn provider_wait_line(&mut self, cx: &mut Context<Self>) -> Option<Div> {
-        let now = crate::times::now_ms();
+        let (as_of, now) = (self.as_of, self.as_of.ms());
         let state = self.live_ref(cx).map(|l| &l.state);
         let retry = state.and_then(|s| s.provider_retry.as_ref());
         let retrying = retry.is_some();
@@ -296,6 +297,8 @@ impl ChatView {
         let Some((label, next, color)) = retry
             .map(|wait| {
                 let (label, next) = retry_status(wait, now);
+                // Nothing counts down while the time stands still.
+                let next = next.filter(|_| !as_of.lost());
                 (label, next, style::wait())
             })
             .or_else(|| {
@@ -341,7 +344,9 @@ impl ChatView {
                         .gap(style::space::S6)
                         .ty(style::ty::LABEL)
                         .text_color(color)
-                        .child(if retrying {
+                        .child(if retrying && as_of.lost() {
+                            ui::working(style::icon::I13, as_of)
+                        } else if retrying {
                             ui::spinner(style::icon::I13, color)
                         } else {
                             icon(Icon::StatusLimited, style::icon::I13)
@@ -584,6 +589,7 @@ impl ChatView {
         actions: &Actions,
         cx: &Context<Self>,
     ) -> Option<AnyElement> {
+        let as_of = self.as_of;
         let running: Vec<_> = state.own_background_tasks().collect();
         if running.is_empty() {
             return None;
@@ -735,11 +741,19 @@ impl ChatView {
                                     cx.new(|cx| TaskTip::new(command, output, cx)).into()
                                 })
                             })
-                            .child(icon(Icon::Terminal, style::icon::I12).text_color(style::run()))
-                            .child(div().flex_none().child("Running"))
+                            .child(
+                                icon(Icon::Terminal, style::icon::I12).text_color(match as_of {
+                                    AsOf::Now => style::run(),
+                                    AsOf::Lost(_) => style::muted(),
+                                }),
+                            )
+                            .child(div().flex_none().child(match as_of {
+                                AsOf::Now => "Running",
+                                AsOf::Lost(_) => super::rows::WAS_RUNNING,
+                            }))
                             .child(text)
                             .when_some(task.started_ms, |d, since| {
-                                d.child(elapsed(&task.id.0, since))
+                                d.child(elapsed(&task.id.0, as_of, since))
                             });
                         div()
                             .flex()
@@ -2711,25 +2725,19 @@ impl ChatView {
 pub(super) use crate::fmt::duration;
 
 /// Seconds since `since_ms`, counting up each second, in a row of labels.
-pub(super) fn elapsed(id: &str, since_ms: i64) -> AnyElement {
-    let label = move || duration(((crate::times::now_ms() - since_ms) / 1000).max(0));
-    div()
-        .flex_none()
-        .text_color(style::faint())
-        .with_animation(
-            ElementId::Name(format!("task-for-{id}").into()),
-            gpui::Animation::new(Duration::from_secs(1))
-                .repeat()
-                .with_max_fps(1.),
-            move |el, _| {
-                el.child(
-                    div()
-                        .child(label())
-                        .beside(style::ty::CAPTION, style::ty::LABEL),
-                )
-            },
-        )
-        .into_any_element()
+pub(super) fn elapsed(id: &str, as_of: AsOf, since_ms: i64) -> AnyElement {
+    ui::timed(
+        ElementId::Name(format!("task-for-{id}").into()),
+        as_of,
+        div().flex_none().text_color(style::faint()),
+        move |el, now| {
+            el.child(
+                div()
+                    .child(duration(((now - since_ms) / 1000).max(0)))
+                    .beside(style::ty::CAPTION, style::ty::LABEL),
+            )
+        },
+    )
 }
 
 /// Where a background command's result says its output goes.

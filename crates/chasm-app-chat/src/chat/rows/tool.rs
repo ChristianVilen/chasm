@@ -118,10 +118,12 @@ impl ChatView {
         let annotation = match state {
             // The call that started it is over, but the command isn't.
             ToolState::Done if let Some(since) = left_running => {
-                running_for(format!("tool-time-{}", item.id), since)
+                running_for(format!("tool-time-{}", item.id), self.as_of, since)
             }
             ToolState::Running if pending => text("Preparing".to_owned(), style::faint()),
-            ToolState::Running => running_for(format!("tool-time-{}", item.id), item.at_ms),
+            ToolState::Running => {
+                running_for(format!("tool-time-{}", item.id), self.as_of, item.at_ms)
+            }
             ToolState::Interrupted => text(took("Interrupted".to_owned()), style::faint()),
             ToolState::Failed if permission_denied(self.harness(), result.as_ref()) => {
                 text("Permission denied".to_owned(), style::faint())
@@ -381,7 +383,8 @@ impl ChatView {
                     .child(glyph),
             ))
         };
-        let spinner = || ui::spinner(style::icon::I10, style::working());
+        let as_of = self.as_of;
+        let spinner = || ui::working(style::icon::I10, as_of);
         let Some(at) = changed else {
             let glyph = if running { Some(spinner()) } else { outcome };
             return slot

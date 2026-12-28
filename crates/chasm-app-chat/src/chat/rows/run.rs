@@ -104,7 +104,7 @@ impl ChatView {
                         .items_center()
                         .gap(style::space::S5)
                         .min_w_0()
-                        .child(div().flex_none().child(tool_verb(*tool)))
+                        .child(div().flex_none().child(self.doing(tool_verb(*tool))))
                         .child(
                             ellipsis(match tool {
                                 ToolKind::Mcp => tool_title(name),
@@ -128,21 +128,24 @@ impl ChatView {
                 let what = if commands { "commands" } else { "tools" };
                 div()
                     .min_w_0()
-                    .child(format!("Running {} {what}", many.len()))
+                    .child(format!("{} {} {what}", self.doing("Running"), many.len()))
             }
         };
         // The time shows from two seconds, taking no room before.
-        let time = div().flex_none().text_color(style::run()).with_animation(
+        let color = match self.as_of {
+            AsOf::Now => style::run(),
+            AsOf::Lost(_) => style::faint(),
+        };
+        let time = ui::timed(
             ElementId::Name(format!("run-time-{}", first.id).into()),
-            gpui::Animation::new(std::time::Duration::from_secs(1))
-                .repeat()
-                .with_max_fps(1.),
-            move |el, _| match crate::times::now_ms() - since_ms {
+            self.as_of,
+            div().flex_none().text_color(color),
+            move |el, now| match now - since_ms {
                 ms @ 2000.. => el.ml(style::space::S8).child(whole_secs(ms)),
                 _ => el,
             },
         );
-        let spinner = ui::spinner(style::icon::I11, style::working());
+        let spinner = ui::working(style::icon::I11, self.as_of);
         let header = foldable(fold_row(spinner), cx.listener(toggle(key))).child(counts(
             div()
                 .flex()
@@ -355,6 +358,17 @@ pub(in crate::chat::rows) fn step_line(verb: &'static str, arg: String) -> Div {
                 .text_color(style::soft())
                 .beside(style::ty::CAPTION.mono(), style::ty::LABEL),
         )
+}
+
+impl ChatView {
+    /// `verb`, what a call is doing, or was when its machine was last heard:
+    /// "Reading", "Was reading".
+    fn doing(&self, verb: &'static str) -> SharedString {
+        match self.as_of {
+            AsOf::Now => verb.into(),
+            AsOf::Lost(_) => format!("Was {}", verb.to_lowercase()).into(),
+        }
+    }
 }
 
 /// What a running call of `tool` is doing, as a folded run names it.

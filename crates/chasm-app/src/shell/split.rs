@@ -1812,7 +1812,12 @@ impl Shell {
         let title = self.header_title(id, agent);
         let pane_label = at.and_then(|a| a.chat_label(&title, style::ty::TITLE));
         let live = chat.and_then(|c| c.read(cx).subagent_status(cx));
+        let as_of = self.hub.read(cx).as_of();
         let status = sidebar::status_label(agent, self.loaded, live);
+        let status = match agent {
+            Some(_) if as_of.lost() => status.last_known(),
+            _ => status,
+        };
         let setup = self.setup_head(Selection::Agent(id), at, cx);
         let terse = setup.as_ref().is_some_and(|head| head.terse);
         let (setup, setup_end, setup_over) = match setup {
@@ -1830,7 +1835,8 @@ impl Shell {
                 .h(style::space::S10)
                 .bg(style::edge())
         };
-        let tip = agent.and_then(|a| {
+        // Whether its process runs isn't known of a machine that is away.
+        let tip = agent.filter(|_| !as_of.lost()).and_then(|a| {
             let idle_stop = cx.try_global().copied().unwrap_or_default();
             let memory = crate::resources::Latest::get_for(self.host.id(), cx).and_then(|s| {
                 crate::resources::runtime(&s, a.id).map(|j| crate::fmt::bytes(j.footprint))
@@ -2270,7 +2276,7 @@ impl Shell {
                 .flatten(),
         );
         let top = top
-            .children(self.hub.read(cx).state().offline().then(read_only))
+            .children(self.hub.read(cx).shows_offline().then(read_only))
             .child(self.controls(at, None, terse, cx));
         div()
             .relative()
@@ -2301,7 +2307,10 @@ impl Shell {
             _ if agent.open_request.is_some() => Some(style::wait()),
             SessionStatus::Blocked {} => Some(style::wait()),
             SessionStatus::Working {} | SessionStatus::Ended { starting: true, .. } => {
-                Some(style::run())
+                match self.hub.read(cx).as_of().lost() {
+                    true => Some(style::muted()),
+                    false => Some(style::run()),
+                }
             }
             _ => None,
         };
@@ -2363,7 +2372,7 @@ impl Shell {
             .whitespace_nowrap()
             .debug_selector(move || format!("side-chat-header-{id}"))
             .child(lead)
-            .children(self.hub.read(cx).state().offline().then(read_only))
+            .children(self.hub.read(cx).shows_offline().then(read_only))
             .child(delete)
             .child(self.controls(at, None, false, cx))
     }

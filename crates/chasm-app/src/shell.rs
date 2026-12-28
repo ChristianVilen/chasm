@@ -5714,6 +5714,9 @@ impl Shell {
         if self.server_unreachable(cx)
             && let HostId::Remote(server_id) = self.host.id().clone()
         {
+            if self.hub.read(cx).just_dropped() {
+                return None;
+            }
             let state = self.hub.read(cx).state();
             let host_name = HostRegistry::try_global(cx)
                 .map(|r| r.read(cx).host_display_name(self.host.id()).to_owned())
@@ -5977,6 +5980,7 @@ impl Shell {
                 // A drag let go anywhere takes its indicator with it.
                 drop: self.tab_drop.clone().filter(|_| cx.has_active_drag()),
                 can_act: self.lists_current(cx),
+                as_of: self.hub.read(cx).as_of(),
                 renaming,
                 popup,
                 drag: self.drag.clone(),

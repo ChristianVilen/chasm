@@ -264,7 +264,11 @@ impl ChatView {
                         d.group_hover(group.clone(), |s| s.invisible())
                     })
                     .children(agent.started_ms.map(|since| {
-                        super::dock::elapsed(&format!("agent-{}-{key}", self.session), since)
+                        super::dock::elapsed(
+                            &format!("agent-{}-{key}", self.session),
+                            self.as_of,
+                            since,
+                        )
                     })),
             )
             .children(
@@ -305,7 +309,7 @@ impl ChatView {
                     .flex()
                     .items_center()
                     .justify_center()
-                    .child(subagents::phase_glyph(agent.phase)),
+                    .child(subagents::phase_glyph(agent.phase, self.as_of)),
             )
             // The title takes its width up to a third of the row, and what
             // the agent does takes the rest, so a row in a narrow chat
@@ -380,6 +384,7 @@ impl ChatView {
                 SharedString::from(format!("agents-dock-tape-{key}")),
                 &agent.tape,
                 TapeForm::Compact,
+                self.as_of,
                 cx,
             ))
             .child(elapsed)

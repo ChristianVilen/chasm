@@ -1,5 +1,9 @@
 //! Run-scoped MCP controls beside the composer.
-use super::{ChatView, Mode, ui::spinner, wakeups::button};
+use super::{
+    ChatView, Mode,
+    ui::{self, spinner},
+    wakeups::button,
+};
 use crate::icons::{Icon, icon};
 use crate::style::{self, Typed as _};
 use chasm_model::{Harness, RunSeq, RunState};
@@ -270,6 +274,7 @@ impl ChatView {
                         Some(glyph) => icon(glyph, style::icon::I13)
                             .text_color(look.tone)
                             .into_any_element(),
+                        None if self.as_of.lost() => ui::working(style::icon::I13, self.as_of),
                         None => spinner(style::icon::I13, look.tone),
                     })
                     .child(

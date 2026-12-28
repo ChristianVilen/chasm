@@ -719,7 +719,8 @@ impl Shell {
             return self.worktree_card(worktree, cx);
         }
         let (project, group) = self.model.worktree(worktree)?;
-        let now_ms = sidebar::now_ms();
+        let as_of = self.hub.read(cx).as_of();
+        let now_ms = as_of.ms();
         let preview = match self.peek.read(cx).shown() {
             Some((shown, preview)) if shown == session => preview,
             _ => &Preview::Loading,
@@ -735,7 +736,7 @@ impl Shell {
         );
         let op = self.worktree_ops(cx).remove(worktree);
         if let Some(merge) = op.and_then(|op| op.merge) {
-            return Some(res::nested_merge_card(merge.section(group, now_ms), said));
+            return Some(res::nested_merge_card(merge.section(group, as_of), said));
         }
         // Before chasmd's first sample, nothing is measured.
         let sample = Latest::get(cx).unwrap_or_else(|| {
@@ -759,6 +760,7 @@ impl Shell {
             host: self.host.id(),
             model: &self.model,
             listed: self.outside_processes,
+            as_of,
             told: Some(res::Told {
                 session,
                 doing: peek::doing(row, now_ms),
@@ -783,7 +785,7 @@ impl Shell {
         let (project, group) = self.model.worktree(worktree)?;
         let op = self.worktree_ops(cx).remove(worktree);
         if let Some(merge) = op.and_then(|op| op.merge) {
-            let section = merge.section(group, crate::sidebar::now_ms());
+            let section = merge.section(group, self.hub.read(cx).as_of());
             return Some(res::frame(MERGE_CARD_WIDTH).child(section));
         }
         res::card(&Table {
@@ -793,6 +795,7 @@ impl Shell {
             host: self.host.id(),
             model: &self.model,
             listed: self.outside_processes,
+            as_of: self.hub.read(cx).as_of(),
             told: None,
         })
     }

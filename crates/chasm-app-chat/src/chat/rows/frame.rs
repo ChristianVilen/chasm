@@ -28,28 +28,30 @@ pub(in crate::chat) fn whole_secs(ms: i64) -> String {
 /// `label` of the time since `since_ms`, gray, kept current each second.
 pub(in crate::chat) fn ticking(
     id: ElementId,
+    as_of: AsOf,
     since_ms: i64,
     label: impl Fn(i64) -> String + 'static,
 ) -> Div {
-    div().child(
-        div().flex_none().text_color(style::faint()).with_animation(
-            id,
-            gpui::Animation::new(std::time::Duration::from_secs(1))
-                .repeat()
-                .with_max_fps(1.),
-            move |el, _| el.child(label(crate::times::now_ms() - since_ms)),
-        ),
-    )
+    let el = div().flex_none().text_color(style::faint());
+    div().child(ui::timed(id, as_of, el, move |el, now| {
+        el.child(label(now - since_ms))
+    }))
 }
 
 /// "Running", with for how long from two seconds after `since_ms`.
-pub(in crate::chat) fn running_for(id: String, since_ms: i64) -> Div {
-    ticking(ElementId::Name(id.into()), since_ms, |ms| match ms {
-        ..2000 => "Running".to_owned(),
-        // Whole seconds gone by, as the dock's strip counts them.
-        _ => format!("Running{DOT}{}", crate::chat::dock::duration(ms / 1000)),
+pub(in crate::chat) fn running_for(id: String, as_of: AsOf, since_ms: i64) -> Div {
+    let what = if as_of.lost() { WAS_RUNNING } else { "Running" };
+    ticking(ElementId::Name(id.into()), as_of, since_ms, move |ms| {
+        match ms {
+            ..2000 => what.to_owned(),
+            // Whole seconds gone by, as the dock's strip counts them.
+            _ => format!("{what}{DOT}{}", crate::chat::dock::duration(ms / 1000)),
+        }
     })
 }
+
+/// What a command was doing when the connection to its machine was lost.
+pub(in crate::chat) const WAS_RUNNING: &str = "Was running";
 
 /// `body` with the caret under it while `item` streams, unless `caret` is
 /// unset because the text draws it, or a note if it was cut off.
@@ -149,26 +151,37 @@ pub(in crate::chat::rows) fn status_row() -> Div {
         .text_color(style::muted())
 }
 
-/// What the running turn is doing, with how long it has run.
-pub(in crate::chat::rows) fn working_line(since_ms: i64, prior_ms: i64) -> Div {
-    let elapsed = div().flex_none().text_color(style::faint()).with_animation(
-        "working-for",
-        gpui::Animation::new(std::time::Duration::from_secs(1))
-            .repeat()
-            .with_max_fps(1.),
-        move |el, _| {
-            let now = crate::times::now_ms();
-            let ran = crate::chat::dock::duration((prior_ms + (now - since_ms).max(0)) / 1000);
-            el.child(
-                div()
-                    .child(format!("Working for {ran}"))
-                    .beside(style::ty::CAPTION, style::ty::LABEL),
-            )
-        },
-    );
+/// What the running turn is doing, with how long it has run, or what it was
+/// doing when the connection to its machine was lost.
+pub(in crate::chat::rows) fn working_line(as_of: AsOf, since_ms: i64, prior_ms: i64) -> Div {
+    let el = div().flex_none().text_color(style::faint());
+    let elapsed = ui::timed("working-for", as_of, el, move |el, now| {
+        let ran = crate::chat::dock::duration((prior_ms + (now - since_ms).max(0)) / 1000);
+        let said = match as_of {
+            AsOf::Now => format!("Working for {ran}"),
+            AsOf::Lost(_) => format!("{ran} when the connection was lost"),
+        };
+        el.child(
+            div()
+                .child(said)
+                .beside(style::ty::CAPTION, style::ty::LABEL),
+        )
+    });
+    let what = match as_of {
+        AsOf::Now => ui::shimmer("Working"),
+        AsOf::Lost(_) => div().child("Was working").into_any_element(),
+    };
     status_row()
-        .child(ui::spinner(style::icon::I11, style::working()))
-        .child(ui::shimmer("Working"))
+        .debug_selector(move || {
+            if as_of.lost() {
+                "was-working"
+            } else {
+                "working"
+            }
+            .to_owned()
+        })
+        .child(ui::working(style::icon::I11, as_of))
+        .child(what)
         .child(div().flex_1())
         .child(elapsed)
 }

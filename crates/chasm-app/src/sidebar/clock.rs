@@ -11,6 +11,7 @@ use super::model::AgentRow;
 use super::{agent_glyph, ago};
 use crate::fmt::duration;
 use crate::style;
+use crate::times::AsOf;
 
 const SECOND: i64 = 1_000;
 const MINUTE: i64 = 60 * SECOND;
@@ -103,11 +104,25 @@ pub(crate) struct Slot {
     pub tip: Option<String>,
 }
 
-/// The time slot of `row`'s line at `now_ms`. Working, it is the turn's
+/// The time slot of `row`'s line, last heard `as_of`. Working, it is the turn's
 /// clock in the run colour. Waiting on the user, it is how long it has
 /// waited, in the glyph's colour. Otherwise, how long ago it last changed
 /// state, faint, with how long its last turn worked on hover: for one whose
 /// background work goes on, how long ago its turn ended.
+pub(crate) fn slot_as_of(row: &AgentRow, as_of: AsOf, now_ms: i64) -> Option<Slot> {
+    let slot = slot(row, as_of.at(now_ms))?;
+    let worked = matches!(phase(row, as_of.at(now_ms))?, Phase::Working { .. });
+    Some(match worked && as_of.lost() {
+        true => Slot {
+            color: style::faint(),
+            tip: Some("How long this turn had worked when the connection was lost".to_owned()),
+            ..slot
+        },
+        false => slot,
+    })
+}
+
+/// [`slot_as_of`] an agent that is heard now.
 pub(crate) fn slot(row: &AgentRow, now_ms: i64) -> Option<Slot> {
     Some(match phase(row, now_ms)? {
         Phase::Working { worked_ms } => Slot {

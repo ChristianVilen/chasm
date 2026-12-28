@@ -37,10 +37,10 @@ use chasm_ui::reveal::Reveal;
 use chasm_ui::selectable::{Scroller, TextSelection};
 use chasm_ui::tip::Beside as _;
 use gpui::{
-    AnimationExt as _, AnyElement, App, Context, Div, DragMoveEvent, ElementId, EmptyView, Entity,
-    EntityId, Focusable as _, FollowMode, Global, ListAlignment, ListOffset, ListState,
-    MouseButton, MouseDownEvent, MouseUpEvent, Pixels, Point, SharedString, Stateful, Window,
-    canvas, div, list, prelude::*, px, relative,
+    AnyElement, App, Context, Div, DragMoveEvent, ElementId, EmptyView, Entity, EntityId,
+    Focusable as _, FollowMode, Global, ListAlignment, ListOffset, ListState, MouseButton,
+    MouseDownEvent, MouseUpEvent, Pixels, Point, SharedString, Stateful, Window, canvas, div, list,
+    prelude::*, px, relative,
 };
 
 use super::ChatView;
@@ -55,6 +55,7 @@ use crate::side_line::side_line;
 use crate::style;
 use crate::style::Typed as _;
 use crate::subagents::{self, Subagent, TapeForm};
+use crate::times::AsOf;
 
 /// What the pane keeps between frames.
 pub(super) struct State {
@@ -983,7 +984,7 @@ impl ChatView {
                         let title = SharedString::from(agent.title.clone());
                         move |_, cx| crate::tooltip::text(title.clone(), cx)
                     })
-                    .child(subagents::phase_glyph(agent.phase))
+                    .child(subagents::phase_glyph(agent.phase, self.as_of))
                     .child(
                         div()
                             .flex_1()
@@ -1087,7 +1088,7 @@ impl ChatView {
         fit: usize,
         cx: &mut Context<Self>,
     ) -> Div {
-        let now = crate::times::now_ms();
+        let as_of = self.as_of;
         let title = agent.map(|a| a.title.clone()).unwrap_or_default();
         let stop = self.can_stop_subagent(task, cx).then(|| {
             let task = task.clone();
@@ -1113,7 +1114,7 @@ impl ChatView {
             // one at work or failed, and read quieter once it is done.
             let words = match agent.phase {
                 SubagentPhase::Finished | SubagentPhase::Stopped => style::soft(),
-                phase => subagents::phase_color(phase),
+                phase => subagents::phase_color(phase, as_of),
             };
             div()
                 .debug_selector(|| "agent-pane-state".to_owned())
@@ -1122,25 +1123,19 @@ impl ChatView {
                 .items_center()
                 .gap(style::r(7.))
                 .text_color(words)
-                .child(subagents::phase_glyph(agent.phase))
+                .child(subagents::phase_glyph(agent.phase, as_of))
                 .child(match agent.started_ms.filter(|_| agent.is_live()) {
                     // It counts up while it works.
                     Some(_) => {
                         let agent = agent.clone();
-                        div()
-                            .with_animation(
-                                ElementId::Name(format!("agent-pane-clock-{}", task.0).into()),
-                                gpui::Animation::new(std::time::Duration::from_secs(1))
-                                    .repeat()
-                                    .with_max_fps(1.),
-                                move |el, _| {
-                                    let now = crate::times::now_ms();
-                                    el.child(SharedString::from(state_text(&agent, now)))
-                                },
-                            )
-                            .into_any_element()
+                        ui::timed(
+                            ElementId::Name(format!("agent-pane-clock-{}", task.0).into()),
+                            as_of,
+                            div(),
+                            move |el, _| el.child(SharedString::from(state_text(&agent, as_of))),
+                        )
                     }
-                    None => SharedString::from(state_text(agent, now)).into_any_element(),
+                    None => SharedString::from(state_text(agent, as_of)).into_any_element(),
                 })
         });
         let kind = agent.and_then(Subagent::kind);
@@ -1198,6 +1193,7 @@ impl ChatView {
                     "agent-pane-tape",
                     &a.tape,
                     TapeForm::Wide { fit },
+                    as_of,
                     cx,
                 ))
         });
@@ -1543,13 +1539,15 @@ impl ChatView {
 
 /// How the header says where `agent` is: "Working 2m 14s", "Finished in
 /// 3m 05s".
-fn state_text(agent: &Subagent, now: i64) -> String {
-    match (agent.phase, agent.elapsed_text(now)) {
+fn state_text(agent: &Subagent, as_of: AsOf) -> String {
+    match (agent.phase, agent.elapsed_text(as_of.ms())) {
         (SubagentPhase::Finished, Some(e)) => format!("Finished in {e}"),
         (SubagentPhase::Failed, Some(e)) => format!("Failed after {e}"),
         (SubagentPhase::Stopped, Some(e)) => format!("Stopped after {e}"),
-        (phase, Some(e)) if phase.is_live() => format!("{} {e}", subagents::phase_word(phase)),
-        (phase, _) => subagents::phase_word(phase).to_owned(),
+        (phase, Some(e)) if phase.is_live() => {
+            format!("{} {e}", subagents::phase_word(phase, as_of))
+        }
+        (phase, _) => subagents::phase_word(phase, as_of).to_owned(),
     }
 }
 

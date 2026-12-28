@@ -259,6 +259,14 @@ impl Default for Target {
     }
 }
 
+/// `rows` with their agents' glyphs as last heard `as_of`.
+pub fn rows_as_of(mut rows: Vec<Row>, as_of: crate::times::AsOf) -> Vec<Row> {
+    for row in &mut rows {
+        row.glyph = row.glyph.map(|glyph| sidebar::glyph_as_of(glyph, as_of));
+    }
+    rows
+}
+
 /// Every listed worktree, each followed by its tabs in strip order. A
 /// worktree with no tabs is listed too.
 pub fn window_rows(model: &SidebarModel, place: Place<'_>) -> Vec<Row> {

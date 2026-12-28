@@ -48,7 +48,7 @@ use chasm_ui::fade::Hover;
 use chasm_ui::tip::Beside as _;
 use chrono::TimeZone as _;
 use focus::{AgentLine, Card, FocusModel, FocusProject, Line, LineKind};
-pub(crate) use glyph::{abnormal_exit, agent_glyph_tone};
+pub(crate) use glyph::{abnormal_exit, agent_glyph_tone, glyph_as_of};
 use gpui::{
     AnyElement, App, ClickEvent, Div, FontWeight, MouseButton, MouseDownEvent, Pixels, Point, Rgba,
     SharedString, Stateful, Window, div, linear_color_stop, linear_gradient, prelude::*, px,
@@ -68,6 +68,7 @@ use crate::prefix::Cmd;
 use crate::shell::DeviceMark;
 use crate::style;
 use crate::style::Typed as _;
+use crate::times::AsOf;
 pub use crate::times::{ago, local_now, now_ms};
 use crate::titlebar;
 use crate::workspace::Selection;
@@ -362,11 +363,9 @@ impl WorktreeOpState {
 #[derive(Clone)]
 pub struct Props<'a> {
     pub host: crate::hosts::HostId,
-    /// True when rendering cached rows for an offline/disconnected host:
-    /// timers freeze and animated spinners become static muted glyphs.
-    pub offline: bool,
-    /// Frozen wall-clock timestamp used for offline elapsed times.
-    pub frozen_ms: Option<i64>,
+    /// When the rows are from: while the machine is away, timers stand still
+    /// and spinners become still, muted glyphs.
+    pub as_of: AsOf,
     /// Message shown when an offline host has no cached rows (cold launch).
     pub cold_empty_message: Option<&'a str>,
     /// True when the list is one host's section of a sidebar that shows
@@ -2348,7 +2347,7 @@ fn card_heading(card: &Card, cx: &Ctx) -> AnyElement {
         Rc::new(move |cx| carded(&worktree, cx))
     };
     // The rows of a chasmd that isn't there say nothing of now.
-    let behind = (op.is_none() && acts && !cx.props.offline)
+    let behind = (op.is_none() && acts && !cx.props.as_of.lost())
         .then(|| {
             let room = stats::Room::heading(group, stats_width).numbers;
             upstream::tag(group, worktree, room, cx)
@@ -2554,7 +2553,7 @@ fn worktree_glyph(
     opacity: f32,
     cx: &Ctx,
 ) -> AnyElement {
-    if let Some(glyph) = op.and_then(op_glyph) {
+    if let Some(glyph) = op.and_then(|op| op_glyph(op, cx.props.as_of)) {
         return div().flex_none().flex().child(glyph).into_any_element();
     }
     let glyph = if group.folder {
@@ -2629,14 +2628,12 @@ fn worktree_drag(card: &Card, cx: &Ctx) -> Option<WorktreeDrag> {
 
 /// The glyph a worktree's line leads with during `op`; `None` to keep its
 /// own.
-fn op_glyph(op: &WorktreeOp) -> Option<AnyElement> {
+fn op_glyph(op: &WorktreeOp, as_of: AsOf) -> Option<AnyElement> {
     if let Some(merge) = &op.merge {
-        return merge.glyph(style::icon::I13);
+        return merge.glyph(style::icon::I13, as_of);
     }
     Some(match op.state {
-        state if state.running() => {
-            status_icon(Icon::StatusRunning, style::icon::I13, style::working())
-        }
+        state if state.running() => crate::chat::ui::working(style::icon::I13, as_of),
         WorktreeOpState::Review => icon(Icon::Warn, style::icon::I13)
             .text_color(style::wait())
             .into_any_element(),
@@ -2674,7 +2671,7 @@ pub(crate) fn op_text(op: &WorktreeOp, now_ms: i64) -> (String, Rgba) {
 /// What a worktree's merge, setup or removal is at: a click opens the sheet
 /// that runs it, when one does.
 fn op_tag(op: &WorktreeOp, worktree: &WorktreeRef, cx: &Ctx) -> Stateful<Div> {
-    let (text, color) = op_text(op, cx.now_ms);
+    let (text, color) = op_text(op, cx.props.as_of.at(cx.now_ms));
     let id = format!("worktree-op-{}", worktree.path);
     let tip = match op.state {
         WorktreeOpState::Setup(Setup::Running) => "Its setup runs".into(),
@@ -2748,6 +2745,12 @@ fn loose_card(label: &str, lines: &[Line], before: Option<&[Line]>, cx: &Ctx) ->
 /// work, or waiting for approval, even once its lead's turn has finished.
 pub fn agent_glyph(row: Option<&AgentRow>) -> (Icon, Rgba) {
     let (glyph, tone) = agent_glyph_tone(row);
+    (glyph, tone.color())
+}
+
+/// [`agent_glyph`] of an agent last heard `as_of`.
+pub fn agent_glyph_as_of(row: Option<&AgentRow>, as_of: AsOf) -> (Icon, Rgba) {
+    let (glyph, tone) = glyph_as_of(agent_glyph_tone(row), as_of);
     (glyph, tone.color())
 }
 
@@ -2972,6 +2975,26 @@ impl StatusLabel {
             color,
             also: None,
             opens: None,
+        }
+    }
+
+    /// The state as last known, of an agent whose machine is away.
+    pub fn last_known(self) -> Self {
+        const NOTE: &str = "last known";
+        let moves = matches!(self.glyph, Icon::StatusRunning | Icon::StatusBackground);
+        let (glyph, tone) = match moves {
+            true => (Icon::StatusIdle, style::muted()),
+            false => (self.glyph, self.tone),
+        };
+        Self {
+            glyph,
+            tone,
+            color: style::soft(),
+            also: Some(match self.also {
+                Some(also) => format!("{also} · {NOTE}"),
+                None => NOTE.to_owned(),
+            }),
+            ..self
         }
     }
 }

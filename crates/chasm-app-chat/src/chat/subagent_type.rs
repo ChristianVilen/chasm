@@ -112,7 +112,7 @@ impl ChatView {
             || matches!(&agent.state, State::Failed(e) if !e.is_empty());
         let is_open = opens && self.model.is_open(key);
         let glyph = match &agent.state {
-            State::Defining => ui::spinner(style::icon::I10, style::working()),
+            State::Defining => ui::working(style::icon::I10, self.as_of),
             State::Defined => icon(Icon::Agent, style::icon::I13)
                 .text_color(style::faint())
                 .into_any_element(),

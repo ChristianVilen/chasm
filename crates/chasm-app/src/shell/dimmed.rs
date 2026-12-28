@@ -535,6 +535,7 @@ impl Shell {
                 drop: None,
                 opening: None,
                 can_act: false,
+                as_of: self.hub.read(cx).as_of(),
                 renaming: None,
                 popup: None,
                 drag: self.drag.clone(),

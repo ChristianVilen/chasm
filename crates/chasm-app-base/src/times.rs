@@ -7,6 +7,34 @@ pub fn now_ms() -> i64 {
     chasm_core::clock::now_ms()
 }
 
+/// When what is told of a machine's agents is from.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum AsOf {
+    #[default]
+    Now,
+    /// The machine is away, and was last heard at this Unix millisecond. An
+    /// agent told of doesn't count as running, and its times stand still.
+    Lost(i64),
+}
+
+impl AsOf {
+    pub fn lost(self) -> bool {
+        self != Self::Now
+    }
+
+    pub fn ms(self) -> i64 {
+        self.at(now_ms())
+    }
+
+    /// [`Self::ms`] where now is `now_ms`.
+    pub fn at(self, now_ms: i64) -> i64 {
+        match self {
+            Self::Now => now_ms,
+            Self::Lost(ms) => ms,
+        }
+    }
+}
+
 /// [`now_ms`] in the local time zone.
 pub fn local_now() -> DateTime<Local> {
     DateTime::from_timestamp_millis(now_ms()).map_or_else(Local::now, |t| t.with_timezone(&Local))

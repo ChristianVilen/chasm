@@ -31,8 +31,12 @@ impl ChatView {
         // icon in place of the chevron; a click folds it once it has
         // text to show.
         let header = if streaming {
-            fold_row(icon(Icon::Brain, style::icon::I12).text_color(style::faint()))
-                .child(ui::shimmer("Thinking…"))
+            fold_row(icon(Icon::Brain, style::icon::I12).text_color(style::faint())).child(
+                match self.as_of {
+                    AsOf::Now => ui::shimmer("Thinking…"),
+                    AsOf::Lost(_) => div().child("Was thinking").into_any_element(),
+                },
+            )
         } else {
             fold_row(ui::chevron(open, style::icon::I12)).child(div().child("Thought"))
         };
@@ -93,6 +97,7 @@ impl ChatView {
         let time = match ended_ms {
             _ if running => ticking(
                 ElementId::Name(format!("agents-time-{}", item.id).into()),
+                self.as_of,
                 item.at_ms,
                 |ms| {
                     if ms < 2000 {

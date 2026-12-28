@@ -5,7 +5,7 @@
 
 use chasm_ui::tip::Beside as _;
 use std::f32::consts::FRAC_PI_2;
-use std::time::{Duration, Instant};
+use std::time::Instant;
 
 use chasm_model::{LiveState, LiveTodo, TodoStatus, TurnState};
 use gpui::{
@@ -19,7 +19,7 @@ use super::ui;
 use crate::icons::{Icon, icon};
 use crate::style;
 use crate::style::Typed as _;
-use crate::times::now_ms;
+use crate::times::AsOf;
 use crate::tooltip::text as tip;
 
 /// An open list scrolls past this height.
@@ -56,6 +56,7 @@ fn task_list(state: &LiveState) -> Option<TaskList<'_>> {
 impl ChatView {
     /// The dock: the heading over the current step, or open, every step.
     pub(super) fn task_strip(&self, state: &LiveState, cx: &Context<Self>) -> Option<AnyElement> {
+        let as_of = self.as_of;
         let list = task_list(state)?;
         let n = list.todos.len();
         let done = list.done;
@@ -131,7 +132,7 @@ impl ChatView {
             list.todos
                 .iter()
                 .enumerate()
-                .map(|(k, t)| step(k, t))
+                .map(|(k, t)| step(k, t, as_of))
                 .collect()
         } else {
             // The running step, else the next one.
@@ -141,7 +142,7 @@ impl ChatView {
                     (list.todos.iter().enumerate()).find(|(_, t)| t.status == TodoStatus::Pending)
                 });
             vec![match current {
-                Some((k, t)) => step(k, t),
+                Some((k, t)) => step(k, t, as_of),
                 None => row()
                     .text_color(style::alpha(style::muted(), 0.6))
                     .child("All done")
@@ -175,7 +176,7 @@ impl ChatView {
 }
 
 /// A step's row (`.ti`): its glyph, its title, wrapped, and its time.
-fn step(k: usize, todo: &LiveTodo) -> AnyElement {
+fn step(k: usize, todo: &LiveTodo, as_of: AsOf) -> AnyElement {
     let (glyph, glyph_color, color) = match todo.status {
         TodoStatus::Completed => (Icon::Check, style::run(), style::alpha(style::muted(), 0.6)),
         TodoStatus::InProgress => (
@@ -196,7 +197,7 @@ fn step(k: usize, todo: &LiveTodo) -> AnyElement {
             .child(duration(ms / 1000))
             .beside(style::ty::MICRO, style::ty::LABEL)
     };
-    let worked = todo.worked_ms(now_ms());
+    let worked = todo.worked_ms(as_of.ms());
     let time = match (todo.status, worked) {
         (TodoStatus::Completed, Some(ms)) if todo.ended_ms.is_some() => Some(
             time()
@@ -214,18 +215,12 @@ fn step(k: usize, todo: &LiveTodo) -> AnyElement {
         // Counts up once a second, waiting on approval too.
         (TodoStatus::InProgress, Some(_)) => {
             let todo = todo.clone();
-            Some(
-                time()
-                    .text_color(style::muted())
-                    .with_animation(
-                        ElementId::NamedInteger("task-since".into(), k as u64),
-                        Animation::new(Duration::from_secs(1))
-                            .repeat()
-                            .with_max_fps(1.),
-                        move |el, _| el.child(ran(todo.worked_ms(now_ms()).unwrap_or(0))),
-                    )
-                    .into_any_element(),
-            )
+            Some(ui::timed(
+                ElementId::NamedInteger("task-since".into(), k as u64),
+                as_of,
+                time().text_color(style::muted()),
+                move |el, now| el.child(ran(todo.worked_ms(now).unwrap_or(0))),
+            ))
         }
         _ => None,
     };

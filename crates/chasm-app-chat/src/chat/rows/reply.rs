@@ -107,6 +107,7 @@ impl ChatView {
             caret_inline = streaming
                 && last
                 && self.reveals.caret()
+                && !self.as_of.lost()
                 && chasm_markup_view::ends_in_text(parsed.block(part), part.part);
             // The tail may still change, so it isn't highlighted yet.
             let style = if part.tail {
@@ -130,7 +131,11 @@ impl ChatView {
             ));
         }
         if last {
-            body = text_end(body, status, !caret_inline && self.reveals.caret());
+            body = text_end(
+                body,
+                status,
+                !caret_inline && self.reveals.caret() && !self.as_of.lost(),
+            );
             if let Some((total, loading, failed)) = cut {
                 body = body.child(cut_note(&item.id, total, loading, failed, me));
             }
@@ -177,7 +182,7 @@ impl ChatView {
     ) -> AnyElement {
         let (outcome, ms) = match status {
             Status::Working { since_ms, prior_ms } => {
-                return working_line(since_ms, prior_ms).into_any_element();
+                return working_line(self.as_of, since_ms, prior_ms).into_any_element();
             }
             Status::Waiting => return status_row().child("Waiting for you").into_any_element(),
             Status::Ended { outcome, ms, .. } => (outcome, ms),

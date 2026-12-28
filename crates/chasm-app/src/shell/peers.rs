@@ -46,7 +46,8 @@ impl Peers {
 }
 
 impl Shell {
-    /// Every connected machine with an index, this one's first.
+    /// Every connected machine with an index, this one's first. One whose
+    /// connection just dropped counts as connected.
     pub(super) fn machines(&self, cx: &App) -> Vec<Machine> {
         let registry = HostRegistry::try_global(cx);
         let of = |host: &HostId, shell: &Shell| {
@@ -54,7 +55,8 @@ impl Shell {
                 HostId::Local => None,
                 HostId::Remote(_) => {
                     let registry = registry.as_ref()?.read(cx);
-                    if !registry.entry(host)?.status(cx).is_ready() {
+                    let hub = shell.hub.read(cx);
+                    if !registry.entry(host)?.status(cx).is_ready() && !hub.just_dropped() {
                         return None;
                     }
                     Some(registry.host_display_name(host).to_owned().into())
@@ -64,6 +66,7 @@ impl Shell {
                 host: host.clone(),
                 name,
                 model: Rc::clone(&shell.model),
+                as_of: shell.hub.read(cx).as_of(),
             })
         };
         let own = self.host.id();

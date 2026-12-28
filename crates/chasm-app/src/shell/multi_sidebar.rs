@@ -57,7 +57,6 @@ struct HostSectionContext {
     rest: sidebar::Rest,
     inputs: SidebarInputs,
     health: HostHealth,
-    last_synced_ms: Option<i64>,
     peek_hooks: peek::Hooks,
     port_hint: sidebar::PortHint,
     is_active: bool,
@@ -552,7 +551,6 @@ impl MultiSidebar {
                 rest: shell.sidebar_rest(cx),
                 inputs,
                 health,
-                last_synced_ms: reg.entry(host_id).and_then(|e| e.known_until()),
                 peek_hooks,
                 port_hint: Shell::port_hints(shell_entity.downgrade()),
                 is_active,
@@ -938,8 +936,7 @@ impl Render for MultiSidebar {
                         .then(|| ctx.health.cold_empty_message(&ctx.name));
                     let props = sidebar::Props {
                         host: ctx.host.clone(),
-                        offline,
-                        frozen_ms: offline.then_some(ctx.last_synced_ms).flatten(),
+                        as_of: inputs.as_of,
                         cold_empty_message: cold_msg.as_deref(),
                         in_host_section: true,
                         loaded: inputs.loaded,
@@ -1087,6 +1084,9 @@ fn health(reg: &HostRegistry, host: &HostId, cx: &App) -> HostHealth {
         return HostHealth::of(&crate::hosts::HostStatus::Unavailable, None);
     };
     let status = entry.status(cx);
+    if entry.hub().read(cx).just_dropped() {
+        return HostHealth::Connected;
+    }
     if host.is_local() {
         return HostHealth::of(&status, None);
     }

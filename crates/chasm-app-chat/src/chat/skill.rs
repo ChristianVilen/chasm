@@ -191,10 +191,7 @@ impl ChatView {
             || skill.instructions.is_some();
         let is_open = opens && self.model.is_open(open);
         let (glyph, verb) = match &skill.state {
-            State::Loading => (
-                ui::spinner(style::icon::I10, style::working()),
-                "Loading skill",
-            ),
+            State::Loading => (ui::working(style::icon::I10, self.as_of), "Loading skill"),
             State::Used | State::Typed => (
                 icon(Icon::Book, style::icon::I13)
                     .text_color(style::ask())

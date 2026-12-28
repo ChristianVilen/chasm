@@ -477,7 +477,10 @@ fn the_bar_counts_and_opens_every_connected_machines_agents(cx: &mut TestAppCont
     assert_eq!(counted(cx), (3, true));
     assert_eq!(open(&HostId::Local, 1, cx), HostId::Local);
 
+    // A drop shows once it has lasted.
     m.drop_connection(&build, cx);
+    assert_eq!(counted(cx), (3, true));
+    cx.advance_clock(std::time::Duration::from_secs(3));
     assert_eq!(counted(cx), (1, false));
 }
 

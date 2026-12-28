@@ -64,6 +64,7 @@ use crate::search::{self, place};
 use crate::sidebar::{self, SidebarModel};
 use crate::style;
 use crate::style::Typed as _;
+use crate::times::AsOf;
 use filter::{Filters, Group, Kind, Place, Status, When};
 use source::{Question, Source};
 
@@ -2622,7 +2623,8 @@ impl HistoryBrowser {
                 color,
                 registry: None,
             };
-            let row = crate::chat::context_row(notice, ItemStatus::Complete, m.at_ms, select);
+            let row =
+                crate::chat::context_row(notice, ItemStatus::Complete, m.at_ms, AsOf::Now, select);
             return column(div().py(style::r(8.)).child(row)).into_any_element();
         }
         let body = if m.user {
