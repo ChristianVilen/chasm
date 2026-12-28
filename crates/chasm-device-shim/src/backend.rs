@@ -205,13 +205,6 @@ impl fmt::Display for BackendError {
     }
 }
 
-impl BackendError {
-    /// The answer to a gesture that the protocol has and no driver performs.
-    pub fn no_gesture() -> Self {
-        Self::Unavailable("this version of Chasm doesn't know the gesture".to_owned())
-    }
-}
-
 impl std::error::Error for BackendError {}
 
 impl From<BackendError> for Stop {

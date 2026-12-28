@@ -11,6 +11,7 @@
 
 @interface SwiftScreen : NSObject
 + (UIViewController *)make;
++ (UIViewController *)make:(NSString *)name;
 @end
 
 static int gLog = -1;
@@ -496,6 +497,8 @@ static UIViewController *Root(void) {
   NSDictionary *screens = @{@"touch": TouchController.class, @"web": WebController.class, @"fields": FieldsController.class, @"deep": DeepController.class, @"login": LoginController.class, @"tabs": TabsController.class, @"broken": BrokenController.class, @"remote": RemoteController.class};
   NSString *name = [NSUserDefaults.standardUserDefaults stringForKey:@"screen"];
   if ([name isEqualToString:@"shop"]) return [NSClassFromString(@"SwiftShop") performSelector:@selector(make)];
+  UIViewController *gestures = [NSClassFromString(@"SwiftGestures") make:name ?: @""];
+  if (gestures) return gestures;
   UIViewController *root = [[screens[name ?: @""] ?: MainController.class alloc] init];
   BOOL whole = [root isKindOfClass:TouchController.class] || [root isKindOfClass:TabsController.class];
   return whole ? root : [[UINavigationController alloc] initWithRootViewController:root];

@@ -73,6 +73,8 @@ const FRAME: Duration = Duration::from_millis(16);
 const BUTTON_HOLD: Duration = Duration::from_millis(60);
 const KEY_HOLD: Duration = Duration::from_millis(4);
 const SWIPE_TIME: Duration = Duration::from_millis(200);
+/// Between the taps of a double tap. Apps take them as one for about 300 ms.
+const TAP_GAP: Duration = Duration::from_millis(90);
 
 fn step(event: InputEvent, then: Duration) -> Step {
     Step { event, then }
@@ -89,6 +91,29 @@ pub fn press(at: Point, hold: Duration) -> Vec<Step> {
         edge: None,
     };
     vec![step(down, hold), step(InputEvent::TouchUp, Duration::ZERO)]
+}
+
+/// Two taps as one.
+pub fn double_tap(at: Point) -> Vec<Step> {
+    let mut steps = tap(at);
+    if let Some(up) = steps.last_mut() {
+        up.then = TAP_GAP;
+    }
+    steps.extend(tap(at));
+    steps
+}
+
+/// Has the fingers rest for `hold` before their first move and for `rest`
+/// before they are lifted, so that nothing flies on.
+pub fn resting(mut steps: Vec<Step>, hold: Duration, rest: Duration) -> Vec<Step> {
+    if let Some(down) = steps.first_mut() {
+        down.then = down.then.max(hold);
+    }
+    let last = steps.len().checked_sub(2);
+    if let Some(last) = last.and_then(|i| steps.get_mut(i)) {
+        last.then += rest;
+    }
+    steps
 }
 
 /// Moves from `start` to `end` over `time`, one move a frame.
@@ -111,6 +136,23 @@ fn glide(time: Duration, edge: Option<Edge>, at: impl Fn(f64) -> Contacts) -> Ve
 
 pub fn drag(from: Point, to: Point, time: Duration) -> Vec<Step> {
     glide(time, None, |f| Contacts::One(from.toward(to, f)))
+}
+
+/// A drag of a slider's thumb, which is slow until the slider has taken it:
+/// how far the finger goes before that is lost to the thumb.
+pub fn slide(from: Point, to: Point, time: Duration) -> Vec<Step> {
+    /// iOS takes a finger to drag after about 10 points.
+    const TAKEN: f64 = 14.0;
+    const SLOW: Duration = Duration::from_millis(240);
+    let way = (to.x - from.x).hypot(to.y - from.y);
+    if way <= TAKEN {
+        return drag(from, to, time);
+    }
+    let taken = from.toward(to, TAKEN / way);
+    let mut steps = drag(from, taken, SLOW);
+    steps.pop();
+    steps.extend(drag(taken, to, time).into_iter().skip(1));
+    steps
 }
 
 /// A quick swipe through the middle of `area`.
@@ -148,23 +190,63 @@ pub fn edge_swipe(screen: &Screen, edge: Edge) -> Vec<Step> {
     })
 }
 
+const PINCH_TIME: Duration = Duration::from_millis(600);
+/// How long the fingers of a pinch rest before they are lifted.
+const PINCH_REST: Duration = Duration::from_millis(120);
+/// How far each finger of a pinch is from the middle where they are widest
+/// apart, in points: far enough for apps to take it, and not so far that they
+/// reach what is around.
+const PINCH_REACH: std::ops::RangeInclusive<f64> = 120.0..=180.0;
+/// How far they stay from the edges of the screen, which are the system's.
+const PINCH_MARGIN: f64 = 24.0;
+
 /// Two fingers moving apart (`scale` above 1) or together about the middle of
-/// `area`, staying inside it.
-pub fn pinch(area: Rect, scale: f64) -> Vec<Step> {
+/// `area`. They stay inside it unless it is too small for a pinch, and then
+/// on the screen, for which their middle may have to move.
+pub fn pinch(screen: &Screen, area: Rect, scale: f64) -> Vec<Step> {
+    let bounds = screen.bounds();
+    let slant = std::f64::consts::FRAC_1_SQRT_2;
+    let within = |width: f64, height: f64, (x, y): (f64, f64)| {
+        let along = |side: f64, part: f64| if part > 0.0 { side / part } else { f64::MAX };
+        along(width, x).min(along(height, y))
+    };
+    let inside = |way| within(area.width * 0.45, area.height * 0.45, way).min(*PINCH_REACH.end());
+    // Across, unless there is more room along the area.
+    let mut way = (slant, slant);
+    for straight in [(1.0, 0.0), (0.0, 1.0)] {
+        if inside(straight) > inside(way) {
+            way = straight;
+        }
+    }
+    let (half_width, half_height) = (
+        (bounds.width / 2.0 - PINCH_MARGIN).max(1.0),
+        (bounds.height / 2.0 - PINCH_MARGIN).max(1.0),
+    );
+    let room = within(half_width, half_height, way);
+    let widest = inside(way).max(*PINCH_REACH.start()).min(room);
+    let middle = |at: f64, half: f64, part: f64, side: f64| {
+        let free = half - widest * part;
+        at.clamp(side / 2.0 - free, side / 2.0 + free)
+    };
     let center = area.center();
-    let widest = area.width * 0.45;
+    let center = Point::new(
+        middle(center.x, half_width, way.0, bounds.width),
+        middle(center.y, half_height, way.1, bounds.height),
+    );
     let (from, to) = if scale >= 1.0 {
         (widest / scale, widest)
     } else {
         (widest, widest * scale)
     };
-    glide(Duration::from_millis(400), None, |f| {
+    let steps = glide(PINCH_TIME, None, |f| {
         let reach = from + (to - from) * f;
+        let (dx, dy) = (reach * way.0, reach * way.1);
         Contacts::Two(
-            Point::new(center.x - reach, center.y),
-            Point::new(center.x + reach, center.y),
+            Point::new(center.x - dx, center.y - dy),
+            Point::new(center.x + dx, center.y + dy),
         )
-    })
+    });
+    resting(steps, Duration::ZERO, PINCH_REST)
 }
 
 /// Presses `key` with `modifiers` held.
@@ -239,7 +321,9 @@ mod tests {
             drag(p, Point::new(9.0, 9.0), Duration::ZERO),
             swipe(area, Direction::Left),
             edge_swipe(&screen(), Edge::Bottom),
-            pinch(area, 2.0),
+            double_tap(p),
+            resting(drag(p, Point::new(9.0, 9.0), FRAME), FRAME, FRAME),
+            pinch(&screen(), area, 2.0),
             clear_field(Duration::ZERO),
         ] {
             assert_released(&steps);
@@ -259,19 +343,61 @@ mod tests {
     }
 
     #[test]
-    fn a_pinch_scales_the_distance_between_the_fingers() {
-        let apart = |s: &Step| match s.event {
+    fn a_drag_rests_where_it_begins_and_where_it_ends() {
+        let ms = Duration::from_millis;
+        let (from, to) = (Point::new(0.0, 0.0), Point::new(100.0, 50.0));
+        let steps = resting(drag(from, to, ms(320)), ms(600), ms(150));
+        assert_eq!(steps[0].then, ms(600));
+        let [.., last, up] = &steps[..] else { panic!() };
+        assert_eq!(last.event, InputEvent::TouchMove(Contacts::One(to)));
+        assert!(last.then >= ms(150));
+        assert_eq!(up.event, InputEvent::TouchUp);
+    }
+
+    /// Where the fingers of a pinch begin and where they end.
+    fn ends(steps: &[Step]) -> [(Point, Point); 2] {
+        let at = |s: &Step| match s.event {
             InputEvent::TouchDown {
                 contacts: Contacts::Two(a, b),
                 ..
             }
-            | InputEvent::TouchMove(Contacts::Two(a, b)) => b.x - a.x,
+            | InputEvent::TouchMove(Contacts::Two(a, b)) => (a, b),
             _ => panic!("not two fingers"),
         };
-        for scale in [2.0, 0.5] {
-            let steps = pinch(Rect::new(0.0, 0.0, 300.0, 300.0), scale);
-            let ratio = apart(&steps[steps.len() - 2]) / apart(&steps[0]);
+        [at(&steps[0]), at(&steps[steps.len() - 2])]
+    }
+
+    #[test]
+    fn a_pinch_scales_the_distance_between_the_fingers() {
+        let apart = |(a, b): (Point, Point)| (b.x - a.x).hypot(b.y - a.y);
+        for scale in [2.0, 0.5, 10.0, 0.1] {
+            let area = Rect::new(50.0, 100.0, 300.0, 300.0);
+            let [from, to] = ends(&pinch(&screen(), area, scale));
+            let ratio = apart(to) / apart(from);
             assert!((ratio - scale).abs() < 1e-9, "{ratio}");
+            for at in [from.0, from.1, to.0, to.1] {
+                assert!(area.contains(at), "{at:?}");
+            }
         }
+    }
+
+    #[test]
+    fn a_pinch_on_something_small_is_as_wide_as_apps_need() {
+        let bounds = screen().bounds();
+        for (x, y) in [(200.0, 300.0), (0.0, 0.0), (380.0, 790.0), (10.0, 400.0)] {
+            let [(a, b), _] = ends(&pinch(&screen(), Rect::new(x, y, 20.0, 10.0), 0.5));
+            assert!((b.x - a.x).hypot(b.y - a.y) >= 239.0, "{a:?} {b:?}");
+            for at in [a, b] {
+                let inner = at.x >= 23.9
+                    && at.y >= 23.9
+                    && at.x <= bounds.width - 23.9
+                    && at.y <= bounds.height - 23.9;
+                assert!(inner, "{at:?}");
+            }
+        }
+        // Along a row, both fingers are on it.
+        let row = Rect::new(0.0, 300.0, 400.0, 44.0);
+        let [(a, b), _] = ends(&pinch(&screen(), row, 0.5));
+        assert!(row.contains(a) && row.contains(b), "{a:?} {b:?}");
     }
 }

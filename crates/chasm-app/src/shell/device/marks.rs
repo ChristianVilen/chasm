@@ -10,6 +10,8 @@ use crate::style;
 /// Across a finger's mark, and the mark of where an agent is between touches.
 const FINGER: Pixels = px(26.);
 const REST: Pixels = px(16.);
+/// The ring round a finger's mark in the second tap of a double tap.
+const AGAIN: Pixels = px(40.);
 /// The ring that a long press fills in place of a finger's mark, wide enough
 /// to be seen round a fingertip and to leave what is under it readable:
 /// across it, and its line.
@@ -81,6 +83,13 @@ pub(super) fn drawn(shapes: &[Shape], placed: Placed) -> Vec<Mark> {
                 marks.push(ring(1., 1., light(0.35 * strength)));
                 marks.push(ring(0., 1., accent(0.35 * strength)));
                 marks.push(ring(0., *held, accent(*strength)));
+            }
+            Shape::Again { at, strength } => {
+                let at = placed.to_window(*at);
+                let edge = light(0.5 * strength);
+                marks.push(circle(at, AGAIN + px(2.), px(1.), accent(0.), edge));
+                let line = accent(0.8 * strength);
+                marks.push(circle(at, AGAIN, px(2.), accent(0.), line));
             }
             Shape::Trail { path, strength } => {
                 let path: Vec<_> = path.iter().map(|at| placed.to_window(*at)).collect();

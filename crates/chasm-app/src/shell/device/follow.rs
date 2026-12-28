@@ -70,7 +70,7 @@ enum Act {
     Launch(String),
     Wait,
     DoubleTap,
-    /// From what to what, as far as they have names.
+    /// To something with a name, or not.
     Drag(Option<String>),
     Pinch {
         out: bool,
@@ -148,6 +148,8 @@ pub(super) struct Say {
     pub before: SharedString,
     pub name: SharedString,
     pub after: SharedString,
+    /// What it goes to, which stands out as well.
+    pub end: SharedString,
     pub tone: Tone,
 }
 
@@ -160,7 +162,7 @@ impl Say {
     }
 
     pub fn whole(&self) -> String {
-        format!("{}{}{}", self.before, self.name, self.after)
+        format!("{}{}{}{}", self.before, self.name, self.after, self.end)
     }
 }
 
@@ -176,6 +178,9 @@ pub(super) enum Shape {
         /// How much of a long press is over.
         held: Option<f32>,
     },
+    /// Round a finger's mark: it is there for the second time, in a double
+    /// tap.
+    Again { at: Point, strength: f32 },
     /// The way a finger went.
     Trail { path: Vec<Point>, strength: f32 },
     /// Where the agent is between its touches.
@@ -253,8 +258,7 @@ impl Deeds {
             Entry::Aimed { action, aim } => {
                 let (id, _) = *self.parts.get(action)?;
                 let deed = self.get_mut(id)?;
-                // A drag has its names in what it does.
-                if deed.name.is_none() && !matches!(deed.act, Act::Drag(_)) {
+                if deed.name.is_none() {
                     deed.name = aim.element.clone().map(Target::Element).and_then(called);
                 }
                 deed.aims.push((t, aim.clone()));
@@ -383,6 +387,8 @@ impl Deeds {
         let moves = Cell::new(false);
         let agents = |d: &&Arc<Deed>| d.actor != Actor::User;
         let (mut is_down, mut lifted) = (false, 0_f32);
+        // The other finger of a pinch, which leaves no mark behind.
+        let mut others = Vec::new();
         let mut fingers = Vec::new();
         let recent = &self.all[upto.saturating_sub(TOGETHER)..upto];
         // Marks tell of one action: the next one's take the place of what is
@@ -403,22 +409,49 @@ impl Deeds {
             if let Some((aimed, aim)) = deed.aim(t, back)
                 && let Some(frame) = aim.frame
             {
-                let touch = deed.traces.iter().find(|trace| trace.down >= aimed);
-                let gone = touch.map_or(deed.ended, |touch| touch.up);
+                let touch = (deed.traces.iter())
+                    .filter(|trace| trace.down >= aimed && trace.down <= t)
+                    .max_by_key(|trace| trace.up.unwrap_or(u64::MAX));
+                let gone = touch.map_or(deed.ended, |touch| {
+                    // What is dragged away isn't there anymore.
+                    let is_out = |(_, p): &&(u64, Point)| !frame.contains(*p);
+                    let left = touch.path.iter().find(is_out).map(|(at, _)| *at);
+                    let left = left.filter(|_| matches!(deed.act, Act::Drag(_)));
+                    left.into_iter().chain(touch.up).min()
+                });
                 let strength = (gone.filter(|gone| *gone <= t)).map_or(1., |g| fading(g, LIFTED));
                 if strength > 0. {
                     shapes.push(Shape::Outline { frame, strength });
                 }
             }
-            for trace in deed.traces.iter().filter(|trace| trace.down <= t) {
+            if let (Act::Pinch { .. }, Some((aimed, aim))) = (&deed.act, deed.aim(t, back))
+                && let Some(at) = aim.second
+                && !(deed.traces.iter()).any(|trace| trace.down >= aimed && trace.down <= t)
+                && deed.ended.is_none_or(|ended| ended > t)
+            {
+                others.push(Shape::Rest { at, finger: 0. });
+            }
+            let known = deed.traces.partition_point(|trace| trace.down <= t);
+            // The finger of a pinch that moved last leaves the mark, as in
+            // [`Self::rest`].
+            let left = (deed.traces[..known].iter())
+                .max_by_key(|trace| trace.upto(t).last().map(|(at, _)| *at))
+                .map(|trace| trace.finger);
+            for (n, trace) in deed.traces[..known].iter().enumerate() {
+                // The second tap of two takes the place of the first.
+                if deed.act == Act::DoubleTap && n + 1 < known {
+                    continue;
+                }
                 let up = trace.up.or(deed.ended).filter(|up| *up <= t);
                 let path = trace.upto(t);
                 let at = path[path.len() - 1].1;
                 shapes.extend(trace.trail(t, up.map_or(1., |up| fading(up, TRAIL))));
+                let went = path.iter().any(|(_, p)| distance(*p, path[0].1) > STILL);
                 let strength = up.map_or(1., |up| fading(up, LIFTED));
                 if strength > 0. {
                     let hold = deed.aim(trace.down, false).and_then(|(_, aim)| aim.hold_ms);
-                    let held = hold.map(|ms| {
+                    // Once it goes it is held no more.
+                    let held = hold.filter(|_| !went).map(|ms| {
                         let down = up.unwrap_or(t) - trace.down;
                         (down as f32 / (u64::from(ms.max(1)) * MS) as f32).min(1.)
                     });
@@ -428,7 +461,16 @@ impl Deeds {
                         None => is_down = true,
                         Some(_) => lifted = lifted.max(strength),
                     }
-                    fingers.push(Shape::Finger { at, strength, held });
+                    if deed.act == Act::DoubleTap && n % 2 == 1 {
+                        shapes.push(Shape::Again { at, strength });
+                    }
+                    let finger = Shape::Finger { at, strength, held };
+                    let is_pinch = matches!(deed.act, Act::Pinch { .. });
+                    if is_pinch && up.is_some() && left != Some(trace.finger) {
+                        others.push(finger);
+                    } else {
+                        fingers.push(finger);
+                    }
                 }
             }
         }
@@ -441,6 +483,7 @@ impl Deeds {
             }
             None => shapes.append(&mut fingers),
         }
+        shapes.append(&mut others);
         (shapes, moves.get())
     }
 
@@ -622,9 +665,21 @@ impl Deed {
     /// What is said while it goes on, and of how it came out.
     pub fn says(&self) -> Say {
         let name = self.name.as_deref().map(short);
+        // What it is done to, and what that goes to.
+        let whole = |before: String, name: Option<String>, tone| {
+            let end = match &self.act {
+                Act::Drag(Some(end)) => Some(short(end)),
+                _ => None,
+            };
+            let after = if end.is_some() { " to " } else { "" };
+            Say {
+                end: standing_out(end, tone),
+                ..say(before, name, after, tone)
+            }
+        };
         if self.missed() {
             let base = format!("Couldn't {}", self.act.words(Tense::Base, name.is_some()));
-            return say(base, name, "", Tone::Bad);
+            return whole(base, name, Tone::Bad);
         }
         if let Some(Expected { text, gone }) = &self.expected
             && (self.ended.is_none() || self.met.is_some())
@@ -648,7 +703,7 @@ impl Deed {
             Some(Typed::Private) => say("Typing something private", None, "", tone),
             None => {
                 let words = self.act.words(Tense::Now, name.is_some());
-                say(words, name, "", tone)
+                whole(words, name, tone)
             }
         }
     }
@@ -688,7 +743,13 @@ impl Deed {
                 let into = if name.is_empty() { "" } else { " into " };
                 format!("typed {what}{into}{name}").into()
             }
-            _ => format!("{tried}{words}{name}").into(),
+            _ => {
+                let end = match &self.act {
+                    Act::Drag(Some(end)) => format!(" to {}", quoted(end)),
+                    _ => String::new(),
+                };
+                format!("{tried}{words}{name}{end}").into()
+            }
         }
     }
 
@@ -758,16 +819,21 @@ fn say(
     after: &'static str,
     tone: Tone,
 ) -> Say {
+    Say {
+        before: before.into(),
+        name: standing_out(name, tone),
+        after: after.into(),
+        end: SharedString::default(),
+        tone,
+    }
+}
+
+fn standing_out(name: Option<String>, tone: Tone) -> SharedString {
     let name = name.map(|name| match tone {
         Tone::Good | Tone::Bad if name != ROW => format!("“{name}”"),
         _ => name,
     });
-    Say {
-        before: before.into(),
-        name: name.unwrap_or_default().into(),
-        after: after.into(),
-        tone,
-    }
+    name.unwrap_or_default().into()
 }
 
 fn met_tone(met: bool) -> Tone {
@@ -806,7 +872,7 @@ impl Act {
                 on, hold: false, ..
             } => (Act::Tap, on.clone()),
             Doing::Tap { on, hold: true, .. } => (Act::Hold, on.clone()),
-            Doing::Drag { from, to } => (Act::drag(from.as_deref(), to.as_deref()), None),
+            Doing::Drag { from, to } => (Act::Drag(to.clone()), from.clone()),
             Doing::Pinch { on, out } => (Act::Pinch { out: *out }, on.clone()),
             Doing::Type { into } => (Act::Type, into.clone()),
             Doing::Press { key } => {
@@ -869,13 +935,6 @@ impl Act {
                 (Act::Set(verb, short(app)), None)
             }
         }
-    }
-
-    fn drag(from: Option<&str>, to: Option<&str>) -> Self {
-        let from = from.map(short);
-        let to = to.map(|to| format!("to {}", short(to)));
-        let ends: Vec<_> = from.into_iter().chain(to).collect();
-        Act::Drag((!ends.is_empty()).then(|| ends.join(" ")))
     }
 
     /// The same of an action by itself, whose step began before anything was
@@ -960,14 +1019,19 @@ impl Act {
                 of("Double-tapping", "double-tapped", "double-tap"),
                 if named { " " } else { " the screen" }.to_owned(),
             ),
-            Act::Drag(ends) => {
-                let ends = ends.as_deref().unwrap_or("across the screen");
-                (of("Dragging", "dragged", "drag"), format!(" {ends}"))
+            Act::Drag(to) => {
+                let what = match (named, to) {
+                    (true, _) => " ",
+                    (false, Some(_)) => "",
+                    (false, None) => " across the screen",
+                };
+                (of("Dragging", "dragged", "drag"), what.to_owned())
             }
             Act::Pinch { out } => {
-                let way = if *out { " out" } else { " in" };
+                // Fingers that part bring closer what is under them.
+                let way = if *out { " in" } else { " out" };
                 let on = if named { " on " } else { "" };
-                (of("Pinching", "pinched", "pinch"), format!("{way}{on}"))
+                (of("Zooming", "zoomed", "zoom"), format!("{way}{on}"))
             }
             Act::Set([now, past, base], what) => (of(now, past, base), format!(" {what}")),
         };

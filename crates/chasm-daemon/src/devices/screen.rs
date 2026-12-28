@@ -8,7 +8,8 @@
 use std::collections::{HashMap, HashSet};
 
 use chasm_device_protocol::{
-    ElementRef, Node, Point, Rect, Screen as Lit, Selector, Traits, UiTree, folded, is_invisible,
+    ElementRef, Node, Point, Rect, Screen as Lit, Selector, Target, Traits, UiTree, folded,
+    is_invisible,
 };
 use chasm_protocol::{DeviceChanges, DeviceElement, DeviceScreen, DeviceUnseen};
 
@@ -749,6 +750,17 @@ pub(super) fn find_field(tree: &UiTree, screen: &Screen, text: &str) -> Found {
     field.map_or_else(|| find(tree, screen, text), Found::One)
 }
 
+/// As [`find`], for what a share of is asked for: of several that say `text`
+/// the one slider.
+pub(super) fn find_slider(tree: &UiTree, screen: &Screen, text: &str) -> Found {
+    let named = named(tree, screen, text);
+    let mut sliders = (named.iter()).filter(|i| tree.nodes[**i].kind == "Slider");
+    match (sliders.next(), sliders.next()) {
+        (Some(one), None) => Found::One(*one),
+        _ => find(tree, screen, text),
+    }
+}
+
 /// Of elements within one another only the outermost, but not a row around
 /// something that can be acted on.
 fn apart(nodes: &[Node], mut found: Vec<usize>) -> Vec<usize> {
@@ -868,6 +880,64 @@ pub(super) fn point(text: &str) -> Option<Point> {
     let (x, y) = text.trim().split_once([',', ' '])?;
     let at = Point::new(x.trim().parse().ok()?, y.trim().parse().ok()?);
     at.is_finite().then_some(at)
+}
+
+/// The share that `75%` is of a slider, from 0 to 1.
+pub(super) fn share(text: &str) -> Option<f32> {
+    let percent: f32 = text.trim().strip_suffix('%')?.trim_end().parse().ok()?;
+    (0.0..=100.0).contains(&percent).then_some(percent / 100.0)
+}
+
+/// Whether what scrolls around `from` did so as a finger went to `to`, and
+/// nothing in it moved in another way. Its rows went along with the finger
+/// then, all but those that stay in sight, as a header does.
+pub(super) fn only_scrolled(before: &UiTree, after: &UiTree, from: &Target, to: &Target) -> bool {
+    /// Less is a list that settles, and what frames differ by when rounded.
+    const LEAST: f32 = 6.0;
+    const SAME: f32 = 1.5;
+    let nodes = &before.nodes;
+    let mut scrollers = (0..nodes.len()).filter(|i| scrolls(&nodes[*i]));
+    let scroller = match from {
+        Target::Point(at) => scrollers.rfind(|i| nodes[*i].frame.contains(*at)),
+        Target::Element(e) => (nodes.iter().position(|n| n.element == *e))
+            .and_then(|at| above(nodes, at).find(|i| scrolls(&nodes[*i]))),
+        Target::Match(_) => None,
+    };
+    let Some(scroller) = scroller else {
+        return false;
+    };
+    let way = |i: usize| {
+        let now = after.nodes.iter().find(|n| n.element == nodes[i].element)?;
+        let (a, b) = (nodes[i].frame, now.frame);
+        Some((b.x - a.x, b.y - a.y))
+    };
+    let is_dragged = |i: usize| matches!(from, Target::Element(e) if nodes[i].element == *e);
+    let is_in = |i: usize, outer: &dyn Fn(usize) -> bool| {
+        std::iter::once(i).chain(above(nodes, i)).any(outer)
+    };
+    let within = |i: &usize| above(nodes, *i).any(|p| p == scroller);
+    let stays = |i: usize| is_header(&nodes[i]) || nodes[i].kind.contains("ScrollBar");
+    // One that is moved by itself says nothing of the rest.
+    let rest =
+        (0..nodes.len()).filter(|i| within(i) && !is_in(*i, &is_dragged) && !is_in(*i, &stays));
+    let ways: Vec<_> = rest.filter_map(way).collect();
+    let Some(first) = ways.first().copied() else {
+        return false;
+    };
+    let place = |target: &Target| match target {
+        Target::Point(at) => Some(*at),
+        Target::Element(e) => (nodes.iter().find(|n| n.element == *e)).map(|n| n.frame.center()),
+        Target::Match(_) => None,
+    };
+    let along = place(from).zip(place(to)).is_some_and(|(from, to)| {
+        let (x, y) = (to.x - from.x, to.y - from.y);
+        first.0.abs().max(first.1.abs()) >= LEAST && first.0 * x + first.1 * y > 0.0
+    });
+    let together = |(x, y): (f32, f32)| (x - first.0).abs() <= SAME && (y - first.1).abs() <= SAME;
+    // Rows that make place all go one way as well, but not the one that is
+    // put between them.
+    let dragged = (0..nodes.len()).find(|i| is_dragged(*i)).and_then(way);
+    along && ways.into_iter().all(together) && dragged.is_none_or(together)
 }
 
 /// The number in `e12`.
@@ -1236,6 +1306,76 @@ mod tests {
             put(node(583, Some(0), "Cell", ""), cell, row),
             put(node(589, Some(9), "Switch", "Due Date"), "Switch", row),
         ])
+    }
+
+    #[test]
+    fn a_list_that_scrolled_is_told_from_one_whose_row_was_moved() {
+        // Where each row is, by its number.
+        let list = |rows: &[(u64, f32)]| {
+            let mut nodes = vec![put(
+                node(1, None, "Table", ""),
+                "List",
+                [0.0, 100.0, 400.0, 600.0],
+            )];
+            for (id, y) in rows {
+                let row = node(*id, Some(0), "Cell", &format!("Row {id}"));
+                nodes.push(put(row, "Cell", [0.0, *y, 400.0, 40.0]));
+            }
+            UiTree {
+                nodes,
+                ..UiTree::default()
+            }
+        };
+        let before = list(&[(2, 100.0), (3, 140.0), (4, 180.0), (5, 220.0)]);
+        let row = |i: usize| Target::Element(before.nodes[i].element.clone());
+        let place = Target::Point(Point::new(200.0, 110.0));
+        let scrolled = list(&[(3, 100.0), (4, 140.0), (5, 180.0), (6, 220.0)]);
+        // Row 2 went below row 4.
+        let put_in = list(&[(3, 100.0), (4, 140.0), (2, 180.0), (5, 220.0)]);
+        let above = Target::Point(Point::new(200.0, 20.0));
+        for from in [row(1), row(3), place] {
+            assert!(only_scrolled(&before, &scrolled, &from, &above), "{from:?}");
+            assert!(!only_scrolled(&before, &before, &from, &above), "{from:?}");
+            assert!(!only_scrolled(&before, &put_in, &from, &above), "{from:?}");
+        }
+        // Rows that are swiped away leave their place to those below.
+        let left = |y| Target::Point(Point::new(0.0, y));
+        let first_gone = list(&[(3, 100.0), (4, 140.0), (5, 180.0)]);
+        assert!(!only_scrolled(&before, &first_gone, &row(1), &left(120.0)));
+        let third_gone = list(&[(2, 100.0), (3, 140.0), (5, 180.0)]);
+        assert!(!only_scrolled(&before, &third_gone, &row(3), &above));
+        // One that is dragged about freely.
+        let freely = list(&[(2, 300.0), (3, 140.0), (4, 180.0), (5, 220.0)]);
+        assert!(!only_scrolled(&before, &freely, &row(1), &left(320.0)));
+    }
+
+    #[test]
+    fn a_share_is_of_the_slider_that_has_the_name() {
+        assert_eq!(share("75%"), Some(0.75));
+        assert_eq!(share(" 12.5 % "), Some(0.125));
+        for none in ["75", "101%", "-1%", "nan%", "Row 2"] {
+            assert_eq!(share(none), None, "{none}");
+        }
+        let nodes = vec![
+            put(
+                node(1, None, "Text", "Volume"),
+                "Label",
+                [0.0, 100.0, 80.0, 20.0],
+            ),
+            put(
+                node(2, None, "Slider", "Volume"),
+                "S",
+                [0.0, 130.0, 300.0, 30.0],
+            ),
+        ];
+        let tree = UiTree {
+            nodes,
+            ..UiTree::default()
+        };
+        assert!(matches!(
+            find_slider(&tree, &brief(&tree), "volume"),
+            Found::One(1)
+        ));
     }
 
     #[test]

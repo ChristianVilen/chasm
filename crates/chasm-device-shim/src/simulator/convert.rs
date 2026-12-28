@@ -2,7 +2,7 @@
 
 use std::time::Duration;
 
-use chasm_device_input::act::{self, ActError, Query};
+use chasm_device_input::act::{self, ActError, End, Query};
 use chasm_device_input::diff::TreeDiff;
 use chasm_device_input::geometry::{self, Rotation};
 use chasm_device_input::input;
@@ -130,15 +130,11 @@ fn modifiers(mods: Mods) -> Vec<Key> {
 /// `Err` says why it can't be performed at all.
 pub fn action(action: &Action) -> Result<act::Action, Stop> {
     Ok(match action {
-        Action::Tap { twice: true, .. }
-        | Action::Drag {
-            hold_ms: Some(_), ..
-        }
-        | Action::Drag {
-            rest_ms: Some(_), ..
-        }
-        | Action::Drag { share: Some(_), .. }
-        | Action::Pinch { .. } => return Err(BackendError::no_gesture().into()),
+        Action::Tap {
+            target: to,
+            twice: true,
+            hold_ms: _,
+        } => act::Action::DoubleTap(target(to)?),
         Action::Tap {
             target: to,
             hold_ms: None,
@@ -154,21 +150,26 @@ pub fn action(action: &Action) -> Result<act::Action, Stop> {
             to,
             duration_ms,
             edge: None,
-            hold_ms: None,
-            rest_ms: None,
-            share: None,
-        } => act::Action::Drag {
-            from: target(from)?,
-            to: target(to)?,
-            time: duration_ms.map_or(DRAG, |ms| Duration::from_millis(ms.into())),
-        },
+            hold_ms,
+            rest_ms,
+            share,
+        } => {
+            let ms = |ms: &Option<u32>| ms.map(|ms| Duration::from_millis(ms.into()));
+            act::Action::Drag {
+                from: target(from)?,
+                to: match share {
+                    Some(share) => End::Share((*share).into()),
+                    None => End::Target(target(to)?),
+                },
+                time: ms(duration_ms).unwrap_or(DRAG),
+                hold: ms(hold_ms).unwrap_or_default(),
+                rest: ms(rest_ms).unwrap_or_default(),
+            }
+        }
+        Action::Pinch { target: on, scale } => act::Action::Pinch(target(on)?, *scale),
         // The system's own gesture, which has its own way across the screen.
         Action::Drag {
-            edge: Some(from),
-            hold_ms: None,
-            rest_ms: None,
-            share: None,
-            ..
+            edge: Some(from), ..
         } => act::Action::EdgeSwipe(edge(*from)),
         Action::Type {
             target: field,
@@ -382,6 +383,7 @@ pub fn failure(error: ActError<StepError>) -> Result<Outcome, StepError> {
         | ActError::Unplaced(_)
         | ActError::Turning
         | ActError::Disabled(_)
+        | ActError::NoTrack(_)
         | ActError::PointOffScreen(_)
         | ActError::Refused(_) => Stop::Failed {
             error: error.to_string(),

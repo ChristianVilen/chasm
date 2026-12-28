@@ -10,7 +10,7 @@ use std::time::Duration;
 
 pub use place::is_covered;
 
-use place::{Place, TAB_BAR, enabled, fields_at, is_field_at, locate};
+use place::{Place, TAB_BAR, Track, enabled, fields_at, is_field_at, locate};
 
 use crate::diff::{TreeDiff, diff};
 use crate::geometry::{Edge, Point, Rect};
@@ -19,6 +19,9 @@ use crate::keys::{Button, Key};
 use crate::settle::{SettlePolicy, Settler, StopReason};
 use crate::tree::{ElementRef, Node, Scope, UiTree, Unseen};
 use crate::typing::{self, Confirmation, KeyLayout, TypeRefusal, TypeRoute};
+
+/// How long a finger takes to put right where a slider is, and rests after it.
+const SLIDE_ON: Duration = Duration::from_millis(100);
 
 /// What [`act`] needs of a device.
 pub trait Device {
@@ -55,7 +58,10 @@ pub struct Aim {
     /// The element it is aimed at, and the part of it that shows.
     pub element: Option<(Node, Rect)>,
     pub at: Point,
-    /// How long the finger is to rest there, in a long press.
+    /// Where a second finger goes, in a pinch.
+    pub second: Option<Point>,
+    /// How long the finger is to rest there, in a long press or before it
+    /// drags.
     pub hold: Option<Duration>,
 }
 
@@ -92,16 +98,32 @@ impl Query {
     }
 }
 
+/// Where a drag goes.
+#[derive(Clone, Debug, PartialEq)]
+pub enum End {
+    Target(Target),
+    /// This share of the track of the slider that it begins on, from 0 to 1.
+    Share(f64),
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub enum Action {
     Tap(Target),
+    /// Two taps that an app takes as one.
+    DoubleTap(Target),
     LongPress(Target, Duration),
     /// Swipes a finger across the target, or across the screen.
     Swipe(Option<Target>, Direction),
+    /// Moves a finger from one place to another. A slider is taken by its
+    /// thumb.
     Drag {
         from: Target,
-        to: Target,
+        to: End,
         time: Duration,
+        /// How long the finger rests before it goes, as to pick up a row, and
+        /// how long before it is lifted.
+        hold: Duration,
+        rest: Duration,
     },
     /// Moves two fingers apart (above 1) or together on the target.
     Pinch(Target, f64),
@@ -189,6 +211,8 @@ pub enum ActError<E> {
     Turning,
     /// The element takes no touches now.
     Disabled(Box<Node>),
+    /// It isn't a slider that lies across.
+    NoTrack(Box<Node>),
     /// The point isn't on the screen.
     PointOffScreen(Point),
     /// The text can't be typed exactly.
@@ -237,6 +261,11 @@ impl<E: fmt::Display> fmt::Display for ActError<E> {
             ),
             ActError::Turning => f.write_str("the device is still turning; try again in a moment"),
             ActError::Disabled(node) => write!(f, "{:?} is disabled", node.name()),
+            ActError::NoTrack(node) => write!(
+                f,
+                "{:?} isn't a slider that lies across; drag it to a place, such as 120,340",
+                node.name()
+            ),
             ActError::PointOffScreen(p) => write!(f, "({}, {}) is off the screen", p.x, p.y),
             ActError::Refused(why) => why.fmt(f),
             ActError::Interrupted => f.write_str("interrupted before it started"),
@@ -318,6 +347,8 @@ struct Actor<'a, D: Device> {
     device: &'a mut D,
     policy: SettlePolicy,
     sent: bool,
+    /// Whether a finger may be down.
+    touching: bool,
     interrupted: bool,
 }
 
@@ -329,6 +360,7 @@ impl<'a, D: Device> Actor<'a, D> {
             device,
             policy,
             sent: false,
+            touching: false,
             interrupted: false,
         }
     }
@@ -369,7 +401,7 @@ impl<'a, D: Device> Actor<'a, D> {
             return Err(ActError::Interrupted);
         }
         let resolve = self.device.now() - started;
-        self.perform(&steps)?;
+        self.perform_action(action, &steps)?;
         let confirmation = match typed {
             Some((field, text, replace)) => Some(self.read_back(&field, text, replace)?),
             None => None,
@@ -506,22 +538,186 @@ impl<'a, D: Device> Actor<'a, D> {
         Ok(waited)
     }
 
-    /// Sends the steps. When interrupted, only what lifts fingers and keys is
-    /// still sent, so that the device isn't left with them down.
+    /// Sends the steps of `action`. One that rests before it drags finds its
+    /// end again after that, as things may move when one is picked up.
+    fn perform_action(&mut self, action: &Action, steps: &[Step]) -> Result_<(), D> {
+        if let Action::Drag {
+            from,
+            to: End::Share(share),
+            ..
+        } = action
+        {
+            // A second time from where the first got to, if the screen ended
+            // before the slider did.
+            return match self.slide(from, *share, steps)? {
+                Some(rest) => self.slide(from, *share, &rest).map(|_| ()),
+                None => Ok(()),
+            };
+        }
+        let (
+            Action::Drag {
+                to: End::Target(to),
+                time,
+                hold,
+                rest,
+                ..
+            },
+            [down, moves @ ..],
+        ) = (action, steps)
+        else {
+            return self.perform(steps);
+        };
+        if hold.is_zero() || matches!(to, Target::Point(_)) {
+            return self.perform(steps);
+        }
+        self.perform(std::slice::from_ref(down))?;
+        let from = match down.event {
+            InputEvent::TouchDown {
+                contacts: input::Contacts::One(from),
+                ..
+            } if !self.interrupted => from,
+            _ => return self.perform(moves),
+        };
+        // Where it was is as good a guess as any if it can't be found now.
+        let end = self.device.read_tree().ok();
+        let end = end.and_then(|tree| locate::<()>(to, &tree).ok());
+        match end {
+            Some(end) => {
+                let steps = input::drag(from, end.point, *time);
+                self.perform(&input::resting(steps, Duration::ZERO, *rest)[1..])
+            }
+            None => self.perform(moves),
+        }
+    }
+
+    /// Brings a slider to `share` by `steps`, and says how to go on if it
+    /// isn't there because the finger got to the edge of the screen.
+    fn slide(
+        &mut self,
+        slider: &Target,
+        share: f64,
+        steps: &[Step],
+    ) -> Result_<Option<Vec<Step>>, D> {
+        let [moves @ .., up] = steps else {
+            return Ok(None);
+        };
+        let moved = self.perform(moves);
+        let moved = moved.and_then(|()| self.correct(slider, share, moves));
+        // Whatever became of it, the finger is lifted.
+        self.perform(std::slice::from_ref(up))?;
+        if !moved? || self.interrupted {
+            return Ok(None);
+        }
+        let track = self.device.read_tree().ok().and_then(|tree| {
+            let place = locate::<()>(slider, &tree).ok()?;
+            Track::of(place.node.as_ref()?, &place)
+        });
+        Ok(track.map(|track| {
+            let steps = input::slide(track.thumb, track.at(share), SLIDE_ON);
+            input::resting(steps, Duration::ZERO, SLIDE_ON)
+        }))
+    }
+
+    /// Moves the finger that brought a slider's thumb along by `moves` on to
+    /// where the slider is at `share`: a thumb falls behind the finger, by more
+    /// the further that goes. Says whether the screen ended before that.
+    fn correct(&mut self, slider: &Target, share: f64, moves: &[Step]) -> Result_<bool, D> {
+        const TRIES: usize = 3;
+        /// In points.
+        const CLOSE: f64 = 1.0;
+        /// How far beyond either end the finger goes, so that the thumb gets
+        /// all the way there.
+        const BEYOND: f64 = 12.0;
+        let at = moves.iter().rev().find_map(|step| match step.event {
+            InputEvent::TouchMove(input::Contacts::One(at)) => Some(at),
+            _ => None,
+        });
+        let Some(mut finger) = at else {
+            return Ok(false);
+        };
+        // How far off it was before the last try, and where the finger was.
+        let mut last: Option<(f64, Point)> = None;
+        for _ in 0..=TRIES {
+            if self.interrupted {
+                break;
+            }
+            let Ok(tree) = self.device.read_tree() else {
+                break;
+            };
+            let Ok(place) = locate::<()>(slider, &tree) else {
+                break;
+            };
+            let Some(track) = place.node.as_ref().and_then(|n| Track::of(n, &place)) else {
+                break;
+            };
+            let goal = track.at(share).x;
+            let off = goal - track.thumb.x;
+            let beyond = match share > 0.0 && share < 1.0 {
+                true => 0.0,
+                false => BEYOND.copysign(goal - track.at(0.5).x),
+            };
+            if off.abs() <= CLOSE && (beyond == 0.0 || last.is_some()) {
+                break;
+            }
+            // One that goes by steps is nearest where it was.
+            let (to, is_nearest) = match last {
+                Some((before, at)) if off.abs() >= before => (at, true),
+                _ => (Point::new(finger.x + off + beyond, finger.y), false),
+            };
+            let edge = tree.screen.bounds().width - 1.0;
+            let is_cut = !(0.0..=edge).contains(&to.x);
+            let to = Point::new(to.x.clamp(0.0, edge), to.y);
+            let steps = input::drag(finger, to, SLIDE_ON);
+            let steps = input::resting(steps, Duration::ZERO, SLIDE_ON);
+            self.perform(&steps[1..steps.len() - 1])?;
+            if is_cut {
+                return Ok(true);
+            }
+            if is_nearest {
+                break;
+            }
+            last = Some((off.abs(), finger));
+            finger = to;
+        }
+        Ok(false)
+    }
+
+    /// Sends the steps. When interrupted, or when one fails, only what lifts
+    /// fingers and keys is still sent, so that the device isn't left with them
+    /// down.
     fn perform(&mut self, steps: &[Step]) -> Result_<(), D> {
+        let mut failure = None;
         for step in steps {
             let releases = matches!(
                 step.event,
                 InputEvent::TouchUp | InputEvent::KeyUp(_) | InputEvent::ButtonUp(_)
             );
-            if self.interrupted && !releases {
+            if (self.interrupted || failure.is_some()) && !releases {
                 continue;
             }
-            self.device.send(&step.event).map_err(|e| self.failed(e))?;
-            self.sent = true;
-            self.pause(step.then);
+            if step.event == InputEvent::TouchUp && !self.touching {
+                continue;
+            }
+            let sent = self.device.send(&step.event);
+            self.sent |= sent.is_ok();
+            match step.event {
+                // One that fails may have put down a finger of two.
+                InputEvent::TouchDown { .. } => self.touching = self.sent,
+                InputEvent::TouchUp => self.touching = false,
+                _ => {}
+            }
+            if let Err(error) = sent {
+                failure.get_or_insert_with(|| self.failed(error));
+                if !self.sent {
+                    break;
+                }
+                continue;
+            }
+            if failure.is_none() {
+                self.pause(step.then);
+            }
         }
-        Ok(())
+        failure.map_or(Ok(()), Err)
     }
 
     /// Finds the field to type into and gives it the keyboard.
@@ -729,9 +925,14 @@ impl Target {
 
 fn targets(action: &Action) -> impl Iterator<Item = &Target> {
     let targets = match action {
-        Action::Tap(t) | Action::LongPress(t, _) | Action::Pinch(t, _) => [Some(t), None],
+        Action::Tap(t) | Action::DoubleTap(t) | Action::LongPress(t, _) | Action::Pinch(t, _) => {
+            [Some(t), None]
+        }
         Action::Swipe(t, _) | Action::Type { field: t, .. } => [t.as_ref(), None],
-        Action::Drag { from, to, .. } => [Some(from), Some(to)],
+        Action::Drag { from, to, .. } => match to {
+            End::Target(to) => [Some(from), Some(to)],
+            End::Share(_) => [Some(from), None],
+        },
         Action::EdgeSwipe(_)
         | Action::Press { .. }
         | Action::PressButton(_)
@@ -760,16 +961,21 @@ fn aim(action: &Action, tree: &UiTree) -> Option<Aim> {
     };
     let touch = steps.iter().find_map(|step| match step.event {
         InputEvent::TouchDown { contacts, .. } => Some(match contacts {
-            input::Contacts::One(at) | input::Contacts::Two(at, _) => at,
+            input::Contacts::One(at) => (at, None),
+            input::Contacts::Two(at, second) => (at, Some(second)),
         }),
         _ => None,
     });
     let place = target.and_then(|t| locate::<()>(t, tree).ok());
     Some(Aim {
-        at: touch.or(place.as_ref().map(|p| p.point))?,
+        at: touch
+            .map(|(at, _)| at)
+            .or(place.as_ref().map(|p| p.point))?,
+        second: touch.and_then(|(_, second)| second),
         element: place.and_then(|p| Some((p.node?, p.area))),
         hold: match action {
             Action::LongPress(_, hold) => Some(*hold),
+            Action::Drag { hold, .. } => Some(*hold).filter(|hold| !hold.is_zero()),
             _ => None,
         },
     })
@@ -784,6 +990,7 @@ fn touches(action: &Action, tree: &UiTree) -> bool {
         }
         Action::Press { .. } | Action::PressButton(_) | Action::Rotate(_) | Action::Wait => false,
         Action::Tap(_)
+        | Action::DoubleTap(_)
         | Action::LongPress(..)
         | Action::Swipe(..)
         | Action::Drag { .. }
@@ -817,21 +1024,58 @@ fn plan<E>(action: &Action, tree: &UiTree) -> Result<(Option<Node>, Vec<Step>), 
         Ok((place.node, steps))
     };
     match action {
-        Action::Tap(target) | Action::LongPress(target, _) => {
+        Action::Tap(target) | Action::DoubleTap(target) | Action::LongPress(target, _) => {
             let place = locate(target, tree)?;
             enabled(&place)?;
             let steps = match action {
                 Action::LongPress(_, hold) => input::press(place.point, *hold),
+                Action::DoubleTap(_) => input::double_tap(place.point),
                 _ => input::tap(place.point),
             };
             Ok((place.node, steps))
         }
         Action::Swipe(Some(target), way) => at(target, &|p| input::swipe(p.area, *way)),
         Action::Swipe(None, way) => Ok((None, input::swipe(tree.screen.bounds(), *way))),
-        Action::Pinch(target, scale) => at(target, &|p| input::pinch(p.area, *scale)),
-        Action::Drag { from, to, time } => {
-            let end = locate(to, tree)?.point;
-            at(from, &|p| input::drag(p.point, end, *time))
+        Action::Pinch(target, scale) => {
+            let place = locate(target, tree)?;
+            enabled(&place)?;
+            let steps = input::pinch(&tree.screen, place.area, *scale);
+            Ok((place.node, steps))
+        }
+        Action::Drag {
+            from,
+            to,
+            time,
+            hold,
+            rest,
+        } => {
+            let place = locate(from, tree)?;
+            enabled(&place)?;
+            let track = place.node.as_ref().and_then(|n| Track::of(n, &place));
+            let start = track.as_ref().map_or(place.point, |track| track.thumb);
+            if let Some(node) = place.node.as_ref().filter(|_| !place.area.contains(start)) {
+                return Err(ActError::OffScreen(Box::new(node.clone())));
+            }
+            let end = match (to, &place.node) {
+                (End::Target(to), _) => locate(to, tree)?.point,
+                (End::Share(share), node) => match (track, node) {
+                    (Some(track), _) => {
+                        let end = track.at(*share);
+                        if !tree.screen.contains(end) {
+                            return Err(ActError::PointOffScreen(end));
+                        }
+                        end
+                    }
+                    (None, Some(node)) => return Err(ActError::NoTrack(Box::new(node.clone()))),
+                    (None, None) => return Err(ActError::PointOffScreen(place.point)),
+                },
+            };
+            let steps = match track {
+                Some(_) => input::slide(start, end, *time),
+                None => input::drag(start, end, *time),
+            };
+            let steps = input::resting(steps, *hold, *rest);
+            Ok((place.node, steps))
         }
         Action::EdgeSwipe(edge) => Ok((None, input::edge_swipe(&tree.screen, *edge))),
         Action::Press { key, modifiers } => Ok((None, input::chord(modifiers, *key))),

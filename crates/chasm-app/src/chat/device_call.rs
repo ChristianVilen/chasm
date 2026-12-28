@@ -79,10 +79,12 @@ impl Devices {
 }
 
 /// The commands of `chasm device` after which the screen says something.
-const SEEN: [&str; 22] = [
+const SEEN: [&str; 24] = [
     "look",
     "screenshot",
     "tap",
+    "drag",
+    "pinch",
     "type",
     "press",
     "scroll",

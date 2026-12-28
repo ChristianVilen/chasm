@@ -346,7 +346,7 @@ impl Driver<'_> {
         if then.next.is_empty() {
             then.next.clone_from(&answer.next);
         }
-        let mut then = after(self.with_changes(then, &result, false));
+        let mut then = after(self.with_changes(then, &result, false).0);
         then.message.truncate(then.message.trim_end().len());
         Ok(then)
     }

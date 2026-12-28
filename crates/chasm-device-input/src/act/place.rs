@@ -82,6 +82,69 @@ pub(super) fn locate<E>(target: &Target, tree: &UiTree) -> Result<Place, ActErro
     })
 }
 
+/// The way of a slider's thumb, which lies across.
+#[derive(Clone, Copy, Debug)]
+pub(super) struct Track {
+    pub thumb: Point,
+    /// How far from the left of its way the thumb is, from 0 to 1.
+    along: f64,
+    /// How far the thumb goes in all.
+    pub length: f64,
+    /// Whether the slider's least is at the right, as where people read from
+    /// there.
+    reversed: bool,
+}
+
+impl Track {
+    /// That of a slider that says how far it is in percent, or wants to be
+    /// touched at its thumb.
+    pub fn of(node: &Node, place: &Place) -> Option<Self> {
+        /// The thumb's middle stops this far from the ends.
+        const INSET: f64 = 17.5;
+        /// What a value in whole percent and the thumb's place may differ by.
+        const SAME: f64 = 0.03;
+        let frame = node.frame.filter(|_| node.kind == Kind::Slider)?;
+        let length = frame.width - 2.0 * INSET;
+        if frame.height > frame.width || length <= 0.0 {
+            return None;
+        }
+        let at = node.point.unwrap_or_else(|| frame.center());
+        let shown = ((at.x - frame.x - INSET) / length).clamp(0.0, 1.0);
+        let is_shown = |share: f64| (shown - share).abs() <= SAME;
+        let (along, reversed) = match node.value.as_deref().and_then(percent) {
+            None => (shown, false),
+            Some(told) if is_shown(told) => (shown, false),
+            Some(told) if is_shown(1.0 - told) => (shown, true),
+            Some(told) => (told, false),
+        };
+        Some(Self {
+            thumb: Point::new(frame.x + INSET + length * along, place.point.y),
+            along,
+            length,
+            reversed,
+        })
+    }
+
+    /// Where the thumb is once the slider is at `share`.
+    pub fn at(&self, share: f64) -> Point {
+        let along = match self.reversed {
+            true => 1.0 - share,
+            false => share,
+        };
+        Point::new(
+            self.thumb.x + self.length * (along - self.along),
+            self.thumb.y,
+        )
+    }
+}
+
+/// The share that `text` such as `40%` or `40,5 %` tells.
+fn percent(text: &str) -> Option<f64> {
+    let number = text.trim().strip_suffix('%')?.trim_end();
+    let share = number.replace(',', ".").parse::<f64>().ok()? / 100.0;
+    (0.0..=1.0).contains(&share).then_some(share)
+}
+
 /// The part of `node` that a finger reaches, or else what is over it, if
 /// anything is.
 fn touchable(node: &Node, tree: &UiTree) -> Result<Rect, Option<String>> {

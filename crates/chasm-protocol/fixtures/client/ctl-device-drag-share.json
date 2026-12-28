@@ -1,0 +1,21 @@
+{
+  "Ctl": {
+    "req": 64,
+    "request": {
+      "Device": {
+        "from": "01JEB6Q9X1Y2Z3A4B5C6D7E8G0",
+        "verb": {
+          "Act": {
+            "input": {
+              "Drag": {
+                "from": "Volume",
+                "to": "75%"
+              }
+            },
+            "limit_ms": 20000
+          }
+        }
+      }
+    }
+  }
+}

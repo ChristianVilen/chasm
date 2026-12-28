@@ -165,6 +165,25 @@ pub enum DeviceInput {
         on: String,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         hold_ms: Option<u32>,
+        /// Once more right after, as one double tap. Not with `hold_ms`.
+        #[serde(default, skip_serializing_if = "is_default")]
+        twice: bool,
+    },
+    /// Moves a finger from one element or place to another, where it comes
+    /// to rest before it is lifted.
+    Drag {
+        from: String,
+        /// If `from` is a slider, it may be a share of that, such as `75%`.
+        to: String,
+        /// How long the finger rests before it goes, as to pick up a row.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        hold_ms: Option<u32>,
+    },
+    /// Two fingers that part or meet.
+    Pinch {
+        on: String,
+        /// How large what is there is to get, 100 being as it is.
+        percent: u32,
     },
     /// Replaces what the field holds, unless it `append`s.
     Type {

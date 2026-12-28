@@ -1341,7 +1341,7 @@ fn say(say: &Say) -> Div {
         let text = SharedString::from(text.trim().to_owned());
         (!text.is_empty()).then(|| div().child(text))
     };
-    let alone = say.name.is_empty();
+    let alone = say.name.is_empty() && say.end.is_empty();
     div()
         .flex_1()
         .min_w_0()
@@ -1355,6 +1355,7 @@ fn say(say: &Say) -> Div {
         }))
         .children(part(&say.name).map(|part| part.min_w_0().truncate().text_color(name)))
         .children(part(&say.after).map(|after| after.flex_none()))
+        .children(part(&say.end).map(|part| part.min_w_0().truncate().text_color(name)))
 }
 
 /// The colour of what is on the device's screen while that is black, which

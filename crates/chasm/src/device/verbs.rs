@@ -76,6 +76,41 @@ pub enum Verb {
         /// Hold the finger down this long, in milliseconds
         #[arg(long, value_name = "MS")]
         hold: Option<u32>,
+        /// Tap twice, as one double tap
+        #[arg(long, conflicts_with = "hold")]
+        twice: bool,
+        #[command(flatten)]
+        until: Until,
+        #[command(flatten)]
+        at: At,
+    },
+    /// Drag a finger from one element or place to another, as to move a
+    /// slider, a row or a card. It stops before it is lifted, so nothing
+    /// flies on.
+    #[command(display_order = 1)]
+    Drag {
+        /// Where to begin: a reference (e12), the element's exact text, or a
+        /// place (120,340). A slider is taken by its thumb.
+        from: String,
+        /// Where to go: the same, or a share of the slider (75%)
+        to: String,
+        /// Rest this long before going, in milliseconds. About 700 picks up
+        /// a row to reorder it, or a card.
+        #[arg(long, value_name = "MS", value_parser = clap::value_parser!(u32).range(..=10_000))]
+        hold: Option<u32>,
+        #[command(flatten)]
+        until: Until,
+        #[command(flatten)]
+        at: At,
+    },
+    /// Zoom with two fingers: 2 for twice as large, 0.5 for half
+    #[command(display_order = 1)]
+    Pinch {
+        /// A reference (e12), the element's exact text, or a place (120,340)
+        target: String,
+        /// How much larger, from 0.1 to 10
+        #[arg(value_parser = percent)]
+        scale: u32,
         #[command(flatten)]
         until: Until,
         #[command(flatten)]
@@ -277,6 +312,18 @@ impl Until {
     }
 }
 
+/// A pinch's scale in percent.
+fn percent(scale: &str) -> Result<u32, String> {
+    let scale: f64 = scale.parse().map_err(|_| "it isn't a number".to_owned())?;
+    if !(0.1..=10.0).contains(&scale) {
+        return Err("it goes from 0.1 to 10".to_owned());
+    }
+    match (scale * 100.0).round() as u32 {
+        100 => Err("1 changes nothing: 2 zooms in, 0.5 zooms out".to_owned()),
+        percent => Ok(percent),
+    }
+}
+
 /// The secret in a file, or on stdin for `-`, without the line break most
 /// end in.
 fn secret(from: &PathBuf) -> Result<String> {
@@ -321,12 +368,40 @@ pub fn run(cli: &mut Cli<'_>, verb: Verb) -> Result<ExitCode> {
         Verb::Tap {
             target,
             hold,
+            twice,
             until,
             at,
         } => {
             let input = DeviceInput::Tap {
                 on: target,
                 hold_ms: hold,
+                twice,
+            };
+            (at, until.act(input))
+        }
+        Verb::Drag {
+            from,
+            to,
+            hold,
+            until,
+            at,
+        } => {
+            let input = DeviceInput::Drag {
+                from,
+                to,
+                hold_ms: hold,
+            };
+            (at, until.act(input))
+        }
+        Verb::Pinch {
+            target,
+            scale,
+            until,
+            at,
+        } => {
+            let input = DeviceInput::Pinch {
+                on: target,
+                percent: scale,
             };
             (at, until.act(input))
         }
@@ -512,6 +587,15 @@ fn save(taken: &mut DevicePicture, asked: Picture) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_pinch_that_does_nothing_or_too_much_is_refused() {
+        assert_eq!(percent("2"), Ok(200));
+        assert_eq!(percent("0.5"), Ok(50));
+        for wrong in ["1", "0", "-2", "11", "nan", "inf", "two"] {
+            assert!(percent(wrong).is_err(), "{wrong}");
+        }
+    }
 
     #[test]
     fn a_small_picture_says_how_to_take_one_for_the_user() {

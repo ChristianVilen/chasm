@@ -42,7 +42,13 @@ chasm device wait --expect-gone "Loading" --limit 60
   in a screenshot.
 - `scroll --until` goes on until the element can be tapped.
 - Also: `press enter`, `swipe left --on e5`, `back`, `home`,
-  `rotate landscape-left`, `open-url myapp://item/1`, `tap e3 --hold 800`.
+  `rotate landscape-left`, `open-url myapp://item/1`, `tap e3 --hold 800`,
+  `tap e3 --twice`.
+- `drag "Volume" 75%` sets a slider. `drag e5 e9 --hold 700` picks up a row or
+  card and puts it in the place of `e9`. Without `--hold` a list only scrolls,
+  even by a row's grip. Both ends must be on the screen.
+- `pinch "Map" 2` zooms in to about twice the size, `0.5` out. A map tells
+  little of itself: check with a screenshot.
 - `press keyboard` shows or hides the on-screen keyboard. Keys and `type`
   without `--append` hide it again, so bring it up last.
 - `look e12` shows one element whole, `look --all` everything with places.

@@ -16,7 +16,7 @@ use std::time::{Duration, Instant};
 use chasm_device_capture::{
     Capture, CaptureConfig, CaptureEvent, FrameClient, Orientation as Shown,
 };
-use chasm_device_input::act::{self, ActError, Action, Device, Outcome, Query, Target};
+use chasm_device_input::act::{self, ActError, Action, Device, End, Outcome, Query, Target};
 use chasm_device_input::capability::{Availability, Capability};
 use chasm_device_input::geometry::{Edge, Point, Rotation};
 use chasm_device_input::input::{Contacts, Direction, InputEvent, Orientation};
@@ -179,12 +179,17 @@ impl Fixture {
     #[track_caller]
     fn event_with(&self, kind: &str, field: &str, value: impl Into<Value>) {
         let value = value.into();
-        wait_for(&format!("{kind} with {value}"), SOON, || {
-            self.events(kind)
-                .iter()
-                .any(|e| e[field] == value)
-                .then_some(())
-        });
+        let what = format!("{kind} with {value}");
+        let came = || self.events(kind).iter().any(|e| e[field] == value);
+        let started = Instant::now();
+        while !came() {
+            if started.elapsed() > SOON {
+                let log = std::fs::read_to_string(&self.log).unwrap_or_default();
+                let last: Vec<_> = log.lines().rev().take(12).collect();
+                panic!("no {what} within {SOON:?}, but, the last first: {last:#?}");
+            }
+            sleep(Duration::from_millis(50));
+        }
     }
 
     /// Waits until taps are computed for the way up that the pictures have.
@@ -457,6 +462,147 @@ fn touches_arrive_as_they_are_streamed() {
     wait_for("the released touch's end", SOON, || {
         (lifted() > before + 1).then_some(())
     });
+}
+
+/// A drag as `chasm device drag` does it.
+fn drag(from: Target, to: End, hold: u64) -> Action {
+    Action::Drag {
+        from,
+        to,
+        time: Duration::from_millis(500),
+        hold: Duration::from_millis(hold),
+        rest: Duration::from_millis(200),
+    }
+}
+
+/// Long enough for iOS to pick up what is held.
+const PICKS_UP: u64 = 700;
+
+#[test]
+#[ignore = "needs a simulator; run tests/live.sh"]
+fn a_row_is_picked_up_and_put_in_anothers_place() {
+    let app = Fixture::on("rows");
+    for (screen, name) in [("rows", "Song"), ("swift-rows", "Task")] {
+        let row = |n: u32| label(&format!("{name} {n}"));
+        let order = |rows: [u32; 6]| rows.map(|n| format!("{name} {n}")).join(",");
+        for _ in 0..3 {
+            app.launch(screen);
+            app.act(drag(row(2), End::Target(row(5)), PICKS_UP));
+            app.event_with("order", "v", order([1, 3, 4, 5, 2, 6]));
+            app.act(drag(row(2), End::Target(row(1)), PICKS_UP));
+            app.event_with("order", "v", order([2, 1, 3, 4, 5, 6]));
+        }
+        // Without a rest it only scrolls, and doesn't fly on.
+        app.launch(screen);
+        app.act(drag(row(9), End::Target(row(4)), 0));
+        assert!(app.events("order").is_empty());
+    }
+    // A row's grip has to be held as well.
+    app.launch_with("rows", &["-grips", "YES"]);
+    let grip = |n: u32| label(&format!("Reorder Song {n}"));
+    app.act(drag(grip(2), End::Target(grip(5)), PICKS_UP));
+    app.event_with("order", "v", "Song 1,Song 3,Song 4,Song 5,Song 2,Song 6");
+    // Once it is still, the list went no further than the finger, which iOS
+    // takes to scroll after 10 points.
+    app.launch("rows");
+    let place = |row: &str| {
+        let tree = app.sim.tree(Scope::OnScreen).unwrap();
+        let row = tree.nodes.iter().find(|n| n.name() == row);
+        row.and_then(|n| n.frame).unwrap().y
+    };
+    let way = place("Song 9") - place("Song 4");
+    let before = place("Song 12");
+    app.act(drag(label("Song 9"), End::Target(label("Song 4")), 0));
+    let after = wait_for("still list", SOON, || {
+        let at = place("Song 12");
+        sleep(Duration::from_secs(1));
+        (at == place("Song 12")).then_some(at)
+    });
+    let went = before - after;
+    assert!(went > way / 2.0 && went <= way - 10.0, "{went} of {way}");
+}
+
+#[test]
+#[ignore = "needs a simulator; run tests/live.sh"]
+fn a_slider_goes_to_a_share_of_its_track() {
+    let app = Fixture::on("controls");
+    for (slider, event) in [("old-slider", "volume"), ("new-slider", "brightness")] {
+        for share in [0.75, 0.1, 1.0, 0.0, 0.5] {
+            app.act(drag(id(slider), End::Share(share), 0));
+            let value = app.events(event).pop().unwrap()["v"].as_f64().unwrap();
+            let near = if share == 0.0 || share == 1.0 {
+                0.0
+            } else {
+                1.0
+            };
+            assert!(
+                (value - share * 100.0).abs() <= near,
+                "{slider} {share}: {value}"
+            );
+        }
+    }
+    // One of five steps that tells no percentage.
+    for (share, songs) in [(0.75, 30), (0.0, 0), (1.0, 40), (0.5, 20)] {
+        app.act(drag(label("Songs"), End::Share(share), 0));
+        app.event_with("songs", "v", songs);
+    }
+}
+
+#[test]
+#[ignore = "needs a simulator; run tests/live.sh"]
+fn a_card_is_dropped_in_another_column() {
+    let app = Fixture::on("board");
+    for _ in 0..3 {
+        app.launch("board");
+        app.act(drag(label("Paint"), End::Target(label("Saw")), PICKS_UP));
+        app.event_with("dropped", "v", "Paint in Done");
+        app.act(drag(label("Paint"), End::Target(label("Todo")), PICKS_UP));
+        app.event_with("dropped", "v", "Paint in Todo");
+    }
+}
+
+#[test]
+#[ignore = "needs a simulator; run tests/live.sh"]
+fn two_taps_are_one_double_tap() {
+    let app = Fixture::on("controls");
+    for n in 1..=5 {
+        app.act(Action::DoubleTap(label("Card")));
+        app.event_with("liked", "n", n);
+    }
+    assert!(app.events("opened").is_empty());
+    app.launch("photo");
+    app.act(Action::DoubleTap(label("Photo")));
+    app.event("twice");
+    app.event_with("zoomed", "v", 3);
+}
+
+#[test]
+#[ignore = "needs a simulator; run tests/live.sh"]
+fn a_pinch_zooms_a_photo_and_a_map() {
+    let app = Fixture::on("photo");
+    for target in ["Photo", "Sign"] {
+        for (scale, least, most) in [(2.0, 1.6, 2.4), (0.5, 0.4, 0.65)] {
+            app.launch("photo");
+            app.act(Action::Pinch(label(target), scale));
+            let zoomed = app.event("zoomed")["v"].as_f64().unwrap();
+            assert!(
+                (least..=most).contains(&zoomed),
+                "{target} {scale}: {zoomed}"
+            );
+        }
+    }
+    let span = |app: &Fixture| app.event("region")["v"].as_f64().unwrap();
+    for (scale, least, most) in [(2.0, 1.5, 2.6), (0.5, 0.38, 0.7)] {
+        app.launch("map");
+        app.event("region");
+        let before = span(&app);
+        app.act(Action::Pinch(id("map"), scale));
+        let zoomed = wait_for("another region", SOON, || {
+            let now = before / span(&app);
+            (now != 1.0).then_some(now)
+        });
+        assert!((least..=most).contains(&zoomed), "map {scale}: {zoomed}");
+    }
 }
 
 /// Each orientation and how many quarters clockwise it turns the interface.

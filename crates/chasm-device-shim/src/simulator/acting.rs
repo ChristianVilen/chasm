@@ -230,7 +230,7 @@ impl Device for Acting<'_> {
             frame: aim.element.as_ref().map(|(_, area)| convert::rect(area)),
             at: convert::point_back(aim.at),
             hold_ms: aim.hold.map(|hold| hold.as_millis() as u32),
-            second: None,
+            second: aim.second.map(convert::point_back),
         };
         // One that was stopped hears so when it touches.
         let _ = self.steps.aim(aim);

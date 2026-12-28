@@ -1544,7 +1544,10 @@ fn the_user_s_control_lapses_only_while_nobody_shows_the_device() {
 /// touched, and what the first version knew goes on.
 #[test]
 fn a_gesture_needs_to_be_negotiated_and_within_bounds() {
-    let run = Run::start(script());
+    let mut script = script();
+    let go = &mut script.screens.get_mut("form").unwrap()[0];
+    go.value = Some("50%".into());
+    let run = Run::start(script);
     let hello = |epoch, features| {
         let mut hello = run.hello(Role::Daemon, epoch);
         hello.features = features;
@@ -1636,20 +1639,90 @@ fn a_gesture_needs_to_be_negotiated_and_within_bounds() {
         new.send(&act(3, wrong.clone()));
         assert_eq!(new.refusal().0, Refusal::BadRequest, "{wrong:?}");
     }
-    let touches = run.touches();
     for (id, gesture) in (4..).zip(gestures) {
-        let result = retry_busy(
-            &mut new,
-            Act {
-                action: gesture,
-                ..tap(id, "go")
-            },
-        );
-        assert!(
-            matches!(result.stop, Stop::Unavailable { .. }),
-            "{result:?}"
-        );
-        assert_eq!(result.delivered, Delivered::Nothing);
+        let act = Act {
+            action: gesture,
+            ..tap(id, "go")
+        };
+        let result = retry_busy(&mut new, act);
+        assert_eq!(result.stop, Stop::Settled, "{result:?}");
+        assert_eq!(result.delivered, Delivered::All);
     }
-    assert_eq!(run.touches(), touches);
+    assert_lifted(&run);
+}
+
+/// Every finger that went down was lifted.
+#[track_caller]
+fn assert_lifted(run: &Run) {
+    let touches = run.touches();
+    let count = |up: bool| {
+        let is = |phase: &TouchPhase| match phase {
+            TouchPhase::Down => !up,
+            TouchPhase::Up | TouchPhase::Cancel => up,
+            TouchPhase::Move => false,
+        };
+        touches.iter().filter(|(_, phase)| is(phase)).count()
+    };
+    assert!(count(false) > 0);
+    assert_eq!(count(false), count(true), "{touches:?}");
+}
+
+#[test]
+fn a_gesture_that_is_cut_short_leaves_no_finger_down() {
+    let on = |name: &str| Target::Match(Selector::identifier(name));
+    let drag = Action::Drag {
+        from: on("go"),
+        to: on("field"),
+        duration_ms: None,
+        edge: None,
+        hold_ms: Some(600),
+        rest_ms: Some(100),
+        share: None,
+    };
+    let pinch = Action::Pinch {
+        target: on("go"),
+        scale: 2.0,
+    };
+    // In the hold before a drag or as two fingers have come, and on the way.
+    for (gesture, after, fingers) in [
+        (drag.clone(), 1, 1),
+        (drag, 700, 1),
+        (pinch.clone(), 1, 2),
+        (pinch, 100, 2),
+    ] {
+        for ending in ["takeover", "cancel", "gone"] {
+            let hold = HoldFile::new();
+            let mut script = script();
+            let what = match ending {
+                "gone" => What::Gone,
+                _ => What::Hold(hold.path()),
+            };
+            script.rule(When::Down("go".into()), [(after, what)]);
+            let mut run = Run::start(script);
+            let (mut daemon, _) = run.connect(Role::Daemon, 1);
+            let (mut viewer, _) = run.connect(Role::Viewer, 0);
+            let act = Act {
+                action: gesture.clone(),
+                ..tap(1, "go")
+            };
+            daemon.send(&Request::Act(Box::new(act)));
+            run.wait_entries(|_| run.touches().len() >= fingers);
+            match ending {
+                "takeover" => {
+                    viewer.input(touch(0, TouchPhase::Down, 5.0, 5.0));
+                    let result = daemon.result(1);
+                    assert_eq!(result.stop, Stop::TakenOver { by: Actor::User });
+                    viewer.input(touch(0, TouchPhase::Up, 5.0, 5.0));
+                    let is_up = |run: &Run| run.touches().contains(&(Actor::User, TouchPhase::Up));
+                    run.wait_entries(|_| is_up(&run));
+                }
+                "cancel" => {
+                    daemon.send(&Request::CancelAct { id: 1 });
+                    assert_eq!(daemon.result(1).stop, Stop::Cancelled);
+                }
+                _ => run.wait_exit(),
+            }
+            assert_lifted(&run);
+        }
+    }
 }

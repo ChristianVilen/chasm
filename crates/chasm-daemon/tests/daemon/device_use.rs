@@ -172,7 +172,14 @@ impl World {
 
     fn tap(&self, on: &str, expect: Option<&str>) -> DeviceReport {
         let on = on.to_owned();
-        self.act(DeviceInput::Tap { on, hold_ms: None }, expect)
+        self.act(
+            DeviceInput::Tap {
+                on,
+                hold_ms: None,
+                twice: false,
+            },
+            expect,
+        )
     }
 
     fn run_dir(&self) -> PathBuf {
@@ -438,6 +445,7 @@ fn what_a_line_showed_can_be_expected_to_go() {
             input: DeviceInput::Tap {
                 on: "Buy milk".into(),
                 hold_ms: None,
+                twice: false,
             },
             expect: Some(DeviceExpect::Disappears(text.into())),
             limit_ms: Some(2000),
@@ -1075,4 +1083,151 @@ fn each_command_is_a_step_that_people_can_follow() {
     );
     assert_eq!(steps[0].1, 0);
     assert!(steps[1..].iter().all(|(_, actions)| *actions > 0));
+}
+
+/// A slider, a list whose rows a finger picks up, and a map.
+fn gestures_script() -> Value {
+    let show = |s: &str| json!({"what": {"Show": s}});
+    let screen = |rows: &[(u32, &str, i32)], volume: &str| {
+        let mut nodes = vec![
+            node(1, "Text", "title", "Volume", 40, 0),
+            node(2, "Slider", "volume", "Volume", 80, 0),
+            node(3, "Other", "map", "Map", 140, 0),
+            node(4, "Table", "list", "", 200, 1 << 7),
+        ];
+        nodes[1]["value"] = json!(volume);
+        nodes[3]["frame"]["height"] = json!(500.0);
+        for (id, row, y) in rows {
+            let mut row = node(*id, "Cell", row, row, *y, 0);
+            row["parent"] = json!(3);
+            nodes.push(row);
+        }
+        nodes
+    };
+    let rows = [(10, "Ada", 200), (11, "Ben", 240), (12, "Cem", 280)];
+    let further = [(11, "Ben", 200), (12, "Cem", 240), (13, "Dan", 280)];
+    let moved = [(11, "Ben", 200), (10, "Ada", 240), (12, "Cem", 280)];
+    let mut zoomed = screen(&rows, "20%");
+    zoomed.push(node(20, "Text", "street", "Hut Lane", 740, 0));
+    json!({
+        "model": "iPhone 18", "system": "iOS 27.3", "start": "list",
+        "screen": {"width": 400.0, "height": 800.0, "scale": 3.0},
+        "screens": {
+            "list": screen(&rows, "20%"),
+            "further": screen(&further, "20%"),
+            "moved": screen(&moved, "20%"),
+            "loud": screen(&rows, "74%"),
+            "zoomed": zoomed,
+            "quiet": [node(1, "Text", "title", "Settings", 40, 0)],
+        },
+        "rules": [
+            rule(json!({"Drag": {"on": "volume", "to": "Right"}}), &[show("loud")]),
+            rule(json!({"Drop": {"on": "Ada", "onto": "Ben"}}), &[show("moved")]),
+            rule(json!({"Drag": {"on": "Cem", "to": "Top"}}), &[show("further")]),
+            rule(json!({"Drag": {"on": "Dan", "to": "Bottom"}}), &[show("loud")]),
+            rule(json!({"Tap": "Dan"}), &[show("list")]),
+            rule(json!({"Tap": "street"}), &[show("quiet")]),
+            rule(json!({"Pinch": {"on": "map", "out": true}}), &[show("zoomed")]),
+            rule(json!({"DoubleTap": "map"}), &[show("zoomed")]),
+        ],
+    })
+}
+
+#[test]
+fn a_drag_a_double_tap_and_a_pinch_say_what_they_did() {
+    let drag = |from: &str, to: &str, hold_ms| DeviceInput::Drag {
+        from: from.into(),
+        to: to.into(),
+        hold_ms,
+    };
+    let pinch = |percent| DeviceInput::Pinch {
+        on: "Map".into(),
+        percent,
+    };
+    let twice = DeviceInput::Tap {
+        on: "Map".into(),
+        hold_ms: None,
+        twice: true,
+    };
+    let w = World::showing(&gestures_script(), &["### respond"]);
+    let _user = w.user();
+
+    // Refused with nothing touched.
+    let refused = w.act(drag("Ada", "75%", None), None);
+    assert_eq!(refused.outcome, DeviceOutcome::NotDone, "{refused:?}");
+    assert!(
+        refused.message.contains("\"Ada\" isn't a slider"),
+        "{refused:?}"
+    );
+    let refused = w.act(drag("Ada", "Zoë", None), None);
+    assert_eq!(refused.outcome, DeviceOutcome::NotDone, "{refused:?}");
+
+    let moved = w.act(drag("Ada", "Ben", Some(700)), None);
+    assert_eq!(moved.outcome, DeviceOutcome::Done, "{moved:?}");
+    assert_eq!(moved.message, "Done.");
+    // A pinch that shows nothing is as open as a tap that doesn't.
+    let nothing = w.act(pinch(50), None);
+    assert_eq!(nothing.outcome, DeviceOutcome::Unsure, "{nothing:?}");
+    let zoomed = w.act(pinch(200), Some("Hut Lane"));
+    assert_eq!(zoomed.outcome, DeviceOutcome::Done, "{zoomed:?}");
+    let set = w.act(drag("volume", "75%", None), None);
+    assert_eq!(set.outcome, DeviceOutcome::Done, "{set:?}");
+    assert_eq!(set.message, "Done. It is at 74% now.");
+
+    let scrolled = w.act(drag("Cem", "Ada", None), None);
+    assert_eq!(scrolled.outcome, DeviceOutcome::Done, "{scrolled:?}");
+    assert!(scrolled.message.contains("only scrolled"), "{scrolled:?}");
+    assert!(scrolled.next.contains("--hold 700"), "{scrolled:?}");
+    // One that rested first is told that this didn't help.
+    let held = w.act(drag("Dan", "200,780", Some(700)), None);
+    assert!(held.message.contains("only scrolled"), "{held:?}");
+    assert!(held.next.contains("wasn't picked up"), "{held:?}");
+    assert!(!held.next.contains("--hold"), "{held:?}");
+    // It is where it was asked to be, so nothing had to answer.
+    let same = w.act(drag("volume", "74%", None), None);
+    assert_eq!(same.outcome, DeviceOutcome::Done, "{same:?}");
+    assert_eq!(same.message, "Done. It is at 74% now.");
+    let zoomed = w.act(twice, Some("Hut Lane"));
+    assert_eq!(zoomed.outcome, DeviceOutcome::Done, "{zoomed:?}");
+
+    let told: Vec<_> = steps_of(&w)
+        .into_iter()
+        .filter_map(|(parts, _)| match parts.into_iter().next() {
+            Some(StepPart::Began { doing }) => Some(doing),
+            _ => None,
+        })
+        .collect();
+    let some = |text: &str| Some(text.to_owned());
+    let (from, to) = (some("Ada"), some("Ben"));
+    assert_eq!(told[2], Doing::Drag { from, to });
+    assert_eq!(
+        told[4],
+        Doing::Pinch {
+            on: some("Map"),
+            out: true
+        }
+    );
+    let (from, to) = (some("volume"), some("75%"));
+    assert_eq!(told[5], Doing::Drag { from, to });
+    assert_eq!(
+        told[9],
+        Doing::Tap {
+            on: some("Map"),
+            hold: false,
+            twice: true
+        }
+    );
+
+    // A slider that was shown and is gone is no other thing.
+    let look = w.act(drag("Hut Lane", "e99", None), None);
+    assert_eq!(look.outcome, DeviceOutcome::NotDone, "{look:?}");
+    let away = DeviceInput::Tap {
+        on: "Hut Lane".into(),
+        hold_ms: None,
+        twice: false,
+    };
+    assert_eq!(w.act(away, None).outcome, DeviceOutcome::Done);
+    let gone = w.act(drag("e2", "75%", None), None);
+    assert_eq!(gone.outcome, DeviceOutcome::NotDone, "{gone:?}");
+    assert!(!gone.message.contains("isn't a slider"), "{gone:?}");
 }
