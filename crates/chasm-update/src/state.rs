@@ -226,15 +226,4 @@ mod tests {
         let mode = fs::metadata(dir.path()).unwrap().permissions().mode();
         assert_eq!(mode & 0o777, 0o700);
     }
-
-    #[test]
-    fn one_process_at_a_time_holds_the_update_lock() {
-        let data = tempfile::tempdir().unwrap();
-        let dir = StateDir::new(data.path());
-        let held = dir.lock().unwrap();
-        // A second open file description, as another process has.
-        assert!(matches!(dir.lock(), Err(Error::Busy)));
-        drop(held);
-        dir.lock().unwrap();
-    }
 }

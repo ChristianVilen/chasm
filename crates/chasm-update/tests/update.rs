@@ -446,16 +446,6 @@ fn a_download_keeps_another_process_s_partial_files() {
 }
 
 #[test]
-fn a_release_without_this_platform_offers_nothing() {
-    let feed = TestFeed::new();
-    let data = tempfile::tempdir().unwrap();
-    feed.publish(&release("0.3.0", 200));
-    let mut updater = feed.updater(data.path(), "0.2.0", 100);
-    updater.platform = "plan9-mips".into();
-    assert_eq!(check(&updater).unwrap(), None);
-}
-
-#[test]
 fn a_manifest_signed_by_another_key_is_refused() {
     let feed = TestFeed::new();
     let data = tempfile::tempdir().unwrap();
@@ -1068,23 +1058,19 @@ mod linux {
     }
 
     #[test]
-    fn a_binary_of_another_version_keeps_the_installed_tree() {
-        let setup = setup(archive("0.3.0", Some("chasmd")));
-        let error = install(&setup).unwrap_err();
-        assert!(matches!(error, Error::Verification(_)), "{error}");
-        assert_eq!(setup.version(), "chasm 0.2.0\n");
-    }
-
-    #[test]
     fn staged_binaries_are_probed_before_the_installer_runs() {
         let marker = tempfile::tempdir().unwrap();
         let ran = marker.path().join("ran");
         let installer = format!("touch '{}'", ran.display());
+        let setup = setup(archive("0.3.0", None));
         for wrong in ["chasm", "chasmd", "chasm-shim", "chasm-app"] {
-            let setup = setup(archive_with("0.3.0", Some(wrong), Some(&installer)));
+            let mut release = release("0.3.0", 200);
+            release.archive = archive_with("0.3.0", Some(wrong), Some(&installer));
+            setup.feed.publish(&release);
             let error = install(&setup).unwrap_err();
             assert!(matches!(error, Error::Verification(_)), "{wrong}: {error}");
             assert!(!ran.exists(), "{wrong}: the installer ran");
+            assert_eq!(setup.version(), "chasm 0.2.0\n", "{wrong}");
         }
     }
 

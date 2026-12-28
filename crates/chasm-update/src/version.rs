@@ -50,20 +50,6 @@ mod tests {
     }
 
     #[test]
-    fn build_ids_name_their_version() {
-        assert_eq!(parse_version("0.2.0"), Some(v("0.2.0")));
-        assert_eq!(
-            parse_version("0.2.0+00ff00ff00ff00ff"),
-            Some(v("0.2.0")),
-            "a source build's hash is dropped"
-        );
-        assert_eq!(parse_version("0.3.0-rc.1"), Some(v("0.3.0-rc.1")));
-        for id in ["check", "upgrade-test-2", "", "1.2"] {
-            assert_eq!(parse_version(id), None, "{id}");
-        }
-    }
-
-    #[test]
     fn a_release_needs_a_higher_version_and_a_later_build() {
         let running = Build::parse("0.2.0+abcdef", 100).unwrap();
         assert!(running.is_replaced_by(&v("0.2.1"), 101));

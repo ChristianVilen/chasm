@@ -155,6 +155,7 @@ fn rejects_before_connect() {
         "Connection: Host",
         "Content-Length: 1\r\nTransfer-Encoding: chunked",
         "Content-Length: 0\r\nContent-Length: 0",
+        "X_Forwarded-Host: evil",
     ] {
         let response = request(
             router.port(),
@@ -166,6 +167,7 @@ fn rejects_before_connect() {
         "CONNECT example.com:443",
         "GET http://example.com/",
         "GET //example.com/",
+        "GET /admin#ignored",
     ] {
         assert!(
             request(

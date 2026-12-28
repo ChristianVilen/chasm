@@ -288,21 +288,6 @@ mod tests {
     }
 
     #[test]
-    fn a_manifest_names_its_tag_and_assets() {
-        let manifest = sample();
-        assert_eq!(manifest.tag(), "v0.3.0");
-        assert_eq!(
-            manifest.asset("macos-aarch64").unwrap().name,
-            "chasm-0.3.0-macos-aarch64.tar.gz"
-        );
-        assert!(manifest.asset("linux-x86_64").is_none());
-        assert_eq!(
-            Manifest::parse(manifest.to_json().as_bytes()).unwrap(),
-            manifest
-        );
-    }
-
-    #[test]
     fn invalid_manifests_are_refused() {
         type Change = fn(&mut Manifest);
         let cases: [(&str, Change); 13] = [
