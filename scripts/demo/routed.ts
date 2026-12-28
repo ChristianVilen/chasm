@@ -89,8 +89,9 @@ async function dispatch(options: Options, worker: Worker): Promise<void> {
     case "shot":
       return shot(options, worker);
     case "frames":
+      return die("frames runs on a local demo only");
     case "film":
-      return die(`${command} runs on a local demo only`);
+      return film(options, worker);
     case "paste":
     case "drop":
     case "pick":
@@ -196,6 +197,22 @@ async function shot({ args, size, scale }: Options, worker: Worker): Promise<voi
   }
   await must(["mv", file, dest]);
   print(`${args[0]} ${dims}`);
+}
+
+/** Films there and unpacks the frames into the directory args[0] here. */
+async function film({ args }: Options, worker: Worker): Promise<void> {
+  if (args.length !== 4) usage();
+  const [dir = "", ...how] = args;
+  const script = `set -euo pipefail
+    t="$(mktemp -d)"
+    trap "rm -rf \\"\\$t\\"" EXIT
+    scripts/demo-app film --state "$1" "$t/film" "\${@:2}" >/dev/null
+    tar -C "$t/film" -cf - . | base64 -w0`;
+  const [argv, runOptions] = onWorker(worker, ["bash", "-c", script, "routed-film", worker.fixture, ...how]);
+  const { status, bytes } = await captureBytes(argv, runOptions);
+  if (status !== 0) exit(status);
+  mkdirSync(dir, { recursive: true });
+  await must(["tar", "-C", dir, "-xf", "-"], { stdin: Buffer.from(bytes.toString("latin1"), "base64") });
 }
 
 /** Copies the files paste, drop or pick names to the worker, then pastes,

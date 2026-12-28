@@ -64,7 +64,10 @@ async function stage(fixture: string, channel: string, { headless, binaries }: O
   // it. A build without WebKitGTK has none, so none from an earlier build
   // stays. Only the app where it was built finds the helper built with it.
   if (linux && !headless) {
-    const helper = await capture([`${built}/chasm-app`, "--print-webkit-helper"], { stderr: "null" });
+    // Beside given binaries, whose build may be gone.
+    const beside = `${built}/chasm-webkit`;
+    const helper = binaries ? { status: isExecutable(beside) ? 0 : 1, out: beside } :
+      await capture([`${built}/chasm-app`, "--print-webkit-helper"], { stderr: "null" });
     if (helper.status === 0) {
       await must(["cp", "--reflink=auto", helper.out, `${dir}/.chasm-webkit.new`]);
       await must(["mv", "-f", `${dir}/.chasm-webkit.new`, `${dir}/chasm-webkit`]);

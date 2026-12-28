@@ -12,6 +12,7 @@ Usage:
   scripts/demo-app trigger --state DIR CAUSE [SESSION]
   scripts/demo-app trigger --state DIR MOMENT
   scripts/demo-app trigger --state DIR inbox
+  scripts/demo-app trigger --state DIR review [undo] [CASE [N]]
   scripts/demo-app front --state DIR [--size WxH] [--visible|--active|--inactive]
   scripts/demo-app keys --state DIR KEY...
   scripts/demo-app move --state DIR X Y [cmd|shift|alt]
@@ -28,7 +29,6 @@ Usage:
   scripts/demo-app page --state DIR SESSION -- COMMAND [ARG...]
   scripts/demo-app cli --state DIR SESSION|none PATH -- ARG...
   scripts/demo-app drag --state DIR X Y X2 Y2 [hold]
-  scripts/demo-app press --state DIR X Y
   scripts/demo-app release --state DIR X Y
   scripts/demo-app paste --state DIR [--as-text] FILE
   scripts/demo-app drop --state DIR X Y FILE...
@@ -95,6 +95,20 @@ assigned, mentioned, draft, and passing, failing and pending checks) and
 the project scratch, which has no GitHub remote. The other projects keep
 open ones with nothing new; pull requests checked out in worktrees are
 never new.
+
+The showcase's #219 (fix/invoice-rounding) and the lab's #482
+(feature/login) have review threads, by people and bots. `trigger
+--state DIR review` lists them by number and says what is on. With a CASE
+it changes what GitHub says while the demo runs: a thread resolved,
+outdated, answered or new, 143 of them, a push, the pull request merged,
+others from the same branch, a new one or a fork, one that renames a file,
+the repository on GitHub
+Enterprise, and gh slow, signed out, offline, without access, rate limited
+or missing.
+`review help` lists the cases. `review undo CASE [N]` takes one back,
+`review undo all` every one. Each case is a file in DIR/fake/review/on, and
+DIR/fake/review/asked.log has a line for each time threads were read. In
+the showcase, git reaches bare repositories in DIR/github as GitHub.
 
 The agents scenario plays the native subagents prototype
 (scripts/demo/agents/): a project chasm whose ui-dialog-redesign
@@ -228,9 +242,9 @@ Options:
                chasm-app built with --features demo-capture, as --control
                builds it).
   --binaries DIR
-               With --local, use the binaries in DIR rather than build any,
-               and leave the leftover channels alone: such a demo touches
-               nothing but its own.
+               Use the binaries in DIR rather than build any, and leave the
+               leftover channels alone: such a demo touches nothing but its
+               own. For a routed demo, DIR is a directory on the worker.
   --control    Let the commands below drive the app, which then stays off
                the user's screen: its window is never shown (unless
                `front --visible`), it has no Dock icon and never takes
@@ -374,17 +388,14 @@ permission:
   page         Run `chasm browser COMMAND ARG...` as the agent of chat
                SESSION does, on the page beside it: snapshot, click, eval
                and the rest. A screenshot is left in the fixture's tmp.
-  cli          Run `chasm ARG...` in PATH under the fixture, as the agent of
-               chat SESSION does, or with none as a shell outside any agent.
+  cli          Run `chasm ARG...` in PATH, in full or from the fixture's
+               directory, as the agent of chat SESSION does, or with none as a shell outside any agent.
                It has ten minutes, as a merge waits its turn.
   drag         Move to X, Y, then press the left button, move to X2, Y2
                and release it there, with no frame between, as a quick
                flick does.
                With hold, the button stays down and the window draws
                the drag, for a shot of it; release lets it go at X, Y.
-  press        Move to X, Y and press the left button there, and keep it
-               down with the pointer still, as to hold a finger on a
-               device; move and release go on from there.
   paste        Paste FILE into the focused view as ⌘V would: an image by
                its extension, a video as Finder copies one, or else its
                text. With --as-text, as ⇧⌘V
@@ -410,7 +421,7 @@ permission:
   film         Click at X, Y, then draw frames offscreen for SECONDS, at 60 a
                second or as many as it manages, while everything goes on
                as it does. Each is saved to OUTDIR/MS.png, named by the
-               milliseconds since the click. Local demos only.
+               milliseconds since the click.
   back         Hide the window that front --visible showed.
 
 Without --state, closing the app (or Ctrl-C) does the same as `down` for

@@ -1,8 +1,11 @@
-// The showcase's stand-in for gh, and the pull requests and issues it
-// reports.
-import { readFileSync } from "node:fs";
+// The showcase's stand-ins for gh and GitHub, and the pull requests and
+// issues they report.
+import { readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { write } from "../setup";
+import { githubSsh, installReviews } from "../reviews/install";
+import { BOT_REVIEW, COMING, type Coming } from "../reviews/more";
+import { INVOICE_EXTRA, INVOICE_THREADS } from "../reviews/invoice";
+import { run, write, type Stage } from "../setup";
 import { asciiJson } from "../text";
 
 type Person = "mira" | "jun" | "sol";
@@ -131,10 +134,83 @@ const DONE: Record<string, [number: number, isPull: boolean, title: string, stat
   ],
 };
 
-/** Writes the stand-in to `path`: fake-gh.py with the tables, and `now` for
- * its time, in place of the names __PULLS__, __INBOX__, __DONE__ and
- * __NOW__. */
-export function fakeGh(path: string, now: number): void {
+const HOUR = 3_600_000;
+
+/** Makes a bare repository in DIR/github for each of `checkouts`, by its name
+ * on GitHub, which has main and the branches with pull requests, and puts
+ * the gh in that reports them. Git in the demo reaches them as GitHub.
+ * `unpushed` branches have that many commits more here. */
+export async function github(
+  stage: Stage, checkouts: Record<string, string>, unpushed: Record<string, number>, now: number,
+): Promise<void> {
+  const { fixture } = stage;
+  const git = (...args: string[]) => run(stage, ["git", ...args]);
+  for (const [repo, checkout] of Object.entries(checkouts)) {
+    const bare = `${fixture}/github/${repo}.git`;
+    await git("init", "-q", "--bare", "-b", "main", bare);
+    // As GitHub does.
+    await git("-C", bare, "config", "uploadpack.allowAnySHA1InWant", "true");
+    const pulls = Object.entries(PULLS[repo] ?? {});
+    const heads = pulls.map(([branch]) => `refs/heads/${branch}~${unpushed[branch] ?? 0}:refs/heads/${branch}`);
+    await git("-C", checkout, "push", "-q", bare, "main:main", ...heads);
+    for (const [branch, [number]] of pulls) {
+      await git("-C", bare, "symbolic-ref", `refs/pull/${number}/head`, `refs/heads/${branch}`);
+    }
+  }
+  const yard = "fernhill/yard-portal";
+  for (const pull of COMING) await comes(stage, yard, pull, now);
+  await git("config", "--global", "core.sshCommand", `'${githubSsh(fixture)}'`);
+  // So that a plain `git push` of a branch without an upstream works.
+  await git("config", "--global", "push.autoSetupRemote", "true");
+  tables(`${fixture}/bin/gh-tables`, now);
+  await installReviews(stage, {
+    viewer: "fernhill",
+    bots: ["coderabbitai", "chatgpt-codex-connector"],
+    repos: Object.fromEntries(
+      Object.entries(checkouts).map(([repo, path]) => [repo, path.slice(fixture.length + 1)]),
+    ),
+    remotes: Object.fromEntries(
+      [...Object.keys(checkouts), ...COMING.flatMap(({ fork }) => fork ?? [])].map((repo) => [repo, `github/${repo}.git`]),
+    ),
+    pulls: [...Object.entries(PULLS).flatMap(([repo, pulls]) =>
+      Object.entries(pulls).map(([branch, [number, title, state, draft, , author, days, { review, updated }]]) => ({
+        repo, number, title, branch, state, draft, author, review,
+        created: now - days * 24 * HOUR,
+        updated: now - updated * HOUR - 120_000,
+        ...(number === 219 && { threads: INVOICE_THREADS, extra: { ...INVOICE_EXTRA, review: BOT_REVIEW } }),
+      }))), ...COMING.map(({ commit: _, ...pull }) => ({
+      ...pull, repo: yard, state: "OPEN" as const, draft: false, review: null, created: now - HOUR, updated: now - 120_000,
+    }))],
+  }, now);
+  for (const repo of Object.keys(checkouts)) {
+    write(`${fixture}/github/${repo}.git/hooks/post-receive`, `#!/bin/sh\nexec '${fixture}/fake/review/gh.py' demo-pushed ${repo}\n`, 0o755);
+  }
+}
+
+/** Puts what `pull` needs in DIR/github: its commit, on its branch in `repo`
+ * or in the fork it is from, and its head in `repo`, as GitHub keeps it. */
+async function comes(stage: Stage, repo: string, { number, branch, fork, commit }: Coming, now: number): Promise<void> {
+  const git = (...args: string[]) => run(stage, ["git", ...args]);
+  const bare = (name: string) => `${stage.fixture}/github/${name}.git`;
+  if (fork) await git("clone", "-q", "--bare", "--single-branch", bare(repo), bare(fork));
+  if (commit) {
+    const work = `${stage.fixture}/github/work`;
+    await git("clone", "-q", bare(repo), work);
+    const text = readFileSync(`${work}/${commit.path}`, "utf8");
+    writeFileSync(`${work}/${commit.path}`, text.replace(commit.from, commit.to));
+    if (commit.renamed) await git("-C", work, "mv", commit.path, commit.renamed);
+    const date = `@${Math.floor(now / 1000) - 3600} +0000`;
+    await run(stage, ["git", "-C", work, "commit", "-qam", `for #${number}`], { GIT_AUTHOR_DATE: date, GIT_COMMITTER_DATE: date });
+    await git("-C", work, "push", "-q", bare(fork ?? repo), `HEAD:refs/heads/${branch}`);
+    if (fork) await git("-C", work, "push", "-q", bare(repo), `HEAD:refs/pull/${number}/head`);
+    rmSync(work, { recursive: true });
+  }
+  if (!fork) await git("-C", bare(repo), "symbolic-ref", `refs/pull/${number}/head`, `refs/heads/${branch}`);
+}
+
+/** Writes fake-gh.py to `path` with the tables, and `now` for its time, in
+ * place of the names __PULLS__, __INBOX__, __DONE__ and __NOW__. */
+function tables(path: string, now: number): void {
   const table = (value: unknown) => `'${asciiJson(value).replace(/[\\']/g, "\\$&")}'`;
   const values: Record<string, string> = { PULLS: table(PULLS), INBOX: table(INBOX), DONE: table(DONE), NOW: String(now) };
   const program = readFileSync(join(import.meta.dir, "fake-gh.py"), "utf8");

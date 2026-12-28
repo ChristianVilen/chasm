@@ -34,7 +34,6 @@ const ARGUMENTS: Record<Driving, [number, number]> = {
   click: [2, 4],
   scroll: [4, 4],
   drag: [4, 5],
-  press: [2, 2],
   release: [2, 2],
   "wait-id": [1, 1],
   "click-id": [1, 1],
@@ -105,7 +104,6 @@ export async function drive(command: Driving, options: Options): Promise<void> {
     case "relaunch":
       return control(`${command} ${args.join(" ")}`);
     case "drag":
-    case "press":
     case "release":
       if (!args.every((arg) => NUMBER.test(arg) || (command === "drag" && arg === "hold"))) usage();
       return ask(`${command} ${args.join(" ")}`);
@@ -219,15 +217,23 @@ export async function cli(options: Options): Promise<void> {
   if (!state || command.length < 1 || !ID.test(session)) usage();
   const demo = await open(options);
   if (session !== "none") demo.iso.push(`CHASM_SESSION=${session}`);
-  chdir(logical(`${demo.dir}/${path}`));
+  // In full too, as a shell or an agent in the demo prints it.
+  const inside = path === demo.dir || path.startsWith(`${demo.dir}/`);
+  if (path.startsWith("/") && !inside) die(`cli: ${path} isn't in the demo, ${demo.dir}`);
+  chdir(logical(inside ? path : `${demo.dir}/${path}`));
   await chasm(demo, command, { timeout: 600 });
 }
 
 export async function trigger(options: Options): Promise<void> {
   const { state, args } = options;
-  if (!state || args.length < 1 || args.length > 2) usage();
+  if (!state || args.length < 1 || args.length > (args[0] === "review" ? 4 : 2)) usage();
   const demo = await open(options);
   const cause = args[0]!;
+  if (cause === "review") {
+    const gh = `${demo.dir}/fake/review/gh.py`;
+    if (!isFile(gh)) die("trigger review requires a showcase or a lab");
+    return must(isolated(demo, [gh, "demo", ...args.slice(1)]));
+  }
   let target = args[1] ?? "";
   if (cause === "inbox") {
     if (args.length !== 1) die("trigger: inbox takes no session");

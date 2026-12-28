@@ -87,6 +87,23 @@ export function invoiceTotal(items: LineItem[], taxRate: number): number {
   publicRequestsPerMinute: 120,
 };
 `,
+  "docs/billing.md": `# Billing
+
+An invoice covers a calendar month and is sent on its last working day.
+
+## Lines
+
+Each machine on hire has a line: its days, and the price of a day.
+
+## Amounts
+
+Prices are without tax. The tax rate is that of the yard's country.
+Amounts on an invoice are exact.
+
+## Payment
+
+Invoices are due within 14 days.
+`,
 };
 
 export const BUOY = {
@@ -226,6 +243,14 @@ describe("invoiceTotal", () => {
 });
 `;
 
+/** The billing guide with a section that the pull request adds, and a later
+ * commit here takes out again. */
+const ROUNDED_GUIDE = YARD["docs/billing.md"]
+  .replace("\n## Payment", "\n## Rounding\n\nEach line is rounded to whole cents, and so is the total.\n\n## Payment");
+
+/** How many commits fix/invoice-rounding has that its pull request doesn't. */
+export const INVOICE_UNPUSHED = { "fix/invoice-rounding": 1 };
+
 const GPS_TEST = `use buoy_fw::gps::parse;
 
 #[test]
@@ -296,14 +321,15 @@ export async function repositories(stage: Stage, now: number): Promise<Repositor
     return repo;
   }
 
-  /** A worktree of `repo` on a new `branch`, with a commit and uncommitted
-   * changes `dirty`, where workmux puts it. */
+  /** A worktree of `repo` on a new `branch`, with a commit, one `later` and
+   * uncommitted changes `dirty`, where workmux puts it. */
   async function worktree(
-    repo: string, branch: string, { committed, dirty = {} }: { committed?: Commit; dirty?: Files } = {},
+    repo: string, branch: string, { committed, later, dirty = {} }: { committed?: Commit; later?: Commit; dirty?: Files } = {},
   ): Promise<string> {
     const path = `${repo}__worktrees/${basename(branch)}`;
     await git(repo, ["worktree", "add", "-q", "-b", branch, path]);
     if (committed) await commit(path, committed);
+    if (later) await commit(path, later);
     writeAll(path, dirty);
     return path;
   }
@@ -337,7 +363,20 @@ export async function repositories(stage: Stage, now: number): Promise<Repositor
       },
     }),
     invoice: await worktree(yard, "fix/invoice-rounding", {
-      dirty: { "src/billing/invoice.ts": ROUNDED_INVOICE, "src/billing/invoice.test.ts": INVOICE_TEST },
+      committed: {
+        files: {
+          "src/billing/invoice.ts": ROUNDED_INVOICE,
+          "src/billing/invoice.test.ts": INVOICE_TEST,
+          "docs/billing.md": ROUNDED_GUIDE,
+        },
+        message: "billing: round invoice totals to whole cents",
+        at: now - 5 * HOUR,
+      },
+      later: {
+        files: { "docs/billing.md": YARD["docs/billing.md"] },
+        message: "docs: leave the billing guide for its own change",
+        at: now - 30 * MIN,
+      },
     }),
     vite: await worktree(yard, "chore/upgrade-vite", {
       committed: {

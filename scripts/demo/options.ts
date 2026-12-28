@@ -7,7 +7,7 @@ import { NUMBER } from "./text";
 /** Commands that ask the app of a running demo for something. */
 const DRIVING = [
   "front", "keys", "move", "click", "scroll", "wait-id", "click-id", "opened", "port-menus", "revealed", "edited",
-  "clipboard", "refer", "close", "reopen", "windows", "update", "relaunch", "drag", "press", "release", "paste", "drop", "pick",
+  "clipboard", "refer", "close", "reopen", "windows", "update", "relaunch", "drag", "release", "paste", "drop", "pick",
   "shot", "frames", "film", "back", "device",
 ] as const;
 const OTHERS = [
@@ -49,7 +49,8 @@ export interface Options {
   clock: string;
   scenes: string;
   leaving: string;
-  /** Where the binaries are, if not in the checkout's target/debug. */
+  /** Where the binaries are on the machine the demo runs on, if not in the
+   * checkout's target/debug. */
   binaries: string;
   story: string;
   every: string;
@@ -150,7 +151,7 @@ function valid(o: Options): boolean {
     (!(o.visible || o.active || o.inactive) || command === "front") &&
     Number(o.visible) + Number(o.active) + Number(o.inactive) <= 1 &&
     (o.leaving === "" || command === "reap") &&
-    (o.binaries === "" || (command === "run" && o.local)) &&
+    (o.binaries === "" || command === "run") &&
     (!o.dryRun || command === "down" || command === "reap") &&
     (!routing || command === "run") &&
     !(o.remote && (o.local || o.foreground)) &&

@@ -39,25 +39,70 @@ interface CodexTurn {
   prompt: string;
   intro: string;
   command: string;
-  /** What the command prints and the reply after it, or none to wait for the
-   * command's approval instead. */
-  ran?: { output: string; final: string };
+  /** What the command prints and the reply after it. */
+  ran: { output: string; final: string };
+  /** Asks to run the command first, and stays to answer later prompts. */
+  asks?: true;
+}
+
+/** How many prompts a Codex that stays answers. */
+const ANSWERS = 40;
+
+/** The answers to what the app may ask of a Codex that waits: its tools'
+ * status, and to stop, which it does by going on. */
+const MEANWHILE = { "mcpServerStatus/list": { data: [] }, "turn/interrupt": {} };
+
+/** Steps that answer the next prompts of `thread`, whatever they say. While
+ * they wait, requests named in `respond` get the results it has. */
+function answers(thread: string, respond: Record<string, unknown> = {}): Step[] {
+  return Array.from({ length: ANSWERS }, (_, n): Step[] => {
+    const turn = Bun.randomUUIDv5(`turn:${thread}:${n}`, "url");
+    const started = { id: turn, status: "inProgress", items: [], error: null };
+    const out = (method: string, params: Step): Step => ({ dir: "out", msg: { method, params: { threadId: thread, ...params } } });
+    const item = (text: string) => ({ type: "agentMessage", id: `msg_${turn}`, text, phase: "final_answer" });
+    const text = "I've read it and will look at each place.";
+    return [
+      {
+        dir: "in", msg: { id: `answer-${n}`, method: "turn/start", params: { threadId: thread, input: [] } },
+        respond: { ...MEANWHILE, ...respond },
+      },
+      { dir: "out", msg: { id: `answer-${n}`, result: { turn: started } } },
+      out("turn/started", { turn: started }),
+      out("item/started", { turnId: turn, item: item("") }),
+      out("item/agentMessage/delta", { turnId: turn, itemId: `msg_${turn}`, delta: text }),
+      out("item/completed", { turnId: turn, item: item(text) }),
+      out("thread/status/changed", { status: { type: "idle" } }),
+      out("turn/completed", { turn: { ...started, status: "completed" } }),
+    ];
+  }).flat();
+}
+
+/** A Codex for any chat in `cwd` that has no script of its own: a new one,
+ * or the one that `codex` left there, resumed. */
+export function anyCodex(home: string, cwd: string): string {
+  const { thread, steps } = opened(home, cwd);
+  const result = steps[11].msg.result;
+  return script([...steps.slice(0, 10), ...answers(thread, { "thread/start": result, "thread/resume": result })]);
+}
+
+/** The recording's steps up to its open thread, which is `cwd`'s own. */
+function opened(home: string, cwd: string): { thread: string; steps: Step[] } {
+  // The same in every fixture.
+  const thread = Bun.randomUUIDv5(`codex:${basename(cwd)}`, "url");
+  const steps = recording("chasm-codex/fixtures/tool-approval.ndjson").map((step) => JSON.parse(
+    JSON.stringify(replaced(step, ["/home/u/.codex", `${home}/.codex`], ["01a24def-bd19-7ba1-b239-cfdfe316bbf7", thread]))
+      .replaceAll('"/w"', () => JSON.stringify(cwd)),
+  ));
+  return { thread, steps };
 }
 
 /** A Codex turn that runs a command, then exits. */
-export function codex(home: string, cwd: string, { prompt, intro, command, ran }: CodexTurn): string {
-  const recorded = recording("chasm-codex/fixtures/tool-approval.ndjson");
-  // Each session its own thread, the same in every fixture.
-  const thread = Bun.randomUUIDv5(`codex:${basename(cwd)}`, "url");
-  const step = (i: number): Step => replaced(
-    recorded[i], ["/home/u/.codex", `${home}/.codex`], ["01a24def-bd19-7ba1-b239-cfdfe316bbf7", thread],
-    [recorded[13].msg.params.input[0].text, prompt],
-  );
-  const inCwd = (step: Step): Step =>
-    JSON.parse(JSON.stringify(step).replaceAll('"/w"', () => JSON.stringify(cwd)));
+export function codex(home: string, cwd: string, { prompt, intro, command, ran, asks }: CodexTurn): string {
+  const { thread, steps: recorded } = opened(home, cwd);
+  const step = (i: number): Step => replaced(recorded[i], [recorded[13].msg.params.input[0].text, prompt]);
   /** A step about the command. */
   const run = (i: number): Step =>
-    inCwd(replaced(step(i), ["/bin/zsh -lc 'touch b.txt'", `/bin/zsh -lc '${command}'`], ["touch b.txt", command]));
+    replaced(step(i), ["/bin/zsh -lc 'touch b.txt'", `/bin/zsh -lc '${command}'`], ["touch b.txt", command]);
 
   /** A message streamed from step `start` on and completed by `end`. */
   function message(start: number, end: number, text: string): Step[] {
@@ -74,9 +119,9 @@ export function codex(home: string, cwd: string, { prompt, intro, command, ran }
   }
 
   const steps: Step[] = [];
-  for (let i = 0; i < 20; i++) if (i !== 14) steps.push(inCwd(step(i)));
+  for (let i = 0; i < 20; i++) if (i !== 14) steps.push(step(i));
   steps.push(...message(20, 34, intro), step(36));
-  if (!ran) {
+  if (asks) {
     const request = run(40);
     const argv = command.split(" ");
     request.msg.params.reason = "Running the tests needs network access to fetch the test browsers. Allow it?";
@@ -86,15 +131,15 @@ export function codex(home: string, cwd: string, { prompt, intro, command, ran }
     ];
     steps.push(run(38), run(39), request, {
       // The active chat polls MCP status independently of the approval.
-      dir: "in", msg: { id: request.msg.id, result: {} }, respond: { "mcpServerStatus/list": { data: [] } },
-    }, step(42), EXIT);
-    return script(steps);
+      dir: "in", msg: { id: request.msg.id, result: {} }, respond: MEANWHILE,
+    }, step(42), step(43));
   }
   const done = run(44);
   done.msg.params.item.aggregatedOutput = ran.output;
   const end = step(53);
   end.msg.params.turn.items[0].text = ran.final;
-  steps.push(run(39), done, step(45), ...message(46, 49, ran.final), step(50), step(51), step(52), end, EXIT);
+  if (!asks) steps.push(run(39));
+  steps.push(done, step(45), ...message(46, 49, ran.final), step(50), step(51), step(52), end, ...(asks ? answers(thread) : [EXIT]));
   return script(steps);
 }
 

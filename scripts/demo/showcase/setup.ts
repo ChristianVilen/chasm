@@ -19,13 +19,13 @@ import { ctl, homeConfig, newSession, setClock, waitExit, waitFor, write, writeR
 import { pause } from "../signals";
 import { asciiJson, basename } from "../text";
 import {
-  FIFO_PROMPT, GPS_PROMPT, gpsNoise, motionFifo, PASSKEY_PROMPT, passkeys, RATE_LIMIT_PROMPTS, rateLimits,
+  deaf, FIFO_PROMPT, GPS_PROMPT, gpsNoise, motionFifo, PASSKEY_PROMPT, passkeys, RATE_LIMIT_PROMPTS, rateLimits,
   SLEEP_PROMPT, sleepCurrent,
 } from "./claude-sessions";
-import { fakeGh } from "./gh";
+import { github } from "./gh";
 import { pastSessions } from "./past";
-import { agy, codex, pi } from "./recordings";
-import { repositories } from "./repositories";
+import { agy, anyCodex, codex, pi } from "./recordings";
+import { INVOICE_UNPUSHED, repositories } from "./repositories";
 import { terminals } from "./terminals";
 
 const MIN = 60_000;
@@ -88,7 +88,7 @@ export async function setUp(fixture: string, clock: "frozen" | "live"): Promise<
   terminals(home);
   const { yard, buoy, trail, worktrees } = await repositories(stage, now);
   const repos = [yard, buoy, trail];
-  fakeGh(`${fixture}/bin/gh`, now);
+  await github(stage, Object.fromEntries(repos.map((path) => [`fernhill/${basename(path)}`, path])), INVOICE_UNPUSHED, now);
   pastSessions(home, new Map([...repos, ...Object.values(worktrees)].map((path) => [basename(path), path])), now);
   for (const harness of HARNESSES) {
     write(
@@ -140,8 +140,14 @@ export async function setUp(fixture: string, clock: "frozen" | "live"): Promise<
     }
   }
 
-  // Over: recorded runs, oldest first.
   const { huts, fifo, vite, gps, packets, invoice, passkey } = worktrees;
+  // Chats started or continued by hand answer whatever they are told.
+  write(`${fake("claude")}/script-default`, "### respond\n");
+  // For whoever copies it to script-N, for the Nth process.
+  write(`${fake("claude")}/script-deaf`, deaf(invoice));
+  write(`${fake("codex")}/script-default`, anyCodex(home, invoice));
+
+  // Over: recorded runs, oldest first.
   const hutsPrompt = "Mark the huts that stay open in winter";
   await record("the winter huts session", huts, "pi", pi(home, huts, {
     title: "winter-huts",
@@ -210,6 +216,11 @@ export async function setUp(fixture: string, clock: "frozen" | "live"): Promise<
     prompt: invoicePrompt,
     intro: "I'll round each line and the total to whole cents, then run the billing tests.",
     command: "npm test -- billing",
+    ran: {
+      output: "✓ src/billing/invoice.test.ts (2 tests) 4ms\n\nTest Files  1 passed (1)\n     Tests  2 passed (2)\n",
+      final: "Each line and the total are rounded to whole cents now, half away from zero, and the billing tests pass.",
+    },
+    asks: true,
   }), { ago: 4 * MIN, text: invoicePrompt });
   await blocked(approval, "the approval");
   const stream = await play(passkey, "claude", passkeys(passkey), { ago: 2 * MIN, text: PASSKEY_PROMPT });

@@ -1,7 +1,8 @@
 #!/usr/bin/python3 -I
-# The demo's gh: answers chasmd's pull request and inbox queries, and its
-# lookups of an item by number or title, from fixed tables, and nothing else.
-import json, re, sys, time
+# The demo's gh for all but review threads, which reviews/gh.py in front of it
+# answers: chasmd's pull request and inbox queries, and its lookups of an item
+# by number or title, from fixed tables, and nothing else.
+import json, re, subprocess, sys, time
 from pathlib import Path
 PULLS = json.loads(__PULLS__)
 INBOX = json.loads(__INBOX__)
@@ -19,6 +20,12 @@ for i, a in enumerate(args):
 query = vars.get("query", "")
 def at(seconds_ago):
     return time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(NOW // 1000 - seconds_ago))
+def head(repo, branch):
+    """The branch's commit on GitHub, for which a bare repository stands."""
+    where = FAKE.parent / "github" / f"{repo}.git"
+    done = subprocess.run(["git", "-C", str(where), "rev-parse", "-q", "--verify", f"refs/heads/{branch}"],
+                          stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, encoding="utf-8")
+    return done.stdout.strip() or "0" * 40
 def node(repo, branch, n, title, state, draft, checks, author, days, more):
     url = f"https://github.com/{repo}/pull/{n}"
     contexts = [{"__typename": "CheckRun", "name": name, "status": status, "conclusion": conclusion,
@@ -31,6 +38,7 @@ def node(repo, branch, n, title, state, draft, checks, author, days, more):
             "mergeable": more["mergeable"],
             "createdAt": at(days * 86400), "updatedAt": at(more["updated"] * 3600 + 120),
             "author": {"login": author}, "headRefName": branch, "baseRefName": "main",
+            "headRefOid": head(repo, branch),
             "baseRepository": {"nameWithOwner": repo},
             "headRepository": {"nameWithOwner": repo},
             "statusCheckRollup": {"state": checks, "contexts": {"nodes": contexts}},

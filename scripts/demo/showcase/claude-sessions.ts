@@ -369,3 +369,15 @@ export function motionFifo(cwd: string): string {
   c.directive("exit 0");
   return String(c);
 }
+
+/** A Claude in `cwd` that answers one prompt and then takes no more: what is
+ * sent to it next fails, though its process lives on. */
+export function deaf(cwd: string): string {
+  const c = new Script(cwd, "9d0b5f7e-6c21-4a3d-b8f4-2e7c1a9d5b36");
+  c.prompt("Look at the invoice totals");
+  c.text("They look right to me.");
+  c.end();
+  c.directive("close-stdin");
+  c.directive("hang");
+  return c.toString();
+}

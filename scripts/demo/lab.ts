@@ -10,6 +10,8 @@ import { home } from "./fixture";
 import { writeHistory } from "./history";
 import { die, exit } from "./output";
 import { capture, must } from "./proc";
+import { installReviews } from "./reviews/install";
+import { LOGIN_CODE, LOGIN_FILE, labPulls } from "./reviews/login";
 import { appears, write, writeRecord } from "./setup";
 import { basename, quote, values } from "./text";
 
@@ -114,7 +116,8 @@ export function prepareLab(fixture: string): Lab {
   env.PI_CODING_AGENT_DIR = `${fixture}/history/pi`;
   env.CODEX_HOME = `${fixture}/history/codex`;
   env.CHASM_AGY_STORE = `${fixture}/history/agy`;
-  delete env.CHASM_GH_BIN;
+  // By its path, so that none on the system stands in when it is away.
+  env.CHASM_GH_BIN = `${fixture}/bin/gh`;
 
   return {
     setUp: () => setUp(fixture, fake, fakeAgy),
@@ -168,11 +171,14 @@ async function repositories(fixture: string): Promise<void> {
     git(repo, "worktree", "add", "-q", "-b", branch, `${fixture}/${name}`);
   await git(acme, "remote", "add", "origin", "git@github.com:acme/acme.git");
   // Answers chasmd's pull request queries about acme's branches.
-  writeExecutable(`${fixture}/bin/gh`, [
+  writeExecutable(`${fixture}/bin/gh-tables`, [
     `fixture=${quote(fixture)}`,
     readFileSync(join(import.meta.dir, "fake-gh"), "utf8").trimEnd(),
   ]);
   await worktree(acme, "feature/login", "acme-login");
+  write(`${fixture}/acme-login/${LOGIN_FILE}`, LOGIN_CODE);
+  await git(`${fixture}/acme-login`, "add", LOGIN_FILE);
+  await git(`${fixture}/acme-login`, "commit", "-q", "-m", "add the login form's fields");
   await worktree(acme, "fix/sidebar", "acme-sidebar");
   await worktree(acme, "chore/jobs", "acme-jobs");
   await worktree(acme, "fix/flaky", "acme-flaky");
@@ -180,6 +186,11 @@ async function repositories(fixture: string): Promise<void> {
   for (const name of ["docs", "deps", "ci", "perf", "i18n", "cleanup"]) {
     await worktree(acme, `quiet/${name}`, `acme-${name}`);
   }
+  const now = Date.now();
+  await installReviews(
+    { fixture, env }, { viewer: "jun", bots: ["coderabbitai", "chatgpt-codex-connector"], repos: { "acme/acme": "acme" }, pulls: labPulls(now) },
+    now,
+  );
   for (const cause of CAUSES) await worktree(beacon, `cause/${cause}`, `beacon-${cause}`);
   await worktree(atlas, "feature/forms", "atlas-forms");
   await worktree(atlas, "chore/ask", "atlas-ask");

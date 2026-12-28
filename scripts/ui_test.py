@@ -403,8 +403,10 @@ exit 125
         self.assertEqual((result.returncode, result.stdout), (1, ""), result.stderr)
         self.assertIn("no chasmd in", result.stderr)
         self.assertTrue(leftover.exists())
-        # A routed demo couldn't take them along.
-        self.assertEqual(up("--binaries", given).returncode, 2)
+        # Only `up` starts any.
+        down = subprocess.run([demo, "down", "--state", self.out / "state", "--binaries", given], env=env,
+                              capture_output=True, timeout=30)
+        self.assertEqual(down.returncode, 2)
 
     @unittest.skipUnless(os.uname().sysname == "Darwin", "Linux has demo_linux.py for it")
     def test_demo_teardown_outlives_its_terminal(self):

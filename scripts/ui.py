@@ -142,7 +142,7 @@ class UI:
 
     def demo(self, action, *args):
         require(action in ("front", "scene", "undo-scene", "keys", "move", "click", "scroll",
-                           "wait-id", "click-id", "opened", "browser", "page", "drag", "press", "release",
+                           "wait-id", "click-id", "opened", "browser", "page", "drag", "release",
                            "back"),
                 "unsupported demo command")
         # Deltas may be negative, so scroll's come after --, as page's command does.

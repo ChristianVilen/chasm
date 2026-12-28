@@ -1,6 +1,8 @@
 #!/bin/zsh -f
 # The demo's terminal shell: plays the scripted command of its worktree,
-# then is an interactive zsh with a plain prompt and no history.
+# then is an interactive zsh with a plain prompt and no history. A command
+# it is given, as a popup's, just runs.
+[[ $1 == -c ]] && exec /bin/zsh -f "$@"
 here=${PWD:t}
 script=$HOME/.demo-terminals/$here
 if [[ -f $script.cmd ]]; then

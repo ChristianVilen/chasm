@@ -70,6 +70,8 @@ async function showcase(fixture: string, options: Options): Promise<void> {
     CODEX_HOME: `${home()}/.codex`,
     PI_CODING_AGENT_DIR: `${home()}/.pi/agent`,
     CHASM_AGY_STORE: `${home()}/.agy`,
+    // By its path, so that none on the system stands in when it is away.
+    CHASM_GH_BIN: `${fixture}/bin/gh`,
     // Its sessions keep the titles their prompts give them.
     CHASM_TITLE_BIN: "",
   });

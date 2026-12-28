@@ -1,5 +1,6 @@
-# The body of the lab's fake gh, which lab.ts writes after a line that sets
-# `fixture`. It answers chasmd's questions about acme's pull requests: those
+# The body of the lab's gh for all but review threads, which reviews/gh.py in
+# front of it answers. lab.ts writes it after a line that sets `fixture`. It
+# answers chasmd's questions about acme's pull requests: those
 # of its branches, and the open ones for a new worktree's From PR tab. The
 # tab's questions name their repository as o= and n=.
 owner='' name='' query=''
@@ -60,10 +61,11 @@ pr() {
     *) return ;;
   esac
   # Its head is the branch's commit in the fixture, so it was merged as is.
-  local head
+  local head updated
+  updated="$(TZ=UTC git -C "$fixture/acme" log -1 --date=format-local:%Y-%m-%dT%H:%M:%SZ --format=%cd "refs/heads/$1" -- 2>/dev/null)"
   head="$(git -C "$fixture/acme" rev-parse -q --verify "refs/heads/$1^{commit}" 2>/dev/null)"
-  printf '{"number":%s,"url":"https://github.com/acme/acme/pull/%s","state":"%s","isDraft":%s,"reviewDecision":null,"headRefOid":"%s","baseRefName":"main","headRepository":{"nameWithOwner":"acme/acme"},"baseRepository":{"nameWithOwner":"acme/acme"},"statusCheckRollup":%s}' \
-    "$n" "$n" "$s" "$d" "$head" "$c"
+  printf '{"number":%s,"url":"https://github.com/acme/acme/pull/%s","state":"%s","isDraft":%s,"reviewDecision":null,"headRefOid":"%s","updatedAt":"%s","baseRefName":"main","headRepository":{"nameWithOwner":"acme/acme"},"baseRepository":{"nameWithOwner":"acme/acme"},"statusCheckRollup":%s}' \
+    "$n" "$n" "$s" "$d" "$head" "$updated" "$c"
 }
 [[ "$1 $2" == "api graphql" ]] || { echo "fake gh: only api graphql" >&2; exit 1; }
 [[ "$*" != *"viewer{login}"* ]] || { echo "fake gh: no inbox" >&2; exit 1; }
