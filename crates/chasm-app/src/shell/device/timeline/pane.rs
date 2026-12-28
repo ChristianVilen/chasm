@@ -21,7 +21,7 @@ use super::super::link::Target;
 use super::super::rim::Seen;
 use super::super::{DeviceEvent, DevicePane};
 use super::axis::{Axis, Laid};
-use super::band::{Columns, Room, Tick};
+use super::band::{Columns, Mark, Room, Tick};
 use super::clip::Clip;
 use super::playback::{Past, Playback};
 use super::reader::{Found, LogRow, Logs, Reader};
@@ -242,22 +242,23 @@ impl Timeline {
 
     fn moment_near(&self, x: Pixels) -> Option<u64> {
         let (laid, along) = self.laid_at(x)?;
-        let place = |m: &Moment| (laid.place(m.t) - along).abs();
-        // Trouble is what most look for.
-        let of = |trouble: bool| {
-            (self.story.moments.iter())
-                .filter(|m| m.what != What::Screen)
-                .filter(|m| (m.is_trouble() || m.failed()) == trouble)
-                .map(|m| (place(m), m))
-                // Of those in one place the one whose colour shows there.
-                .min_by(|(a, m), (b, n)| {
-                    let above = |m: &Moment| std::cmp::Reverse((Tick::of(m), m.t));
-                    a.total_cmp(b).then_with(|| above(m).cmp(&above(n)))
-                })
-                .filter(|(away, _)| *away <= SNAP)
-                .map(|(away, m)| (away, m.t))
-        };
-        of(true).or_else(|| of(false)).map(|(_, t)| t)
+        let wide = self.track.get()?.size.width.into();
+        let marks = Mark::all(&self.story, &laid, wide);
+        // Trouble is what most look for, then what shows on the track.
+        let marked = [Tick::Failed, Tick::Done].into_iter().find_map(|tick| {
+            (marks.iter())
+                .filter(|mark| mark.tick == tick && mark.away(along) <= SNAP)
+                .min_by(|a, b| a.away(along).total_cmp(&b.away(along)))
+        });
+        if let Some(mark) = marked {
+            return Some(mark.t);
+        }
+        (self.story.moments.iter())
+            .filter(|m| m.what != What::Screen && Tick::of(m) == Tick::None)
+            .map(|m| ((laid.place(m.t) - along).abs(), m.t))
+            .filter(|(away, _)| *away <= SNAP)
+            .min_by(|(a, _), (b, _)| a.total_cmp(b))
+            .map(|(_, t)| t)
     }
 
     /// Moves the stretch on show so that `t` is in it.

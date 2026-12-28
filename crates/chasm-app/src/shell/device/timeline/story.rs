@@ -211,6 +211,14 @@ impl Why {
         }
     }
 
+    /// The same in the fewest words, without the reason.
+    pub fn brief(&self) -> &'static str {
+        match self {
+            Why::Deleted => "Deleted",
+            _ => "Not recorded",
+        }
+    }
+
     /// Whether the picture was left out on purpose. None is shown for such
     /// a time, whatever the files have.
     pub fn is_kept_out(&self) -> bool {
