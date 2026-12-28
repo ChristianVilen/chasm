@@ -3,8 +3,9 @@
 //!
 //! These go as [`ctl::Request::Device`](crate::ctl::Request::Device) and
 //! are never stored, as an [`Action`](crate::Action) and its result are:
-//! what is typed may be a secret, and a repeated input is another input. An
-//! answer that doesn't arrive leaves open whether the device was acted on.
+//! what is typed may be a secret, and a repeated input is another input. Only
+//! how an app was launched last is kept, to launch it so again. An answer
+//! that doesn't arrive leaves open whether the device was acted on.
 //!
 //! Text from the device in a [`DeviceReport`] is free of control characters
 //! and of limited length. It is what an app says, never what Chasm does.

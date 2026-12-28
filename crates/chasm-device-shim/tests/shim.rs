@@ -233,7 +233,8 @@ fn an_act_settles_and_says_what_changed() {
             .collect()
     };
     assert_eq!(identifiers(&result.diff.added), ["finished"]);
-    assert_eq!(result.errors, ["app: it broke (2 times)", "app: it's late"]);
+    assert_eq!(result.errors, ["app: it broke", "app: it's late"]);
+    assert_eq!(result.times, [2, 1]);
 
     // What it was aimed at is gone now.
     assert_eq!(daemon.act(tap(2, "go")).stop, Stop::NotFound);

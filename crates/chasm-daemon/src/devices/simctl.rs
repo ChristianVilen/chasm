@@ -370,14 +370,19 @@ fn contained(apps: &BTreeMap<String, App>, home: &Path, on_disk: &[PathBuf]) -> 
     found
 }
 
+/// Opens a database of iOS's, which may be at it.
+fn database(path: &Path, access: OpenFlags) -> rusqlite::Result<Connection> {
+    let db = Connection::open_with_flags(path, access | OpenFlags::SQLITE_OPEN_NO_MUTEX)?;
+    db.busy_timeout(Duration::from_secs(2))?;
+    Ok(db)
+}
+
 /// Has iOS take `bundle` as allowed all photos, once `simctl` has recorded
 /// that it is. Version 1 of that record is from before an app could be
 /// allowed some photos only: with it iOS 26 still has the app ask, and
 /// `simctl` writes it there.
 fn all_photos(records: &Path, bundle: &str) -> rusqlite::Result<()> {
-    let flags = OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NO_MUTEX;
-    let db = Connection::open_with_flags(records, flags)?;
-    db.busy_timeout(Duration::from_secs(2))?;
+    let db = database(records, OpenFlags::SQLITE_OPEN_READ_WRITE)?;
     let update = "UPDATE access SET auth_version = 2 \
                   WHERE service = 'kTCCServicePhotos' AND client = ?1 AND auth_version = 1";
     db.execute(update, [bundle])?;
@@ -389,9 +394,7 @@ fn all_photos(records: &Path, bundle: &str) -> rusqlite::Result<()> {
 /// What iOS has recorded of `bundle`, by its name of the service: the value
 /// and the version of the record. `None` if that can't be read.
 fn tcc(records: &Path, bundle: &str) -> Option<HashMap<String, (i64, i64)>> {
-    let flags = OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX;
-    let db = Connection::open_with_flags(records, flags).ok()?;
-    db.busy_timeout(Duration::from_secs(2)).ok()?;
+    let db = database(records, OpenFlags::SQLITE_OPEN_READ_ONLY).ok()?;
     let select = "SELECT service, auth_value, auth_version FROM access WHERE client = ?1";
     let mut select = db.prepare(select).ok()?;
     let rows = select.query_map([bundle], |r| Ok((r.get(0)?, (r.get(1)?, r.get(2)?))));
@@ -580,11 +583,16 @@ pub(crate) fn device_set(data: &Path) -> PathBuf {
     }
 }
 
-fn bundle_id(app: &Path) -> Result<String, SimError> {
+/// What an app's `Info.plist` has under `key`.
+fn info(app: &Path, key: &str, format: &str) -> Result<Vec<u8>, SimError> {
     let mut cmd = Command::new("/usr/bin/plutil");
-    cmd.args(["-extract", "CFBundleIdentifier", "raw", "-o", "-"])
+    cmd.args(["-extract", key, format, "-o", "-"])
         .arg(app.join("Info.plist"));
-    let id = finish(cmd, "read the app's Info.plist", LIMIT, None)
+    finish(cmd, "read the app's Info.plist", LIMIT, None)
+}
+
+fn bundle_id(app: &Path) -> Result<String, SimError> {
+    let id = info(app, "CFBundleIdentifier", "raw")
         .map_err(|_| SimError::Failed(format!("{} isn't an app bundle", app.display())))?;
     Ok(String::from_utf8_lossy(&id).trim().to_owned())
 }
@@ -879,9 +887,8 @@ impl Simulators for Simctl {
             }
             .map_err(failed)?;
         }
-        let flags = OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NO_MUTEX;
-        let db = Connection::open_with_flags(library, flags).map_err(failed)?;
-        db.busy_timeout(Duration::from_secs(2)).map_err(failed)?;
+        let library = database(&library, OpenFlags::SQLITE_OPEN_READ_WRITE);
+        let db = library.map_err(failed)?;
         let update = "UPDATE ZGLOBALKEYVALUE SET ZINTEGERVALUE = 1 WHERE ZKEY = ?1";
         db.execute(update, [SCANNED]).map(drop).map_err(failed)
     }
@@ -1135,12 +1142,7 @@ impl Simulators for Simctl {
     }
 
     fn declares(&self, app: &Path, keys: &[&str]) -> bool {
-        keys.iter().any(|key| {
-            let mut cmd = Command::new("/usr/bin/plutil");
-            cmd.args(["-extract", key, "raw", "-o", "-"])
-                .arg(app.join("Info.plist"));
-            finish(cmd, "read the app's Info.plist", LIMIT, None).is_ok()
-        })
+        keys.iter().any(|key| info(app, key, "raw").is_ok())
     }
 
     fn opens(&self, app: &Path, scheme: &str) -> bool {
@@ -1149,11 +1151,8 @@ impl Simulators for Simctl {
             #[serde(rename = "CFBundleURLSchemes", default)]
             schemes: Vec<String>,
         }
-        let mut cmd = Command::new("/usr/bin/plutil");
-        cmd.args(["-extract", "CFBundleURLTypes", "json", "-o", "-"])
-            .arg(app.join("Info.plist"));
-        let told = finish(cmd, "read the app's Info.plist", LIMIT, None).ok();
-        let links: Vec<Links> = told
+        let links: Vec<Links> = info(app, "CFBundleURLTypes", "json")
+            .ok()
             .and_then(|told| serde_json::from_slice(&told).ok())
             .unwrap_or_default();
         (links.iter().flat_map(|l| &l.schemes)).any(|s| s.eq_ignore_ascii_case(scheme))
@@ -1267,8 +1266,7 @@ const SCANNED: &str = "ImportedFileSystemAssets";
 
 /// What a library that iOS has renewed says under [`SCANNED`].
 fn scanned(library: &Path) -> Option<i64> {
-    let flags = OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX;
-    let db = Connection::open_with_flags(library, flags).ok()?;
+    let db = database(library, OpenFlags::SQLITE_OPEN_READ_ONLY).ok()?;
     let get = "SELECT ZINTEGERVALUE FROM ZGLOBALKEYVALUE WHERE ZKEY = ?1";
     db.query_row(get, [SCANNED], |r| r.get(0)).ok()
 }
@@ -1282,8 +1280,7 @@ fn awaits_scan(library: &Path) -> bool {
 /// Whether the library has each photo and video whose file is there. One that
 /// was cut off as it was added may be a file only.
 fn lists_all(library: &Path) -> Result<bool, SimError> {
-    let flags = OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX;
-    let db = Connection::open_with_flags(library, flags).map_err(failed)?;
+    let db = database(library, OpenFlags::SQLITE_OPEN_READ_ONLY).map_err(failed)?;
     let get = "SELECT ZDIRECTORY || '/' || ZFILENAME FROM ZASSET \
                WHERE ZDIRECTORY IS NOT NULL AND ZFILENAME IS NOT NULL";
     let mut get = db.prepare(get).map_err(failed)?;
@@ -1323,9 +1320,7 @@ fn photos_named(library: &Path, names: &[String]) -> Option<Vec<u64>> {
     if !library.exists() {
         return Some(vec![0; names.len()]);
     }
-    let flags = OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX;
-    let db = Connection::open_with_flags(library, flags).ok()?;
-    db.busy_timeout(Duration::from_secs(2)).ok()?;
+    let db = database(library, OpenFlags::SQLITE_OPEN_READ_ONLY).ok()?;
     // A device begins with a library of an older make, whose table has
     // another name, and renews it when it first uses it.
     let mut count = ["ZASSET", "ZGENERICASSET"].iter().find_map(|assets| {

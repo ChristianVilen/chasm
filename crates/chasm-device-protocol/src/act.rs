@@ -3,7 +3,7 @@
 
 use serde::{Deserialize, Serialize};
 
-use crate::bound::{LIST_BYTES, MAX_DETAIL, clip_to};
+use crate::bound::LIST_BYTES;
 use crate::{
     Actor, Button, Edge, ElementRef, Mods, Node, Orientation, Point, TypedText, Unseen, clip,
     is_default,
@@ -226,13 +226,10 @@ pub struct ActionResult {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub noisy: Vec<ElementRef>,
     /// Crashes and logged errors since the action began, the first of them,
-    /// each once as [`count_errors`] has it.
-    /// Of one that came again the text ends with how often, as in `it broke
-    /// (3 times)`; read them with [`ActionResult::counted`].
+    /// each once.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub errors: Vec<String>,
-    /// How many times each of them came. Empty from a build that told it in
-    /// the text alone.
+    /// How many times each of them came. Not every shim counts.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub times: Vec<u32>,
 }
@@ -242,15 +239,6 @@ pub struct ActionResult {
 pub struct Counted {
     pub text: String,
     pub times: u32,
-}
-
-impl Counted {
-    fn suffix(&self) -> String {
-        match self.times {
-            1 => String::new(),
-            times => format!(" ({times} times)"),
-        }
-    }
 }
 
 impl ActionResult {
@@ -271,27 +259,13 @@ impl ActionResult {
     }
 
     pub fn counted(&self) -> Vec<Counted> {
-        let known = self.times.len() == self.errors.len();
-        let each = self.errors.iter().enumerate().map(|(i, error)| {
-            if !known {
-                return counted(error);
-            }
-            let mut counted = Counted {
-                text: error.clone(),
-                times: self.times[i],
-            };
-            if let Some(text) = error.strip_suffix(&counted.suffix()) {
-                counted.text = text.to_owned();
-            }
-            counted
-        });
-        each.collect()
+        let times = self.times.iter().copied().chain(std::iter::repeat(1));
+        let each = self.errors.iter().cloned().zip(times);
+        each.map(|(text, times)| Counted { text, times }).collect()
     }
 
     pub fn set_errors(&mut self, errors: Vec<Counted>) {
-        self.times = errors.iter().map(|e| e.times).collect();
-        let told = errors.iter().map(|e| format!("{}{}", e.text, e.suffix()));
-        self.errors = told.collect();
+        (self.errors, self.times) = errors.into_iter().map(|e| (e.text, e.times)).unzip();
     }
 
     /// Adds those of another action.
@@ -309,13 +283,9 @@ impl ActionResult {
         Unseen::bound(&mut self.unseen);
         self.noisy.truncate(MAX_LISTED);
         self.noisy.iter_mut().for_each(ElementRef::clip);
-        let mut errors = self.counted();
-        errors.truncate(MAX_LISTED);
-        for error in &mut errors {
-            let max = MAX_DETAIL - error.suffix().len();
-            clip_to(&mut error.text, max);
-        }
-        self.set_errors(errors);
+        self.errors.truncate(MAX_LISTED);
+        self.errors.iter_mut().for_each(clip);
+        self.times.truncate(MAX_LISTED);
     }
 }
 
@@ -326,19 +296,6 @@ pub fn count_errors(errors: &mut Vec<Counted>, more: impl IntoIterator<Item = Co
             Some(known) => known.times = known.times.saturating_add(error.times),
             None => errors.push(error),
         }
-    }
-}
-
-/// An error that has how many times it came only in its text, where an app
-/// may have written the same.
-fn counted(error: &str) -> Counted {
-    let count = |e: &str| e.strip_suffix(" times)")?.parse().ok();
-    let told = error.rsplit_once(" (");
-    let told = told.and_then(|(text, end)| Some((text, count(end)?)));
-    let (text, times) = told.unwrap_or((error, 1));
-    Counted {
-        text: text.to_owned(),
-        times,
     }
 }
 
@@ -498,39 +455,11 @@ mod tests {
 
     #[test]
     fn errors_that_come_again_are_counted() {
-        let mut all = result(&["a", "b (x)"], &[1, 1]);
-        all.add_errors(&result(&["a", "b (x)"], &[1, 1]));
-        // Of a build that has them in the text alone.
-        all.add_errors(&result(&["a (3 times)"], &[]));
-        assert_eq!(all.errors, ["a (5 times)", "b (x) (2 times)"]);
-        assert_eq!(all.times, [5, 2]);
-    }
-
-    #[test]
-    fn a_number_in_an_apps_own_error_is_no_count() {
-        let mut all = result(&["failed (3 times)"], &[1]);
-        all.add_errors(&result(&["failed (4 times)"], &[1]));
-        all.add_errors(&result(&["failed (4 times)"], &[1]));
-        let told = ["failed (3 times)", "failed (4 times) (2 times)"];
-        assert_eq!(
-            (all.errors.clone(), all.times.clone()),
-            (told.map(Into::into).into(), vec![1, 2])
-        );
-        all.bound();
-        assert_eq!(all.errors, told);
-    }
-
-    #[test]
-    fn an_error_that_is_cut_keeps_its_count() {
-        let long = "x".repeat(MAX_DETAIL);
-        let mut all = result(&[&long], &[1]);
-        all.add_errors(&result(&[&long], &[1]));
-        for _ in 0..2 {
-            all.bound();
-            assert!(all.errors[0].ends_with("… (2 times)"));
-            assert!(all.errors[0].len() <= MAX_DETAIL);
-            assert_eq!(all.counted()[0].times, 2);
-        }
+        let mut all = result(&["a", "failed (3 times)"], &[2, 1]);
+        // Of a shim that doesn't count.
+        all.add_errors(&result(&["a", "failed (4 times)"], &[]));
+        assert_eq!(all.errors, ["a", "failed (3 times)", "failed (4 times)"]);
+        assert_eq!(all.times, [3, 1, 1]);
     }
 
     #[test]

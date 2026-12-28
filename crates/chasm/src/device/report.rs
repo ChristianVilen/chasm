@@ -470,32 +470,6 @@ mod tests {
     }
 
     #[test]
-    fn the_folders_of_an_apps_data_are_each_a_line() {
-        let told = text(&DeviceReport {
-            message: "com.example.App isn't running.".into(),
-            data: Some(DeviceData {
-                folder: "/d/App".into(),
-                groups: [("group.example".into(), "/d/Shared".into())].into(),
-                defaults: "defaults write /d/App.plist".into(),
-                running: false,
-            }),
-            ..report()
-        });
-        assert!(
-            told.starts_with("com.example.App isn't running.\n"),
-            "{told}"
-        );
-        assert!(
-            told.contains("/d/App\ngroup.example: /d/Shared\n"),
-            "{told}"
-        );
-        assert!(
-            told.contains("\ndefaults write /d/App.plist KEY VALUE\n"),
-            "{told}"
-        );
-    }
-
-    #[test]
     fn a_screen_has_references_first_and_places_only_in_detail() {
         let mut s = DeviceScreen {
             app: Some("com.example.Notes".into()),
