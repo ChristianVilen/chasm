@@ -10,12 +10,13 @@
 //! over it moves over a still screen too, so then the last picture is encoded
 //! again as often as the drawing changes, up to [`STEP`] apart.
 
+use std::collections::VecDeque;
 use std::fs::{self, File, OpenOptions};
 use std::io;
 use std::path::Path;
-use std::ptr::NonNull;
 use std::sync::Arc;
 use std::sync::mpsc;
+use std::time::Duration;
 
 use objc2_core_foundation::CFRetained;
 use objc2_core_video::{
@@ -23,19 +24,26 @@ use objc2_core_video::{
     CVPixelBufferGetHeightOfPlane, CVPixelBufferLockBaseAddress, CVPixelBufferLockFlags,
     CVPixelBufferUnlockBaseAddress, kCVPixelFormatType_420YpCbCr8BiPlanarFullRange,
 };
-use objc2_video_toolbox::{
-    VTPixelTransferSession, VTSessionSetProperty, kVTPixelTransferPropertyKey_ScalingMode,
-    kVTScalingMode_Letterbox,
-};
 
+use crate::compose::{Composer, Composing};
 use crate::gpu::pixel_buffer;
-use crate::nv12::{self, Patch};
+use crate::nv12::Patch;
 use crate::picture::Picture;
 use crate::playback::Decoder;
-use crate::record::{Encoder, Index, PlainMovie, RecordingConfig, Sample, TIMESCALE, Track, ticks};
+use crate::record::{
+    Encoder, Index, Pace, PlainMovie, RecordingConfig, Sample, TIMESCALE, Track, ticks,
+};
 
 /// The time between two pictures while what is drawn moves, in ticks.
 const STEP: u64 = TIMESCALE as u64 / 60;
+/// The pictures that are decoded, drawn over and encoded at a time. Each is
+/// done by other hardware, which goes on with the next meanwhile.
+const DECODED: usize = 4;
+const COMPOSED: usize = 3;
+const ENCODED: usize = 8;
+/// How long the encoder may take for a picture before it is told that no more
+/// come.
+const HELD: Duration = Duration::from_millis(500);
 
 /// A stretch of the movie.
 #[derive(Clone)]
@@ -67,6 +75,8 @@ pub enum ExportError {
     Io(#[from] io::Error),
     #[error("the video can't be converted ({0})")]
     Video(i32),
+    #[error("{0}")]
+    Gpu(String),
     #[error("there is no video to export")]
     Empty,
     #[error("it was called off")]
@@ -169,6 +179,13 @@ fn write(
         false => Err(ExportError::CalledOff),
     };
     let mut out = Writing { path, movie: None };
+    let mut making = Making {
+        size,
+        room: drawn.as_ref().map_or(0, |drawn| drawn.room),
+        decoding: None,
+        composer: None,
+        encoding: None,
+    };
     let mut start = 0;
     let mut copied: Option<(&Path, usize)> = None;
     for (number, part) in parts.iter().enumerate() {
@@ -187,27 +204,26 @@ fn write(
                     until: ticks(*until_ns),
                     start,
                 };
-                let mut draw = drawn.as_deref_mut().map(|drawn| Drawn {
-                    room: drawn.room,
-                    at: &mut *drawn.at,
-                });
-                let copies = index.size() == size && !anew && draw.is_none();
+                let copies = index.size() == size && !anew && drawn.is_none();
                 let path = index.path();
                 let on = copied.filter(|(before, _)| *before == path);
                 let on = on.map(|(_, last)| last);
-                let last = stretch.write(number, size, copies, on, draw.as_mut(), &step, &mut out);
+                let mut draw = |ns| match &mut drawn {
+                    Some(drawn) => (drawn.at)(number, ns),
+                    None => Vec::new(),
+                };
+                let last = stretch.write(copies, on, &mut draw, &step, &mut making, &mut out);
                 copied = last?.map(|last| (path, last));
             }
             Part::Card { grey, .. } => {
                 copied = None;
-                let mut encoding = Encoding::new(size)?;
                 let card = card(size, grey).ok_or(video(0))?;
-                encoding.encode(&card, start, &mut out)?;
-                encoding.finish(&mut out)?;
+                making.card(&card, start, &mut out)?;
             }
         }
         start += long(part);
     }
+    making.finish(&mut out)?;
     let movie = out.movie.ok_or(ExportError::Empty)?;
     Ok(movie.finish(start)?)
 }
@@ -220,18 +236,16 @@ struct Stretch<'a> {
     start: u64,
 }
 
-impl Stretch<'_> {
+impl<'a> Stretch<'a> {
     /// Writes it, after picture `on` of the same file if that was copied. The
     /// last picture copied, if the stretch ends with one.
-    #[allow(clippy::too_many_arguments)]
     fn write(
         &self,
-        number: usize,
-        size: (u32, u32),
         copies: bool,
         on: Option<usize>,
-        mut drawn: Option<&mut Drawn<'_>>,
+        draw: &mut dyn FnMut(u64) -> Vec<Arc<Patch>>,
         step: &dyn Fn(u64) -> Result<(), ExportError>,
+        making: &mut Making<'a>,
         out: &mut Writing,
     ) -> Result<Option<usize>, Stop> {
         let entries = self.index.entries();
@@ -253,132 +267,229 @@ impl Stretch<'_> {
             false => within,
         };
         let goes_on = copies && on == Some(first);
-        let mut file = File::open(self.index.path())?;
         if first < copied && !goes_on {
-            let decoder = Decoder::new(self.index.track()).map_err(video)?;
-            let room = drawn.as_ref().map_or(0, |drawn| drawn.room);
-            let mut encoding = Encoding::new(size)?;
-            encoding.room = room;
-            for n in self.index.key_of(first)..copied {
-                step(self.start + if n < first { 0 } else { appears(n) })?;
-                let data = self.index.read(&mut file, n)?;
-                if n < first {
-                    let none = None::<fn(Result<Picture, i32>)>;
-                    decoder.decode(&data, none).map_err(video)?;
-                    continue;
-                }
-                let (sent, made) = mpsc::channel();
-                let sent = move |picture| {
-                    let _ = sent.send(picture);
-                };
-                decoder.decode(&data, Some(sent)).map_err(video)?;
-                decoder.drain();
-                let picture: Picture = made.recv().map_err(|_| video(0))?.map_err(video)?;
-                let fitted = encoding.fit(&picture)?;
-                let Some(drawn) = &mut drawn else {
-                    encoding.encode(&fitted, self.start + appears(n), out)?;
-                    continue;
-                };
+            for n in first..copied {
+                step(self.start + appears(n))?;
+                let picture = making.decoding(self.index)?.picture(n, copied)?;
                 let gone = match n + 1 < within {
                     true => appears(n + 1),
                     false => self.until - self.from,
                 };
-                let mut last: Option<Vec<Arc<Patch>>> = None;
-                for at in (appears(n)..gone).step_by(STEP as usize) {
+                let mut at = appears(n);
+                loop {
                     step(self.start + at)?;
                     let into = u128::from(self.from + at) * 1_000_000_000;
-                    let patches = (drawn.at)(number, (into / u128::from(TIMESCALE)) as u64);
-                    let same = |last: &Vec<Arc<Patch>>| {
-                        last.len() == patches.len()
-                            && last.iter().zip(&patches).all(|(a, b)| Arc::ptr_eq(a, b))
-                    };
-                    if last.as_ref().is_some_and(same) {
-                        continue;
+                    let patches = draw((into / u128::from(TIMESCALE)) as u64);
+                    making.compose(&picture, patches, self.start + at, out)?;
+                    at += STEP;
+                    // Not again where the next picture is about to appear.
+                    if at + STEP / 2 >= gone {
+                        break;
                     }
-                    let whole = composed(size, &fitted, &patches).ok_or(video(0))?;
-                    encoding.encode(&whole, self.start + at, out)?;
-                    last = Some(patches);
                 }
             }
-            encoding.finish(out)?;
         }
-        for (n, entry) in entries.iter().enumerate().take(within).skip(copied) {
-            step(self.start + appears(n))?;
-            let sample = Sample {
-                at: self.start + appears(n),
-                key: entry.key,
-                data: self.index.read(&mut file, n)?,
-            };
-            out.push(self.index.track(), &sample)?;
+        if copied < within {
+            // What is encoded after these can't build on what was before.
+            making.finish(out)?;
+            let mut file = File::open(self.index.path())?;
+            for (n, entry) in entries.iter().enumerate().take(within).skip(copied) {
+                step(self.start + appears(n))?;
+                let sample = Sample {
+                    at: self.start + appears(n),
+                    key: entry.key,
+                    data: self.index.read(&mut file, n)?,
+                };
+                out.push(self.index.track(), &sample)?;
+            }
         }
         Ok((goes_on || copied < within).then_some(within - 1))
+    }
+}
+
+/// What goes on from one part to the next: a stretch most often begins with
+/// the picture that the one before it ended with.
+struct Making<'a> {
+    size: (u32, u32),
+    room: u32,
+    decoding: Option<Decoding<'a>>,
+    composer: Option<Composer>,
+    encoding: Option<Encoding>,
+}
+
+impl<'a> Making<'a> {
+    fn decoding(&mut self, index: &'a Index) -> Result<&mut Decoding<'a>, ExportError> {
+        let before = self.decoding.take();
+        let before = before.filter(|before| before.index.path() == index.path());
+        Ok(self.decoding.insert(match before {
+            Some(before) => before,
+            None => Decoding::new(index)?,
+        }))
+    }
+
+    fn encoding(&mut self) -> Result<&mut Encoding, ExportError> {
+        let before = self.encoding.take();
+        Ok(self.encoding.insert(match before {
+            Some(before) => before,
+            None => Encoding::new(self.size)?,
+        }))
+    }
+
+    /// Encodes `film` with the patches over it, unless that is what shows.
+    fn compose(
+        &mut self,
+        film: &Picture,
+        patches: Vec<Arc<Patch>>,
+        at: u64,
+        out: &mut Writing,
+    ) -> Result<(), Stop> {
+        if self.composer.is_none() {
+            let composer = Composer::new(self.size, self.room);
+            self.composer = Some(composer.map_err(|why| ExportError::Gpu(why.to_string()))?);
+        }
+        let encoding = self.encoding()?;
+        let is_same = |(shown, over): &(Picture, Vec<Arc<Patch>>)| {
+            std::ptr::eq(&**shown.buffer(), &**film.buffer())
+                && over.len() == patches.len()
+                && over.iter().zip(&patches).all(|(a, b)| Arc::ptr_eq(a, b))
+        };
+        if encoding.shows.as_ref().is_some_and(is_same) {
+            return Ok(());
+        }
+        let composer = self.composer.as_mut().expect("made above");
+        let composing = composer.compose(film, &patches).ok_or(video(0))?;
+        let encoding = self.encoding()?;
+        encoding.shows = Some((film.clone(), patches));
+        encoding.composing.push_back((at, composing));
+        match encoding.composing.len() < COMPOSED {
+            true => Ok(()),
+            false => encoding.compose_first(out),
+        }
+    }
+
+    /// Encodes a card.
+    fn card(&mut self, card: &Buffer, at: u64, out: &mut Writing) -> Result<(), Stop> {
+        let encoding = self.encoding()?;
+        encoding.compose_all(out)?;
+        encoding.shows = None;
+        encoding.encode(card, at, out)
+    }
+
+    /// Writes all that was encoded, and ends that.
+    fn finish(&mut self, out: &mut Writing) -> Result<(), Stop> {
+        match self.encoding.take() {
+            Some(encoding) => encoding.finish(out),
+            None => Ok(()),
+        }
+    }
+}
+
+/// Decodes pictures of a file, mostly one after the other.
+struct Decoding<'a> {
+    index: &'a Index,
+    file: File,
+    decoder: Decoder,
+    /// The next to give to the decoder.
+    next: usize,
+    /// Those that it was given and that were not taken yet, up to that.
+    coming: VecDeque<mpsc::Receiver<Result<Picture, i32>>>,
+    last: Option<(usize, Picture)>,
+}
+
+impl<'a> Decoding<'a> {
+    fn new(index: &'a Index) -> Result<Self, ExportError> {
+        Ok(Self {
+            index,
+            file: File::open(index.path())?,
+            decoder: Decoder::new(index.track()).map_err(video)?,
+            next: 0,
+            coming: VecDeque::new(),
+            last: None,
+        })
+    }
+
+    /// Picture `n`. Those after it are wanted next, up to `until`.
+    fn picture(&mut self, n: usize, until: usize) -> Result<Picture, ExportError> {
+        if let Some((_, last)) = self.last.as_ref().filter(|(last, _)| *last == n) {
+            return Ok(last.clone());
+        }
+        if n != self.next - self.coming.len() {
+            self.coming.clear();
+            let key = self.index.key_of(n);
+            // What was decoded already is what the next ones build on.
+            if self.next <= key || self.next > n {
+                self.next = key;
+            }
+            while self.next < n {
+                let data = self.index.read(&mut self.file, self.next)?;
+                let none = None::<fn(Result<Picture, i32>)>;
+                self.decoder.decode(&data, none).map_err(video)?;
+                self.next += 1;
+            }
+        }
+        while self.next < until.max(n + 1) && self.coming.len() < DECODED {
+            let data = self.index.read(&mut self.file, self.next)?;
+            let (sent, made) = mpsc::channel();
+            let sent = move |picture| {
+                let _ = sent.send(picture);
+            };
+            self.decoder.decode(&data, Some(sent)).map_err(video)?;
+            self.coming.push_back(made);
+            self.next += 1;
+        }
+        if self.next >= until {
+            // Nothing more comes that would push these out.
+            self.decoder.drain();
+        }
+        let made = self.coming.pop_front().ok_or(video(0))?;
+        let picture = made.recv().map_err(|_| video(0))?.map_err(video)?;
+        self.last = Some((n, picture.clone()));
+        Ok(picture)
     }
 }
 
 type Buffer = CFRetained<CVPixelBuffer>;
 type Encoded = Result<(Arc<Track>, Sample), i32>;
 
-/// Encodes a part's pictures, the first as a key frame.
+/// Encodes pictures, the first as a key frame.
 struct Encoding {
-    size: (u32, u32),
-    /// The rows that are left free below what is fitted.
-    room: u32,
+    /// The film's picture that was composed last, and what is over it.
+    shows: Option<(Picture, Vec<Arc<Patch>>)>,
+    composing: VecDeque<(u64, Composing)>,
     encoder: Encoder,
-    fits: Option<CFRetained<VTPixelTransferSession>>,
-    encoded: (mpsc::Sender<Encoded>, mpsc::Receiver<Encoded>),
-    /// How many may not have been written yet.
-    waiting: usize,
+    /// What isn't written yet, each with the encoder's time for it.
+    encoded: VecDeque<(u64, mpsc::Receiver<Encoded>)>,
 }
 
 impl Encoding {
     fn new(size: (u32, u32)) -> Result<Self, ExportError> {
+        let quality = RecordingConfig::DEFAULT_QUALITY;
+        let encoder = Encoder::new(size.0, size.1, quality, Pace::Unhurried);
         Ok(Self {
-            size,
-            room: 0,
-            encoder: Encoder::new(size.0, size.1, RecordingConfig::DEFAULT_QUALITY)
-                .map_err(video)?,
-            fits: None,
-            encoded: mpsc::channel(),
-            waiting: 0,
+            shows: None,
+            composing: VecDeque::new(),
+            encoder: encoder.map_err(video)?,
+            encoded: VecDeque::new(),
         })
     }
 
-    /// The picture as large as it fits above the room, on black.
-    fn fit(&mut self, picture: &Picture) -> Result<Buffer, ExportError> {
-        if self.fits.is_none() {
-            let mut session = std::ptr::null_mut();
-            // SAFETY: a valid out pointer that holds a reference after a
-            // success; the property takes one of its own values.
-            unsafe {
-                let status = VTPixelTransferSession::create(None, NonNull::from(&mut session));
-                let session = NonNull::new(session)
-                    .filter(|_| status == 0)
-                    .map(|s| CFRetained::from_raw(s))
-                    .ok_or(video(status))?;
-                let status = VTSessionSetProperty(
-                    session.as_ref(),
-                    kVTPixelTransferPropertyKey_ScalingMode,
-                    Some(kVTScalingMode_Letterbox.as_ref()),
-                );
-                if status != 0 {
-                    return Err(video(status));
-                }
-                self.fits = Some(session);
-            }
+    fn compose_first(&mut self, out: &mut Writing) -> Result<(), Stop> {
+        let Some((at, composing)) = self.composing.pop_front() else {
+            return Ok(());
+        };
+        let picture = composing.finished().ok_or(video(0))?;
+        self.encode(&picture, at, out)
+    }
+
+    fn compose_all(&mut self, out: &mut Writing) -> Result<(), Stop> {
+        while !self.composing.is_empty() {
+            self.compose_first(out)?;
         }
-        let session = self.fits.as_ref().expect("made above");
-        let fitted = blank((self.size.0, self.size.1 - self.room)).ok_or(video(0))?;
-        // SAFETY: two live pixel buffers.
-        let status = unsafe { session.transfer_image(picture.buffer(), &fitted) };
-        if status == 0 {
-            Ok(fitted)
-        } else {
-            Err(video(status))
-        }
+        Ok(())
     }
 
     fn encode(&mut self, picture: &Buffer, at: u64, out: &mut Writing) -> Result<(), Stop> {
-        let sent = self.encoded.0.clone();
+        let (sent, encoded) = mpsc::channel();
         // Its own pace doesn't matter, only the order.
         let time = at * 11_112;
         self.encoder
@@ -389,22 +500,40 @@ impl Encoding {
                 }));
             })
             .map_err(video)?;
-        self.waiting += 1;
-        // Bounds what is in memory.
-        match self.waiting < 8 {
+        self.encoded.push_back((time, encoded));
+        match self.encoded.len() < ENCODED {
             true => Ok(()),
-            false => self.finish(out),
+            false => self.write_first(out),
         }
     }
 
-    /// Writes all that was encoded. A picture that the encoder left out
+    /// Writes the first that was encoded. A picture that the encoder left out
     /// leaves the one before it standing.
-    fn finish(&mut self, out: &mut Writing) -> Result<(), Stop> {
-        self.encoder.drain();
-        self.waiting = 0;
-        for encoded in self.encoded.1.try_iter() {
+    fn write_first(&mut self, out: &mut Writing) -> Result<(), Stop> {
+        let Some((time, encoded)) = self.encoded.pop_front() else {
+            return Ok(());
+        };
+        let first = match encoded.recv_timeout(HELD) {
+            // It waits for more before it gives this one. To ask for each is
+            // to have it do one at a time.
+            Err(mpsc::RecvTimeoutError::Timeout) => {
+                self.encoder.drain_until(time);
+                encoded.try_recv().ok()
+            }
+            other => other.ok(),
+        };
+        if let Some(encoded) = first {
             let (track, sample) = encoded.map_err(video)?;
             out.push(&track, &sample)?;
+        }
+        Ok(())
+    }
+
+    fn finish(mut self, out: &mut Writing) -> Result<(), Stop> {
+        self.compose_all(out)?;
+        self.encoder.drain();
+        while !self.encoded.is_empty() {
+            self.write_first(out)?;
         }
         Ok(())
     }
@@ -414,30 +543,6 @@ impl Encoding {
 fn blank((width, height): (u32, u32)) -> Option<Buffer> {
     let nv12 = kCVPixelFormatType_420YpCbCr8BiPlanarFullRange;
     pixel_buffer(width as usize, height as usize, nv12)
-}
-
-/// A movie's picture: `film` at its top, black below, and the patches over it.
-fn composed(size: (u32, u32), film: &Buffer, patches: &[Arc<Patch>]) -> Option<Buffer> {
-    let width = size.0 as usize;
-    let whole = blank(size)?;
-    let from = Planes::lock(film)?;
-    let mut to = Planes::lock(&whole)?;
-    for (n, ground) in [(0, 0), (1, 128)] {
-        let (from, from_row) = from.plane(n);
-        let (to, to_row) = to.plane_mut(n);
-        let films = from.len() / from_row;
-        for (y, row) in to.chunks_exact_mut(to_row).enumerate() {
-            match y < films {
-                true => row[..width].copy_from_slice(&from[y * from_row..][..width]),
-                false => row[..width].fill(ground),
-            }
-        }
-    }
-    for patch in patches {
-        nv12::draw(to.both(), (width, size.1 as usize), patch);
-    }
-    drop(to);
-    Some(whole)
 }
 
 /// The planes of a buffer that nothing else uses, while it is locked.
@@ -457,25 +562,11 @@ impl<'a> Planes<'a> {
         (base, row * CVPixelBufferGetHeightOfPlane(self.0, n), row)
     }
 
-    fn plane(&self, n: usize) -> (&[u8], usize) {
-        let (base, length, row) = self.raw(n);
-        // SAFETY: a locked NV12 buffer has both planes, each this many bytes.
-        (unsafe { std::slice::from_raw_parts(base, length) }, row)
-    }
-
     fn plane_mut(&mut self, n: usize) -> (&mut [u8], usize) {
         let (base, length, row) = self.raw(n);
-        // SAFETY: as in `plane`, and nothing else has them while this is
-        // borrowed.
+        // SAFETY: a locked NV12 buffer has both planes, each this many bytes,
+        // and nothing else has them while this is borrowed.
         (unsafe { std::slice::from_raw_parts_mut(base, length) }, row)
-    }
-
-    fn both(&mut self) -> [(&mut [u8], usize); 2] {
-        [0, 1].map(|n| {
-            let (base, length, row) = self.raw(n);
-            // SAFETY: as in `plane_mut`; the two don't overlap.
-            (unsafe { std::slice::from_raw_parts_mut(base, length) }, row)
-        })
     }
 }
 

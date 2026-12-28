@@ -40,6 +40,8 @@ mod client;
 #[cfg(target_os = "macos")]
 mod clock;
 #[cfg(target_os = "macos")]
+mod compose;
+#[cfg(target_os = "macos")]
 mod export;
 #[cfg(target_os = "macos")]
 mod fit;

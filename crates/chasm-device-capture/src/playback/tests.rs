@@ -14,7 +14,7 @@ use objc2_core_video::{
 };
 
 use super::*;
-use crate::record::{Encoder, Movie};
+use crate::record::{Encoder, Movie, Pace};
 
 const START: u64 = 9_000_000_000_000;
 const FRAME: u64 = 16_666_667;
@@ -95,7 +95,7 @@ fn number_on(past: &Past) -> usize {
 
 /// Records pictures at `times`, each with its number on it.
 fn record(path: &Path, (width, height): (usize, usize), times: &[u64]) -> Index {
-    let encoder = Encoder::new(width as u32, height as u32, 0.4).expect("an encoder");
+    let encoder = Encoder::new(width as u32, height as u32, 0.4, Pace::Live).expect("an encoder");
     let (sent, encoded) = mpsc::channel();
     let mut movie = None;
     let mut take = |encoded: &Receiver<crate::record::Encoded>, wait: bool| {
@@ -357,11 +357,11 @@ fn a_stretch_begins_and_is_cut_between_key_frames() {
         let appear: Vec<f64> = (said.lines())
             .map(|line| line.trim_matches(',').parse().unwrap())
             .collect();
-        // Pictures 30 to 89, and the still one again where the cut is, with
-        // half a second left of it.
-        assert_eq!(appear.len(), 61);
+        // Pictures 30 to 89. The still one stays over the cut, with half a
+        // second left of it.
+        assert_eq!(appear.len(), 60);
         assert!(appear[0] == 0. && (appear[29] - 0.482).abs() < 0.002);
-        assert!((appear[31] - 0.999).abs() < 0.002, "{}", appear[31]);
+        assert!((appear[30] - 0.999).abs() < 0.002, "{}", appear[30]);
     }
 
     let red = Arc::new(Patch {

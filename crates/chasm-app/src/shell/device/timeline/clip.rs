@@ -7,9 +7,11 @@ use gpui::{
 };
 
 use super::super::DevicePane;
+use super::super::view::strip_row;
 use super::band::Room;
 use super::pane::{Timeline, local};
 use super::plan::{Plan, Wishes, stretch_at};
+use super::runs::Saving;
 use super::story::SECOND;
 use crate::chat::ui;
 use crate::cleanup::{Tick, tick};
@@ -33,6 +35,7 @@ enum End {
     Until,
 }
 
+#[derive(Clone)]
 pub(super) struct Clip {
     from: u64,
     until: u64,
@@ -123,15 +126,29 @@ impl Timeline {
         self.clip.as_ref().map_or(all, Clip::ends)
     }
 
-    /// Forgets the clip and shows what was on show before it. Whether there
-    /// was one.
-    pub(super) fn leave_clip(&mut self) -> bool {
+    /// Forgets the clip, which it returns, and shows what was on show before
+    /// it.
+    pub(super) fn leave_clip(&mut self) -> Option<Clip> {
         self.end_drag();
         let clip = self.clip.take();
         if let Some(clip) = &clip {
             self.window = clip.window;
         }
-        clip.is_some()
+        clip
+    }
+
+    /// Marks `clip`, with room for its handles.
+    fn mark(&mut self, clip: Clip) {
+        let (left, right) = (self.axis.x(clip.from), self.axis.x(clip.until));
+        self.clip = Some(clip);
+        self.plan_clip();
+        let (_, shown) = self.view();
+        let long = right - left;
+        if long < shown * SMALL {
+            self.set_window(left - long * 0.4, long * 1.8);
+        } else if self.window.is_some_and(|(a, b)| left < a || right > a + b) {
+            self.set_window(left - long * 0.05, (long * 1.1).max(shown));
+        }
     }
 
     /// Lets go of the track. Whether the pointer had it.
@@ -194,7 +211,7 @@ impl DevicePane {
             return;
         };
         let (from, until) = stretch_at(&timeline.story, at);
-        timeline.clip = Some(Clip {
+        timeline.mark(Clip {
             from,
             until,
             last: End::From,
@@ -206,23 +223,11 @@ impl DevicePane {
             plan: None,
             window: timeline.window,
         });
-        timeline.plan_clip();
-        let (_, shown) = timeline.view();
-        let (left, right) = (timeline.axis.x(from), timeline.axis.x(until));
-        let long = right - left;
-        if long < shown * SMALL {
-            timeline.set_window(left - long * 0.4, long * 1.8);
-        } else if timeline
-            .window
-            .is_some_and(|(a, b)| left < a || right > a + b)
-        {
-            timeline.set_window(left - long * 0.05, (long * 1.1).max(shown));
-        }
         cx.notify();
     }
 
     fn end_clip(&mut self, cx: &mut Context<Self>) {
-        if self.timeline.leave_clip()
+        if self.timeline.leave_clip().is_some()
             && let Some(at) = self.timeline.at
         {
             self.look_at(at, cx);
@@ -292,9 +297,7 @@ impl DevicePane {
         let story = &self.timeline.story;
         let to = match (key, shift) {
             ("escape", false) => {
-                if !self.stop_saving() {
-                    self.end_clip(cx);
-                }
+                self.end_clip(cx);
                 return true;
             }
             ("left" | "right", false) => story.step(at, key == "right"),
@@ -316,9 +319,85 @@ impl DevicePane {
         let Some(clip) = &self.timeline.clip else {
             return;
         };
+        let Some(plan) = clip.plan.clone() else {
+            return;
+        };
         let began = local(self.timeline.story.wall_ms(clip.from)).format("%Y-%m-%d %H.%M.%S");
         let name = format!("{} clip {began}", self.recorded_model());
-        self.save_video(clip.plan.clone(), name, cx);
+        let mut what = format!("Saving clip {}", clock(plan.long()));
+        for (is_on, says) in [
+            (clip.wishes.taps, ", taps shown"),
+            (clip.wishes.skip, ", waiting skipped"),
+        ] {
+            what += if is_on { says } else { "" };
+        }
+        self.save_video(Some(plan), name, what.into(), cx);
+        // It is on its way, whatever is marked or looked at from here on.
+        let marked = self.timeline.leave_clip();
+        if let Some(saving) = &mut self.timeline.saving {
+            saving.marked = marked.zip(self.timeline.run.as_ref().map(|run| run.dir.clone()));
+        }
+        if let Some(at) = self.timeline.at {
+            self.look_at(at, cx);
+        }
+    }
+
+    /// Marks again what wasn't saved after all, unless the user has gone on
+    /// to something else.
+    pub(super) fn mark_again(&mut self, saving: Saving) {
+        let timeline = &mut self.timeline;
+        let here = timeline.run.as_ref().map(|run| &run.dir);
+        if let Some((mut clip, dir)) = saving.marked
+            && here == Some(&dir)
+            && timeline.at.is_some()
+            && timeline.clip.is_none()
+        {
+            clip.window = timeline.window;
+            timeline.mark(clip);
+        }
+    }
+
+    /// The video that is being saved, whatever the pane shows meanwhile.
+    pub(in crate::shell::device) fn saving_row(&self, cx: &Context<Self>) -> Option<Div> {
+        let saving = self.timeline.saving.as_ref()?;
+        let (what, done) = (saving.what.clone(), saving.done.clamp(0., 1.));
+        let track = div()
+            .flex_1()
+            .min_w(px(40.))
+            .h(px(3.))
+            .rounded_full()
+            .bg(style::well())
+            .child(
+                div()
+                    .h_full()
+                    .rounded_full()
+                    .w(gpui::relative(done))
+                    .bg(style::accent()),
+            );
+        Some(
+            strip_row()
+                .debug_selector(|| "device-saving".into())
+                .text_color(style::muted())
+                .child(
+                    div()
+                        .id("device-saving-what")
+                        .min_w_0()
+                        .truncate()
+                        .child(saving.what.clone())
+                        .tooltip_beside(move |_, cx| crate::tooltip::text(what.clone(), cx)),
+                )
+                .child(
+                    div()
+                        .flex_none()
+                        .child(format!("{}%", (done * 100.) as u32)),
+                )
+                .child(track)
+                .child(
+                    ui::small_button("device-saving-stop", "Stop", ui::Tone::Secondary, true)
+                        .tooltip_beside(|_, cx| crate::tooltip::text("Stop saving", cx))
+                        .on_click(cx.listener(|this, _: &ClickEvent, _, _| this.stop_saving())),
+                ),
+        )
     }
 
     pub(super) fn clip_button(&self, cx: &Context<Self>) -> Stateful<Div> {
@@ -339,7 +418,6 @@ impl DevicePane {
     /// and what to do with it.
     pub(super) fn clip_rows(&self, cx: &Context<Self>) -> Option<Div> {
         let clip = self.timeline.clip.as_ref()?;
-        let saving = self.timeline.exporting.as_ref().map(|(done, _)| *done);
         let row = || div().flex().items_center().gap(style::space::S8);
         let long = match &clip.plan {
             Some(plan) => row()
@@ -371,63 +449,33 @@ impl DevicePane {
                 |wishes| &mut wishes.skip,
                 cx,
             ));
-        let ends = match saving {
-            Some(done) => row()
-                .flex_1()
-                .min_w_0()
-                .child(
-                    div()
-                        .debug_selector(|| "device-clip-saving".into())
-                        .flex_none()
-                        .text_color(style::muted())
-                        .child(format!("Saving, {}%", (done * 100.) as u32)),
-                )
-                .child(
-                    div()
-                        .flex_1()
-                        .min_w_0()
-                        .h(px(3.))
-                        .rounded_full()
-                        .bg(style::well())
-                        .child(
-                            div()
-                                .h_full()
-                                .rounded_full()
-                                .w(gpui::relative(done.clamp(0., 1.)))
-                                .bg(style::accent()),
-                        ),
-                )
-                .child(
-                    ui::small_button("device-clip-stop", "Stop", ui::Tone::Secondary, true)
-                        .tooltip_beside(|_, cx| {
-                            crate::tooltip::keyed("Stop saving", Some("esc"), cx)
-                        })
-                        .on_click(cx.listener(|this, _: &ClickEvent, _, _| {
-                            this.stop_saving();
-                        })),
-                ),
-            None => row()
-                .child(div().flex_1())
-                .child(
-                    ui::small_button("device-clip-cancel", "Cancel", ui::Tone::Secondary, true)
-                        .tooltip_beside(|_, cx| {
-                            crate::tooltip::keyed("Leave the clip", Some("esc"), cx)
-                        })
-                        .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.end_clip(cx))),
-                )
-                .child({
-                    let can = clip.plan.is_some();
-                    ui::small_button(
-                        "device-clip-save",
-                        "Save to Downloads",
-                        ui::Tone::Primary,
-                        can,
-                    )
-                    .when(can, |save| {
-                        save.on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.save_clip(cx)))
+        let one_at_a_time = self.timeline.saving.is_some();
+        let ends = row()
+            .child(div().flex_1())
+            .child(
+                ui::small_button("device-clip-cancel", "Cancel", ui::Tone::Secondary, true)
+                    .tooltip_beside(|_, cx| {
+                        crate::tooltip::keyed("Leave the clip", Some("esc"), cx)
                     })
-                }),
-        };
+                    .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.end_clip(cx))),
+            )
+            .child({
+                let can = clip.plan.is_some() && !one_at_a_time;
+                ui::small_button(
+                    "device-clip-save",
+                    "Save to Downloads",
+                    ui::Tone::Primary,
+                    can,
+                )
+                .when(one_at_a_time, |save| {
+                    save.tooltip_beside(|_, cx| {
+                        crate::tooltip::text("Once the video being saved is done", cx)
+                    })
+                })
+                .when(can, |save| {
+                    save.on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.save_clip(cx)))
+                })
+            });
         let rows = div()
             .debug_selector(|| "device-clip-rows".into())
             .pt(style::space::S8)

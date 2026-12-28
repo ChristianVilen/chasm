@@ -365,10 +365,6 @@ impl Timeline {
             shorter: Vec::new(),
             color: style::muted(),
         };
-        if let Some((done, _)) = &self.exporting {
-            let done = (done * 100.) as u32;
-            return quiet(format!("Saving the video, {done}%").into());
-        }
         if let Some(why) = &self.failed {
             return quiet(why.clone());
         }
@@ -479,9 +475,8 @@ impl DevicePane {
             shorter,
             color,
         } = match timeline.hover.or(timeline.at) {
-            // The clip's own rows tell of what is being saved.
-            Some(t) if timeline.exporting.is_none() || timeline.clip.is_some() => timeline.say(t),
-            _ => timeline.say_live(),
+            Some(t) => timeline.say(t),
+            None => timeline.say_live(),
         };
         let full = says.clone();
         // Nobody can read tenths that run. Their place is kept, for what is

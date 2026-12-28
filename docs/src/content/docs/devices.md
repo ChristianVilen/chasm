@@ -58,7 +58,7 @@ Click the clock button (or run **Look back on device**) to open the timeline, or
 - Drag the track to scrub, and scroll or pinch to zoom. Press `Space` to play, `←` / `→` for frames, `⇧←` / `⇧→` for actions, and `Esc` or **Back to live** to return.
 - Toggle the log button for synced logs; click any line to jump there. Requests that failed to connect are listed, such as “Connection refused: http://localhost:8080/items”. Requests that got an error status like 500 show up only if your app logs them.
 - Click **Add to message** to attach the frame, nearby actions, and logs to your draft, or **Show turn** / **Changes** to open the agent turn and diff.
-- Click the scissors button (**Clip**) to save a part as an MP4. It starts with the agent's turn at the playhead, or else the 10 seconds around it; drag the two handles to change that, then click **Save to Downloads**. **Show taps** draws in the touches and says below the picture what was done. **Skip waiting** shortens stretches where nothing moves and nothing is done. Both are on to begin with.
+- Click the scissors button (**Clip**) to save a part as an MP4. It starts with the agent's turn at the playhead, or else the 10 seconds around it; drag the two handles to change that, then click **Save to Downloads**. Saving goes on while you look elsewhere or go back to live, until it is done or you click **Stop**. **Show taps** draws in the touches and says below the picture what was done. **Skip waiting** shortens stretches where nothing moves and nothing is done. Both are on to begin with.
 - Open the video button to replay past runs, delete one, or **Save this one to Downloads** whole (kept up to 20 runs or 14 days per device, 10 GB total).
 
 ## Memory, lifecycle, and project settings

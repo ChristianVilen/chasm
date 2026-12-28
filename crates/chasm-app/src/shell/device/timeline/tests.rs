@@ -8,6 +8,7 @@ use super::super::link::Target;
 use super::super::tests::{Shim, asked, go_live, mount, past_run, target, wait, worktree};
 use super::super::*;
 use super::reader::Found;
+use super::runs::Saving;
 use super::story::tests::{agent, ended, header, started, told};
 use super::story::{SECOND, Story};
 
@@ -637,23 +638,57 @@ fn escape_leaves_the_clip_before_the_past(cx: &mut TestAppContext) {
     assert!(long(cx).unwrap() >= short);
     press("device-clip-taps", cx);
 
-    // While a video is saved it calls that off first.
-    let called_off = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
-    pane.update(cx, |p, cx| {
-        p.timeline.exporting = Some((0.4, called_off.clone()));
-        cx.notify();
-    });
-    cx.run_until_parked();
-    assert!(cx.debug_bounds("device-clip-stop").is_some());
-    cx.simulate_keystrokes("escape");
-    assert!(called_off.load(std::sync::atomic::Ordering::Relaxed));
-    assert!(ends(&pane, cx).is_some());
-    pane.update(cx, |p, _| p.timeline.exporting = None);
-
     let looked = at(&pane, cx);
     cx.simulate_keystrokes("escape");
     assert_eq!(ends(&pane, cx), None);
     assert_eq!(at(&pane, cx), looked);
     cx.simulate_keystrokes("escape");
     assert_eq!(at(&pane, cx), None);
+}
+
+#[gpui::test]
+fn a_save_goes_on_whatever_the_user_looks_at_until_it_is_stopped(cx: &mut TestAppContext) {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    let shim = Shim::start();
+    let (pane, cx) = mount(&shim.paths, cx);
+    go_live(&pane, cx);
+    tell(&pane, cx);
+    clip(&pane, cx);
+    let marked = ends(&pane, cx);
+    let called_off = std::sync::Arc::new(AtomicBool::new(false));
+    let saving = |clip| Saving {
+        what: "Saving clip 0:10".into(),
+        done: 0.4,
+        called_off: called_off.clone(),
+        marked: clip,
+    };
+    pane.update(cx, |p, cx| {
+        let dir = p.timeline.run.as_ref().unwrap().dir.clone();
+        let clip = p.timeline.leave_clip().map(|clip| (clip, dir));
+        p.timeline.saving = Some(saving(clip));
+        cx.notify();
+    });
+    cx.run_until_parked();
+    // The moment looked at is told as ever, and Escape leads to the device.
+    assert!(cx.debug_bounds("device-tenths").is_some());
+    assert!(cx.debug_bounds("device-live").is_some());
+    cx.simulate_keystrokes("escape");
+    assert_eq!(at(&pane, cx), None);
+    assert!(!called_off.load(Ordering::Relaxed));
+    press("device-saving-stop", cx);
+    assert!(called_off.load(Ordering::Relaxed));
+
+    // What wasn't saved is marked again for one who still looks back.
+    let end = |cx: &mut VisualTestContext| {
+        pane.update(cx, |p, _| {
+            let stopped = p.timeline.saving.take().unwrap();
+            let clip = stopped.marked.clone();
+            p.mark_again(stopped);
+            p.timeline.saving = Some(saving(clip));
+        });
+        ends(&pane, cx)
+    };
+    assert_eq!(end(cx), None);
+    pane.update(cx, |p, cx| p.look_at(5 * SECOND, cx));
+    assert_eq!(end(cx), marked);
 }

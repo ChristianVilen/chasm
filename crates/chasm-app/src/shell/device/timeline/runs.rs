@@ -1,6 +1,7 @@
 //! The recordings of a worktree's device: opening, exporting and deleting
 //! them.
 
+use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
@@ -10,6 +11,7 @@ use chasm_ui::tip::Beside as _;
 use gpui::{Anchor, ClickEvent, Context, Div, SharedString, Window, div, prelude::*};
 
 use super::super::{DeviceEvent, DevicePane};
+use super::clip::Clip;
 use super::pane::{Watched, local};
 use super::plan::{Plan, Wishes};
 #[cfg(target_os = "macos")]
@@ -26,6 +28,16 @@ pub(in crate::shell::device) enum RunsMenu {
     All,
     /// Whether to delete the one on show, a level into it.
     Delete,
+}
+
+/// A video that is being written.
+pub(super) struct Saving {
+    pub what: SharedString,
+    /// How much of it is, from 0 to 1.
+    pub done: f32,
+    pub called_off: Arc<AtomicBool>,
+    /// The clip it is of, and its run's directory.
+    pub marked: Option<(Clip, PathBuf)>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -157,7 +169,7 @@ impl DevicePane {
         }
         items.push(MenuItem::separator());
         let films = !timeline.story.films.is_empty() && cfg!(target_os = "macos");
-        items.push(match timeline.exporting {
+        items.push(match timeline.saving {
             Some(_) => MenuItem::action("Stop saving the video", Pick::StopExport),
             None => MenuItem::action("Save this one to Downloads", Pick::Export)
                 .detail("MP4")
@@ -226,9 +238,7 @@ impl DevicePane {
                 }
             }
             Pick::Export => self.export(cx),
-            Pick::StopExport => {
-                self.stop_saving();
-            }
+            Pick::StopExport => self.stop_saving(),
             Pick::Menu(menu) => self.timeline.menu = Some(menu),
             Pick::Delete => self.delete_run(cx),
         }
@@ -262,7 +272,7 @@ impl DevicePane {
         let plan = Plan::of(story, story.start, story.end, Wishes::default());
         let began = local(story.wall_ms(story.start)).format("%Y-%m-%d %H.%M");
         let name = format!("{} {began}", self.recorded_model());
-        self.save_video(plan, name, cx);
+        self.save_video(plan, name, "Saving the recording".into(), cx);
     }
 
     /// The model that the run on show is of.
@@ -284,8 +294,14 @@ impl DevicePane {
     }
 
     /// Writes the video of `plan` to the user's downloads, to a new file named
-    /// `name`.
-    pub(super) fn save_video(&mut self, plan: Option<Plan>, name: String, cx: &mut Context<Self>) {
+    /// `name`. It goes on wherever the user looks; `what` is said meanwhile.
+    pub(super) fn save_video(
+        &mut self,
+        plan: Option<Plan>,
+        name: String,
+        what: SharedString,
+        cx: &mut Context<Self>,
+    ) {
         let Some(plan) = plan else {
             return self.fail("There is no video of it.", cx);
         };
@@ -293,7 +309,12 @@ impl DevicePane {
         // Of this thread only.
         let theme = style::current().id;
         let called_off = Arc::new(AtomicBool::new(false));
-        self.timeline.exporting = Some((0., called_off.clone()));
+        self.timeline.saving = Some(Saving {
+            what,
+            done: 0.,
+            called_off: called_off.clone(),
+            marked: None,
+        });
         let (told, progress) = async_channel::bounded(1);
         let work = cx.background_spawn(async move {
             style::with_scheme(theme, || {
@@ -306,18 +327,23 @@ impl DevicePane {
         cx.spawn(async move |this, cx| {
             while let Ok(done) = progress.recv().await {
                 let _ = this.update(cx, |this, cx| {
-                    if let Some((known, _)) = &mut this.timeline.exporting
+                    if let Some(saving) = &mut this.timeline.saving
                         // What nobody can see isn't drawn.
-                        && (*known * 100.) as u32 != (done * 100.) as u32
+                        && (saving.done * 100.) as u32 != (done * 100.) as u32
                     {
-                        *known = done;
+                        saving.done = done;
                         cx.notify();
                     }
                 });
             }
             let done = work.await;
             let _ = this.update(cx, |this, cx| {
-                this.timeline.exporting = None;
+                let saving = this.timeline.saving.take();
+                if !matches!(done, Ok(Some(_)))
+                    && let Some(saving) = saving
+                {
+                    this.mark_again(saving);
+                }
                 match done {
                     Ok(Some(name)) => cx.emit(DeviceEvent::Done(
                         format!("Saved {name} in Downloads").into(),
@@ -332,13 +358,11 @@ impl DevicePane {
         cx.notify();
     }
 
-    /// Calls off the video that is being saved. Whether one was.
-    pub(super) fn stop_saving(&mut self) -> bool {
-        let exporting = self.timeline.exporting.as_ref();
-        if let Some((_, called_off)) = exporting {
-            called_off.store(true, Ordering::Relaxed);
+    /// Calls off the video that is being saved.
+    pub(super) fn stop_saving(&mut self) {
+        if let Some(saving) = &self.timeline.saving {
+            saving.called_off.store(true, Ordering::Relaxed);
         }
-        exporting.is_some()
     }
 }
 

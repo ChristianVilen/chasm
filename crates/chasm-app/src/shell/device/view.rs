@@ -1908,6 +1908,7 @@ impl Render for DevicePane {
             .child(body)
             .children(self.log_panel(cx))
             .children(self.band(cx))
+            .children(self.saving_row(cx))
             .children(news)
             .child(match back {
                 true => self.past_strip(cx),

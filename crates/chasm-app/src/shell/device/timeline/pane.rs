@@ -25,7 +25,7 @@ use super::band::{Columns, Room};
 use super::clip::Clip;
 use super::playback::{Past, Playback};
 use super::reader::{Found, LogRow, Logs, Reader};
-use super::runs::RunsMenu;
+use super::runs::{RunsMenu, Saving};
 use super::story::{Film, Moment, Place, SECOND, Story, What};
 
 /// How long the line under the device tells of a crash.
@@ -128,8 +128,8 @@ pub(in crate::shell::device) struct Timeline {
     answered: u64,
     /// Until the last crash is no news any more.
     fresh: Option<Task<()>>,
-    /// How much of the video is written, while one is.
-    pub(super) exporting: Option<(f32, Arc<std::sync::atomic::AtomicBool>)>,
+    /// The video that is being saved.
+    pub(super) saving: Option<Saving>,
     /// The path of the worktree whose device this is.
     pub(super) worktree: String,
 }
@@ -202,7 +202,7 @@ impl Timeline {
             asked: None,
             answered: 0,
             fresh: None,
-            exporting: None,
+            saving: None,
             worktree,
         }
     }
