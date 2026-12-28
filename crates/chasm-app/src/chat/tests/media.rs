@@ -42,6 +42,10 @@ fn markdown_images_in_a_reply(cx: &mut TestAppContext) {
     let revealed = Rc::new(std::cell::RefCell::new(None));
     let (chats, cx) = mount_split(cx);
     serve_live(cx, (1..=3).map(|n| (n, live(1, ""))).collect(), 0);
+    // A chat that waits for its messages redraws until its loading line shows.
+    for n in 1..=3 {
+        serve_timeline(cx, n, Vec::new());
+    }
     chats[0].update(cx, |chat, cx| {
         chat.facts = Some(facts(
             chasm_model::Harness::Codex,
@@ -103,11 +107,7 @@ fn markdown_images_in_a_reply(cx: &mut TestAppContext) {
         };
         let mut row = reply(1, &source, ItemStatus::Complete);
         row.rev.n += i as u64;
-        if i == 0 {
-            serve_timeline(cx, 1, vec![row]);
-        } else {
-            timeline_delta(cx, i as u64, upsert(row));
-        }
+        timeline_delta(cx, i as u64 + 1, upsert(row));
         find::tests::frames(cx);
         let size = cx.debug_bounds("markdown-image").map(|b| b.size);
         assert_eq!(size, width.map(|w| gpui::size(px(w), px(w / 2.))), "{src}");

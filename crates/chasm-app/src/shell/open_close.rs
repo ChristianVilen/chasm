@@ -126,6 +126,12 @@ impl Shell {
         cx.notify();
     }
 
+    /// How many automations work in `project` and aren't paused.
+    pub(super) fn automations_of(&self, project: &ProjectId) -> usize {
+        let of = |a: &&chasm_protocol::AutomationRow| a.project == *project && a.paused.is_none();
+        self.all.automations.iter().filter(of).count()
+    }
+
     /// Saves the affected drafts before sending the confirmed plan.
     pub(super) fn close(
         &mut self,
@@ -195,6 +201,7 @@ impl Shell {
             .then(|| self.last_project(cx))
             .flatten();
         let removing_empty = plan.is_none();
+        let go_on = crate::close_project::automations_go_on(self.automations_of(&project));
         let action = match plan {
             Some(plan) => Action::CloseProject {
                 project: project.clone(),
@@ -219,8 +226,13 @@ impl Shell {
                     {
                         this.switch_project(next, cx);
                     }
-                    if removing_empty {
-                        this.hint(format!("Removed {name} from the sidebar."), cx);
+                    let did = match removing_empty {
+                        true => Some(format!("Removed {name} from the sidebar.")),
+                        false => go_on.is_some().then(|| format!("Closed {name}.")),
+                    };
+                    if let Some(did) = did {
+                        let said: Vec<_> = [did].into_iter().chain(go_on).collect();
+                        this.hint(said.join(" "), cx);
                     }
                 }
             }

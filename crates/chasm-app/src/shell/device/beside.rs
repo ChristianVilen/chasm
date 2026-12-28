@@ -107,7 +107,7 @@ impl Shell {
     }
 
     pub(super) fn chat_beside_device(&self) -> Option<SessionId> {
-        (self.selected().and_then(Selection::agent)).or_else(|| {
+        self.chat_in_view().or_else(|| {
             let tab = self.tab.as_ref().filter(|_| self.loose.is_none())?;
             (tab.visible().iter()).find_map(|(_, binding)| Selection::from(binding).agent())
         })
@@ -199,11 +199,7 @@ impl Shell {
     /// beside, else the chat's title, or its harness while it has none.
     fn device_user(&self, session: &str) -> Option<String> {
         let id = session.parse().ok()?;
-        let beside = match self.selected() {
-            Some(Selection::Agent(selected)) => selected == id,
-            _ => false,
-        };
-        if beside {
+        if self.chat_in_view() == Some(id) {
             return Some("The agent".to_owned());
         }
         let row = self.all.agent(id)?;

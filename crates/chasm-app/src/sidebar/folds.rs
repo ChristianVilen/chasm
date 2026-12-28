@@ -25,6 +25,8 @@ pub struct Folds {
     pub quiet_open: BTreeSet<ProjectId>,
     /// The Snoozed group shows its sessions.
     pub snoozed_open: bool,
+    /// The Automations section shows as one line.
+    pub automations_folded: bool,
     /// Focus mode: the sidebar lists only the project in view.
     pub focused: bool,
     /// Leads whose workers show as a count on the lead's card.
@@ -213,6 +215,10 @@ impl Folds {
                 .get("snoozed_open")
                 .and_then(Value::as_bool)
                 .unwrap_or(false),
+            automations_folded: focus
+                .get("automations_folded")
+                .and_then(Value::as_bool)
+                .unwrap_or(false),
             focused: focus
                 .get("focused")
                 .and_then(Value::as_bool)
@@ -263,6 +269,7 @@ impl Folds {
         focus.insert("folded".into(), ids(&self.folded));
         focus.insert("quiet_open".into(), ids(&self.quiet_open));
         focus.insert("snoozed_open".into(), self.snoozed_open.into());
+        focus.insert("automations_folded".into(), self.automations_folded.into());
         focus.insert("focused".into(), self.focused.into());
         focus.insert(
             "workers_folded".into(),
@@ -292,6 +299,15 @@ impl Folds {
 
     pub fn toggle_snoozed(&mut self) {
         self.snoozed_open = !self.snoozed_open;
+    }
+
+    pub fn toggle_automations(&mut self) {
+        self.automations_folded = !self.automations_folded;
+    }
+
+    /// Whether the section of automations was folded, and isn't now.
+    pub fn unfold_automations(&mut self) -> bool {
+        std::mem::take(&mut self.automations_folded)
     }
 
     /// Folds the workers of `lead`, or unfolds them.
@@ -337,6 +353,7 @@ mod tests {
         folds.toggle_fold(&p("a"));
         folds.toggle_quiet(&p("b"));
         folds.toggle_snoozed();
+        folds.toggle_automations();
         folds.focused = true;
         let lead: SessionId = "01JEB6Q8Z3M4N5P6Q7R8S9T001".parse().unwrap();
         folds.toggle_workers(lead);

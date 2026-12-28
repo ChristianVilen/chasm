@@ -1195,6 +1195,12 @@ impl Editor {
         }
     }
 
+    /// Has Tab stop at it, in the order it is drawn, where the host moves
+    /// the focus with Tab.
+    pub fn set_tab_stop(&mut self) {
+        self.focus_handle = self.focus_handle.clone().tab_index(0).tab_stop(true);
+    }
+
     /// Gives each paste to `handler` first, which returns whether it took
     /// it; text it leaves is pasted as usual. The handler can't update the
     /// editor, which is being updated.

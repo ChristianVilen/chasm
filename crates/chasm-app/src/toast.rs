@@ -106,6 +106,13 @@ impl<A> Toasts<A> {
         id
     }
 
+    /// Has the time of the toast `id` run though the pointer is on the stack.
+    pub fn run_on(&mut self, id: u64, now: Instant) {
+        if let Some(t) = self.live_mut().find(|t| t.id == id) {
+            t.since.get_or_insert(now);
+        }
+    }
+
     /// Puts `text` on the toast `id` and gives it its time anew, if it
     /// still shows; else shows `text` as [`Self::push`] does. Returns the
     /// toast's id.
@@ -130,13 +137,15 @@ impl<A> Toasts<A> {
     }
 
     /// Notes the pointer coming onto the stack, which stops every toast's
-    /// time, or leaving it, which starts it again.
-    pub fn hold(&mut self, held: bool, now: Instant) {
+    /// time, or leaving it, which starts it again. That of an action which
+    /// `expires` tells runs on: it can't be done later.
+    pub fn hold(&mut self, held: bool, expires: impl Fn(&A) -> bool, now: Instant) {
         if held == self.held {
             return;
         }
         self.held = held;
-        for t in self.live_mut() {
+        let expires = |t: &Toast<A>| (t.action.as_ref()).is_some_and(|(_, action)| expires(action));
+        for t in self.live_mut().filter(|t| !expires(t)) {
             if held {
                 if let Some(since) = t.since.take() {
                     t.left = t.left.saturating_sub(now.saturating_duration_since(since));
@@ -184,6 +193,25 @@ impl<A> Toasts<A> {
         changed
     }
 
+    /// Takes out the toasts whose action is one `of` tells, as they are.
+    pub fn take(&mut self, of: impl Fn(&A) -> bool) -> Vec<Toast<A>> {
+        let taken = |t: &mut Toast<A>| {
+            t.leaving.is_none() && t.action.as_ref().is_some_and(|(_, action)| of(action))
+        };
+        let taken = self.list.extract_if(.., taken).collect();
+        self.held &= !self.list.is_empty();
+        taken
+    }
+
+    /// Shows `toast`, taken from another stack, for the time it has left,
+    /// which runs on.
+    pub fn put(&mut self, mut toast: Toast<A>, now: Instant) {
+        toast.id = self.next;
+        self.next += 1;
+        toast.since = toast.since.or(Some(now));
+        self.list.push(toast);
+    }
+
     /// When [`Toasts::tick`] next has something to do.
     pub fn wake(&self) -> Option<Instant> {
         self.list.iter().filter_map(Toast::deadline).min()
@@ -215,8 +243,14 @@ fn toast_shadow() -> Vec<gpui::BoxShadow> {
 }
 
 /// A toast's card, saying `text` on one line: add its buttons after it.
+/// What follows a line break is its note.
 pub fn card(id: impl Into<ElementId>, text: SharedString) -> Stateful<gpui::Div> {
-    card_with_note(id, text, None)
+    match text.split_once('\n') {
+        Some((text, note)) => {
+            card_with_note(id, text.to_owned().into(), Some(note.to_owned().into()))
+        }
+        None => card_with_note(id, text, None),
+    }
 }
 
 /// A [`card`] with a `note` on lines of its own below the text. The text is
@@ -357,11 +391,11 @@ mod tests {
         let t0 = Instant::now();
         let mut toasts = Toasts::<u8>::default();
         toasts.push("Removed a", None, t0);
-        toasts.hold(true, at(t0, 4_000));
+        toasts.hold(true, |_| false, at(t0, 4_000));
         assert_eq!(toasts.wake(), None);
         assert!(!toasts.tick(at(t0, 60_000)));
         assert_eq!(shown(&toasts), ["Removed a"]);
-        toasts.hold(false, at(t0, 60_000));
+        toasts.hold(false, |_| false, at(t0, 60_000));
         assert_eq!(toasts.wake(), Some(at(t0, 61_000)));
         toasts.tick(at(t0, 61_000));
         assert!(shown(&toasts).is_empty());
@@ -373,11 +407,11 @@ mod tests {
         let t0 = Instant::now();
         let mut toasts = Toasts::<u8>::default();
         toasts.push("a", None, t0);
-        toasts.hold(true, at(t0, 1_000));
+        toasts.hold(true, |_| false, at(t0, 1_000));
         toasts.push("b", None, at(t0, 2_000));
         toasts.tick(at(t0, 30_000));
         assert_eq!(shown(&toasts), ["a", "b"]);
-        toasts.hold(false, at(t0, 30_000));
+        toasts.hold(false, |_| false, at(t0, 30_000));
         toasts.tick(at(t0, 30_000) + SHOWN);
         assert!(shown(&toasts).is_empty());
     }

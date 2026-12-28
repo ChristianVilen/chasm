@@ -48,12 +48,16 @@ pub(super) struct SidebarInputs {
     pub folds: Folds,
     pub loaded: bool,
     pub selected: Option<Selection>,
+    /// The automations whose editors hold unsaved changes.
+    pub unsaved: Vec<crate::workspace::AutomationKey>,
     /// The sessions whose lines are chosen together.
     pub chosen: Vec<SessionId>,
     /// The worktrees whose branch rows are chosen together.
     pub chosen_worktrees: Vec<WorktreeRef>,
     pub worktree: Option<WorktreeRef>,
     pub can_act: bool,
+    /// chasmd takes actions, whatever is still loading.
+    pub connected: bool,
     /// The buttons of rows and headings show: chasmd takes actions and what
     /// the sidebar lists is current, whatever chat still loads.
     pub lists_current: bool,
@@ -221,6 +225,7 @@ pub(super) struct Sources {
     pub view: Option<WorkspaceView>,
     pub folds: Folds,
     pub worktree: Option<WorktreeRef>,
+    pub automation: Option<ProjectId>,
     pub strays: crate::resources::StrayShape,
     pub order: SidebarOrder,
     pub snoozed_showing: Option<SessionId>,
@@ -238,6 +243,13 @@ self_cell::self_cell!(
     }
 );
 
+impl Listing {
+    /// Whether the Automations section is folded.
+    fn folded(&self) -> bool {
+        self.borrow_owner().folds.automations_folded
+    }
+}
+
 /// The `Index` and `Workspace` revision, folds, worktree in view,
 /// worktrees with processes Chasm didn't start, order, snoozed session in
 /// view, worktrees being set up, merged or removed, and whether a worktree
@@ -251,6 +263,7 @@ pub(super) type ListKey = (
     Option<SessionId>,
     Vec<WorktreeRef>,
     bool,
+    Option<ProjectId>,
 );
 
 /// What the sidebar lists, and the list's rows for it.
@@ -346,6 +359,7 @@ pub(super) fn build_listed(key: ListKey, shell: &Shell, cx: &App) -> Listed {
         view,
         folds: key.1.clone(),
         worktree: key.2.clone(),
+        automation: key.8.clone(),
         strays: key.3.clone(),
         order: key.4.clone(),
         snoozed_showing: key.5,
@@ -356,6 +370,7 @@ pub(super) fn build_listed(key: ListKey, shell: &Shell, cx: &App) -> Listed {
         let shown = Presentation {
             folds: Some(&s.folds),
             selected: s.worktree.as_ref(),
+            automation: s.automation.as_ref(),
             showing: s.snoozed_showing.map(Selection::Agent),
             strays: &s.strays.0,
             busy: &s.busy,
@@ -377,6 +392,22 @@ pub(super) fn build_listed(key: ListKey, shell: &Shell, cx: &App) -> Listed {
         items: Rc::new(items),
         ghost: ghost.is_some(),
         snapshot: shell.index_seen.1,
+    }
+}
+
+impl Listed {
+    /// The automations of the model it lists.
+    pub fn model(&self) -> &SidebarModel {
+        &self.listing.borrow_owner().model
+    }
+
+    /// With the Automations section first, if there are any.
+    fn under_automations(mut self) -> Self {
+        if !self.model().automations.is_empty() {
+            self.keys.insert(0, ItemKey::Automations);
+            Rc::make_mut(&mut self.items).insert(0, Item::Automations);
+        }
+        self
     }
 }
 
@@ -669,7 +700,7 @@ impl SidebarView {
     fn relist(&mut self, key: ListKey, shell: &Shell, cx: &App) {
         #[cfg(test)]
         tests::LISTINGS.with(|n| n.set(n.get() + 1));
-        let now = build_listed(key, shell, cx);
+        let now = build_listed(key, shell, cx).under_automations();
         let (key, keys) = (&now.key, &now.keys);
         let old = self.listed.as_ref().map_or(&[][..], |l| &l.keys[..]);
         let head = old.iter().zip(keys).take_while(|(a, b)| a == b).count();
@@ -682,8 +713,8 @@ impl SidebarView {
             .filter(|_| !cx.reduce_motion())
             .and_then(|l| {
                 let launch = l.ghost && !now.ghost;
-                let was = sidebar::LineId::all(l.listing.borrow_dependent());
-                let is = sidebar::LineId::all(now.listing.borrow_dependent());
+                let was = sidebar::LineId::all(l.listing.borrow_dependent(), l.model());
+                let is = sidebar::LineId::all(now.listing.borrow_dependent(), now.model());
                 let kept = l.keys == now.keys;
                 let same = kept && was == is && l.key.1 == now.key.1;
                 if !launch && (same || !eases() || !l.carries_on(&now)) {
@@ -724,7 +755,8 @@ impl SidebarView {
         // or focus mode came or went, which starts it at its top.
         let refocused = (self.listed.as_ref()).is_some_and(|l| l.key.1.focused != key.1.focused);
         let top = self.list.logical_scroll_top();
-        let kept = (!refocused && (top.item_ix > 0 || top.offset_in_item > px(0.)))
+        let restart = refocused || (top.item_ix == 0 && top.offset_in_item <= px(0.));
+        let kept = (!restart)
             .then(|| old.get(top.item_ix))
             .flatten()
             .and_then(|key| keys.iter().position(|k| k == key));
@@ -735,7 +767,7 @@ impl SidebarView {
                 item_ix,
                 offset_in_item: top.offset_in_item,
             });
-        } else if refocused {
+        } else if restart {
             self.list.scroll_to(gpui::ListOffset::default());
         }
         self.list = self
@@ -794,6 +826,7 @@ impl Shell {
         let shown = Presentation {
             folds: Some(&self.folds),
             selected: self.shown_worktree(),
+            automation: self.automation_project(),
             showing: self.selected(),
             strays: &self.stray_shape.0,
             busy: &busy,
@@ -870,6 +903,20 @@ impl Shell {
         self.worktree.as_ref().filter(|_| self.loose.is_none())
     }
 
+    /// The project in view: the shown worktree's, or that of the automation
+    /// whose page shows.
+    pub(super) fn project_in_view(&self) -> Option<&ProjectId> {
+        (self.shown_worktree().map(|w| &w.project)).or_else(|| self.automation_project())
+    }
+
+    /// The project of the automation whose page is in view.
+    pub(super) fn automation_project(&self) -> Option<&ProjectId> {
+        let page = self
+            .loose
+            .filter(|s| matches!(s, Selection::Automation { .. }))?;
+        self.model.project_of(page)
+    }
+
     /// [`Self::shown_worktree`], or the afterimage's until it has one.
     fn drawn_worktree(&self) -> Option<&WorktreeRef> {
         match self.ghost() {
@@ -935,6 +982,7 @@ impl Shell {
             self.snoozed_showing(),
             self.busy_worktrees(cx),
             self.compact_worktrees,
+            self.automation_project().cloned(),
         )
     }
 
@@ -943,7 +991,7 @@ impl Shell {
     fn snoozed_showing(&self) -> Option<SessionId> {
         match self.selected()? {
             Selection::Agent(id) => self.model.agent(id).filter(|a| a.snoozed()).map(|a| a.id),
-            Selection::Terminal(_) => None,
+            Selection::Terminal(_) | Selection::Automation { .. } => None,
         }
     }
 
@@ -975,10 +1023,12 @@ impl Shell {
             selected: self
                 .ghost()
                 .map_or_else(|| self.drawn_selection(), |g| g.selected),
+            unsaved: self.unsaved_keys(cx),
             chosen: self.chosen.ids().to_vec(),
             chosen_worktrees: self.chosen_worktrees.ids().to_vec(),
             worktree: self.drawn_worktree().cloned(),
             can_act: self.hub.read(cx).state().can_act(),
+            connected: self.hub.read(cx).state().connected(),
             lists_current: self.lists_current(cx),
             marks,
             actions: self.actions_shown.sidebar.clone(),
@@ -1164,6 +1214,12 @@ impl Render for SidebarView {
                     .filter_map(|m| m.next_change(now_ms)),
             )
             .chain((inputs.landed.values()).filter_map(|c| c.next_change(now_ms, inputs.still)))
+            .chain(sidebar::automations::next_change(
+                listed.model(),
+                None,
+                shell.folds.automations_folded,
+                now_ms,
+            ))
             .fold(now_ms + CLOCK.as_millis() as i64, i64::min);
         let peek = shell.peek.read(cx);
         let hooks = peek::Hooks {
@@ -1405,14 +1461,44 @@ struct Rows {
 }
 
 impl Rows {
+    /// The Automations section of `listing`, taking over from the one before
+    /// with `swap`.
+    fn automations(&self, listing: &Listing, swap: Option<&sidebar::Swap>) -> AnyElement {
+        let inputs = &self.inputs;
+        let machine = |listing| sidebar::automations::Machine {
+            model: &Listing::borrow_owner(listing).model,
+            name: None,
+            offline: (!inputs.connected).then(sidebar::automations::Offline::here),
+            selected: inputs.selected,
+            unsaved: inputs.unsaved.clone(),
+            on_event: self.on_event.clone(),
+        };
+        let before = (self.handover.as_ref()).map(|h| (machine(&h.before), h.before.folded()));
+        let before = (swap.zip(before.as_ref())).map(|(swap, (machine, folded))| {
+            sidebar::automations::Before {
+                swap,
+                machines: std::slice::from_ref(machine),
+                folded: *folded,
+            }
+        });
+        let on_toggle = &self.on_event;
+        sidebar::automations::section(
+            &[machine(listing)],
+            listing.folded(),
+            before,
+            self.now_ms,
+            on_toggle,
+        )
+    }
+
     fn row(&self, ix: usize, window: &Window) -> AnyElement {
         #[cfg(test)]
         tests::ROWS.with(|n| n.set(n.get() + 1));
         let Some(&item) = self.items.get(ix) else {
             return div().into_any_element();
         };
-        let focus = self.listing.borrow_dependent();
         let inputs = &self.inputs;
+        let focus = self.listing.borrow_dependent();
         let mark = |id: TerminalId| {
             (inputs.marks.binary_search_by_key(&id, |&(id, _)| id))
                 .map_or(Mark::None, |k| inputs.marks[k].1)
@@ -1484,7 +1570,10 @@ impl Rows {
                 window,
             )
         };
-        let row = draw(focus, item, &props);
+        let row = match item {
+            Item::Automations => self.automations(&self.listing, props.swap),
+            _ => draw(focus, item, &props),
+        };
         let Some(handover) = &self.handover else {
             return row;
         };
@@ -1496,7 +1585,10 @@ impl Rows {
         };
         let left = |at: usize| {
             (handover.gone.iter().filter(move |(next, ..)| *next == at)).map(|(_, item, height)| {
-                let row = draw(handover.before.borrow_dependent(), *item, &was);
+                let row = match item {
+                    Item::Automations => self.automations(&handover.before, None),
+                    _ => draw(handover.before.borrow_dependent(), *item, &was),
+                };
                 if !launch {
                     return sidebar::goes(row, done);
                 }

@@ -8,7 +8,9 @@
 //! with [`policy::Policy`] against the host's current `Index` and what the
 //! main window shows, posts through [`chasm_ui::notify`] and plays sounds
 //! through [`chasm_ui::sound`]. What arose while a server wasn't connected
-//! raises nothing: its edges are live only.
+//! raises nothing: its edges are live only. What automations' runs come to
+//! is told by the notices in their rows instead, which stay until the
+//! notifier says that it told them, so those are told late rather than not.
 //! Banners are off until the user turns them on from the app menu, the
 //! command palette or Settings; the choice is kept per channel in its data
 //! directory.
@@ -33,8 +35,11 @@ use std::time::Instant;
 use chasm_client::View;
 use chasm_config::{BannerScope, NotificationSounds};
 use chasm_core::channel::ChannelPaths;
-use chasm_model::TerminalId;
-use chasm_protocol::{FetchBody, FetchReq, Key, PeekPreview, ProjectId, Row, Topic};
+use chasm_model::{SessionId, TerminalId};
+use chasm_protocol::{
+    Action, AutomationId, AutomationNotice, AutomationNoticeKind, AutomationPause, AutomationRow,
+    FetchBody, FetchReq, Key, PeekPreview, ProjectId, Row, Topic,
+};
 use chasm_ui::notify::{self, Content, PostOutcome, Status, Tag};
 use chasm_ui::sound;
 use gpui::{
@@ -46,13 +51,16 @@ use policy::{Banner, Policy, SoundGate};
 use crate::hosts::{HostChange, HostHandle, HostId, HostRegistry, Hosted, ServerId};
 use crate::shell::{Root, Shell};
 use crate::sync::{AttentionEdge, AttentionEdges, Lease};
-use crate::workspace::Selection;
+use crate::workspace::{AutomationKey, RunKey, Selection};
 
 actions!(notifications, [EnableBanners, DisableBanners]);
 
 /// What a terminal's banner tags its terminal ID with, where an agent's
 /// has its session ID.
 const TERMINAL_TAG: &str = "terminal:";
+
+/// What the tag of an automation's run starts with, after its host.
+const AUTOMATION_TAG: &str = "automation:";
 
 /// Prefix encoding a remote host alongside its native session/terminal ID.
 const HOST_TAG_PREFIX: &str = "host:";
@@ -69,6 +77,14 @@ pub(crate) fn encode_target_tag(target: &Hosted<Selection>) -> String {
         (HostId::Remote(server_id), Selection::Terminal(terminal)) => {
             format!("{HOST_TAG_PREFIX}{server_id}:terminal:{terminal}")
         }
+        (host, Selection::Automation { id, run }) => {
+            let host = match host {
+                HostId::Local => String::new(),
+                HostId::Remote(server_id) => format!("{HOST_TAG_PREFIX}{server_id}:"),
+            };
+            let run = run.map_or_else(String::new, |run| format!(":{}", run.id().0));
+            format!("{host}{AUTOMATION_TAG}{}{run}", id.id().0)
+        }
     }
 }
 
@@ -79,17 +95,34 @@ pub(crate) fn decode_target_tag(raw: &str) -> Option<Hosted<Selection>> {
         let server_id = ServerId::parse(srv).ok()?;
         let selection = if let Some(session) = rest.strip_prefix("session:") {
             session.parse().ok().map(Selection::Agent)?
+        } else if let Some(automation) = rest.strip_prefix(AUTOMATION_TAG) {
+            automation_of(automation)?
         } else {
             let terminal = rest.strip_prefix("terminal:")?;
             terminal.parse().ok().map(Selection::Terminal)?
         };
         return Some(Hosted::new(HostId::Remote(server_id), selection));
     }
+    if let Some(automation) = raw.strip_prefix(AUTOMATION_TAG) {
+        return Some(Hosted::new(HostId::Local, automation_of(automation)?));
+    }
     let selection = match raw.strip_prefix(TERMINAL_TAG) {
         Some(terminal) => terminal.parse().ok().map(Selection::Terminal)?,
         None => raw.parse().ok().map(Selection::Agent)?,
     };
     Some(Hosted::new(HostId::Local, selection))
+}
+
+/// The automation of a tag, and its run.
+fn automation_of(raw: &str) -> Option<Selection> {
+    let (id, run) = match raw.split_once(':') {
+        Some((id, run)) => (id, Some(RunKey::parse(run)?)),
+        None => (raw, None),
+    };
+    Some(Selection::Automation {
+        id: AutomationKey::parse(id)?,
+        run,
+    })
 }
 
 /// The file whose presence turns banners on for the channel.
@@ -142,6 +175,10 @@ struct Followed {
     muted: Option<HashSet<ProjectId>>,
     /// The `Index` snapshot bursts were gathered against.
     index_snapshot: u64,
+    /// The automations' notices told in this process.
+    told: HashSet<i64>,
+    /// Wakes to tell the notices that came.
+    telling: Option<Task<()>>,
     _subs: Vec<Subscription>,
 }
 
@@ -182,6 +219,8 @@ impl Followed {
             posted: policy::Posted::default(),
             muted: None,
             index_snapshot,
+            told: HashSet::new(),
+            telling: None,
             _subs: subs,
         }
     }
@@ -209,6 +248,45 @@ impl Followed {
             }
         }
         self.muted = Some(muted);
+    }
+
+    /// The projects whose missing folder paused an automation that isn't
+    /// among `untold` for it.
+    fn folders_told(
+        &self,
+        untold: &[(AutomationRow, Vec<AutomationNotice>)],
+        cx: &App,
+    ) -> HashSet<ProjectId> {
+        let new = |a: &AutomationRow| {
+            (untold.iter()).any(|(row, new)| {
+                row.id == a.id && new.iter().any(|n| n.kind == AutomationNoticeKind::Paused)
+            })
+        };
+        (self.rows(cx).into_iter().flat_map(HashMap::values))
+            .filter_map(|row| match row {
+                Row::Automation(a)
+                    if matches!(a.paused, Some(AutomationPause::FolderGone { .. })) && !new(a) =>
+                {
+                    Some(a.project.clone())
+                }
+                _ => None,
+            })
+            .collect()
+    }
+
+    /// The automations with what isn't told of them yet, as of now.
+    fn untold(&self, cx: &App) -> Vec<(AutomationRow, Vec<AutomationNotice>)> {
+        let automations = self.rows(cx).into_iter().flat_map(HashMap::values);
+        automations
+            .filter_map(|row| match row {
+                Row::Automation(a) => {
+                    let new = |n: &&AutomationNotice| !self.told.contains(&n.seq);
+                    let new: Vec<_> = a.notices.iter().filter(new).cloned().collect();
+                    (!new.is_empty()).then(|| ((**a).clone(), new))
+                }
+                _ => None,
+            })
+            .collect()
     }
 
     /// Whether a clicked banner's agent or shell can be opened. A server's
@@ -252,6 +330,9 @@ pub struct Notifier {
     /// Counts the times banners were turned on, so only the latest
     /// request's answer is acted on.
     opt_ins: u64,
+    /// The system hasn't said yet whether it takes the banners the user
+    /// turned on: what is told until then would be lost.
+    opting_in: bool,
     sound_gate: SoundGate,
     /// The count last put on the Dock.
     badge: Option<usize>,
@@ -302,6 +383,7 @@ impl Notifier {
                 enabled_file,
                 enabled,
                 opt_ins: 0,
+                opting_in: enabled,
                 sound_gate: SoundGate::default(),
                 badge: None,
                 shell: None,
@@ -511,8 +593,211 @@ impl Notifier {
             host.timer = None;
         }
         host.follow_muted(cx);
+        self.expect_notices(id, cx);
         self.update_badge(cx);
         self.route_click(cx);
+    }
+
+    /// Has the notices host `id` has for the user told once those that come
+    /// with them are there.
+    fn expect_notices(&mut self, id: &HostId, cx: &mut Context<Self>) {
+        let opting_in = self.opting_in;
+        let Some(host) = self.hosts.get_mut(id) else {
+            return;
+        };
+        if opting_in || host.telling.is_some() || host.untold(cx).is_empty() {
+            return;
+        }
+        let id = id.clone();
+        host.telling = Some(cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(policy::COALESCE).await;
+            this.update(cx, |this, cx| this.tell_notices(&id, cx)).ok();
+        }));
+    }
+
+    /// The system answered whether it takes banners.
+    fn opted_in(&mut self, cx: &mut Context<Self>) {
+        self.opting_in = false;
+        let hosts: Vec<HostId> = self.hosts.keys().cloned().collect();
+        for id in hosts {
+            self.expect_notices(&id, cx);
+        }
+    }
+
+    /// Tells what the runs of host `id`'s automations came to, with a banner
+    /// for each and one sound, and has chasmd know. What the user looks at,
+    /// and what a muted project has, passes for told, and so does a missing
+    /// folder that paused another automation of the project before.
+    fn tell_notices(&mut self, id: &HostId, cx: &mut Context<Self>) {
+        let visible = visible_leaves(self.shell, id, cx);
+        let opting_in = self.opting_in;
+        let Some(host) = self.hosts.get_mut(id) else {
+            return;
+        };
+        host.telling = None;
+        if opting_in {
+            return;
+        }
+        let untold = host.untold(cx);
+        let mut gone = host.folders_told(&untold, cx);
+        (host.told).extend(untold.iter().flat_map(|(_, new)| new).map(|n| n.seq));
+        let handle = host.handle.clone();
+        let mut loud = false;
+        for (row, new) in untold {
+            let mut told = Vec::new();
+            for notice in new {
+                let run = policy::run_of(&row.id, Some(&notice.run.id));
+                let shown = (notice.run.session.map(Selection::Agent).into_iter())
+                    .chain(run)
+                    .any(|leaf| visible.contains(&leaf));
+                let muted = run.is_none_or(|run| self.is_muted(id, run, cx));
+                let again = notice.kind == AutomationNoticeKind::Paused
+                    && !gone.insert(row.project.clone());
+                loud |= !shown && !muted && !again;
+                let asks =
+                    (notice.run.session).filter(|_| notice.kind == AutomationNoticeKind::Asks);
+                if shown && notice.run.outcome.is_some() {
+                    // Opening the run tells of it alone: the earlier ones
+                    // that the notice stands for come next.
+                } else if shown || muted || again || !self.banners(cx) {
+                    told.push(notice.seq);
+                } else if let Some(chat) = asks {
+                    self.tell_asked(&handle, row.clone(), notice, chat, cx);
+                } else {
+                    if self.post_run(&handle, &row, &notice, None, cx) {
+                        told.push(notice.seq);
+                    }
+                }
+            }
+            self.mark_told(&handle, &row.id, told, cx);
+        }
+        if loud && let Some(sound) = (self.sounds(cx)).and_then(|s| s.needs_you.clone()) {
+            let now = cx.background_executor().now();
+            self.play(&sound, &format!("automations on {id}"), now);
+        }
+    }
+
+    /// Tells that a run waits for the user, with what it asks as the peek of
+    /// `chat` has it.
+    fn tell_asked(
+        &self,
+        of: &HostHandle,
+        row: AutomationRow,
+        notice: AutomationNotice,
+        chat: SessionId,
+        cx: &mut Context<Self>,
+    ) {
+        let what = FetchReq::Peek {
+            session: chat,
+            tail: 0,
+            preview: true,
+            before: None,
+        };
+        let (this, of) = (cx.entity().downgrade(), of.clone());
+        of.hub().clone().update(cx, |hub, _| {
+            hub.fetch_then(what, this, move |this, _, body, cx| {
+                let preview = match body {
+                    Ok(FetchBody::Peek { preview, .. }) => preview,
+                    _ => None,
+                };
+                if of.is_revoked() {
+                    return;
+                }
+                if this.post_run(&of, &row, &notice, preview.as_ref(), cx) {
+                    this.mark_told(&of, &row.id, vec![notice.seq], cx);
+                } else if let Some(host) = this.hosts.get_mut(of.id()) {
+                    host.told.remove(&notice.seq);
+                }
+            })
+        });
+    }
+
+    /// Posts the banner of `notice`. `preview` is the peek of its run's chat
+    /// if that asks; answered, opened or muted meanwhile, it needs none.
+    /// Returns whether that settles it: not while the host is away, which
+    /// has it told once back.
+    fn post_run(
+        &mut self,
+        of: &HostHandle,
+        row: &AutomationRow,
+        notice: &AutomationNotice,
+        preview: Option<&PeekPreview>,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let id = of.id();
+        let Some(run) = policy::run_of(&row.id, Some(&notice.run.id)) else {
+            return true;
+        };
+        let (label, thread) = host_label(id, cx).unzip();
+        let (label, thread) = (label.as_deref(), thread.as_deref());
+        let Some(rows) = self.hosts.get(id).and_then(|host| host.rows(cx)) else {
+            return false;
+        };
+        let visible = visible_leaves(self.shell, id, cx);
+        if !self.banners(cx)
+            || policy::muted(rows, run)
+            || visible.contains(&run)
+            || (notice.run.session).is_some_and(|chat| visible.contains(&Selection::Agent(chat)))
+        {
+            return true;
+        }
+        let asks = notice.kind == AutomationNoticeKind::Asks;
+        let shown = match (notice.run.session).filter(|_| asks) {
+            Some(chat) => {
+                let Some(Row::Session(chat)) = rows.get(&Key::Session { id: chat }) else {
+                    return true;
+                };
+                let Some(cause) = &chat.effective_attention else {
+                    return true;
+                };
+                content::content_for_host(chat, rows, &cause.reason, preview, label, thread)
+            }
+            None => {
+                let now = crate::sidebar::now_ms();
+                content::of_automation(row, rows, notice, label, thread, now)
+            }
+        };
+        let Some(tag) = self.tag(id, run) else {
+            return true;
+        };
+        let outcome = notify::post(cx, &tag, &shown);
+        eprintln!(
+            "chasm-app: banner for run {} on {id} ({}): {outcome:?}",
+            notice.run.id.0,
+            notice.kind.as_str()
+        );
+        match outcome {
+            PostOutcome::Posted => {
+                if let Some(host) = self.hosts.get_mut(id) {
+                    (host.posted).run(run, notice.kind, notice.run.session);
+                }
+            }
+            // Allowed in System Settings since it was last read?
+            PostOutcome::NotAuthorized => self.refresh(cx),
+            _ => {}
+        }
+        true
+    }
+
+    /// Has chasmd know that `notices` were told. The hub sends it again
+    /// until chasmd answers.
+    fn mark_told(
+        &self,
+        of: &HostHandle,
+        automation: &AutomationId,
+        notices: Vec<i64>,
+        cx: &mut Context<Self>,
+    ) {
+        if notices.is_empty() {
+            return;
+        }
+        let action = Action::MarkAutomationNoticesTold {
+            automation: automation.clone(),
+            notices,
+        };
+        of.hub().update(cx, |hub, _| {
+            hub.act(action);
+        });
     }
 
     /// Puts the count on the Dock, leaving out what the user has seen and
@@ -523,7 +808,9 @@ impl Notifier {
             .map(|(id, host)| {
                 let visible = visible_leaves(shell, id, cx);
                 host.rows(cx).map_or(0, |rows| {
-                    (host.seen).count(rows.values(), |id| visible.contains(&Selection::Agent(id)))
+                    let seen = |leaf| visible.contains(&leaf);
+                    (host.seen).count(rows.values(), |id| seen(Selection::Agent(id)))
+                        + host.seen.count_runs(rows, seen)
                 })
             })
             .sum();
@@ -1025,12 +1312,16 @@ impl Notifier {
         self.set_menus(cx);
         if enabled {
             self.opt_ins += 1;
+            self.opting_in = true;
             let attempt = self.opt_ins;
             let request = notify::opt_in(cx);
             cx.spawn(async move |this, cx| {
                 let result = request.await;
                 eprintln!("chasm-app: banners turned on: {result:?}");
                 this.update(cx, |this, cx| {
+                    if this.opt_ins == attempt {
+                        this.opted_in(cx);
+                    }
                     // The permission read with the request.
                     cx.notify();
                     if !this.enabled || this.opt_ins != attempt {
@@ -1071,6 +1362,7 @@ impl Notifier {
             .detach();
         } else {
             notify::opt_out(cx);
+            self.opted_in(cx);
             if cfg!(target_os = "linux") {
                 self.click = None;
                 self.raise = None;
@@ -1086,20 +1378,30 @@ impl Notifier {
         let read = notify::refresh(cx);
         cx.spawn(async move |this, cx| {
             let status = read.await;
-            this.update(cx, |this, cx| {
+            let asked = this.update(cx, |this, cx| {
                 cx.notify();
-                if !this.enabled {
-                    return;
+                // Turned off or on again meanwhile, which has its own answer.
+                if !this.enabled || this.opt_ins > 0 {
+                    return None;
                 }
                 if status == Status::NotDetermined {
                     eprintln!("chasm-app: banners wait to be turned on again");
                     this.enabled = false;
                     this.set_menus(cx);
-                } else {
-                    notify::opt_in(cx).detach();
+                    this.opted_in(cx);
+                    return None;
                 }
-            })
-            .ok();
+                Some(notify::opt_in(cx))
+            });
+            if let Ok(Some(asked)) = asked {
+                let _ = asked.await;
+                this.update(cx, |this, cx| {
+                    if this.opt_ins == 0 {
+                        this.opted_in(cx);
+                    }
+                })
+                .ok();
+            }
         })
         .detach();
     }
@@ -1232,7 +1534,7 @@ mod host_tests {
         let remote_tag = encode_target_tag(&remote_agent);
         assert_ne!(local_tag, remote_tag);
         assert_eq!(decode_target_tag(&local_tag), Some(local_agent));
-        assert_eq!(decode_target_tag(&remote_tag), Some(remote_agent));
+        assert_eq!(decode_target_tag(&remote_tag), Some(remote_agent.clone()));
 
         let local_term = Hosted::new(HostId::Local, Selection::Terminal(tid(2)));
         let remote_term = Hosted::new(
@@ -1247,6 +1549,15 @@ mod host_tests {
             decode_target_tag(&encode_target_tag(&remote_term)),
             Some(remote_term)
         );
+
+        let id = AutomationKey::parse(&ulid::Ulid(1).to_string()).unwrap();
+        let run = RunKey::parse(&ulid::Ulid(2).to_string());
+        for host in [HostId::Local, remote_agent.host] {
+            for run in [None, run] {
+                let of = Hosted::new(host.clone(), Selection::Automation { id, run });
+                assert_eq!(decode_target_tag(&encode_target_tag(&of)), Some(of));
+            }
+        }
     }
 
     #[test]

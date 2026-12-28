@@ -4,15 +4,16 @@
 
 use chasm_model::{Harness, ItemBody, Notice, ScopeId};
 use chasm_protocol::{Action, Availability};
-use chasm_ui::menu::{MenuItem, MenuTrigger as _, anchored_menu, menu_panel};
+use chasm_ui::menu::MenuTrigger as _;
 use chasm_ui::tip::Beside as _;
 use gpui::{AnyElement, App, Context, Div, SharedString, div, prelude::*};
 
 use super::ChatView;
 use super::facts::{Facts, Place};
 use super::ui::{Cap, kbd};
-use crate::harness::{CHOICES, mark, next_choice, offered, pick, unavailable};
+use crate::harness::{CHOICES, mark, next_choice, pick, unavailable};
 use crate::icons::{Icon, icon};
+use crate::pickers::{self, On, with_menu};
 use crate::prefix::Cmd;
 use crate::style;
 use crate::style::Typed as _;
@@ -168,14 +169,8 @@ impl ChatView {
         let can_act = can_act && self.mode == super::Mode::Active && !self.launching();
         let own_unavailable = facts.unavailable().is_some();
         let order = self.agent_order(cx);
-        // The agents offered that can run, and its own even if it can't
-        // or isn't offered.
-        let shown: Vec<_> = offered(order.as_deref())
-            .iter()
-            .copied()
-            .filter(|h| *h == facts.harness || facts.availability(*h).ready())
-            .collect();
-        let agent = if shown.len() > 1 {
+        let offer = agents_offered(facts, order.as_deref());
+        let agent = if offer.shown(facts.harness).len() > 1 {
             let chip = div()
                 .id("blank-harness")
                 .flex_none()
@@ -205,84 +200,36 @@ impl ChatView {
                         };
                         crate::tooltip::keyed(tip, key, cx)
                     })
-                })
-                .when(can_act, |d| {
-                    d.cursor_pointer()
-                        .hover(|s| s.bg(style::hover()))
-                        .on_menu_click(
-                            (cx.entity_id(), "agent-menu"),
-                            cx.listener(|this, _, _, cx| {
-                                this.agent_menu = !this.agent_menu;
-                                this.close_launch_picker();
-                                cx.notify();
-                            }),
-                        )
                 });
-            let menu = (can_act && self.agent_menu).then(|| {
-                let items: Vec<_> = shown
-                    .iter()
-                    .map(|&h| {
-                        let ready = facts.availability(h).ready();
-                        MenuItem::action(h.display_name(), h.as_str().to_owned())
-                            .checked(h == facts.harness)
-                            .enabled(ready)
-                            .icon(glyph(h).path(), 14.)
-                            .icon_color(match h {
-                                Harness::Claude => style::claude(),
-                                _ => style::text(),
-                            })
-                            .icon_image(h == Harness::Agy)
-                            .when_some(
-                                unavailable(h, &facts.availability(h))
-                                    .map(|(reason, _)| reason)
-                                    .or_else(|| default_why(facts, h, order.as_deref())),
-                                MenuItem::subtitle,
-                            )
-                    })
-                    .collect();
-                let this = cx.entity().downgrade();
-                let dismiss = this.clone();
-                let owner = cx.entity_id();
-                anchored_menu(
-                    menu_panel(
-                        &items,
-                        move |name: String, _, cx| {
-                            if let Some(h) = Harness::parse(&name) {
-                                this.update(cx, |this, cx| {
-                                    this.agent_menu = false;
-                                    this.set_harness(h, cx);
-                                })
-                                .ok();
-                            }
-                        },
-                        move |_, cx| {
-                            dismiss
-                                .update(cx, |this, cx| {
-                                    this.agent_menu = false;
-                                    cx.notify();
-                                })
-                                .ok();
-                        },
-                    )
-                    .filterable("Filter agents")
-                    .owner((owner, "agent-menu"))
-                    .described(96.),
-                )
-                .id("agent-menu")
-                .anchor(gpui::Anchor::TopLeft)
-                .offset_y(style::r(4.))
-            });
+            let picker = with_menu(
+                chip,
+                pickers::harness::MENU,
+                can_act,
+                self.agent_menu,
+                || offer.items(facts.harness, |h| h),
+                |this: &mut Self, on, cx| match on {
+                    On::Toggle => {
+                        this.agent_menu = !this.agent_menu;
+                        this.close_launch_picker();
+                        cx.notify();
+                    }
+                    On::Dismiss => {
+                        this.agent_menu = false;
+                        cx.notify();
+                    }
+                    On::Choose(harness) => {
+                        this.agent_menu = false;
+                        this.set_harness(harness, cx);
+                    }
+                },
+                cx,
+            );
             div()
                 .flex_none()
                 .flex()
                 .items_center()
                 .gap(style::space::S8)
-                .child(
-                    div()
-                        .relative()
-                        .child(chip)
-                        .children(menu.map(|m| div().absolute().bottom_0().left_0().child(m))),
-                )
+                .child(picker)
         } else if !CHOICES.into_iter().any(|h| facts.availability(h).ready()) {
             // The setup note above lists every agent instead.
             div()
@@ -459,6 +406,12 @@ impl ChatView {
             self.facts.as_ref()?.availability(harness),
             Availability::SignedOut { .. }
         );
+        // The page of an automation's run tells what ended the run, and the
+        // other runs have nothing to do with it.
+        let run = self.facts.as_ref()?.role == chasm_protocol::SessionRole::AutomationRun {};
+        if signed_out && run {
+            return None;
+        }
         Some(
             note_row(format!("{reason}, so this session can't continue.{then}"))
                 .border_b_1()
@@ -502,11 +455,8 @@ impl ChatView {
     pub(super) fn agents_choosable(&self, cx: &App) -> bool {
         let order = self.agent_order(cx);
         self.blank_facts(cx).is_some_and(|f| {
-            offered(order.as_deref())
-                .iter()
-                .filter(|&&h| h == f.harness || f.availability(h).ready())
-                .count()
-                > 1
+            let offer = agents_offered(f, order.as_deref());
+            offer.shown(f.harness).len() > 1
         })
     }
 
@@ -610,17 +560,17 @@ impl ChatView {
     }
 }
 
-/// Why a new session in the project starts `harness`, if it does: the
-/// project's last harness, or the first that can run when that can't.
-fn default_why(facts: &Facts, harness: Harness, order: Option<&[Harness]>) -> Option<String> {
-    if pick(&facts.harnesses, facts.last_harness, order).0 != harness {
-        return None;
+/// What the harness picker offers a session that never ran.
+fn agents_offered<'a>(
+    facts: &'a Facts,
+    order: Option<&'a [Harness]>,
+) -> pickers::harness::Offer<'a> {
+    pickers::harness::Offer {
+        rows: &facts.harnesses,
+        order,
+        last: facts.last_harness,
+        project: facts.project_name.as_deref(),
     }
-    Some(match (facts.last_harness, &facts.project_name) {
-        (Some(last), Some(project)) if last == harness => format!("last used in {project}"),
-        (Some(last), None) if last == harness => "last used".to_owned(),
-        _ => "the default".to_owned(),
-    })
 }
 
 /// The session's own harness can't run, so it can't start, though
@@ -693,19 +643,6 @@ fn note_row(text: impl Into<SharedString>) -> Div {
                 )
                 .child(div().flex_1().min_w_0().child(text.into())),
         )
-}
-
-/// The glyph that stands for `harness` in a menu, drawn in one colour.
-/// Antigravity's coloured mark is drawn as an image instead, which
-/// `MenuItem::icon_image` asks for.
-fn glyph(harness: Harness) -> Icon {
-    match harness {
-        Harness::Claude => Icon::Claude,
-        Harness::Agy => Icon::Agy,
-        Harness::OpenCode => Icon::OpenCode,
-        Harness::Pi => Icon::Pi,
-        Harness::Codex => Icon::Codex,
-    }
 }
 
 /// The mark after a location that opens the location picker.

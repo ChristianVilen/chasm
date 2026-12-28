@@ -48,6 +48,7 @@ pub struct SyncState {
     browsers: Vec<chasm_protocol::OpenBrowser>,
     browser_calls: Vec<BrowserCalled>,
     browser_ended: Vec<BrowserCallEnded>,
+    machine_calls: Vec<chasm_protocol::MachineCall>,
     /// Counts the connections chasmd welcomed.
     connection: u64,
     /// The build of the chasmd that last welcomed the app: its ID and
@@ -117,6 +118,8 @@ pub struct Changes {
     pub browser_calls: Vec<BrowserCalled>,
     /// Those whose caller left, which may be among [`Self::browser_calls`].
     pub browser_ended: Vec<BrowserCallEnded>,
+    /// Commands' calls on other machines, and the ends of some.
+    pub machine_calls: Vec<chasm_protocol::MachineCall>,
 }
 
 /// An agent's call on a chat's browser, to answer under `call`.
@@ -167,6 +170,7 @@ impl Default for SyncState {
             browsers: Vec::new(),
             browser_calls: Vec::new(),
             browser_ended: Vec::new(),
+            machine_calls: Vec::new(),
             connection: 0,
             daemon_build: None,
             store_id: None,
@@ -290,6 +294,7 @@ impl SyncState {
             self.browsers.clear();
             self.browser_calls.clear();
             self.browser_ended.clear();
+            self.machine_calls.clear();
             self.dirty.extend(self.store.handles().map(|h| (h, None)));
         }
         self.status_changed = true;
@@ -509,7 +514,8 @@ impl SyncState {
                 | Event::Attention { .. }
                 | Event::OpenBrowser(_)
                 | Event::BrowserCall { .. }
-                | Event::BrowserCallEnded { .. } => return None,
+                | Event::BrowserCallEnded { .. }
+                | Event::MachineCall(_) => return None,
                 Event::Ack { .. } | Event::Fetched { .. } => {}
                 _ => return None,
             }
@@ -547,6 +553,7 @@ impl SyncState {
                     self.browsers.clear();
                     self.browser_calls.clear();
                     self.browser_ended.clear();
+                    self.machine_calls.clear();
                 }
                 self.status_changed = true;
                 // Views turn stale or current with the connection.
@@ -626,6 +633,10 @@ impl SyncState {
             }
             Event::OpenBrowser(open) => {
                 self.browsers.push(open.clone());
+                return None;
+            }
+            Event::MachineCall(call) => {
+                self.machine_calls.push(*call);
                 return None;
             }
             Event::BrowserCall { call, request } => {
@@ -754,6 +765,7 @@ impl SyncState {
             browsers: std::mem::take(&mut self.browsers),
             browser_calls: std::mem::take(&mut self.browser_calls),
             browser_ended: std::mem::take(&mut self.browser_ended),
+            machine_calls: std::mem::take(&mut self.machine_calls),
         }
     }
 }
@@ -935,6 +947,7 @@ pub(crate) mod tests {
                 browsers: Vec::new(),
                 browser_calls: Vec::new(),
                 browser_ended: Vec::new(),
+                machine_calls: Vec::new(),
             }
         );
     }
@@ -1181,6 +1194,7 @@ pub(crate) mod tests {
                 browsers: Vec::new(),
                 browser_calls: Vec::new(),
                 browser_ended: Vec::new(),
+                machine_calls: Vec::new(),
             }
         );
         assert_eq!(state.take_changes(), Changes::default());

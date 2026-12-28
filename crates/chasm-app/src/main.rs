@@ -54,6 +54,7 @@ mod open_links;
 mod opened_files;
 mod palette;
 mod paths;
+mod pickers;
 mod prefix;
 mod prompt;
 mod rebase_busy;

@@ -185,6 +185,20 @@ fn an_unreadable_file_is_put_aside(cx: &mut TestAppContext) {
     assert!(dir.path().join(UNREADABLE).exists());
 }
 
+/// Changes to an automation that this build can't read cost nothing else
+/// that was typed.
+#[gpui::test]
+fn an_unreadable_automation_leaves_the_rest(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    type_and_keep(dir.path(), "mine", cx);
+    let file = dir.path().join(FILE);
+    let mut kept: Value = serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();
+    kept["automations"] = serde_json::json!([["local", { "id": "another build's" }]]);
+    std::fs::write(&file, serde_json::to_vec(&kept).unwrap()).unwrap();
+    start(dir.path(), cx);
+    assert_eq!(text(cx), "mine");
+}
+
 /// An edit of a queued prompt is kept beside the draft: each comes back as
 /// what it was, and is saved under its own revision.
 #[gpui::test]

@@ -34,7 +34,18 @@ pub struct CloseProject {
     host_suffix: Option<String>,
     /// What closing ends, a line each.
     ends: Vec<String>,
+    /// How many automations of the project go on without it.
+    automations: usize,
     focus: FocusHandle,
+}
+
+/// What becomes of the `n` automations of a project that is closed.
+pub(crate) fn automations_go_on(n: usize) -> Option<String> {
+    Some(match n {
+        0 => return None,
+        1 => "Its automation keeps running.".to_owned(),
+        n => format!("Its {n} automations keep running."),
+    })
 }
 
 impl EventEmitter<CloseEvent> for CloseProject {}
@@ -58,8 +69,14 @@ impl CloseProject {
             name,
             host_suffix: None,
             ends,
+            automations: 0,
             focus,
         }
+    }
+
+    pub fn with_automations(mut self, automations: usize) -> Self {
+        self.automations = automations;
+        self
     }
 
     pub fn with_host_suffix(mut self, suffix: Option<String>) -> Self {
@@ -112,7 +129,8 @@ impl Render for CloseProject {
                         .gap(px(4.))
                         .children(self.ends.iter().map(|l| note(l, style::text2()))),
                 )
-                .child(note("Its sessions stay in History.", style::muted())),
+                .child(note("Its sessions stay in History.", style::muted()))
+                .children(automations_go_on(self.automations).map(|t| note(&t, style::muted()))),
             buttons,
         )
         .on_action(cx.listener(|_, _: &Dismiss, _, cx| cx.emit(CloseEvent::Dismissed)))

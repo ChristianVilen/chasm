@@ -209,14 +209,10 @@ impl ChatView {
             }),
             cx,
         );
-        let again = ui::text_button("retry", "Try again", retry.is_some()).when_some(
-            retry,
-            |b, (text, attachments)| {
-                b.on_click(
-                    cx.listener(move |this, _, _, cx| this.retry(&text, attachments.clone(), cx)),
-                )
-            },
-        );
+        let again = ui::text_button("retry", "Try again", retry.is_some())
+            .when_some(retry, |b, again| {
+                b.on_click(cx.listener(move |this, _, _, cx| this.try_again(&again, cx)))
+            });
         let how = match harness {
             chasm_model::Harness::Pi => "type /login in Pi to sign in to a provider",
             _ => "sign in",
@@ -274,19 +270,16 @@ impl ChatView {
         ix: usize,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let label = crate::chat::error_label::error_label(message);
+        let label = chasm_model::error_label(message);
         let text = format!("Error · {}", label.as_deref().unwrap_or(message));
         let can_act = self.mode == crate::chat::Mode::Active && self.hub.read(cx).state().can_act();
-        let again =
-            (self.retry_failed(notice, cx))
-                .filter(|_| can_act)
-                .map(|(text, attachments)| {
-                    ui::text_button("retry", "Try again", true)
-                        .debug_selector(|| "retry".to_owned())
-                        .on_click(cx.listener(move |this, _, _, cx| {
-                            this.retry(&text, attachments.clone(), cx)
-                        }))
-                });
+        let again = (self.retry_failed(notice, cx))
+            .filter(|_| can_act)
+            .map(|again| {
+                ui::text_button("retry", "Try again", true)
+                    .debug_selector(|| "retry".to_owned())
+                    .on_click(cx.listener(move |this, _, _, cx| this.try_again(&again, cx)))
+            });
         let group = group_name("error", key);
         let copy = label.is_some().then(|| {
             let (of, whole) = (CopyOf::Error(notice.clone()), message.to_owned());
@@ -333,7 +326,7 @@ impl ChatView {
         &self,
         notice: &chasm_model::ItemId,
         cx: &App,
-    ) -> Option<(String, Vec<chasm_model::Attachment>)> {
+    ) -> Option<Again> {
         let live = self.live_ref(cx)?;
         if !matches!(live.state.turn, chasm_model::TurnState::Idle {}) {
             return None;
@@ -364,7 +357,7 @@ impl ChatView {
         &self,
         notice: &chasm_model::ItemId,
         cx: &App,
-    ) -> Option<(String, Vec<chasm_model::Attachment>)> {
+    ) -> Option<Again> {
         let actions = self.actions.read(cx);
         // A retry goes out through the follow-up, set aside while
         // answering.
@@ -387,8 +380,23 @@ impl ChatView {
             match &r.item.body {
                 ItemBody::UserMessage { .. } if seen => return None,
                 ItemBody::UserMessage {
-                    text, attachments, ..
-                } => prompt = Some((text.clone(), attachments.clone())),
+                    text,
+                    attachments,
+                    source,
+                    ..
+                } => {
+                    let of_run = match source {
+                        Some(chasm_model::PromptSource::Chasm {
+                            reason: chasm_model::ChasmSource::Automation { prompt, .. },
+                        }) => Some(prompt),
+                        _ => None,
+                    };
+                    prompt = Some(Again {
+                        text: of_run.unwrap_or(text).clone(),
+                        attachments: attachments.clone(),
+                        of_run: of_run.is_some(),
+                    })
+                }
                 _ if r.item.id == *notice => seen = true,
                 _ => {}
             }
@@ -396,7 +404,17 @@ impl ChatView {
         prompt.filter(|_| seen)
     }
 
-    pub(in crate::chat::rows) fn retry(
+    fn try_again(&mut self, again: &Again, cx: &mut Context<Self>) {
+        match again.of_run {
+            true => cx.emit(crate::chat::TryRunAgain {
+                text: again.text.clone(),
+            }),
+            false => self.retry(&again.text, again.attachments.clone(), cx),
+        }
+    }
+
+    /// Sends `text` in this chat.
+    pub(crate) fn retry(
         &mut self,
         text: &str,
         attachments: Vec<chasm_model::Attachment>,
@@ -411,6 +429,14 @@ impl ChatView {
             a.send(session, chasm_protocol::SendMode::Queue, cx);
         });
     }
+}
+
+/// A prompt to send again.
+pub(in crate::chat::rows) struct Again {
+    text: String,
+    attachments: Vec<chasm_model::Attachment>,
+    /// It is the prompt an automation's run began with.
+    of_run: bool,
 }
 
 /// A notice across the transcript, its text selectable as `select`.

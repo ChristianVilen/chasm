@@ -1,5 +1,5 @@
-//! What the window does for a notification banner: open its agent or
-//! shell.
+//! What the window does for a notification banner: open its agent, shell
+//! or automation's run.
 
 use gpui::{Context, Window};
 
@@ -47,6 +47,10 @@ impl Shell {
         }
         self.hide_popup(cx);
         match target {
+            Selection::Automation { id, .. } if self.all.automation(id).is_none() => {
+                self.hint("That automation is gone", cx)
+            }
+            Selection::Automation { .. } => self.show(target, cx),
             // Every profile's: another's shows once its profile does.
             Selection::Agent(session) => match self.all.agent(session) {
                 None => self.hint("That agent is gone", cx),

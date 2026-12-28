@@ -11,7 +11,6 @@
 use std::collections::{BTreeMap, HashMap};
 use std::time::{Duration, Instant};
 
-use chasm_model::SessionId;
 use chasm_model::config::{BarEntry, BarPart};
 use chasm_model::status_bar::Piece;
 use chasm_protocol::{FetchBody, FetchReq, StatusItemAct, StatusItemRow, StatusItemState};
@@ -33,6 +32,7 @@ use crate::icons::{Icon, beside_text, icon};
 use crate::sidebar::peek::DWELL;
 use crate::style::{self, Typed as _};
 use crate::sync::SyncHub;
+use crate::workspace::Selection;
 
 /// How long a program may be broken off, or run again without a word,
 /// before its item changes for it.
@@ -68,7 +68,7 @@ pub enum Asked {
     /// A chat about the item's failure.
     Fix(Failure),
     /// This agent.
-    Open(Hosted<SessionId>),
+    Open(Hosted<Selection>),
 }
 
 /// What there is to say of an item whose program broke off.

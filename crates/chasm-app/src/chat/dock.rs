@@ -21,9 +21,9 @@ use std::time::{Duration, Instant};
 
 use chasm_model::{ItemBody, ScopeId};
 use gpui::{
-    AnimationExt as _, AnyElement, App, ClickEvent, Context, Div, ElementId, Entity, Focusable,
-    FontWeight, HighlightStyle, KeyDownEvent, Rgba, ScrollHandle, SharedString, Stateful,
-    StyledText, Window, div, prelude::*, px, relative,
+    AnimationExt as _, AnyElement, App, ClickEvent, Context, DefiniteLength, Div, ElementId,
+    Entity, Focusable, FontWeight, HighlightStyle, KeyDownEvent, Rgba, ScrollHandle, SharedString,
+    Stateful, StyledText, Window, div, prelude::*, px, relative,
 };
 
 use super::approval::Review;
@@ -430,9 +430,22 @@ impl ChatView {
         }
     }
 
+    /// The most of the chat's height that the dock takes: half, or more on
+    /// a run's page in a short window, which has its own rows over the chat,
+    /// so that half of the rest would cut off what the run asks to do.
+    fn dock_share(&self, window: &Window) -> DefiniteLength {
+        let run = self
+            .facts
+            .as_ref()
+            .is_some_and(|facts| facts.role == chasm_protocol::SessionRole::AutomationRun {});
+        let short = window.viewport_size().height
+            < style::r(crate::shell::ROOMY_H).to_pixels(window.rem_size());
+        relative(if run && short { 0.6 } else { 0.5 })
+    }
+
     /// What stands between the transcript and the composer: the workers'
-    /// strip, then the chat's own. Together they leave the transcript half
-    /// the height, the strip's list giving way first.
+    /// strip, then the chat's own. Together they take no more than
+    /// [`Self::dock_share`], the strip's list giving way first.
     pub(super) fn dock(&mut self, window: &Window, cx: &mut Context<Self>) -> Option<AnyElement> {
         let unsent = self.unsent_prompts(window, cx);
         let own = self.own_dock(unsent, window, cx);
@@ -465,7 +478,7 @@ impl ChatView {
                 .flex()
                 .flex_col()
                 .w_full()
-                .max_h(relative(0.5))
+                .max_h(self.dock_share(window))
                 .child(strip)
                 .children(own)
                 .into_any_element(),
@@ -536,7 +549,7 @@ impl ChatView {
                     .id("dock")
                     .map(|d| match self.workers_shown {
                         true => d.flex_shrink(1.).min_h_0(),
-                        false => d.flex_none().max_h(relative(0.5)),
+                        false => d.flex_none().max_h(self.dock_share(window)),
                     })
                     .overflow_y_scroll()
                     .w_full()

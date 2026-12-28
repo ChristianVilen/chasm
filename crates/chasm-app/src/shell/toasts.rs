@@ -7,10 +7,11 @@ use std::time::Instant;
 use super::*;
 use crate::actions::focus::UNDO_WINDOW;
 use crate::toast::{self, Toasts};
+use crate::workspace::AutomationKey;
 
 /// What a toast's button does.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub(super) enum ToastAction {
+pub(crate) enum ToastAction {
     /// Restores the removed worktree `name` from its snapshot, as its
     /// Restore in Recently removed does.
     Restore {
@@ -37,6 +38,16 @@ pub(super) enum ToastAction {
     UndoGit(crate::changes::GitUndo),
     /// Opens System Settings at Notifications.
     SystemNotifications,
+    /// Brings back the automation `name` on `host`, and its `page` if that
+    /// was open.
+    UndoDeleteAutomation {
+        host: HostId,
+        id: AutomationKey,
+        name: String,
+        page: Option<Selection>,
+    },
+    /// Shows the unsaved changes to an automation that was deleted.
+    ShowAutomationChanges(AutomationKey),
     /// Shuts the worktree's device down.
     CloseDevice(WorktreeRef),
 }
@@ -51,7 +62,9 @@ impl ToastAction {
             ToastAction::RestoreNotes(_)
             | ToastAction::ReopenMarkup(_)
             | ToastAction::RestoreQueued { .. }
+            | ToastAction::UndoDeleteAutomation { .. }
             | ToastAction::UndoGit(_) => "Undo",
+            ToastAction::ShowAutomationChanges(_) => "Show",
             ToastAction::SystemNotifications => "Open System Settings",
             ToastAction::CloseDevice(_) => "Close device",
         }
@@ -64,9 +77,16 @@ impl ToastAction {
             ToastAction::RestoreNotes(_)
                 | ToastAction::ReopenMarkup(_)
                 | ToastAction::RestoreQueued { .. }
+                | ToastAction::UndoDeleteAutomation { .. }
                 | ToastAction::UndoGit(_)
         )
     }
+}
+
+/// Whether `action` can't be done once its toast's time is over, so that the
+/// pointer doesn't hold that: the runs of an automation are stopped then.
+fn expires(action: &ToastAction) -> bool {
+    matches!(action, ToastAction::UndoDeleteAutomation { .. })
 }
 
 /// The shell's toasts and the wait for their next change.
@@ -84,8 +104,34 @@ impl Shell {
         action: Option<ToastAction>,
         cx: &mut Context<Self>,
     ) {
+        let ends = action.as_ref().is_some_and(expires);
         let action = action.map(|a| (SharedString::from(a.label()), a));
-        (self.toasts.toasts).push(text, action, Instant::now());
+        let id = (self.toasts.toasts).push(text, action, Instant::now());
+        if ends {
+            self.toasts.toasts.run_on(id, Instant::now());
+        }
+        self.arm_toasts(cx);
+        cx.notify();
+    }
+
+    /// Takes out the offers to undo a deletion, for the machine that comes
+    /// into view in the same window.
+    pub(super) fn give_undo(&mut self) -> Vec<toast::Toast<ToastAction>> {
+        self.toasts.toasts.take(expires)
+    }
+
+    /// Shows the offers that [`Self::give_undo`] took.
+    pub(super) fn take_undo(
+        &mut self,
+        offers: Vec<toast::Toast<ToastAction>>,
+        cx: &mut Context<Self>,
+    ) {
+        if offers.is_empty() {
+            return;
+        }
+        for toast in offers {
+            self.toasts.toasts.put(toast, Instant::now());
+        }
         self.arm_toasts(cx);
         cx.notify();
     }
@@ -124,7 +170,7 @@ impl Shell {
     }
 
     fn hold_toasts(&mut self, held: bool, cx: &mut Context<Self>) {
-        self.toasts.toasts.hold(held, Instant::now());
+        self.toasts.toasts.hold(held, expires, Instant::now());
         self.arm_toasts(cx);
     }
 
@@ -212,6 +258,19 @@ impl Shell {
                     a.act(what, Action::RestoreQueued { session, prompt }, cx)
                 });
             }
+            Some(ToastAction::UndoDeleteAutomation {
+                host,
+                id,
+                name,
+                page,
+            }) => {
+                if host == *self.host.id() {
+                    self.undo_delete_automation(id, name, page, cx)
+                } else if let Some(shell) = self.peers.get(&host) {
+                    shell.update(cx, |s, cx| s.undo_delete_automation(id, name, page, cx));
+                }
+            }
+            Some(ToastAction::ShowAutomationChanges(id)) => self.show_changes_left(id, cx),
             Some(ToastAction::WhatsNew) => {
                 if let Some(updates) = crate::updates::Updates::try_global(cx) {
                     updates.update(cx, |u, cx| u.whats_new(cx));
@@ -226,15 +285,16 @@ impl Shell {
         cx.notify();
     }
 
-    /// Restores a removed worktree from its snapshot and selects it.
-    fn restore_removed(
+    /// Restores a removed worktree from its snapshot and selects it, unless
+    /// the page of its run is in view.
+    pub(super) fn restore_removed(
         &mut self,
         project: ProjectId,
         snapshot: String,
         name: String,
         cx: &mut Context<Self>,
     ) {
-        if !self.hub.read(cx).state().can_act() {
+        if !self.hub.read(cx).state().connected() {
             self.notice = Some(Notice::Failed(format!(
                 "Couldn't restore {name}: chasmd isn't connected."
             )));
@@ -252,11 +312,16 @@ impl Shell {
                         created: Some(Created::Worktree { path, .. }),
                         ..
                     } => {
-                        this.select_worktree(WorktreeRef { project, path }, cx);
-                        this.toast(format!("Restored {name}"), None, cx);
+                        let worktree = WorktreeRef { project, path };
+                        if !this.tells_of(&worktree) {
+                            this.select_worktree(worktree, cx);
+                            this.toast(format!("Restored {name}"), None, cx);
+                        }
                     }
                     ActResult::Done { .. } => {}
                     ActResult::Rejected { reason } => {
+                        // Whether it still can be is asked again.
+                        this.automations.removed = None;
                         this.notice = Some(Notice::Failed(format!(
                             "Couldn't restore {name}: {}.",
                             describe(&reason)

@@ -478,6 +478,7 @@ impl Shell {
         let there = from.shows.filter(|shows| match shows {
             Selection::Agent(id) => self.model.agent(*id).is_some_and(|a| !a.archived()),
             Selection::Terminal(id) => self.model.shell(*id).is_some(),
+            Selection::Automation { id, .. } => self.model.automation(*id).is_some(),
         });
         if let Some(shows) = there {
             return self.show(shows, cx);

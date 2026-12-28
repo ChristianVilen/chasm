@@ -813,15 +813,30 @@ struct Forgetting {
     _observe: Subscription,
 }
 
-/// Warns that uninstalling Chasm from a server stops its `running` agents,
-/// or an unknown number.
-fn uninstall_stops(running: Option<usize>) -> Option<String> {
-    match running {
-        Some(0) => None,
-        Some(1) => Some("1 agent is running there and will be stopped.".to_owned()),
-        Some(n) => Some(format!("{n} agents are running there and will be stopped.")),
-        None => Some("Agents running there will be stopped.".to_owned()),
+/// Warns that uninstalling Chasm from a server stops its running agents and
+/// automations' runs, so many of each, or an unknown number.
+fn uninstall_stops(running: Option<(usize, usize)>) -> Option<String> {
+    let Some((agents, runs)) = running else {
+        return Some("Agents running there will be stopped.".to_owned());
+    };
+    let mut what = Vec::new();
+    if agents > 0 {
+        what.push(crate::fmt::plural(agents, "agent", "agents"));
     }
+    if runs > 0 {
+        what.push(crate::fmt::plural(
+            runs,
+            "automation run",
+            "automation runs",
+        ));
+    }
+    let are = if agents + runs == 1 { "is" } else { "are" };
+    (!what.is_empty()).then(|| {
+        format!(
+            "{} {are} running there and will be stopped.",
+            what.join(" and ")
+        )
+    })
 }
 
 /// The project roots block's state; the roots themselves are the hub's,
@@ -2825,24 +2840,41 @@ impl SettingsPage {
     }
 
     /// How many agents of the server being forgotten are at work or wait
-    /// on the user, if it says.
-    fn running_agents(&self, forgetting: &Forgetting, cx: &App) -> Option<usize> {
+    /// on the user, and how many automations' runs, if it says.
+    fn running_agents(&self, forgetting: &Forgetting, cx: &App) -> Option<(usize, usize)> {
         let reg = HostRegistry::try_global(cx)?;
         let id = crate::hosts::HostId::Remote(forgetting.server.clone());
         let hub = reg.read(cx).entry(&id)?.hub().read(cx);
         let (View::Index(rows), true) = hub.view(&forgetting.agents)? else {
             return None;
         };
-        let running = rows.values().filter(|row| {
-            matches!(row, chasm_protocol::Row::Session(s)
-            if matches!(
-                s.status,
-                SessionStatus::Working {}
-                    | SessionStatus::Blocked {}
-                    | SessionStatus::Ended { starting: true, .. }
-            ))
-        });
-        Some(running.count())
+        let (mut agents, mut runs) = (0, 0);
+        for row in rows.values() {
+            match row {
+                chasm_protocol::Row::Session(s)
+                    if matches!(
+                        s.status,
+                        SessionStatus::Working {}
+                            | SessionStatus::Blocked {}
+                            | SessionStatus::Ended { starting: true, .. }
+                    ) =>
+                {
+                    match s.run_of {
+                        Some(_) => runs += 1,
+                        None => agents += 1,
+                    }
+                }
+                // One about to get its chat.
+                chasm_protocol::Row::Automation(a)
+                    if (a.latest.as_ref())
+                        .is_some_and(|run| run.outcome.is_none() && run.session.is_none()) =>
+                {
+                    runs += 1
+                }
+                _ => {}
+            }
+        }
+        Some((agents, runs))
     }
 
     fn servers_section(&self, cx: &Context<Self>) -> Div {
@@ -3220,23 +3252,43 @@ impl SettingsPage {
             let stops = also
                 .then(|| uninstall_stops(self.running_agents(forgetting, cx)))
                 .flatten();
+            // As last known, for one that is away.
+            let automations = (registry.as_ref())
+                .map(|reg| {
+                    let id = crate::hosts::HostId::Remote(server_id.clone());
+                    reg.read(cx).running_automations(&id, cx)
+                })
+                .filter(|n| *n > 0)
+                .map(|n| match n {
+                    1 => "automation".to_owned(),
+                    n => crate::fmt::plural(n, "automation", "automations"),
+                });
+            let (go_on, end) = match automations {
+                Some(n) => (
+                    format!(
+                        "the server, its agents and its {n} keep running, and what they find isn't told here"
+                    ),
+                    format!(" Its {n} won't run any more."),
+                ),
+                None => ("the server and its agents keep running".to_owned(), String::new()),
+            };
             let text = if also {
                 let lost = match pending_count {
                     0 => String::new(),
                     n => format!(" {n} unresolved {noun} can't be checked once it's gone."),
                 };
                 format!(
-                    "Forget {} and uninstall Chasm from it?{lost} Its terminals are closed. Projects and chat history stay on the server.",
+                    "Forget {} and uninstall Chasm from it?{lost} Its terminals are closed.{end} Projects and chat history stay on the server.",
                     rec.display_name
                 )
             } else if pending_count > 0 {
                 format!(
-                    "Forget {}? {pending_count} unresolved {noun} can't be checked once it's gone. Only the saved connection is removed; the server and its agents keep running.",
+                    "Forget {}? {pending_count} unresolved {noun} can't be checked once it's gone. Only the saved connection is removed; {go_on}.",
                     rec.display_name
                 )
             } else {
                 format!(
-                    "Forget {}? Only the saved connection is removed; the server and its agents keep running.",
+                    "Forget {}? Only the saved connection is removed; {go_on}.",
                     rec.display_name
                 )
             };
@@ -3709,10 +3761,11 @@ mod tests {
 
     #[test]
     fn uninstalling_says_which_agents_it_stops() {
-        assert_eq!(uninstall_stops(Some(0)), None);
+        assert_eq!(uninstall_stops(Some((0, 0))), None);
         let says = |n| uninstall_stops(n).unwrap();
-        assert!(says(Some(1)).starts_with("1 agent is running"));
-        assert!(says(Some(3)).starts_with("3 agents are running"));
+        assert!(says(Some((1, 0))).starts_with("1 agent is running"));
+        assert!(says(Some((3, 0))).starts_with("3 agents are running"));
+        assert!(says(Some((1, 1))).starts_with("1 agent and 1 automation run are running"));
         assert!(says(None).starts_with("Agents running there"));
     }
 

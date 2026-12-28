@@ -27,7 +27,7 @@ use chasm_client::tunnel::PortForwarder;
 use chasm_client::{ConnState, Connector, IdentityMismatch, Incompatible};
 use chasm_core::channel::ChannelPaths;
 use chasm_model::ActionId;
-use chasm_protocol::{LaunchRequestId, Refusal};
+use chasm_protocol::{LaunchRequestId, MachineCall, Refusal, Topic};
 use gpui::{App, AppContext as _, Context, Entity, EventEmitter, Global, Subscription, Window};
 use serde_json::{Value, json};
 
@@ -35,8 +35,10 @@ use crate::actions::Actions;
 use crate::reconnect::Causes;
 use crate::remote_ports::Forwards;
 use crate::servers::{ServerRunner, SshServerRunner};
-use crate::sync::SyncHub;
+use crate::sync::{Lease, SyncHub};
 
+mod known;
+mod relay;
 mod remote_update;
 mod uninstall;
 
@@ -87,6 +89,19 @@ impl fmt::Display for ServerId {
 pub enum HostId {
     Local,
     Remote(ServerId),
+}
+
+impl serde::Serialize for HostId {
+    fn serialize<S: serde::Serializer>(&self, to: S) -> Result<S::Ok, S::Error> {
+        to.collect_str(self)
+    }
+}
+
+impl<'de> serde::Deserialize<'de> for HostId {
+    fn deserialize<D: serde::Deserializer<'de>>(from: D) -> Result<Self, D::Error> {
+        Self::parse(&<String as serde::Deserialize>::deserialize(from)?)
+            .map_err(serde::de::Error::custom)
+    }
 }
 
 impl HostId {
@@ -460,8 +475,14 @@ impl ServerRecord {
                 .ok_or_else(|| "last_activity_seq must be a non-negative integer".to_owned())?,
             Some(_) => return Err("last_activity_seq must be a non-negative integer".to_owned()),
         };
-        let known_causes =
-            (v.get("known_causes")).and_then(|causes| serde_json::from_value(causes.clone()).ok());
+        let known_causes = (v.get("known_causes").and_then(Value::as_array)).map(|causes| {
+            // Earlier versions wrote each with its session, which its ID
+            // names as well.
+            (causes.iter())
+                .filter_map(|cause| cause.get(1).unwrap_or(cause).as_str())
+                .map(str::to_owned)
+                .collect()
+        });
         let mut pending_launches = Vec::new();
         let mut seen_launches = HashSet::new();
         if let Some(items) = v.get("pending_launches") {
@@ -720,6 +741,10 @@ pub struct HostEntry {
     uninstall: Uninstall,
     /// Opens the server's ports on this machine; `None` for this one.
     forwards: Option<Arc<dyn Forwards>>,
+    /// Keeps the machine's `Index` for calls on it, also with no window open.
+    /// `None` in tests that don't ask for it: without a snapshot it would
+    /// keep their hubs from acting.
+    _index: Option<Lease>,
     _subs: Vec<Subscription>,
 }
 
@@ -835,6 +860,8 @@ pub struct HostRegistry {
     /// The last remote update operation started, so a result of one the
     /// registry no longer awaits is dropped.
     next_update_op: u64,
+    /// What machines were asked to do and haven't answered.
+    asked: relay::AllAsked,
     #[cfg(test)]
     offline: bool,
 }
@@ -867,6 +894,7 @@ impl HostRegistry {
                 aliases: AliasRegistry::new(),
                 server_runner: Some(Arc::new(SshServerRunner::new(paths.data_dir.clone()))),
                 next_update_op: 0,
+                asked: Default::default(),
                 #[cfg(test)]
                 offline: false,
             };
@@ -919,6 +947,7 @@ impl HostRegistry {
                 aliases: AliasRegistry::new(),
                 server_runner: None,
                 next_update_op: 0,
+                asked: Default::default(),
                 offline: true,
             };
             for record in saved {
@@ -956,6 +985,7 @@ impl HostRegistry {
                 aliases: AliasRegistry::new(),
                 server_runner: None,
                 next_update_op: 0,
+                asked: Default::default(),
                 offline: true,
             };
             for record in saved {
@@ -991,6 +1021,7 @@ impl HostRegistry {
                 aliases: AliasRegistry::new(),
                 server_runner: None,
                 next_update_op: 0,
+                asked: Default::default(),
                 offline: false,
             };
             for record in saved {
@@ -1350,6 +1381,7 @@ impl HostRegistry {
             hub.set_explicitly_disconnected(true, cx);
             hub.pause();
         });
+        self.asked_lost(&HostId::Remote(id.clone()), cx);
         self.rebuild_aliases();
         cx.emit(HostChange::Removed(HostId::Remote(id.clone())));
         cx.notify();
@@ -1526,6 +1558,7 @@ impl HostRegistry {
             cx,
         );
         self.remotes.insert(id.clone(), entry);
+        self.asked_lost(&HostId::Remote(id.clone()), cx);
         self.rebuild_aliases();
         cx.emit(HostChange::Replaced(host_id));
         cx.notify();
@@ -1853,7 +1886,11 @@ impl HostRegistry {
             return false;
         }
         if !any_connected {
-            return Self::decide_close(&entries, &all_handles, cx);
+            let approved = Self::decide_close(&entries, &all_handles, cx);
+            if approved {
+                crate::shell::leave_typed(window, cx);
+            }
+            return approved;
         }
         let handle = window.window_handle();
         for (h, _) in &entries {
@@ -1908,7 +1945,10 @@ impl HostRegistry {
                 }
             });
             if approved {
-                let _ = handle.update(cx, |_, window, _| window.remove_window());
+                let _ = handle.update(cx, |_, window, cx| {
+                    crate::shell::leave_typed(window, cx);
+                    window.remove_window();
+                });
             }
         })
         .detach();
@@ -2057,11 +2097,16 @@ impl HostRegistry {
             .record
             .as_ref()
             .is_some_and(|r| r.explicitly_disconnected);
-        let (status, connection, error) = {
+        let (status, connection, error, connected) = {
             let hub = entry.hub().read(cx);
             let state = hub.state();
             let error = state.error().map(str::to_owned);
-            (HostStatus::from_hub(hub), state.connection(), error)
+            (
+                HostStatus::from_hub(hub),
+                state.connection(),
+                error,
+                state.connected(),
+            )
         };
         let error_changed = error != entry.last_error;
         entry.last_error = error;
@@ -2105,6 +2150,9 @@ impl HostRegistry {
         {
             self.remote_status_changed(id, &previous, &status, cx);
         }
+        if !connected {
+            self.asked_lost(host, cx);
+        }
     }
 }
 
@@ -2139,6 +2187,11 @@ fn build_entry(
     let sub = cx.observe(&hub, move |this, _, cx| {
         this.hub_observed(&observe_id, cx);
     });
+    let from = host_id.clone();
+    let called = cx.subscribe(&hub, move |this, _, call: &MachineCall, cx| {
+        this.relay(&from, call, cx);
+    });
+    let index = (!cfg!(test)).then(|| hub.update(cx, |hub, cx| hub.acquire(Topic::Index {}, cx)));
     HostEntry {
         handle: HostHandle {
             id: host_id,
@@ -2158,7 +2211,8 @@ fn build_entry(
         remote_update: RemoteUpdate::default(),
         uninstall: Uninstall::default(),
         forwards,
-        _subs: vec![sub],
+        _index: index,
+        _subs: vec![sub, called],
     }
 }
 
@@ -2188,7 +2242,7 @@ mod tests {
         rec.explicitly_disconnected = true;
         rec.last_synced_ms = Some(1_700_000_000_000);
         rec.last_activity_seq = 42;
-        rec.known_causes = Some([(format!("{:026}", 8).parse().unwrap(), "turn".into())].into());
+        rec.known_causes = Some(["turn".into()].into());
         rec.pending_launches.push(PendingLaunch {
             request_id: launch_id,
             project: "proj-1".into(),
@@ -2292,6 +2346,7 @@ mod tests {
                     aliases: AliasRegistry::new(),
                     server_runner: None,
                     next_update_op: 0,
+                    asked: Default::default(),
                     offline: true,
                 }
             })
@@ -2364,6 +2419,7 @@ mod tests {
                     aliases: AliasRegistry::new(),
                     server_runner: None,
                     next_update_op: 0,
+                    asked: Default::default(),
                     offline: true,
                 }
             })
@@ -2743,8 +2799,8 @@ mod tests {
                     | ClientMsg::StatusFocus { .. }
                     | ClientMsg::WatchJobs { .. }
                     | ClientMsg::Showing { .. }
-                    | ClientMsg::BrowserReply { .. }
-                    | ClientMsg::MachineReply { .. } => {}
+                    | ClientMsg::MachineReply { .. }
+                    | ClientMsg::BrowserReply { .. } => {}
                 }
             }
         }

@@ -42,6 +42,8 @@ pub(super) enum MultiRowKey {
     WhileAway(ServerId),
     Launch(chasm_protocol::LaunchRequestId),
     Item(HostId, ItemKey),
+    /// Over the machines.
+    Automations,
 }
 
 /// Shared rendering context for one host section, stored once per host rather
@@ -71,6 +73,7 @@ enum MultiRow {
         section_ix: usize,
         item: Item,
     },
+    Automations,
 }
 
 /// Descriptor for one host section consumed by [`flatten_section_keys`] so
@@ -206,6 +209,46 @@ struct SectionCache {
     _subs: [Subscription; 2],
 }
 
+/// Has the window do what the rows of `host` ask for.
+fn hosted_events(root: &WeakEntity<Root>, host: &HostId) -> sidebar::OnEvent {
+    let (root, host) = (root.clone(), host.clone());
+    Rc::new(move |event, window, cx| {
+        let (root, host) = (root.clone(), host.clone());
+        window.defer(cx, move |window, cx| {
+            let _ = root.update(cx, |root, cx| {
+                root.handle_hosted_sidebar_event(host, event, window, cx)
+            });
+        });
+    })
+}
+
+/// A machine's part of the Automations section.
+struct MachineAutomations {
+    listing: Rc<super::sidebar_view::Listing>,
+    name: Option<gpui::SharedString>,
+    offline: Option<sidebar::automations::Offline>,
+    selected: Option<Selection>,
+    unsaved: Vec<crate::workspace::AutomationKey>,
+    on_event: sidebar::OnEvent,
+}
+
+impl MachineAutomations {
+    fn model(&self) -> &sidebar::SidebarModel {
+        &self.listing.borrow_owner().model
+    }
+
+    fn listed(&self) -> sidebar::automations::Machine<'_> {
+        sidebar::automations::Machine {
+            model: self.model(),
+            name: self.name.clone(),
+            offline: self.offline.clone(),
+            selected: self.selected,
+            unsaved: self.unsaved.clone(),
+            on_event: self.on_event.clone(),
+        }
+    }
+}
+
 pub(super) struct MultiSidebar {
     root: WeakEntity<Root>,
     scope: EntityId,
@@ -215,6 +258,8 @@ pub(super) struct MultiSidebar {
     keys: Vec<MultiRowKey>,
     pending_scroll_to_host: Option<HostId>,
     stamp: Option<MultiSidebarStamp>,
+    /// Redraws when a time in the automations' rows changes.
+    wake: Option<gpui::Task<()>>,
     _observe: [Subscription; 2],
 }
 
@@ -252,6 +297,7 @@ impl MultiSidebar {
             keys: Vec::new(),
             pending_scroll_to_host: None,
             stamp: None,
+            wake: None,
             _observe: observe,
         }
     }
@@ -515,10 +561,16 @@ impl MultiSidebar {
             })
             .collect();
         let flat = flatten_section_keys(&flat_inputs);
-        let mut new_keys = Vec::with_capacity(flat.len());
-        let mut rows = Vec::with_capacity(flat.len());
+        let mut new_keys = Vec::with_capacity(flat.len() + 1);
+        let mut rows = Vec::with_capacity(flat.len() + 1);
+        let any = |s: &SectionCache| !s.listed.model().automations.is_empty();
+        if self.sections.values().any(any) {
+            new_keys.push(MultiRowKey::Automations);
+            rows.push(MultiRow::Automations);
+        }
         for (key, sec_ix, item_ix) in flat {
             match &key {
+                MultiRowKey::Automations => {}
                 MultiRowKey::Header(_) => rows.push(MultiRow::Header(headers[sec_ix].clone())),
                 MultiRowKey::WhileAway(_) => {
                     if let Some(summary) = &while_aways[sec_ix] {
@@ -573,7 +625,9 @@ impl MultiSidebar {
             .take_while(|(a, b)| a == b)
             .count();
         let top = self.list.logical_scroll_top();
-        let kept = (top.item_ix > 0 || top.offset_in_item > px(0.))
+        // At its top it stays there, also under a row that is new.
+        let at_top = top.item_ix == 0 && top.offset_in_item <= px(0.);
+        let kept = (!at_top)
             .then(|| old.get(top.item_ix))
             .flatten()
             .and_then(|key| new_keys.iter().position(|k| k == key));
@@ -584,6 +638,8 @@ impl MultiSidebar {
                 item_ix,
                 offset_in_item: top.offset_in_item,
             });
+        } else if at_top {
+            self.list.scroll_to(gpui::ListOffset::default());
         }
         self.list = self
             .list
@@ -651,6 +707,38 @@ impl Render for MultiSidebar {
         let now_ms = sidebar::now_ms();
         let idle_stop = cx.try_global().copied().unwrap_or_default();
         let root_for_rows = self.root.clone();
+        // Every machine's, whether or not its bar is folded.
+        let automations: Vec<_> = {
+            let root = root_entity.read(cx);
+            let reg = HostRegistry::global(cx).read(cx);
+            (self.sections.iter())
+                .filter_map(|(host, section)| {
+                    let shell = root.shell_for(host)?.read(cx);
+                    let inputs = shell.sidebar_inputs(cx);
+                    Some(MachineAutomations {
+                        listing: section.listed.listing.clone(),
+                        name: (!host.is_local())
+                            .then(|| reg.host_display_name(host).to_owned().into()),
+                        offline: shell.automations_offline(cx),
+                        selected: inputs.selected.filter(|_| root.active_host == *host),
+                        unsaved: inputs.unsaved,
+                        on_event: hosted_events(&self.root, host),
+                    })
+                })
+                .collect()
+        };
+        let local = (root_entity.read(cx)).shell_for(&HostId::Local);
+        let folded = local.is_some_and(|s| {
+            let inputs = s.read(cx).sidebar_inputs(cx);
+            inputs.folds.automations_folded
+        });
+        let next = (automations.iter())
+            .filter_map(|m| {
+                sidebar::automations::next_change(m.model(), m.offline.as_ref(), folded, now_ms)
+            })
+            .min();
+        self.wake = next.map(|at| super::automations::draw_again_at(at, cx));
+        let on_toggle = hosted_events(&self.root, &HostId::Local);
         // A host's bar reaches both sides of the sidebar; the other rows are
         // inset as in the list of a single host.
         let inset = |row: gpui::AnyElement| {
@@ -667,6 +755,12 @@ impl Render for MultiSidebar {
                 return div().into_any_element();
             };
             match row {
+                MultiRow::Automations => {
+                    let machines: Vec<_> = automations.iter().map(|m| m.listed()).collect();
+                    inset(sidebar::automations::section(
+                        &machines, folded, None, now_ms, &on_toggle,
+                    ))
+                }
                 MultiRow::Header(state) => {
                     host_header(state, width, on_host_action.clone(), window, cx).into_any_element()
                 }
@@ -887,17 +981,7 @@ impl Render for MultiSidebar {
                             false => sidebar::Tone::LIVE,
                         },
                     };
-                    let target_host = ctx.host.clone();
-                    let root_weak = root_for_rows.clone();
-                    let on_row_event: sidebar::OnEvent = Rc::new(move |event, window, cx| {
-                        let host = target_host.clone();
-                        let root = root_weak.clone();
-                        window.defer(cx, move |window, cx| {
-                            let _ = root.update(cx, |root, cx| {
-                                root.handle_hosted_sidebar_event(host, event, window, cx)
-                            });
-                        });
-                    });
+                    let on_row_event = hosted_events(&root_for_rows, &ctx.host);
                     let row = sidebar::item(focus, *item, &props, on_row_event, now_ms, window);
                     // Dimmed while they are the last run's.
                     inset(ctx.rest.of_rows().wrap(div().w_full().child(row)))

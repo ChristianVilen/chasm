@@ -34,7 +34,6 @@ pub mod composer;
 mod device_call;
 pub(crate) mod diff;
 mod dock;
-pub(crate) mod error_label;
 mod facts;
 pub(crate) mod file_links;
 pub mod file_mention;
@@ -80,6 +79,7 @@ mod rows;
 mod secret;
 pub(crate) mod sender;
 pub(crate) use rows::{context_row, context_text, tool_arg};
+pub(crate) mod automations;
 pub mod output_view;
 mod pasted_view;
 mod session_mention;
@@ -143,6 +143,7 @@ pub(crate) use approval_keys::SETTLE;
 pub use approval_keys::{ApprovalChanged, ApprovalReply, ReplyKeys};
 pub use commands::ComposerMenu;
 pub use last_command::CommandSought;
+pub(crate) use markdown::parse_prompt;
 pub(crate) use rows::{
     Bubble, calls_sentence, ellipsis, fold_header, folded_prompt, prompt_bubble,
     selectable_tool_summary, tool_name,
@@ -261,6 +262,8 @@ pub struct ChatView {
     status_removals: HashMap<String, status_items::Removal>,
     /// The watches' setup cards and the header's watch popover.
     watches: watches::Watches,
+    /// The cards of the automations made here.
+    automations: automations::Cards,
     mcp: mcp::Panel,
     /// The room a popover has in the window, as of the last frame.
     room: gpui::Pixels,
@@ -581,6 +584,15 @@ impl EventEmitter<InstallAgent> for ChatView {}
 pub struct ShowSession(pub SessionId);
 
 impl EventEmitter<ShowSession> for ChatView {}
+
+/// The user tries the prompt of an automation's run again, which `text` is
+/// without what Chasm told the agent around it. In a run that ended that
+/// starts another ([`ChatView::retry`] goes on in this one).
+pub struct TryRunAgain {
+    pub text: String,
+}
+
+impl EventEmitter<TryRunAgain> for ChatView {}
 
 /// The session's model as [`ChatView::model_name`] names it changed, for
 /// a host that shows it outside the chat.
@@ -971,6 +983,7 @@ impl ChatView {
             heartbeat_menu: false,
             status_removals: HashMap::new(),
             watches: watches::Watches::default(),
+            automations: automations::Cards::default(),
             mcp: Default::default(),
             room: gpui::Pixels::MAX,
             heartbeat_mark_hovered: false,
@@ -1130,7 +1143,9 @@ impl ChatView {
             let harness = |f: &Option<Facts>| f.as_ref().map(|f| f.harness);
             let new_harness = harness(&facts) != harness(&self.facts);
             self.hand_over(facts.as_ref(), cx);
+            let waited = self.waits_out_limit(cx);
             self.facts = facts;
+            self.dirty |= waited != self.waits_out_limit(cx);
             self.sync_mcp(cx);
             self.choices_changed(completion::Kind::Mention, cx);
             if new_harness {
@@ -1147,6 +1162,16 @@ impl ChatView {
         self.restore_worktree_form(cx);
         self.follow_destination(cx);
         self.recheck_missing_env(cx);
+    }
+
+    /// The agent waits for its usage limit to reset and goes on by itself,
+    /// which the line over the composer says.
+    fn waits_out_limit(&self, cx: &App) -> bool {
+        let limit = self.facts.as_ref().and_then(|f| f.limit);
+        limit.is_some_and(|limit| limit.continues)
+            && self.live_ref(cx).is_some_and(|l| {
+                l.state.rate_limit_rejection.is_some() && l.state.provider_retry.is_none()
+            })
     }
 
     /// Emits [`ModelChanged`] if the model's name changed since it last
@@ -1498,8 +1523,11 @@ impl ChatView {
             let new_cards = self.live_shown.as_ref().map(cards) != live.as_ref().map(cards);
             let new_watches =
                 self.live_shown.as_ref().map(watch_states) != live.as_ref().map(watch_states);
+            let new_automations = self.live_shown.as_ref().map(|l| &l.automations)
+                != live.as_ref().map(|l| &l.automations);
             let new_turn = new_cards
                 || new_watches
+                || new_automations
                 || self.live_shown.as_ref().map(tail) != live.as_ref().map(tail);
             if self.live_shown.as_ref().map(|l| &l.state.pending_steers)
                 != live.as_ref().map(|l| &l.state.pending_steers)
@@ -1515,6 +1543,9 @@ impl ChatView {
             }
             if new_watches {
                 self.watches_changed(cx);
+            }
+            if new_automations {
+                cx.emit(automations::FromCard::Listed);
             }
             if new_turn {
                 self.dirty = true;
@@ -1741,7 +1772,7 @@ impl ChatView {
     fn toggle_disclosure(&mut self, key: RowKey, part: rows::Disclosure, cx: &mut Context<Self>) {
         let which = (key.clone(), part);
         self.wells
-            .retain(|(k, w), _| !(*k == key && *w == part.well()));
+            .retain(|(k, w), _| !(*k == key && Some(*w) == part.well()));
         if !self.disclosed.remove(&which) {
             self.disclosed.insert(which);
         }
@@ -2248,6 +2279,7 @@ impl ChatView {
             _ => None,
         };
         self.model.set_running(running);
+        self.model.set_waits_out_limit(self.waits_out_limit(cx));
         let harness = self.harness();
         let skills = self
             .prompt_commands(cx)
@@ -2310,7 +2342,9 @@ impl ChatView {
             let loaded = self.watches.loaded(&w.id);
             (w.created_ms, model::watch_card(w, loaded, paused))
         });
-        let extra = notices.chain(cards).chain(running);
+        let automations = (self.automation_cards(cx).into_iter())
+            .map(|(made_ms, id, drawn)| (made_ms, model::automation_card(id, drawn)));
+        let extra = notices.chain(cards).chain(running).chain(automations);
         findings::place(&mut rows, extra, main_at, footer_at);
         self.findings_floor = floor;
         let rows = self.with_subagents(rows, cx);

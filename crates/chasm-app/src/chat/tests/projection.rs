@@ -145,6 +145,11 @@ fn a_stalled_chat_wakes_on_append_and_stops_on_removal(cx: &mut TestAppContext) 
     let (chats, cx) = mount_split(cx);
     cx.update(|_, cx| cx.set_reduce_motion(true));
     serve_live(cx, (1..=3).map(|n| (n, live(1, ""))).collect(), 0);
+    // A chat that waits for its messages asks for frames until its loading
+    // line shows.
+    for n in [2, 3] {
+        serve_timeline(cx, n, Vec::new());
+    }
     let chat = &chats[0];
     let frame = |cx: &mut VisualTestContext| cx.update(|window, cx| window.simulate_next_frame(cx));
     for (i, mode) in [reveal::Mode::Fade, reveal::Mode::Pace]

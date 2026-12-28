@@ -7,8 +7,8 @@ use std::time::Duration;
 use chasm_client::{ConnState, Event};
 use chasm_core::channel::{Channel, ChannelPaths};
 use chasm_protocol::{
-    AppConfig, AttentionReason, DaemonPhase, EffectiveAttention, ServerMsg, SessionStatus, SubId,
-    TopicSnapshot,
+    AppConfig, AttentionReason, AutomationOutcome, AutomationRunId, AutomationRunRow, DaemonPhase,
+    EffectiveAttention, Repeat, ReportKind, ServerMsg, SessionStatus, SubId, TopicSnapshot,
 };
 use gpui::TestAppContext;
 
@@ -22,6 +22,7 @@ struct Fixture {
     config: AppConfig,
     /// Counts the subscriptions, each publish being a new one.
     sub: u32,
+    given: std::rc::Rc<notify::Given>,
     _dir: tempfile::TempDir,
 }
 
@@ -59,16 +60,17 @@ impl Fixture {
     fn new(cx: &mut TestAppContext) -> Self {
         let dir = tempfile::tempdir().unwrap();
         let paths = ChannelPaths::new(Channel::parse("test").unwrap(), dir.path(), 0);
-        cx.update(|cx| {
+        let given = cx.update(|cx| {
             chasm_ui::theme::init(cx);
             SyncHub::init_offline(cx);
             let status = Status::Authorized {
                 alerts: true,
                 badges: true,
             };
-            notify::init_for_tests(cx, status);
+            let given = notify::init_for_tests(cx, status);
             Notifier::init(&paths, cx);
             Notifier::global(cx).update(cx, |this, cx| this.set_enabled(true, cx));
+            given
         });
         cx.run_until_parked();
         let snapshot: serde_json::Value = serde_json::from_str(include_str!(
@@ -88,6 +90,7 @@ impl Fixture {
             hub: cx.update(|cx| SyncHub::global(cx)),
             config,
             sub: 0,
+            given,
             _dir: dir,
         };
         let connecting = [
@@ -254,4 +257,164 @@ fn only_what_needs_the_user_shows_a_banner_but_every_sound_plays(cx: &mut TestAp
     f.scope(BannerScope::Everything, cx);
     f.rows(rows(true), cx);
     assert_eq!(f.notice(shell, cx), (false, false));
+}
+
+fn automation_id() -> AutomationId {
+    AutomationId(ulid::Ulid(1).to_string())
+}
+
+/// A notice that run `n` found something.
+fn finding(n: u8) -> AutomationNotice {
+    AutomationNotice {
+        seq: n.into(),
+        kind: AutomationNoticeKind::Finding,
+        run: AutomationRunRow {
+            id: AutomationRunId(ulid::Ulid(100 + u128::from(n)).to_string()),
+            due_ms: None,
+            begun_ms: crate::sidebar::now_ms(),
+            late: None,
+            session: Some(id(n)),
+            skipped: 0,
+            overrun_ms: None,
+            worktree: None,
+            branch: None,
+            left: None,
+            waits: false,
+            outcome: Some(AutomationOutcome::Reported {
+                kind: ReportKind::Attention,
+                text: format!("finding {n}"),
+            }),
+            ended_ms: Some(1),
+            seen: false,
+            n: n.into(),
+            chat_deleted: false,
+            merged: false,
+            gone: false,
+            removed: false,
+            back: false,
+        },
+        earlier: 0,
+    }
+}
+
+/// The automation of the project `a` with `notices`.
+fn automation(notices: Vec<AutomationNotice>) -> Row {
+    Row::Automation(Box::new(AutomationRow {
+        id: automation_id(),
+        name: "Daily check".into(),
+        project: ProjectId("a".into()),
+        profile: None,
+        place: Default::default(),
+        repeat: Repeat::Every { every_ms: 60_000 },
+        harness: chasm_model::Harness::Claude,
+        mode: chasm_model::AgentMode::Auto,
+        model: None,
+        effort: None,
+        created_ms: 0,
+        rev: chasm_model::ActionId(ulid::Ulid(1)),
+        next_ms: None,
+        utc_offset_s: None,
+        paused: None,
+        failing: None,
+        latest: notices.last().map(|n| n.run.clone()),
+        waiting: Vec::new(),
+        finding: None,
+        runs_rev: 0,
+        notices,
+    }))
+}
+
+impl Fixture {
+    /// Waits until the notices published last are told.
+    fn tell(cx: &mut TestAppContext) {
+        (cx.executor()).advance_clock(policy::COALESCE + Duration::from_millis(20));
+        cx.run_until_parked();
+    }
+
+    /// The notices chasmd was told of as told, in order.
+    fn told(&self, cx: &mut TestAppContext) -> Vec<i64> {
+        self.hub.read_with(cx, |hub, _| {
+            (hub.acted().iter())
+                .filter_map(|(_, action)| match action {
+                    Action::MarkAutomationNoticesTold { notices, .. } => Some(notices.clone()),
+                    _ => None,
+                })
+                .flatten()
+                .collect()
+        })
+    }
+
+    /// The bodies of the banners posted, in order.
+    fn bodies(&self) -> Vec<String> {
+        (self.given.posted.borrow().iter())
+            .map(|(_, content)| content.body.clone())
+            .collect()
+    }
+}
+
+#[gpui::test]
+fn what_runs_came_to_is_told_once_whatever_the_scope(cx: &mut TestAppContext) {
+    let mut f = Fixture::new(cx);
+    f.scope(BannerScope::NeedsYou, cx);
+    f.rows(vec![a(false), automation(vec![finding(1)])], cx);
+    Fixture::tell(cx);
+    assert_eq!(f.bodies(), ["finding 1"]);
+    // The same rows again, as after a reconnect before chasmd heard.
+    f.rows(vec![a(false), automation(vec![finding(1), finding(2)])], cx);
+    Fixture::tell(cx);
+    assert_eq!(f.bodies(), ["finding 1", "finding 2"]);
+    assert_eq!(f.told(cx), [1, 2]);
+    // A muted project's run is never told, also once unmuted.
+    for muted in [true, false] {
+        f.rows(vec![a(muted), automation(vec![finding(3)])], cx);
+        Fixture::tell(cx);
+    }
+    assert_eq!(f.bodies(), ["finding 1", "finding 2"]);
+    assert_eq!(f.told(cx), [1, 2, 3]);
+}
+
+/// Run 1 of the automation, which waits for an answer, and its chat.
+fn asking(muted: bool) -> Vec<Row> {
+    let mut notice = finding(1);
+    notice.kind = AutomationNoticeKind::Asks;
+    (notice.run.outcome, notice.run.ended_ms) = (None, None);
+    let mut chat = alerting(1, Some("a"), AttentionReason::Question {});
+    if let Row::Session(s) = &mut chat {
+        s.role = chasm_protocol::SessionRole::AutomationRun {};
+        s.run_of = Some(chasm_protocol::AutomationRunRef {
+            automation: automation_id(),
+            run: notice.run.id.clone(),
+        });
+    }
+    vec![a(muted), chat, automation(vec![notice])]
+}
+
+impl Fixture {
+    /// Answers the peek asked for last with nothing to show.
+    fn peeked(&self, cx: &mut TestAppContext) {
+        self.hub.update(cx, |hub, cx| {
+            let req = hub.asked().last().expect("a peek").0;
+            let body = Err(chasm_protocol::FetchError::NotFound {});
+            hub.apply_events(vec![Event::Fetched { req, body }], cx);
+        });
+        cx.run_until_parked();
+    }
+}
+
+#[gpui::test]
+fn a_run_that_asks_is_told_after_a_lost_connection(cx: &mut TestAppContext) {
+    let mut f = Fixture::new(cx);
+    f.scope(BannerScope::Everything, cx);
+    f.rows(asking(false), cx);
+    Fixture::tell(cx);
+    f.hub.update(cx, |hub, cx| {
+        hub.apply_events(vec![Event::State(ConnState::Disconnected)], cx)
+    });
+    // The client fails what was asked with the connection.
+    f.peeked(cx);
+    assert!(f.bodies().is_empty() && f.told(cx).is_empty());
+    f.rows(asking(false), cx);
+    Fixture::tell(cx);
+    f.peeked(cx);
+    assert_eq!((f.bodies().len(), f.told(cx)), (1, vec![1]));
 }

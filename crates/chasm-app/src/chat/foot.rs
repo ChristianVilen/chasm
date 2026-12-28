@@ -13,6 +13,8 @@ use std::rc::Rc;
 use gpui::{App, Bounds, EntityId, FontWeight, IntoElement, Pixels, Window, canvas, prelude::*};
 
 use super::ChatView;
+use crate::pickers::PillText;
+use crate::pickers::model::DEFAULT_MODEL;
 use crate::style;
 
 /// What the foot's pills give up, in order.
@@ -43,15 +45,6 @@ const STEPS: [Squeeze; 6] = [
     Squeeze::NoEffort,
     Squeeze::NoMode,
 ];
-
-/// A pill's text: its label, the shorter one it gives way to, and the
-/// note on what the next turn takes, if any.
-#[derive(Debug, PartialEq, Eq)]
-pub(super) struct PillText {
-    pub label: String,
-    pub short: String,
-    pub note: Option<String>,
-}
 
 /// A setting pill's chevron, and its gap, in design px.
 const SETTING_CHEVRON: f32 = 5. + 10.;
@@ -90,7 +83,7 @@ pub(super) fn squeeze(room: f32, need: f32, savings: [f32; 6]) -> Squeeze {
 
 impl PillText {
     /// Its label as `squeeze` leaves it, for the pill of `step`.
-    pub fn shown(&self, squeeze: Squeeze, step: Squeeze) -> &str {
+    pub(super) fn shown(&self, squeeze: Squeeze, step: Squeeze) -> &str {
         if squeeze >= step {
             &self.short
         } else {
@@ -99,7 +92,7 @@ impl PillText {
     }
 
     /// Its note, unless `squeeze` drops notes.
-    pub fn note(&self, squeeze: Squeeze) -> Option<&str> {
+    pub(super) fn note(&self, squeeze: Squeeze) -> Option<&str> {
         self.note.as_deref().filter(|_| squeeze < Squeeze::Notes)
     }
 }
@@ -152,7 +145,7 @@ impl ChatView {
             pills += 1;
             let name = match self.model_listing(cx) {
                 true => super::meta::LISTING_MODEL,
-                false => view.now.as_deref().unwrap_or(super::meta::DEFAULT_MODEL),
+                false => view.now.as_deref().unwrap_or(DEFAULT_MODEL),
             };
             need += MODEL_CHROME + width(name, style::ty::LABEL);
             if menu {

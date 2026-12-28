@@ -95,6 +95,8 @@ pub struct Presentation<'a> {
     pub folds: Option<&'a Folds>,
     /// The worktree in view: shown even when quiet.
     pub selected: Option<&'a WorktreeRef>,
+    /// The project of the automation in view.
+    pub automation: Option<&'a ProjectId>,
     /// The agent or shell in view: a snoozed session's row shows under
     /// the Snoozed group's heading even while the group is closed.
     pub showing: Option<Selection>,
@@ -1154,9 +1156,8 @@ impl<'a> FocusModel<'a> {
         });
         // Focused on the project in view, while it is listed.
         let focused = (shown.folds.is_some_and(|f| f.focused))
-            .then_some(shown.selected)
+            .then_some(shown.selected.map(|w| &w.project).or(shown.automation))
             .flatten()
-            .map(|w| &w.project)
             .filter(|id| projects.iter().any(|p| p.group.id == **id));
         let mut waiting_elsewhere = Vec::new();
         if let Some(id) = focused {
@@ -1213,6 +1214,12 @@ impl<'a> FocusModel<'a> {
                     .collect::<Vec<_>>(),
             ),
         };
+        for run in model.runs_counted() {
+            match run.rank {
+                AttentionRank::NeedsYou => focus.attention.needs_you += 1,
+                AttentionRank::FinishedUnread => focus.attention.unread += 1,
+            }
+        }
         // Numbers go to the lines on screen.
         for (n, line) in focus.lines_mut().enumerate().take(SHORTCUTS) {
             line.shortcut = Some(n + 1);

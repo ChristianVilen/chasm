@@ -1,6 +1,7 @@
 //! What the window showed that no chasmd keeps, as it takes in more than
 //! one machine or belongs to this one: the machine in view, the page open
-//! beside its chat and the machines folded in the sidebar. Kept in [`FILE`] in the channel's data directory,
+//! beside its chat, the automation in place of a chat and the machines
+//! folded in the sidebar. Kept in [`FILE`] in the channel's data directory,
 //! private to the user. Which chat a machine shows its own chasmd knows.
 //!
 //! [`init`] reads it, [`get`] gives it to a window that opens, and [`set`]
@@ -18,6 +19,7 @@ use gpui::{App, AppContext as _, Entity, Global, Subscription, Task};
 use serde::{Deserialize, Serialize};
 
 use crate::hosts::HostId;
+use crate::workspace::{AutomationKey, RunKey, Selection};
 
 /// The file, in the channel's data directory.
 pub const FILE: &str = "place.json";
@@ -33,6 +35,8 @@ pub struct Place {
     pub page: Option<Page>,
     /// The machines folded in the sidebar, by [`HostId`]'s text.
     folded: BTreeSet<String>,
+    /// The automation in view, which no tab holds, and its run.
+    automation: Option<(String, Option<String>)>,
 }
 
 /// The browser open beside a chat.
@@ -50,7 +54,26 @@ impl Place {
             server: host.remote_id().map(|id| id.as_str().to_owned()),
             page,
             folded: BTreeSet::new(),
+            automation: None,
         }
+    }
+
+    /// This place with `shown` in view, if that is an automation.
+    pub fn showing(mut self, shown: Option<Selection>) -> Self {
+        self.automation = match shown {
+            Some(Selection::Automation { id, run }) => Some((id.id().0, run.map(|r| r.id().0))),
+            _ => None,
+        };
+        self
+    }
+
+    /// The automation that was in view.
+    pub fn automation(&self) -> Option<Selection> {
+        let (id, run) = self.automation.as_ref()?;
+        Some(Selection::Automation {
+            id: AutomationKey::parse(id)?,
+            run: run.as_deref().and_then(RunKey::parse),
+        })
     }
 
     /// This place with `hosts` folded in the sidebar.

@@ -524,8 +524,8 @@ impl Shell {
                 }
             }
             Cmd::RenameProject => {
-                if let Some(worktree) = self.selected_worktree() {
-                    self.start_project_rename(worktree.project, window, cx);
+                if let Some(project) = self.selected_project().map(|p| p.id.clone()) {
+                    self.start_project_rename(project, window, cx);
                 }
             }
             Cmd::SetUpWorktrees => {
@@ -874,6 +874,18 @@ impl Shell {
         self.model.agents().chain(&self.model.archived)
     }
 
+    /// The active profile's agents and automations' runs that need the
+    /// user, as [`traversal::step`] visits them.
+    pub(super) fn attention_keys(&self) -> impl Iterator<Item = traversal::Key> {
+        (self.attention_agents().filter_map(traversal::Key::of))
+            .chain((self.model.runs_counted()).map(|run| traversal::Key::of_run(&run)))
+    }
+
+    /// The agent or run in view, as an attention key has it.
+    pub(super) fn visited(&self) -> Option<Selection> {
+        self.selected().map(|shown| self.model.shown_as(shown))
+    }
+
     /// Shows the next agent that needs the user, as a click on its line
     /// does; with a `rank`, the next of those of that rank.
     pub(super) fn next_attention(&mut self, rank: Option<AttentionRank>, cx: &mut Context<Self>) {
@@ -881,19 +893,16 @@ impl Shell {
             cx.emit(super::WindowEvent::NextAttention(rank));
             return;
         }
-        let shown = self.chat_in_view();
+        let shown = self.visited();
         // Showing it ends the cursor, as other navigation does; this one
         // is kept.
         let mut cursor = self.traversal.take();
-        let agents = self.attention_agents().filter(|a| {
-            rank.is_none_or(|rank| a.effective.as_ref().is_some_and(|e| e.rank == rank))
-        });
-        let step = traversal::step(&mut cursor, agents, shown);
+        let keys = (self.attention_keys()).filter(|key| rank.is_none_or(|r| key.rank() == r));
+        let step = traversal::step(&mut cursor, keys, shown);
         match step {
             Step::Empty => self.hint(super::commands::NOTHING_NEEDS_YOU, cx),
             Step::Stay => {}
-            Step::Go(session) => {
-                let selection = Selection::Agent(session);
+            Step::Go(selection) => {
                 self.sidebar_event(SidebarEvent::Select(selection), cx);
                 self.reveal_line(selection, cx);
             }
@@ -1696,6 +1705,32 @@ impl Shell {
     /// True if the panel asked for its changes.
     pub(super) fn aim_changes(&mut self, cx: &mut Context<Self>) -> bool {
         self.aim_changes_at(self.selected_worktree(), cx)
+    }
+
+    /// Closes the changes panel once the worktree it shows, that of the run
+    /// in view, is gone, as after a merge. For a frame's drawing, before it
+    /// aims the panel: one opened on such a run stays.
+    pub(super) fn close_changes_of_gone_run(&mut self, cx: &mut Context<Self>) {
+        let Some(view) = self.shown_changes().cloned() else {
+            return;
+        };
+        if self.selected_worktree().is_some() {
+            return;
+        }
+        let run = (self.chat_in_view())
+            .and_then(|id| self.model.agent(id))
+            .and_then(|a| Some(a.run_of?.1));
+        let tree = run.and_then(|run| {
+            let mut runs = (self.all.automations.iter())
+                .flat_map(crate::sidebar::automations::runs)
+                .chain(&self.automations.list.loaded);
+            let of_run = runs.find(|r| crate::workspace::RunKey::of(&r.id) == Some(run))?;
+            of_run.worktree.clone()
+        });
+        if tree.is_some() && tree.as_deref() == view.read(cx).worktree_path() {
+            view.update(cx, |view, cx| view.set_target(None, None, cx));
+            self.close_changes(cx);
+        }
     }
 
     /// Points the changes panel at `worktree`, as [`Self::aim_changes`]

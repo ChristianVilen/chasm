@@ -19,6 +19,7 @@ use chasm_ui::menu::{Leads, MenuItem, anchored_menu, menu_panel};
 use chrono::{DateTime, Datelike, Duration, NaiveTime, TimeZone};
 use gpui::{AnyElement, App, ClickEvent, Pixels, Point, Rgba, SharedString, Window, prelude::*};
 
+use super::automation_acts::Act;
 use super::model::{AgentRow, ProjectGroup};
 use super::project_icon::Automatic;
 use super::snooze_time::Unread;
@@ -27,6 +28,7 @@ use crate::hosts::Hosted;
 use crate::icons::Icon;
 use crate::remote_ports::ServerPorts;
 use crate::style;
+use crate::workspace::AutomationKey;
 
 /// What a menu does with a server's port.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -84,6 +86,8 @@ pub enum Pick {
     ChangeIcon(ProjectId),
     /// Gives the project that icon, or one from its repository.
     SetIcon(ProjectId, Option<ProjectIcon>),
+    /// Does that with the automation.
+    Automation(AutomationKey, Act),
     /// Opens the list of emoji to choose from.
     ChooseEmoji(ProjectId),
     /// Asks for an image file to be the project's icon.
@@ -311,6 +315,10 @@ pub enum MenuTarget {
     Project(ProjectId),
     /// The icons a project can have.
     Icon(ProjectId),
+    /// An automation's row.
+    Automation(AutomationKey),
+    /// What an automation's page has no button for.
+    AutomationMore(AutomationKey),
     /// The emoji a project can have as its icon.
     Emoji(ProjectId),
     /// The agents waiting on the user outside the focused project.
@@ -2620,6 +2628,7 @@ pub(crate) mod tests {
             changed_ms: None,
             last_activity_ms: 0,
             role: Default::default(),
+            run_of: None,
             parent: None,
             model: None,
             subagents: Vec::new(),

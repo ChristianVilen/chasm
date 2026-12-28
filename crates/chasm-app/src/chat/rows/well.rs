@@ -238,21 +238,24 @@ pub(in crate::chat) enum Well {
 }
 
 /// A part of a row that opens below it on its own: a browser note's
-/// layout, or a marked-up image's callouts.
+/// layout, a marked-up image's callouts, or what a run was told of others.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub(in crate::chat) enum Disclosure {
     /// The layout sent with a browser note's crop, by the image's number.
     Layout(usize),
     /// The callouts drawn on a marked-up image, by the image's number.
     Callouts(usize),
+    /// The earlier results an automation's run was told of.
+    Earlier,
 }
 
 impl Disclosure {
-    /// The well it shows in.
-    pub(in crate::chat) fn well(self) -> Well {
+    /// The well it shows in, if it scrolls in one.
+    pub(in crate::chat) fn well(self) -> Option<Well> {
         match self {
-            Self::Layout(image) => Well::Layout(image),
-            Self::Callouts(image) => Well::Callouts(image),
+            Self::Layout(image) => Some(Well::Layout(image)),
+            Self::Callouts(image) => Some(Well::Callouts(image)),
+            Self::Earlier => None,
         }
     }
 }

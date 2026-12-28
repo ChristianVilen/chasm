@@ -11,13 +11,13 @@ use crate::relaunch::{Phase, Relaunch};
 /// What the window holding `window`'s views has typed.
 pub(crate) fn typed_in(window: &Window, cx: &App) -> Unsaved {
     (window.root::<Root>().flatten())
-        .map(|root| root.read(cx).shell().read(cx).typed(cx))
+        .map(|root| root.read(cx).typed(cx))
         .unwrap_or_default()
 }
 
-/// Leaves the answers being written in `window`, which closes, for the
-/// next window's chats.
-pub(crate) fn leave_answers(window: &Window, cx: &mut App) {
+/// Leaves what is typed in `window`, which closes, and chasmd isn't told of
+/// for the next window: answers being written and changes to automations.
+pub(crate) fn leave_typed(window: &Window, cx: &mut App) {
     let Some(root) = window.root::<Root>().flatten() else {
         return;
     };
@@ -25,6 +25,30 @@ pub(crate) fn leave_answers(window: &Window, cx: &mut App) {
     let chats: Vec<_> = shell.read(cx).mounted_chats().cloned().collect();
     for chat in chats {
         chat.update(cx, |chat, cx| chat.leave_answers(cx));
+    }
+    let automations = root.read(cx).unsaved_automations(cx);
+    crate::kept::leave_automations(automations, cx);
+}
+
+impl Root {
+    /// What the window holds typed: of this machine all, and of others the
+    /// changes to automations.
+    pub(crate) fn typed(&self, cx: &App) -> Unsaved {
+        Unsaved {
+            automations: self.unsaved_automations(cx),
+            ..self.shell().read(cx).typed(cx)
+        }
+    }
+
+    fn unsaved_automations(&self, cx: &App) -> Vec<(String, AutomationDraft)> {
+        (self.shells())
+            .flat_map(|shell| {
+                let shell = shell.read(cx);
+                let host = shell.host.id().to_string();
+                let drafts = shell.unsaved_automations(cx).into_iter();
+                drafts.map(move |draft| (host.clone(), draft))
+            })
+            .collect()
     }
 }
 
@@ -44,6 +68,7 @@ impl Shell {
             answers: answers.collect(),
             comments: (self.changes.as_ref())
                 .and_then(|c| c.view.read(cx).kept_comments(c.open, cx)),
+            automations: Vec::new(),
             ..Default::default()
         }
     }

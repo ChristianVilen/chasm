@@ -31,13 +31,15 @@ use gpui::{
 use chasm_editor::{Editor, EditorEvent};
 use chasm_ui::in_view::in_view;
 
-use crate::chooser::{self, Complete, Confirm, Dismiss, Next, Previous};
-use crate::icons::Icon;
+use crate::chooser::{self, Complete, Confirm, ConfirmOther, Dismiss, Next, Previous};
+use crate::icons::{Icon, icon};
 use crate::keymap::{Bound, Call, Keymap, Lost, display_key, prefix_label};
 use crate::prefix::Cmd;
 use crate::shell::DeviceKind as Kind;
+use crate::sidebar::automation_acts::Act;
 use crate::style::Typed as _;
 use crate::style::{self, Pressable as _};
+use crate::workspace::{AutomationKey, Selection};
 
 /// How many commands the palette remembers.
 pub const RECENT: usize = 5;
@@ -1050,6 +1052,10 @@ pub enum Run {
     ToggleBanners,
     /// Lists the profile's watches.
     Watches,
+    /// Lists the automations.
+    Automations,
+    /// Does that with the automation whose page shows.
+    Automation(AutomationKey, Act),
     /// Opens Settings at the devices.
     DeviceSettings,
     Script(Option<Box<chasm_protocol::pane::Launch>>),
@@ -1436,6 +1442,41 @@ pub fn watches_item() -> Item {
     }
 }
 
+/// The palette's entry for the automations.
+pub fn automations_item() -> Item {
+    Item {
+        name: "automations".into(),
+        title: "Automations…".into(),
+        group: Group::Agents,
+        keywords: "schedule scheduled cron daily weekly recurring repeat run now",
+        run: Run::Automations,
+        blocked: None,
+        keys: Vec::new(),
+        lost: Vec::new(),
+    }
+}
+
+/// The palette's entry for `act` on the automation whose page shows.
+pub fn automation_act_item(id: AutomationKey, act: Act, blocked: Option<String>) -> Item {
+    let (name, title) = match act {
+        Act::Edit => ("edit-automation", "Edit automation"),
+        Act::RunNow => ("run-automation", "Run automation now"),
+        Act::Pause => ("pause-automation", "Pause automation"),
+        Act::Resume => ("resume-automation", "Resume automation"),
+        Act::Delete => ("delete-automation", "Delete automation and results"),
+    };
+    Item {
+        name: name.into(),
+        title: title.into(),
+        group: Group::Agents,
+        keywords: "schedule",
+        run: Run::Automation(id, act),
+        blocked: blocked.map(Into::into),
+        keys: Vec::new(),
+        lost: Vec::new(),
+    }
+}
+
 /// The palette's entry for the devices' section of Settings.
 pub fn device_settings_item() -> Item {
     Item {
@@ -1474,6 +1515,37 @@ impl WatchItem {
             query,
         )
     }
+}
+
+/// What the list of automations says while there is none.
+const NO_AUTOMATIONS: &str = "No automations yet. Ask an agent for one in any chat, for example \
+     “Every weekday at 9:00, check the error log and tell me what is new”.";
+
+/// An automation "Automations…" lists.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct AutomationItem {
+    pub host: crate::hosts::HostId,
+    pub id: AutomationKey,
+    pub name: String,
+    pub schedule: String,
+    /// Its next run, or what keeps it from one.
+    pub next: String,
+    /// The project and machine it runs in.
+    pub place: String,
+    /// That machine, unless it is this one.
+    pub machine: Option<String>,
+    /// What opening it shows.
+    pub page: Selection,
+    /// Why it can't be run now.
+    pub held_back: Option<String>,
+}
+
+/// The automations listed for `query`, by index.
+pub fn automation_lines(automations: &[AutomationItem], query: &str) -> Vec<usize> {
+    let text = |a: &AutomationItem| format!("{} {} {} {}", a.name, a.schedule, a.next, a.place);
+    (0..automations.len())
+        .filter(|at| words_match(&text(&automations[*at]), query))
+        .collect()
 }
 
 /// The watches fetched: none while on their way or if they couldn't be.
@@ -1515,6 +1587,8 @@ pub enum List {
     Jobs,
     /// "Watches…"'s watches.
     Watches,
+    /// "Automations…"'s automations.
+    Automations,
     /// "Open device…"'s kinds.
     Devices,
 }
@@ -1530,9 +1604,18 @@ pub enum PaletteEvent {
     Stop(JobItem, Option<&'static str>, bool),
     /// A watch of "Watches…", likewise.
     Watch(WatchItem, Option<&'static str>, bool),
+    /// An automation of "Automations…", likewise.
+    Automation(AutomationItem, AutomationChoice),
     /// A kind of "Open device…", likewise.
     Device(Kind, Option<&'static str>, bool),
     Dismissed(Option<&'static str>),
+}
+
+/// What was chosen of an automation in the palette.
+pub struct AutomationChoice {
+    pub run: bool,
+    pub key: Option<&'static str>,
+    pub from_commands: bool,
 }
 
 pub struct Palette {
@@ -1543,6 +1626,7 @@ pub struct Palette {
     /// The profile's watches, once fetched: why they couldn't be, if
     /// they couldn't.
     watches: Option<Result<Vec<WatchItem>, String>>,
+    automations: Vec<AutomationItem>,
     /// The kinds of devices, and what is said without any.
     devices: (Vec<Kind>, SharedString),
     /// It lists [`Self::ports`] or [`Self::jobs`]
@@ -1597,6 +1681,7 @@ impl Palette {
             ports,
             jobs,
             watches: None,
+            automations: Vec::new(),
             devices: Default::default(),
             listing: None,
             straight: false,
@@ -1651,6 +1736,7 @@ impl Palette {
                 List::Ports => port_lines(&self.ports, &query),
                 List::Jobs => job_lines(&self.jobs, &query),
                 List::Watches => watch_lines(fetched(&self.watches), &query),
+                List::Automations => automation_lines(&self.automations, &query),
                 List::Devices => device_lines(&self.devices.0, &query),
             };
             self.selected = 0;
@@ -1686,6 +1772,47 @@ impl Palette {
             self.refilter(cx);
         } else {
             cx.notify();
+        }
+    }
+
+    /// Takes the automations as they are now, keeping the highlighted one.
+    pub fn set_automations(&mut self, automations: Vec<AutomationItem>, cx: &mut Context<Self>) {
+        if self.automations == automations {
+            return;
+        }
+        let chosen = |this: &Self| match &this.listing {
+            Some((List::Automations, listed)) => {
+                Some(this.automations.get(*listed.get(this.selected)?)?.id)
+            }
+            _ => None,
+        };
+        let before = chosen(self);
+        self.automations = automations;
+        if self.list() != Some(List::Automations) {
+            return;
+        }
+        self.refilter(cx);
+        if let Some((_, listed)) = &self.listing {
+            let same = |i: &usize| Some(self.automations[*i].id) == before;
+            self.selected = listed.iter().position(same).unwrap_or(0);
+            self.scroll_to_selected();
+        }
+    }
+
+    /// Runs the highlighted automation, unless something keeps it from
+    /// that, which the line under the list says.
+    fn run_listed(&mut self, cx: &mut Context<Self>) {
+        if let Some((List::Automations, listed)) = &self.listing
+            && let Some(at) = listed.get(self.selected)
+            && let automation = &self.automations[*at]
+            && automation.held_back.is_none()
+        {
+            let how = AutomationChoice {
+                run: true,
+                key: Some("enter"),
+                from_commands: !self.straight,
+            };
+            cx.emit(PaletteEvent::Automation(automation.clone(), how));
         }
     }
 
@@ -1756,6 +1883,14 @@ impl Palette {
             List::Ports => PaletteEvent::Port(self.ports[i].clone(), key, from_commands),
             List::Jobs => PaletteEvent::Stop(self.jobs[i].clone(), key, from_commands),
             List::Watches => PaletteEvent::Watch(self.watch_items()[i].clone(), key, from_commands),
+            List::Automations => {
+                let how = AutomationChoice {
+                    run: false,
+                    key,
+                    from_commands,
+                };
+                PaletteEvent::Automation(self.automations[i].clone(), how)
+            }
             List::Devices => PaletteEvent::Device(self.devices.0[i].clone(), key, from_commands),
         });
     }
@@ -1811,6 +1946,7 @@ impl Palette {
             Run::Cmd(Cmd::StopProcess) => return self.show(Some(List::Jobs), cx),
             Run::Cmd(Cmd::ChooseDevice) => return self.show(Some(List::Devices), cx),
             Run::Watches => return self.show(Some(List::Watches), cx),
+            Run::Automations => return self.show(Some(List::Automations), cx),
             _ => {}
         }
         cx.emit(PaletteEvent::Chose(item, key));
@@ -2164,6 +2300,74 @@ impl Palette {
             )
     }
 
+    /// An automation's row: its name and schedule, and its next run.
+    fn automation_row(
+        &self,
+        at: usize,
+        automation: &AutomationItem,
+        cx: &Context<Self>,
+    ) -> impl IntoElement + use<> {
+        let selected = at == self.selected;
+        div()
+            .id(("palette-automation", at))
+            .debug_selector(move || format!("palette-automation-{at}"))
+            .flex_none()
+            .h(style::r(32.))
+            .px(style::r(10.))
+            .flex()
+            .items_center()
+            .gap(style::r(8.))
+            .rounded(style::radius::R7)
+            .cursor_pointer()
+            .whitespace_nowrap()
+            .when(selected, |d| d.bg(style::sel()))
+            .when(!selected, |d| d.tinted_with(style::hover(), style::sel()))
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(move |this, _, _, cx| {
+                    cx.stop_propagation();
+                    this.selected = at;
+                    this.choose_listed(at, None, cx);
+                }),
+            )
+            .child(
+                div()
+                    .min_w_0()
+                    .truncate()
+                    .ty(style::ty::UI)
+                    .text_color(style::text())
+                    .child(SharedString::from(automation.name.clone())),
+            )
+            .child(
+                div()
+                    .flex_none()
+                    .ty(style::ty::CAPTION)
+                    .text_color(style::muted())
+                    .child(SharedString::from(automation.schedule.clone())),
+            )
+            .children(automation.machine.clone().map(|name| {
+                div()
+                    .min_w_0()
+                    .flex()
+                    .items_center()
+                    .gap(style::space::S4)
+                    .ty(style::ty::CAPTION)
+                    .text_color(style::faint())
+                    .child(icon(Icon::Server, style::icon::I11).text_color(style::faint()))
+                    .child(div().min_w_0().truncate().child(SharedString::from(name)))
+            }))
+            .child(div().flex_1())
+            .child(
+                div()
+                    .flex_none()
+                    .max_w(gpui::relative(0.5))
+                    .truncate()
+                    .ty(style::ty::CAPTION)
+                    .text_color(style::faint())
+                    .child(SharedString::from(automation.next.clone())),
+            )
+    }
+
     /// A kind's row: its model and system, and what tells it from the
     /// others.
     fn device_row(&self, at: usize, kind: &Kind, cx: &Context<Self>) -> impl IntoElement + use<> {
@@ -2224,7 +2428,7 @@ impl Palette {
         };
         match (list, listed.get(self.selected).copied()) {
             (List::Jobs, _) => "stop",
-            (List::Watches | List::Devices, _) => "open",
+            (List::Watches | List::Automations | List::Devices, _) => "open",
             (List::Ports, Some(i)) if !self.ports[i].target.can_open() => "copy",
             (List::Ports, _) => "open",
         }
@@ -2259,6 +2463,10 @@ impl Palette {
                     false => format!("Opens {}", watch.parent),
                 }
             }
+            List::Automations => match &self.automations[i].held_back {
+                Some(why) => format!("Can't be run now: {}", chasm_protocol::lower_first(why)),
+                None => self.automations[i].place.clone(),
+            },
             List::Devices => {
                 let kind = &self.devices.0[i];
                 match &kind.replaces {
@@ -2290,6 +2498,9 @@ fn key_tip(item: &Item, prefix: &str, file: &str) -> String {
     }
     if item.run == Run::Watches {
         return "The watches that check for this profile's chats".into();
+    }
+    if matches!(item.run, Run::Automations | Run::Automation(..)) {
+        return "Prompts that agents run on a schedule".into();
     }
     let key = |key: &str, direct: bool| match direct {
         true => display_key(key),
@@ -2403,6 +2614,11 @@ impl Render for Palette {
             Some((List::Watches, listed)) => (listed.iter().enumerate())
                 .map(|(at, i)| (self.watch_row(at, &self.watch_items()[*i], cx)).into_any_element())
                 .collect(),
+            Some((List::Automations, listed)) => (listed.iter().enumerate())
+                .map(|(at, i)| {
+                    (self.automation_row(at, &self.automations[*i], cx)).into_any_element()
+                })
+                .collect(),
             Some((List::Devices, listed)) => (listed.iter().enumerate())
                 .map(|(at, i)| (self.device_row(at, &self.devices.0[*i], cx)).into_any_element())
                 .collect(),
@@ -2414,6 +2630,7 @@ impl Render for Palette {
             Some(List::Ports) => "Open a port",
             Some(List::Jobs) => "Stop a process",
             Some(List::Watches) => "Open a watch's chat",
+            Some(List::Automations) => "Open an automation",
             Some(List::Devices) => "Open a device",
             None => "Run a command",
         };
@@ -2438,6 +2655,7 @@ impl Render for Palette {
                     .child(crate::sheet::picker_header(
                         match list {
                             Some(List::Devices) => Icon::Device,
+                            Some(List::Automations) => Icon::Automation,
                             _ => Icon::Terminal,
                         },
                         query_field,
@@ -2484,6 +2702,12 @@ impl Render for Palette {
                                                     }
                                                     Some(Ok(_)) => "No watch matches.",
                                                 },
+                                                Some(List::Automations)
+                                                    if self.automations.is_empty() =>
+                                                {
+                                                    NO_AUTOMATIONS
+                                                }
+                                                Some(List::Automations) => "No automation matches.",
                                                 Some(List::Devices) => "No device matches.",
                                                 None => "No matching command.",
                                             }),
@@ -2514,6 +2738,10 @@ impl Render for Palette {
                         crate::sheet::picker_footer()
                             .child(chooser::key_hint(&["↑", "↓"], "choose"))
                             .child(chooser::key_hint(&["↵"], self.enter_does()))
+                            .when(list == Some(List::Automations) && !none, |d| {
+                                let keys = chasm_editor::by_platform!(&["⌘↵"], &["Ctrl+↵"]);
+                                d.child(chooser::key_hint(keys, "run now"))
+                            })
                             .child(div().flex_1())
                             .child(chooser::key_hint(
                                 &["esc"],
@@ -2536,6 +2764,7 @@ impl Render for Palette {
                 this.choose(this.selected, Some("enter"), cx)
             }
         }))
+        .on_action(cx.listener(|this, _: &ConfirmOther, _, cx| this.run_listed(cx)))
         .on_action(cx.listener(|this, _: &Dismiss, _, cx| {
             if this.listing.is_some() && !this.straight {
                 this.show(None, cx)

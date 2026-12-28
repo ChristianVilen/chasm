@@ -17,13 +17,16 @@
 
 use chasm_model::{AgentMode, ApprovalMode};
 use chasm_protocol::{Action, Preset, StartDefaults};
-use chasm_ui::menu::{MenuItem, MenuTrigger as _, anchored_menu, menu_panel};
+use chasm_ui::menu::MenuItem;
 use chasm_ui::tip::Beside as _;
 use gpui::{AnyElement, Context, Focusable, SharedString, Window, div, prelude::*};
 
 use super::ChatView;
-use super::foot::{PillText, Squeeze};
+use super::foot::Squeeze;
 use crate::icons::{Icon, icon};
+use crate::pickers::effort::{self, effort_label};
+use crate::pickers::mode::{self, mode_label};
+use crate::pickers::{Menu, On, PillText, item, model, with_menu};
 use crate::prefix::Cmd;
 use crate::style;
 use crate::style::Typed as _;
@@ -145,36 +148,6 @@ fn mode_cycle(harness: chasm_model::Harness, auto_disabled: bool) -> Vec<AgentMo
         .collect()
 }
 
-fn mode_label(mode: AgentMode) -> &'static str {
-    match mode {
-        AgentMode::Default => "Default mode",
-        AgentMode::AcceptEdits => "Accept edits",
-        AgentMode::Plan => "Plan mode",
-        AgentMode::Auto => "Auto mode",
-        AgentMode::Bypass => "Bypass permissions",
-    }
-}
-
-fn mode_subtitle(harness: chasm_model::Harness, mode: AgentMode) -> &'static str {
-    let codex = harness == chasm_model::Harness::Codex;
-    match mode {
-        AgentMode::Default if harness == chasm_model::Harness::OpenCode => {
-            "Build uses OpenCode’s configured permissions"
-        }
-        AgentMode::Plan if harness == chasm_model::Harness::OpenCode => {
-            "Explore the project with OpenCode’s Plan agent"
-        }
-        AgentMode::Default if codex => "Reads in a sandbox and asks before anything else",
-        AgentMode::Default => "Works as its approvals say",
-        AgentMode::AcceptEdits if codex => "Edits the workspace without asking",
-        AgentMode::AcceptEdits => "Makes edits without asking",
-        AgentMode::Plan => "Plans without changing anything, then asks to go on",
-        AgentMode::Auto if codex => "Edits the workspace; Codex reviews anything beyond it",
-        AgentMode::Auto => "Claude reviews tool calls and may ask you",
-        AgentMode::Bypass => "Runs every tool without asking",
-    }
-}
-
 const BYPASS: &str = "bypassPermissions";
 
 /// The mode in force and the one to come of a harness that takes the
@@ -215,6 +188,17 @@ pub(super) enum ModeAction {
     Nothing,
 }
 
+/// A mode as a sentence names it, shorter than its label.
+fn mode_phrase(mode: AgentMode) -> &'static str {
+    match mode {
+        AgentMode::Default => "default mode",
+        AgentMode::AcceptEdits => "accept edits",
+        AgentMode::Plan => "plan mode",
+        AgentMode::Auto => "auto mode",
+        AgentMode::Bypass => "bypass",
+    }
+}
+
 /// The word beside a mode in its menu: when a pending one takes over,
 /// that the mode is still in force while one is pending, or that new
 /// sessions start in it.
@@ -233,17 +217,6 @@ fn mode_detail(
     match (now, default) {
         (Some(now), Some(default)) => Some(format!("{now} · {default}")),
         (now, default) => now.or(default).map(str::to_owned),
-    }
-}
-
-/// A mode as a sentence names it, shorter than its label.
-fn mode_phrase(mode: AgentMode) -> &'static str {
-    match mode {
-        AgentMode::Default => "default mode",
-        AgentMode::AcceptEdits => "accept edits",
-        AgentMode::Plan => "plan mode",
-        AgentMode::Auto => "auto mode",
-        AgentMode::Bypass => "bypass",
     }
 }
 
@@ -355,19 +328,6 @@ pub(super) fn mode_shown(
     }
 }
 
-/// What an effort does, in a line beside its name.
-fn effort_subtitle(effort: &str) -> Option<&'static str> {
-    Some(match effort {
-        "low" => "Quickest, for simple tasks",
-        "medium" => "Balances speed and depth",
-        "high" => "Thinks hard about complex tasks",
-        "xhigh" => "Thinks longer still",
-        "max" => "Thinks as long as it needs",
-        "ultra" => "Max, plus subtask delegation",
-        _ => return None,
-    })
-}
-
 /// The width of [`effort_bars`] for `count` levels and the gap after it
 /// in the pill, in design px.
 pub(super) fn effort_bars_width(count: usize) -> f32 {
@@ -421,17 +381,6 @@ pub(super) fn effort_mark(
         .gap(style::r(5.))
         .children(level.map(|at| effort_bars_on(efforts.len(), at + 1, ty, cx)))
         .child(SharedString::from(effort_label(effort)))
-}
-
-fn effort_label(effort: &str) -> String {
-    if effort == "xhigh" {
-        return "Extra-high".to_owned();
-    }
-    let mut chars = effort.chars();
-    chars
-        .next()
-        .map(|first| first.to_uppercase().chain(chars).collect())
-        .unwrap_or_default()
 }
 
 /// A mode's name in the pill: its label, and the shorter form shown
@@ -597,32 +546,13 @@ impl ChatView {
         self.app_config(cx)?.default_modes.get(&harness).copied()
     }
 
-    /// The mode new sessions of the harness start in, without
-    /// `agents.default_mode` or the agent's own settings: a harness with
-    /// a choice of approval modes skips approvals.
-    fn baseline_mode(&self) -> AgentMode {
-        match self.facts.as_ref().is_some_and(|f| f.caps().approvals_mode) {
-            true => AgentMode::Bypass,
-            false => AgentMode::Default,
-        }
-    }
-
     /// The mode new sessions of the harness start in here:
     /// `agents.default_mode`, else the agent's own default for this
     /// project, else the baseline; `None` when the agent's default is one
     /// Chasm doesn't offer.
     fn new_session_mode(&self, cx: &gpui::App) -> Option<AgentMode> {
-        if let Some(mode) = self.configured_mode(cx) {
-            return Some(mode);
-        }
-        let baseline = self.baseline_mode();
-        if baseline == AgentMode::Bypass {
-            return Some(baseline);
-        }
-        match self.start_default(|d| &d.mode) {
-            Some(p) => AgentMode::parse(p.value()),
-            None => Some(baseline),
-        }
+        let own = self.start_default(|d| &d.mode);
+        mode::starts_in(self.harness(), self.configured_mode(cx), own)
     }
 
     /// Asks the machine the draft goes to, if that is another, what the
@@ -850,7 +780,7 @@ impl ChatView {
         let offered = offered_default(
             shown.checked,
             self.configured_mode(cx),
-            self.baseline_mode(),
+            mode::baseline(harness),
         )
         // It would be set for this machine, where the draft doesn't start.
         .filter(|_| self.there.asked.is_none());
@@ -865,31 +795,21 @@ impl ChatView {
                 );
                 item(label, None, false, ModeAction::MakeDefault(m))
             });
-        let items = modes
-            .iter()
-            .map(|m| {
-                let mut item = item(
-                    mode_label(*m).into(),
-                    Some(mode_subtitle(harness, *m)),
-                    Some(*m) == shown.checked,
-                    ModeAction::Choose(*m),
-                );
-                if *m == AgentMode::Auto
-                    && let Some(reason) = unavailable
-                {
-                    item.enabled = false;
-                    item.subtitle = Some(reason.to_owned().into());
-                }
-                item.detail = mode_detail(*m, shown.pending, in_force, default).map(Into::into);
-                item
-            })
-            .chain(self.restart_notice(cx))
-            .chain(make_default)
-            .collect();
+        let detail = |m| mode_detail(m, shown.pending, in_force, default);
+        let items = mode::items(
+            harness,
+            shown.checked,
+            unavailable,
+            detail,
+            ModeAction::Choose,
+        )
+        .into_iter()
+        .chain(self.restart_notice(cx))
+        .chain(make_default)
+        .collect();
         let pill = Pill {
             setting: Setting::Mode,
             glyph: None,
-            described: None,
             label: shown.text.shown(squeeze, Squeeze::Mode).to_owned(),
             note: shown.text.note(squeeze).map(str::to_owned),
             tip: shown.tip.clone(),
@@ -909,43 +829,20 @@ impl ChatView {
         cx: &'a gpui::App,
     ) -> Option<&'a chasm_model::ModelOption> {
         let facts = self.facts.as_ref()?;
-        if !facts.caps().reported_models {
-            return None;
-        }
         let listed = self.display_models(cx);
         let model = facts
             .model
             .as_deref()
             .or_else(|| self.live_ref(cx)?.state.model.as_deref())
             .or(facts.defaults.model.as_ref().map(Preset::value));
-        match model {
-            Some(id) => chasm_model::ModelOption::find(listed, id),
-            None => listed.iter().find(|m| m.default),
-        }
+        model::next(facts.harness, listed, model)
     }
 
     /// The efforts the next turn can take, if any.
     pub(super) fn efforts(&self, cx: &gpui::App) -> Option<Vec<String>> {
         let facts = self.facts.as_ref()?;
-        let efforts = match self.next_model(cx) {
-            Some(model) => model.efforts.clone(),
-            // Once the agent lists models, chasmd accepts only efforts of
-            // a model it can identify in that list.
-            None if facts.caps().reported_models
-                && self
-                    .live_ref(cx)
-                    .is_some_and(|l| !l.state.models.is_empty()) =>
-            {
-                return None;
-            }
-            None => facts
-                .harness
-                .efforts()
-                .iter()
-                .map(|e| (*e).to_owned())
-                .collect(),
-        };
-        (!efforts.is_empty()).then_some(efforts)
+        let listed = (self.live_ref(cx)).is_some_and(|l| !l.state.models.is_empty());
+        effort::offered(facts.harness, self.next_model(cx), listed)
     }
 
     fn default_effort<'a>(&'a self, cx: &'a gpui::App) -> Option<&'a str> {
@@ -993,15 +890,7 @@ impl ChatView {
         if self.efforts(cx).is_none() && effort.is_none() {
             return None;
         }
-        let (label, short) = match &effort {
-            Some(e) => (format!("{} effort", effort_label(e)), effort_label(e)),
-            None => ("Default effort".to_owned(), "Effort".to_owned()),
-        };
-        Some(PillText {
-            label,
-            short,
-            note: None,
-        })
+        Some(effort::text(effort.as_deref()))
     }
 
     /// The effort pill, for a harness with efforts.
@@ -1023,24 +912,11 @@ impl ChatView {
             .and_then(|now| efforts.iter().position(|e| e == now))
             .map_or(0, |i| i + 1);
         let count = efforts.len();
-        let checked = effort.as_ref();
-        let default = self.default_effort(cx);
-        let items = efforts
-            .into_iter()
-            .map(|e| {
-                let label = effort_label(&e);
-                let checked = checked.is_some_and(|c| *c == e);
-                let detail = (default == Some(e.as_str())).then_some("default".into());
-                let mut item = item(label, effort_subtitle(&e), checked, e);
-                item.detail = detail;
-                item
-            })
-            .collect();
+        let items = effort::items(efforts, effort.as_deref(), self.default_effort(cx), |e| e);
         let harness = self.facts.as_ref().map(|f| f.harness.display_name());
         let pill = Pill {
             setting: Setting::Effort,
             glyph: (count > 0).then(|| effort_bars(count, level, cx)),
-            described: Some(76.),
             label: text.shown(squeeze, Squeeze::Effort).to_owned(),
             note: text.note(squeeze).map(str::to_owned),
             tip: (effort.is_none())
@@ -1152,7 +1028,6 @@ impl ChatView {
                 setting,
                 label,
                 glyph: None,
-                described: None,
                 note: None,
                 tip: None,
                 choices,
@@ -1200,7 +1075,6 @@ impl ChatView {
         let Pill {
             setting,
             glyph,
-            described,
             label,
             note,
             tip: own_tip,
@@ -1210,16 +1084,16 @@ impl ChatView {
         let steps = self.steps_modes();
         let steps_effort =
             setting == Setting::Effort && choices.len() > 1 && choices.iter().any(|c| c.checked);
-        let (id, menu_id, heading, setting_tip) = match setting {
+        let (id, menu, heading, setting_tip) = match setting {
             Setting::Mode => (
                 "agent-mode",
-                "agent-mode-menu",
-                "Mode",
+                mode::MENU,
+                mode::HEADING,
                 "How the agent works".to_owned(),
             ),
             Setting::Speed => (
                 "agent-speed",
-                "agent-speed-menu",
+                speed_menu("agent-speed-menu"),
                 if self.harness() == chasm_model::Harness::Claude {
                     "Speed"
                 } else {
@@ -1229,14 +1103,14 @@ impl ChatView {
             ),
             Setting::ConfirmSpeed => (
                 "agent-speed",
-                "confirm-agent-speed",
+                speed_menu("confirm-agent-speed"),
                 "Confirm speed",
                 "Confirm speed".to_owned(),
             ),
             Setting::Effort => (
                 "agent-effort",
-                "agent-effort-menu",
-                "Reasoning effort",
+                effort::MENU,
+                effort::HEADING,
                 "Reasoning effort for the next turn".to_owned(),
             ),
         };
@@ -1261,82 +1135,60 @@ impl ChatView {
                 ))
             })
             .when(enabled, |p| {
-                p.cursor_pointer()
-                    .hover(|s| s.bg(style::hover()))
-                    .tooltip_beside(move |_, cx| {
-                        let mut tip = own_tip.clone().unwrap_or_else(|| setting_tip.clone());
-                        if steps_effort {
-                            for (command, label) in
-                                [("increase-effort", "higher"), ("decrease-effort", "lower")]
-                            {
-                                if let Some(key) = crate::keymap::composer_shortcut(command, cx) {
-                                    tip.push_str(&format!(" · {key} {label}"));
-                                }
-                            }
-                        }
-                        if setting == Setting::Mode
-                            && steps
-                            && let Some(key) = crate::keymap::composer_shortcut("cycle-agent", cx)
+                p.tooltip_beside(move |_, cx| {
+                    let mut tip = own_tip.clone().unwrap_or_else(|| setting_tip.clone());
+                    if steps_effort {
+                        for (command, label) in
+                            [("increase-effort", "higher"), ("decrease-effort", "lower")]
                         {
-                            tip.push_str(&format!(" · {key} cycles modes"));
-                        }
-                        let cmd = match setting {
-                            Setting::Mode => Cmd::ChooseMode,
-                            Setting::Effort => Cmd::ChooseEffort,
-                            Setting::Speed | Setting::ConfirmSpeed => {
-                                return crate::tooltip::text(tip, cx);
+                            if let Some(key) = crate::keymap::composer_shortcut(command, cx) {
+                                tip.push_str(&format!(" · {key} {label}"));
                             }
-                        };
-                        crate::tooltip::command(tip, cmd, cx)
-                    })
-                    .on_menu_click(
-                        (cx.entity_id(), menu_id),
-                        cx.listener(move |this, _, _, cx| {
-                            this.setting_menu = match this.setting_menu {
-                                Some(open) if open == setting => None,
-                                _ => Some(setting),
-                            };
-                            cx.notify();
-                        }),
-                    )
+                        }
+                    }
+                    if setting == Setting::Mode
+                        && steps
+                        && let Some(key) = crate::keymap::composer_shortcut("cycle-agent", cx)
+                    {
+                        tip.push_str(&format!(" · {key} cycles modes"));
+                    }
+                    let cmd = match setting {
+                        Setting::Mode => Cmd::ChooseMode,
+                        Setting::Effort => Cmd::ChooseEffort,
+                        Setting::Speed | Setting::ConfirmSpeed => {
+                            return crate::tooltip::text(tip, cx);
+                        }
+                    };
+                    crate::tooltip::command(tip, cmd, cx)
+                })
             });
-        let menu = (enabled && self.setting_menu == Some(setting)).then(|| {
-            let items: Vec<_> = std::iter::once(MenuItem::heading(heading))
-                .chain(choices)
-                .collect();
-            let this = cx.entity().downgrade();
-            let dismiss = this.clone();
-            let owner = cx.entity_id();
-            let panel = menu_panel(
-                &items,
-                move |value: A, _, cx| {
-                    this.update(cx, |this, cx| choose(this, value, cx)).ok();
-                },
-                move |_, cx| {
-                    dismiss
-                        .update(cx, |this, cx| {
-                            this.setting_menu = None;
-                            this.confirm_speed = None;
-                            cx.notify();
-                        })
-                        .ok();
-                },
-            );
-            let panel = match setting {
-                Setting::Mode => panel.filterable("Filter modes"),
-                Setting::Effort => panel.filterable("Filter efforts"),
-                Setting::Speed | Setting::ConfirmSpeed => panel,
-            }
-            .owner((owner, menu_id));
-            let panel = match described {
-                Some(width) => panel.described(width),
-                None => panel,
-            };
-            anchored_menu(panel)
-                .id(menu_id)
-                .anchor(gpui::Anchor::BottomLeft)
-                .offset_y(-style::r(4.))
-        });
+        let picker = with_menu(
+            pill,
+            menu,
+            enabled,
+            self.setting_menu == Some(setting),
+            || {
+                std::iter::once(MenuItem::heading(heading))
+                    .chain(choices)
+                    .collect()
+            },
+            move |this: &mut Self, on, cx| match on {
+                On::Toggle => {
+                    this.setting_menu = match this.setting_menu {
+                        Some(open) if open == setting => None,
+                        _ => Some(setting),
+                    };
+                    cx.notify();
+                }
+                On::Dismiss => {
+                    this.setting_menu = None;
+                    this.confirm_speed = None;
+                    cx.notify();
+                }
+                On::Choose(value) => choose(this, value, cx),
+            },
+            cx,
+        );
         let note = note.map(|note| {
             div()
                 .flex_none()
@@ -1349,12 +1201,7 @@ impl ChatView {
             .flex()
             .items_center()
             .gap(style::space::S6)
-            .child(
-                div()
-                    .relative()
-                    .child(pill)
-                    .children(menu.map(|m| div().absolute().top_0().left_0().child(m))),
-            )
+            .child(picker)
             .children(note)
             .into_any_element()
     }
@@ -1724,13 +1571,21 @@ impl Choice {
     }
 }
 
+/// The menu of the speeds, or of the question whether to take one.
+fn speed_menu(id: &'static str) -> Menu {
+    Menu {
+        id,
+        filter: None,
+        described: None,
+        below: false,
+    }
+}
+
 /// A setting's pill: its value, the one to come, and the choices.
 struct Pill<A> {
     setting: Setting,
     /// Drawn before the label.
     glyph: Option<gpui::Div>,
-    /// Draws the menu's items on one line each, their names this wide.
-    described: Option<f32>,
     label: String,
     /// What the next turn takes, as the note after the pill says it.
     note: Option<String>,
@@ -1740,17 +1595,12 @@ struct Pill<A> {
     choose: fn(&mut ChatView, A, &mut Context<ChatView>),
 }
 
-fn item<A>(label: String, subtitle: Option<&'static str>, checked: bool, action: A) -> MenuItem<A> {
-    MenuItem::action(label, action)
-        .checked(checked)
-        .when_some(subtitle, MenuItem::subtitle)
-}
-
 #[cfg(test)]
 pub(super) mod tests {
     use super::super::tests::{asked, facts, live, session};
     use super::*;
     use crate::keymap::{self, Keymap};
+    use crate::pickers::mode::mode_subtitle;
     use chasm_model::Harness;
     use gpui::{TestAppContext, VisualTestContext};
 

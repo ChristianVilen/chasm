@@ -145,7 +145,7 @@ impl Shell {
 
     /// Notes the visit to what shows, chasmd having confirmed it or not.
     pub(super) fn observe_visit(&self, loose: bool) {
-        if self.active_host {
+        if self.active_host && !self.leaves_for_visit() {
             self.peers.navigation.borrow_mut().observe(
                 self.host.id(),
                 self.selected(),
@@ -153,6 +153,16 @@ impl Shell {
                 loose,
                 self.profile.as_deref(),
             );
+        }
+    }
+
+    /// The visits to `from` were to what `to` names now.
+    pub(super) fn replace_visits(&self, from: Selection, to: Selection) {
+        let mut history = self.peers.navigation.borrow_mut();
+        for visit in &mut history.entries {
+            if visit.shows(self.host.id(), from) {
+                visit.shows = to;
+            }
         }
     }
 
@@ -169,6 +179,14 @@ impl Shell {
         if self.active_host {
             self.peers.navigation.borrow_mut().cancel();
         }
+    }
+
+    /// The window is on its way to a visit on another machine, so what shows
+    /// here until then is none.
+    fn leaves_for_visit(&self) -> bool {
+        let history = self.peers.navigation.borrow();
+        let visit = history.pending.and_then(|at| history.entries.get(at));
+        visit.is_some_and(|visit| visit.host != *self.host.id())
     }
 
     /// The visit on its way, if it is this machine's to show.
@@ -242,9 +260,15 @@ impl Shell {
     /// switch to for it. What closed or went is no destination.
     fn visit_place(&self, view: &WorkspaceView, visit: &Visit) -> Option<Destination> {
         let shows = visit.shows;
+        if let Selection::Automation { id, .. } = shows
+            && (self.model.automation(id).is_some() || self.automations.editors.contains_key(&id))
+        {
+            return Some(Destination::Loose);
+        }
         let here = match shows {
             Selection::Agent(id) => self.model.agent(id).is_some_and(|a| !a.archived()),
             Selection::Terminal(id) => self.model.shell(id).is_some(),
+            Selection::Automation { .. } => false,
         };
         if here {
             match workspace::find(view, shows) {
@@ -264,6 +288,7 @@ impl Shell {
         let alive = match shows {
             Selection::Agent(id) => self.all.agent(id).is_some_and(|a| !a.archived()),
             Selection::Terminal(id) => self.all.shell(id).is_some(),
+            Selection::Automation { id, .. } => self.all.automation(id).is_some(),
         };
         let theirs = self.all.profile_of(shows).is_none_or(|p| p == profile);
         (alive && theirs).then(|| Destination::Profile(profile.clone()))
@@ -310,7 +335,7 @@ impl Shell {
     /// Shows the pending visit now that the window shows its machine.
     pub(super) fn arrive_at_visit(&mut self, forward: bool, cx: &mut Context<Self>) {
         let Some((at, visit)) = self.pending_visit() else {
-            return;
+            return self.cancel_navigation();
         };
         self.close_page(cx);
         if self.has_in_view(&visit) {
@@ -361,7 +386,7 @@ impl Shell {
 
     /// Steps on from the pending visit, which can't show. At the end of
     /// the history, returns to the last surviving visit.
-    fn navigate_past(&mut self, forward: bool, cx: &mut Context<Self>) {
+    pub(super) fn navigate_past(&mut self, forward: bool, cx: &mut Context<Self>) {
         for direction in [forward, !forward] {
             if let Some((at, to)) = self.navigation_target(direction, cx) {
                 return self.navigate_to(at, direction, to, cx);

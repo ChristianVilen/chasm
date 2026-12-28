@@ -932,6 +932,20 @@ impl ChangesView {
         }
     }
 
+    /// Whether it has the button that merges `worktree`, or is about to: it
+    /// has none where the branch must be rebased first.
+    pub(crate) fn merges(&self, worktree: &WorktreeRef) -> bool {
+        self.worktree.as_ref() == Some(worktree)
+            && match self.toward_base() {
+                Some((toward, _)) => toward == acting::bar::Toward::Merge,
+                None => self.timeline.history().is_none(),
+            }
+    }
+
+    pub(crate) fn worktree_path(&self) -> Option<&str> {
+        Some(&self.worktree.as_ref()?.path)
+    }
+
     /// Shows `worktree`'s changes, commenting to `recipient`, and asks
     /// for them if they aren't what it shows; true if it asked. A new
     /// worktree starts on its branch's changes; a turn of an agent no

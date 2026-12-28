@@ -385,6 +385,7 @@ pub fn switch_rows(
                             Some(t) => (t.name().to_owned(), Some(t.worktree.clone())),
                             None => (String::new(), None),
                         },
+                        workspace::Selection::Automation { .. } => (String::new(), None),
                     });
                     match at.and_then(|w| label(&w.path)) {
                         Some(branch) => format!("{branch} › {name}"),

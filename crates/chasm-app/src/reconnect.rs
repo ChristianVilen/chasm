@@ -161,25 +161,13 @@ impl RecoveryTracker {
     }
 }
 
-/// The causes for attention of a server's agents.
-pub type Causes = BTreeSet<(SessionId, String)>;
+/// The causes for attention of a server's agents, by their IDs.
+pub type Causes = BTreeSet<String>;
 
 pub fn causes(model: &SidebarModel) -> Causes {
     (model.agents())
-        .filter_map(|a| Some((a.id, a.effective.as_ref()?.cause_id.clone())))
+        .filter_map(|a| Some(a.effective.as_ref()?.cause_id.clone()))
         .collect()
-}
-
-/// Whether the user is still waited for, rather than told of something that
-/// happened.
-fn is_request(reason: &AttentionReason) -> bool {
-    matches!(
-        reason,
-        AttentionReason::Secret {}
-            | AttentionReason::Approval { .. }
-            | AttentionReason::Question {}
-            | AttentionReason::UnsupportedRequest { .. }
-    )
 }
 
 /// Why `agent` waits when that is a finished turn nobody has read.
@@ -191,7 +179,8 @@ fn finished(agent: &AgentRow) -> Option<&chasm_protocol::EffectiveAttention> {
     })
 }
 
-/// Builds a compact, deduplicated [`WhileAwaySummary`] combining current
+/// Builds a compact, deduplicated [`WhileAwaySummary`] of agents, leaving
+/// automations to their rows in the sidebar. It combines current
 /// attention requests (always ordered first), newly fetched durable
 /// activity rows, and the agents that failed or finished since. `known` is
 /// what the app knew when it was last connected; before it ever was, only
@@ -212,7 +201,7 @@ pub fn build_while_away_summary(
         Some(_) => (new_activity, truncated),
         None => (&[][..], false),
     };
-    let is_new = |cause: &(SessionId, String)| known.is_some_and(|known| !known.contains(cause));
+    let is_new = |cause: &str| known.is_some_and(|known| !known.contains(cause));
     let listed_before = |(id, cause): &(SessionId, String)| {
         (existing.iter().flat_map(|s| &s.links))
             .any(|l| l.target.agent() == Some(*id) && l.cause.as_ref() == Some(cause))
@@ -243,7 +232,7 @@ pub fn build_while_away_summary(
             continue;
         }
         let key = (agent.id, eff.cause_id.clone());
-        if !is_request(&eff.reason) && !is_new(&key) && !listed_before(&key) {
+        if !eff.reason.is_request() && !is_new(&key.1) && !listed_before(&key) {
             continue;
         }
         let expired = is_request_expired(request_deadlines.get(&agent.id).copied(), now_ms);
@@ -281,6 +270,7 @@ pub fn build_while_away_summary(
             _ => None,
         };
         if let Some(parent) = row.parent
+            && model.agent(parent).is_none_or(|a| a.run_of.is_none())
             && coordinator_added.insert(parent)
         {
             let name = model
@@ -335,9 +325,7 @@ pub fn build_while_away_summary(
         let Some(cause) = finished(agent) else {
             continue;
         };
-        if listed.contains(&agent.id)
-            || !(earlier.contains(&agent.id) || is_new(&(agent.id, cause.cause_id.clone())))
-        {
+        if listed.contains(&agent.id) || !(earlier.contains(&agent.id) || is_new(&cause.cause_id)) {
             continue;
         }
         links.push(WhileAwayLink {
@@ -402,9 +390,8 @@ fn headline(links: &[WhileAwayLink], model: &SidebarModel) -> String {
             WhileAwayKind::Finished => agents_finished += 1,
             WhileAwayKind::Coordinator => {}
             WhileAwayKind::Request => {
-                if let Some(id) = link.target.agent()
-                    && let Some(eff) = model.agent(id).and_then(|a| a.effective.as_ref())
-                {
+                let chat = link.target.agent().and_then(|id| model.agent(id));
+                if let Some(eff) = chat.and_then(|a| a.effective.as_ref()) {
                     match eff.reason {
                         AttentionReason::Approval { .. } => approvals += 1,
                         AttentionReason::Question {} => questions += 1,
@@ -529,6 +516,7 @@ mod tests {
             changed_ms: None,
             last_activity_ms: 0,
             role: Default::default(),
+            run_of: None,
             parent: None,
             model: None,
             subagents: Vec::new(),
@@ -643,7 +631,7 @@ mod tests {
         let labels = |s: &WhileAwaySummary| -> Vec<String> {
             s.links.iter().map(|l| l.label.clone()).collect()
         };
-        let knew: Causes = [(sid(1), "before".to_owned())].into();
+        let knew: Causes = ["before".to_owned()].into();
         let first = sum(&model, None, Some(&knew));
         assert_eq!(
             labels(&first),

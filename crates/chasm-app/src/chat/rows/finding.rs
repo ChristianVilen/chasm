@@ -140,6 +140,6 @@ impl ChatView {
             .child(head)
             .child(body)
             .children(foot);
-        centered(column().child(card)).into_any_element()
+        card.into_any_element()
     }
 }

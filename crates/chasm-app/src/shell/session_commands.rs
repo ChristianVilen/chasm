@@ -213,15 +213,12 @@ impl Shell {
             },
             Cmd::RevealInFileManager => (self.selected_worktree().is_none())
                 .then(|| "No worktree is selected to reveal.".to_owned()),
-            Cmd::RecentlyRemoved => {
-                let project = self.selected_project_kind();
-                match project {
-                    None => why(Err("No project is selected.")),
-                    Some(ProjectKind::Git) => None,
-                    Some(_) => why(Err("A folder project has no worktrees.")),
-                }
-            }
-            Cmd::CloseProject => match self.selected_worktree() {
+            Cmd::RecentlyRemoved => match self.selected_project().map(|p| p.kind) {
+                None => why(Err("No project is selected.")),
+                Some(ProjectKind::Git) => None,
+                Some(_) => why(Err("A folder project has no worktrees.")),
+            },
+            Cmd::CloseProject => match self.selected_project() {
                 None => why(Err("No project is selected.")),
                 Some(_) => None,
             },
@@ -234,13 +231,6 @@ impl Shell {
     fn unavailable(&self, row: &AgentRow, cx: &App) -> Option<String> {
         (self.menu_ctx(row.id, cx).unavailable())
             .map(|w| format!("The session can't change now: {w}."))
-    }
-
-    fn selected_project_kind(&self) -> Option<ProjectKind> {
-        let worktree = self.selected_worktree()?;
-        (self.model.projects.iter())
-            .find(|p| p.id == worktree.project)
-            .map(|p| p.kind)
     }
 
     /// Runs a session or project command, once [`Self::blocked`] let it.
@@ -365,14 +355,14 @@ impl Shell {
                 }
             }
             Cmd::RecentlyRemoved => {
-                if let Some(worktree) = self.selected_worktree() {
-                    self.pending_sheet = Some(PendingSheet::RecentlyRemoved(worktree.project));
+                if let Some(project) = self.selected_project().map(|p| p.id.clone()) {
+                    self.pending_sheet = Some(PendingSheet::RecentlyRemoved(project));
                     cx.notify();
                 }
             }
             Cmd::CloseProject => {
-                if let Some(worktree) = self.selected_worktree() {
-                    self.close_or_remove(worktree.project, cx);
+                if let Some(project) = self.selected_project().map(|p| p.id.clone()) {
+                    self.close_or_remove(project, cx);
                 }
             }
             _ => {}

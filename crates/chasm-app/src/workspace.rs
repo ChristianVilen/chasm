@@ -25,33 +25,76 @@ use crate::chat::launch::Prefill;
 use crate::sidebar::Mark;
 use crate::sidebar::model::{AgentRow, SidebarModel};
 
+/// An [`AutomationId`](chasm_protocol::AutomationId), as small as a session's.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct AutomationKey(ulid::Ulid);
+
+impl AutomationKey {
+    pub fn of(id: &chasm_protocol::AutomationId) -> Option<Self> {
+        Self::parse(&id.0)
+    }
+
+    pub fn parse(id: &str) -> Option<Self> {
+        id.parse().ok().map(Self)
+    }
+
+    pub fn id(self) -> chasm_protocol::AutomationId {
+        chasm_protocol::AutomationId(self.0.to_string())
+    }
+}
+
+/// An [`AutomationRunId`](chasm_protocol::AutomationRunId), the same way.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct RunKey(ulid::Ulid);
+
+impl RunKey {
+    pub fn of(id: &chasm_protocol::AutomationRunId) -> Option<Self> {
+        Self::parse(&id.0)
+    }
+
+    pub fn parse(id: &str) -> Option<Self> {
+        id.parse().ok().map(Self)
+    }
+
+    pub fn id(self) -> chasm_protocol::AutomationRunId {
+        chasm_protocol::AutomationRunId(self.0.to_string())
+    }
+}
+
 /// What a pane, or the main area, shows: an agent's conversation or a
-/// terminal.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+/// terminal, or, in the main area alone, an automation.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub enum Selection {
     Agent(SessionId),
     Terminal(TerminalId),
+    /// Its run `run`; without one, an automation that never ran.
+    Automation {
+        id: AutomationKey,
+        run: Option<RunKey>,
+    },
 }
 
 impl Selection {
     pub fn agent(self) -> Option<SessionId> {
         match self {
             Self::Agent(id) => Some(id),
-            Self::Terminal(_) => None,
+            Self::Terminal(_) | Self::Automation { .. } => None,
         }
     }
 
     pub fn terminal(self) -> Option<TerminalId> {
         match self {
             Self::Terminal(id) => Some(id),
-            Self::Agent(_) => None,
+            Self::Agent(_) | Self::Automation { .. } => None,
         }
     }
 
-    pub fn binding(self) -> Binding {
+    /// What a saved tab holds for it: nothing for an automation.
+    pub fn binding(self) -> Option<Binding> {
         match self {
-            Self::Agent(session) => Binding::Agent { session },
-            Self::Terminal(terminal) => Binding::Terminal { terminal },
+            Self::Agent(session) => Some(Binding::Agent { session }),
+            Self::Terminal(terminal) => Some(Binding::Terminal { terminal }),
+            Self::Automation { .. } => None,
         }
     }
 }
@@ -135,7 +178,7 @@ pub fn selected_place(view: &WorkspaceView) -> Option<Place> {
 
 /// The pane showing `selection`, in whichever worktree.
 pub fn find(view: &WorkspaceView, selection: Selection) -> Option<Place> {
-    let binding = selection.binding();
+    let binding = selection.binding()?;
     view.layouts.values().find_map(|layout| {
         let (window, pane) = layout.find(&binding)?;
         Some(Place {

@@ -39,7 +39,7 @@ use chasm_model::{ApprovalMode, Attachment, Harness};
 use chasm_protocol::{
     Action, FetchBody, FetchReq, GithubReference, LiveSnapshot, ProjectId, SendMode,
 };
-use chasm_ui::menu::{MenuItem, MenuTrigger as _, anchored_menu, menu_panel};
+use chasm_ui::menu::{MenuItem, anchored_menu};
 use gpui::{
     AnimationExt as _, AnyElement, App, Context, Div, Entity, Focusable, FollowMode, FontWeight,
     HighlightStyle, Hsla, KeyBinding, MouseButton, ScrollHandle, SharedString, StyledText, Task,
@@ -62,6 +62,7 @@ use crate::actions::{Actions, Busy};
 use crate::files::FileIndex;
 use crate::icons::{Icon, icon};
 use crate::keymap;
+use crate::pickers::{On, model, with_menu};
 use crate::style;
 use crate::style::Typed as _;
 
@@ -3163,7 +3164,7 @@ impl ChatView {
 
     /// What the model pill shows, and whether it opens a menu; nothing
     /// while there is no model to show nor a choice to make.
-    pub(super) fn model_view(&self, cx: &App) -> Option<(meta::ModelView, bool)> {
+    pub(super) fn model_view(&self, cx: &App) -> Option<(model::ModelView, bool)> {
         let harness = self.harness();
         let choosable = self.facts.is_some();
         let state = self.live_ref(cx).map(|l| &l.state);
@@ -3171,7 +3172,8 @@ impl ChatView {
         let chosen = self.facts.as_ref().and_then(|f| f.model.clone());
         let listed = self.display_models(cx);
         let default = self.facts.as_ref().and_then(|f| f.defaults.model.as_ref());
-        let mut view = meta::ModelView::of(listed, reported.as_deref(), chosen.as_deref(), default);
+        let mut view =
+            model::ModelView::of(listed, reported.as_deref(), chosen.as_deref(), default);
         let listing = self.model_listing(cx);
         if listing {
             view.now = None;
@@ -3196,22 +3198,11 @@ impl ChatView {
         } else {
             checked
         };
-        let choice = |id: String, name: String, subtitle: Option<String>| {
-            let is_checked = checked == Some(&id);
-            MenuItem::action(name, id)
-                .checked(is_checked)
-                .when_some(subtitle, MenuItem::subtitle)
-        };
         // Not another harness's, while a change of harness is on its way.
         let listed = (self.live_ref(cx))
             .filter(|_| !self.harness_pending())
             .map_or(&[][..], |l| l.models());
-        meta::picker_models(harness, listed, hide_older, checked)
-            .map(|m| {
-                let subtitle = m.description.clone().or_else(|| m.provider.clone());
-                choice(m.id.clone(), m.name.clone(), subtitle)
-            })
-            .collect()
+        model::items(harness, listed, hide_older, checked, |id| id)
     }
 
     /// The session's model, with a menu to choose the one its next turns
@@ -3241,73 +3232,40 @@ impl ChatView {
             true => meta::PillName::Listing,
             false => meta::PillName::of(view.now),
         };
-        let pill = meta::model_pill(harness, name, id, ran.as_deref(), choosable, inert, cx).when(
+        let pill = meta::model_pill(harness, name, id, ran.as_deref(), choosable, inert, cx);
+        let items = || {
+            let hide_older = (self.app_config(cx)).is_some_and(|c| c.hides_older_models(harness));
+            let choices = self.model_choices(view.checked.as_deref(), hide_older, cx);
+            std::iter::once(model::heading(harness))
+                .chain(choices)
+                .collect()
+        };
+        let picker = with_menu(
+            pill,
+            model::MENU,
             enabled,
-            |p| {
-                p.cursor_pointer()
-                    .hover(|s| s.bg(style::hover()))
-                    .on_menu_click(
-                        (cx.entity_id(), "model-menu"),
-                        cx.listener(|this, _, _, cx| {
-                            this.model_menu = !this.model_menu;
-                            cx.notify();
-                        }),
-                    )
+            self.model_menu,
+            items,
+            |this: &mut Self, on, cx| match on {
+                On::Toggle => {
+                    this.model_menu = !this.model_menu;
+                    cx.notify();
+                }
+                On::Dismiss => {
+                    this.model_menu = false;
+                    cx.notify();
+                }
+                On::Choose(model) => this.set_model(&model, true, cx),
             },
+            cx,
         );
-        let menu = (enabled && self.model_menu).then(|| {
-            let heading = MenuItem::heading(harness.display_name())
-                .when(harness == Harness::Claude, |h| {
-                    h.icon(crate::icons::Icon::Claude.path(), 13.)
-                })
-                .icon_color(style::claude());
-            let choices = self.model_choices(
-                view.checked.as_deref(),
-                self.app_config(cx)
-                    .is_some_and(|c| c.hides_older_models(harness)),
-                cx,
-            );
-            let items: Vec<_> = std::iter::once(heading).chain(choices).collect();
-            let this = cx.entity().downgrade();
-            let dismiss = this.clone();
-            let owner = cx.entity_id();
-            anchored_menu(
-                menu_panel(
-                    &items,
-                    move |model: String, _, cx| {
-                        this.update(cx, |this, cx| this.set_model(&model, true, cx))
-                            .ok();
-                    },
-                    move |_, cx| {
-                        dismiss
-                            .update(cx, |this, cx| {
-                                this.model_menu = false;
-                                cx.notify();
-                            })
-                            .ok();
-                    },
-                )
-                .filterable("Filter models")
-                .owner((owner, "model-menu"))
-                .described(96.),
-            )
-            .id("model-menu")
-            .anchor(gpui::Anchor::BottomLeft)
-            .offset_y(-style::r(4.))
-        });
         Some(
             div()
                 .min_w(style::r(foot::model_min(choosable)))
                 .flex()
                 .items_center()
                 .gap(style::space::S6)
-                .child(
-                    div()
-                        .relative()
-                        .min_w_0()
-                        .child(pill)
-                        .children(menu.map(|m| div().absolute().top_0().left_0().child(m))),
-                )
+                .child(picker.min_w_0())
                 .into_any_element(),
         )
     }
@@ -3320,6 +3278,10 @@ impl ChatView {
     pub(super) fn idle_placeholder(&self, cx: &App) -> String {
         if self.harness_cant_start(cx) {
             return "Write the first prompt".to_owned();
+        }
+        let role = self.facts.as_ref().map(|f| f.role);
+        if role == Some(chasm_protocol::SessionRole::AutomationRun {}) {
+            return "Reply to this run".to_owned();
         }
         let all = self.session_subagents(cx);
         let working: Vec<String> = (all.iter())
@@ -4409,7 +4371,7 @@ mod tests {
             "openai/gpt-6-iris",
         ]
         .map(model);
-        assert!(meta::picker_models(Harness::Codex, &listed, true, None).eq(&listed[3..]));
+        assert!(model::picker_models(Harness::Codex, &listed, true, None).eq(&listed[3..]));
     }
 
     /// The model Claude Code lists as `id`, which resolves to `resolved`.
@@ -4446,7 +4408,7 @@ mod tests {
     }
 
     fn newest_claude(listed: &[ModelOption]) -> Vec<&str> {
-        meta::picker_models(Harness::Claude, listed, true, None)
+        model::picker_models(Harness::Claude, listed, true, None)
             .map(|m| m.id.as_str())
             .collect()
     }

@@ -9,15 +9,20 @@ use chasm_model::PaneId;
 use chasm_protocol::layout::{Binding, Direction, Node};
 use gpui::{App, AppContext as _, Context, Modifiers, SharedString, Window};
 
-use super::Shell;
+use super::automation_commands;
 use super::chosen::{ActsOn, CHOSEN_HIDDEN};
 use super::keys::{OverHistory, over_history};
 use super::navigation::Destination;
 use super::server_ports::PortUse;
+use super::{Shell, WindowEvent};
+use crate::hosts::Hosted;
 use crate::palette::{self, Item, List, Palette, PaletteEvent, Run as Chosen, State};
 use crate::prefix::{Cmd, Held};
-use crate::sidebar::model::AgentRow;
+use crate::sidebar::SidebarEvent;
+use crate::sidebar::automation_acts::Act;
+use crate::sidebar::automations;
 use crate::themes::Target;
+use crate::workspace::Selection;
 
 /// Said where a key or a row would run what needs chasmd, when it's away.
 pub(super) const CHASMD_AWAY: &str = "chasmd isn't connected; the layout can't change now.";
@@ -264,9 +269,7 @@ impl Shell {
                 why("No worktree is selected")
             }
             Cmd::NewWorktree | Cmd::OpenBranch => {
-                let in_view = self
-                    .selected_worktree()
-                    .and_then(|w| self.model.projects.iter().find(|p| p.id == w.project));
+                let in_view = self.selected_project();
                 if let Some(no_git) = in_view.and_then(|p| p.no_git()) {
                     return Some(format!("{no_git}.").into());
                 }
@@ -390,13 +393,17 @@ impl Shell {
             {
                 why("Waiting for the active profile.")
             }
-            Cmd::NextAttention => (!self.attention_agents().any(AgentRow::needs_attention))
-                .then(|| NOTHING_NEEDS_YOU.into()),
-            Cmd::ClosePane | Cmd::CloseTerminal if self.loose.is_some() => (self
-                .loose
-                .and_then(crate::workspace::Selection::terminal)
-                .is_none())
-            .then(|| "An agent outside every worktree has no pane to close.".into()),
+            Cmd::NextAttention => {
+                (self.attention_keys().next().is_none()).then(|| NOTHING_NEEDS_YOU.into())
+            }
+            Cmd::ClosePane | Cmd::CloseTerminal if self.loose.is_some() => {
+                (self.loose.and_then(Selection::terminal).is_none()).then(|| match self.loose {
+                    Some(Selection::Automation { .. }) => {
+                        "An automation has no pane to close.".into()
+                    }
+                    _ => "An agent outside every worktree has no pane to close.".into(),
+                })
+            }
             Cmd::StepTab { .. }
             | Cmd::Tab(_)
             | Cmd::LastTab
@@ -420,8 +427,10 @@ impl Shell {
     /// Why a command on the active tab can't run.
     fn tab_blocked(&self, cmd: Cmd, cx: &App) -> Option<SharedString> {
         let why = |text: &str| Some(SharedString::from(text.to_owned()));
-        if self.loose.is_some() {
-            return why("A shell outside every worktree has no windows.");
+        match self.loose {
+            Some(Selection::Automation { .. }) => return why("An automation has no windows."),
+            Some(_) => return why("A shell outside every worktree has no windows."),
+            None => {}
         }
         let Some(worktree) = &self.worktree else {
             return why("No worktree is selected");
@@ -475,9 +484,8 @@ impl Shell {
     /// Why focus mode can't be turned on: no project is in view.
     pub(super) fn focus_blocked(&self, cx: &App) -> Option<&'static str> {
         let focus = self.focus_model(cx);
-        let here = self
-            .shown_worktree()
-            .is_some_and(|w| focus.projects.iter().any(|p| p.group.id == w.project));
+        let here = (self.project_in_view())
+            .is_some_and(|id| focus.projects.iter().any(|p| p.group.id == *id));
         (!focus.focused && !here).then_some("No project is in view to focus on.")
     }
 
@@ -604,10 +612,23 @@ impl Shell {
         let mut items = palette::items(&hints, &popups, &state, |run| match run {
             Chosen::Cmd(cmd) => self.blocked(*cmd, cx),
             Chosen::Popup(_) => self.popup_blocked(cx).map(SharedString::from),
-            Chosen::ToggleBanners | Chosen::Watches | Chosen::DeviceSettings => None,
+            Chosen::ToggleBanners
+            | Chosen::Watches
+            | Chosen::Automations
+            | Chosen::Automation(..)
+            | Chosen::DeviceSettings => None,
             Chosen::Script(_) => None,
         });
         items.push(palette::watches_item());
+        items.push(palette::automations_item());
+        if let Some(id) = automation_commands::of(self.loose)
+            && let Some(row) = self.model.automation(id)
+        {
+            let pause = Act::pause_or_resume(row);
+            items.extend([Act::Edit, Act::RunNow, pause, Act::Delete].map(|act| {
+                palette::automation_act_item(id, act, self.automation_blocked(row, act, cx))
+            }));
+        }
         if super::has_devices(cx) {
             items.push(palette::device_settings_item());
         }
@@ -643,7 +664,9 @@ impl Shell {
         {
             let items = self.palette_items(&view.read(cx).origin, cx);
             let kinds = self.device_kinds(cx);
+            let automations = self.automation_items(cx);
             view.update(cx, |palette, cx| {
+                palette.set_automations(automations, cx);
                 palette.set_devices(kinds, cx);
                 palette.refresh(items, &self.keymap, cx)
             });
@@ -674,10 +697,12 @@ impl Shell {
         let keymap = self.keymap.clone();
         let lists = (self.port_items(cx), self.job_items(cx));
         let kinds = self.device_kinds(cx);
+        let automations = self.automation_items(cx);
         let entity = cx.new(|cx| {
             let mut palette =
                 Palette::new((origin, items), lists, recent, &keymap, &file, window, cx);
             palette.set_devices(kinds, cx);
+            palette.set_automations(automations, cx);
             if let Some(list) = list {
                 palette.open_on(list, cx);
             }
@@ -695,6 +720,7 @@ impl Shell {
                 | PaletteEvent::Port(_, key, _)
                 | PaletteEvent::Stop(_, key, _)
                 | PaletteEvent::Watch(_, key, _)
+                | PaletteEvent::Automation(_, palette::AutomationChoice { key, .. })
                 | PaletteEvent::Device(_, key, _)
                 | PaletteEvent::Dismissed(key)) = event;
                 // The key that ended it is still down: its repeats aren't
@@ -714,6 +740,7 @@ impl Shell {
                         | PaletteEvent::Port(..)
                         | PaletteEvent::Stop(..)
                         | PaletteEvent::Watch(..)
+                        | PaletteEvent::Automation(..)
                         | PaletteEvent::Device(..),
                     ) => window.focus(&handle, cx),
                     (Some(handle), PaletteEvent::Dismissed(_)) => this.refocus = Some(handle),
@@ -729,6 +756,9 @@ impl Shell {
                     }
                     PaletteEvent::Watch(_, _, true) => {
                         palette::remember(&mut this.palette_recent, "watches")
+                    }
+                    PaletteEvent::Automation(_, how) if how.from_commands => {
+                        palette::remember(&mut this.palette_recent, "automations")
                     }
                     PaletteEvent::Device(_, _, true) => {
                         palette::remember(&mut this.palette_recent, "choose-device")
@@ -765,6 +795,20 @@ impl Shell {
                         this.stop_job(job.pid, job.start_us, job.command.clone(), cx)
                     }
                     PaletteEvent::Watch(watch, ..) => this.open_watch(watch, cx),
+                    PaletteEvent::Automation(chosen, how) => {
+                        let here = chosen.host == *this.host.id();
+                        match how.run {
+                            true if here => this.do_with_automation(chosen.id, Act::RunNow, cx),
+                            false if here => this.show(chosen.page, cx),
+                            run => cx.emit(WindowEvent::ActOn(Hosted {
+                                host: chosen.host.clone(),
+                                value: Box::new(match run {
+                                    true => SidebarEvent::Automation(chosen.id, Act::RunNow),
+                                    false => SidebarEvent::Select(chosen.page),
+                                }),
+                            })),
+                        }
+                    }
                     PaletteEvent::Device(kind, ..) => this.open_kind(kind, cx),
                     PaletteEvent::Dismissed(_) => {}
                 }
@@ -779,6 +823,43 @@ impl Shell {
             events,
         ));
         cx.notify();
+    }
+
+    /// The automations of every machine, in the order of the sidebar.
+    pub(super) fn automation_items(&self, cx: &App) -> Vec<palette::AutomationItem> {
+        let mut items = self.own_automation_items(cx);
+        for (_, shell) in self.peers.others(self.host.id()) {
+            items.extend(shell.read(cx).own_automation_items(cx));
+        }
+        items.sort_by_key(|item| item.id.id());
+        items
+    }
+
+    fn own_automation_items(&self, cx: &App) -> Vec<palette::AutomationItem> {
+        let offline = self.automations_offline(cx);
+        let now = crate::sidebar::now_ms();
+        (self.model.automations.iter())
+            .filter_map(|row| {
+                let page = automations::page(row, &self.model)?;
+                Some(palette::AutomationItem {
+                    host: self.host.id().clone(),
+                    id: automation_commands::of(Some(page))?,
+                    name: row.name.clone(),
+                    schedule: self.schedule_words(row, cx),
+                    next: automations::Next::of(row, &self.model, offline.as_ref(), now).text(),
+                    place: match automations::project_name(row, &self.model) {
+                        Some(project) => format!(
+                            "Runs in {project} on {}",
+                            self.host_name(self.host.id(), cx)
+                        ),
+                        None => format!("Runs on {}", self.host_name(self.host.id(), cx)),
+                    },
+                    machine: (!self.host.id().is_local()).then(|| self.machine(cx)),
+                    page,
+                    held_back: self.automation_blocked(row, Act::RunNow, cx),
+                })
+            })
+            .collect()
     }
 
     /// Asks for the watches of the profile shown, for the palette's
@@ -887,7 +968,7 @@ impl Shell {
             worktree: place.worktree.clone(),
             window: place.window,
             pane: place.pane,
-            binding: place.shows.binding(),
+            binding: place.shows.binding().ok_or("No pane is shown.")?,
             profile: profile.clone(),
         })
     }
@@ -947,7 +1028,8 @@ impl Shell {
                 self.open_settings_at(crate::settings::Section::Devices, window, cx)
             }
             // The palette lists them itself.
-            Chosen::Watches => {}
+            Chosen::Watches | Chosen::Automations => {}
+            Chosen::Automation(id, act) => self.do_with_automation(*id, *act, cx),
         }
     }
 }

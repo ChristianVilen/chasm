@@ -4,6 +4,9 @@
 
 pub mod archived;
 mod armed;
+pub(crate) mod attention;
+pub mod automation_acts;
+pub(crate) mod automations;
 pub mod clock;
 pub mod close;
 mod compact;
@@ -227,6 +230,12 @@ pub enum SidebarEvent {
     ToggleQuiet(ProjectId),
     /// Shows or hides the snoozed sessions.
     ToggleSnoozed,
+    /// Folds or unfolds the Automations section.
+    ToggleAutomations,
+    /// Does that with the automation.
+    Automation(crate::workspace::AutomationKey, automation_acts::Act),
+    /// Stops a run of an automation.
+    StopRun(crate::workspace::RunKey),
     /// Turns focus mode on or off, as the palette's toggle-focus does.
     ToggleFocus,
     /// The profile button: opens the switcher, or closes it.
@@ -322,7 +331,7 @@ pub enum WorktreeOpState {
 }
 
 impl WorktreeOpState {
-    fn running(self) -> bool {
+    pub(crate) fn running(self) -> bool {
         matches!(
             self,
             Self::Merging | Self::Updating | Self::Removing | Self::Setup(Setup::Running)
@@ -447,6 +456,7 @@ pub enum LineId {
     Agent(SessionId),
     Window(WindowId),
     Shell(TerminalId),
+    Automation(crate::workspace::AutomationKey),
 }
 
 impl LineId {
@@ -459,14 +469,17 @@ impl LineId {
     }
 
     /// Every line `focus` lists: the cards', with the workers under them,
-    /// and those outside every worktree.
-    pub fn all(focus: &FocusModel) -> HashSet<Self> {
+    /// and those outside every worktree; and those of `model`'s automations.
+    pub fn all(focus: &FocusModel, model: &SidebarModel) -> HashSet<Self> {
+        let automations = (model.automations.iter())
+            .filter_map(|a| crate::workspace::AutomationKey::of(&a.id).map(Self::Automation));
         let carded = (focus.projects.iter())
             .flat_map(|p| &p.cards)
             .flat_map(|c| (c.lines.iter()).chain(c.workers.iter().flat_map(|w| w.lines())));
         (carded.chain(focus.projects.iter().flat_map(|p| &p.elsewhere)))
             .chain(&focus.other)
             .map(Self::of)
+            .chain(automations)
             .collect()
     }
 }
@@ -712,6 +725,7 @@ pub fn item_showing(focus: &FocusModel, items: &[Item], target: &RevealTarget) -
                 }
                 Item::Other => any(&focus.other),
                 Item::Snoozed { n, .. } => selected == Selection::Agent(focus.snoozed[n].id),
+                Item::Automations => matches!(selected, Selection::Automation { .. }),
                 Item::Heading(_) | Item::OtherHeading | Item::SnoozedHeading | Item::Empty => false,
             })
         }
@@ -1110,6 +1124,9 @@ pub enum Item {
     /// What the list says while no project has live work: that nothing
     /// is open, and a way to open a project.
     Empty,
+    /// The Automations section, over the projects, which the list's owner
+    /// adds and draws ([`automations::section`]).
+    Automations,
 }
 
 /// What of a project's body an [`Item::Body`] holds.
@@ -1144,6 +1161,7 @@ pub enum ItemKey {
     SnoozedHeading,
     Snoozed(SessionId),
     Empty,
+    Automations,
 }
 
 /// The list's rows, in order, and what each stands for.
@@ -1665,6 +1683,7 @@ pub fn item(
                 cx,
             )),
         ),
+        Item::Automations => row,
         Item::SnoozedHeading => row.child(snoozed_heading(focus, cx)),
         Item::Snoozed { n, edge } => {
             row.child(body_part(edge, 4.).child(snoozed_row(focus, focus.snoozed[n], cx)))
@@ -2642,7 +2661,7 @@ fn op_glyph(op: &WorktreeOp) -> Option<AnyElement> {
 
 /// What a worktree's line says its merge, setup or removal is at, and in
 /// what colour.
-fn op_text(op: &WorktreeOp, now_ms: i64) -> (String, Rgba) {
+pub(crate) fn op_text(op: &WorktreeOp, now_ms: i64) -> (String, Rgba) {
     match (&op.merge, op.state) {
         (Some(merge), _) => merge.tag(now_ms),
         (None, state) => {
@@ -3244,7 +3263,7 @@ pub(crate) fn detail(row: &AgentRow) -> Option<String> {
         }
         AttentionReason::SetupStopped { message: None } => "Setup interrupted".into(),
         AttentionReason::TurnFailed { message }
-            if let Some(label) = crate::chat::error_label::error_label(message) =>
+            if let Some(label) = chasm_model::error_label(message) =>
         {
             label
         }

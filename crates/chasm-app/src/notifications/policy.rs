@@ -14,6 +14,9 @@
 //!
 //! [`ProjectRow::muted`]: chasm_protocol::ProjectRow::muted
 //!
+//! What automations' runs come to isn't told by edges but by the notices in
+//! their rows ([`super::Notifier`]).
+//!
 //! A banner also needs its agent not visible in the window. A sound needs
 //! only that the user isn't looking at it: the agent not visible, or the
 //! window not active. The bursts due together play one sound, the most
@@ -25,10 +28,14 @@ use std::time::{Duration, Instant};
 
 use chasm_config::{BannerScope, NotificationSound, NotificationSounds};
 use chasm_model::SessionId;
-use chasm_protocol::{AttentionRank, AttentionReason, Key, ProjectId, Row};
+use chasm_protocol::{
+    AttentionRank, AttentionReason, AutomationId, AutomationNoticeKind, AutomationRunId, Key,
+    ProjectId, Row,
+};
 
+use crate::sidebar::attention;
 use crate::sync::AttentionEdge;
-use crate::workspace::Selection;
+use crate::workspace::{AutomationKey, RunKey, Selection};
 
 /// How long a session's edges gather before its banner is decided.
 pub const COALESCE: Duration = Duration::from_millis(350);
@@ -68,6 +75,10 @@ pub fn muted(rows: &HashMap<Key, Row>, leaf: Selection) -> bool {
         },
         Selection::Terminal(id) => match rows.get(&Key::Terminal { id }) {
             Some(Row::Terminal(t)) => Some(t.worktree.project.clone()),
+            _ => None,
+        },
+        Selection::Automation { id, .. } => match rows.get(&Key::Automation { id: id.id() }) {
+            Some(Row::Automation(a)) => Some(a.project.clone()),
             _ => None,
         },
     };
@@ -263,6 +274,41 @@ impl Badge {
             })
             .count()
     }
+
+    /// Counts the automations' runs among `rows` that failed, first taking
+    /// those `visible` as seen. One the user opened is.
+    /// Changes to merge are news like a finding, which it doesn't count.
+    pub fn count_runs(
+        &mut self,
+        rows: &HashMap<Key, Row>,
+        visible: impl Fn(Selection) -> bool,
+    ) -> usize {
+        let ended = rows.values().filter_map(|row| match row {
+            Row::Automation(a) => Some(attention::of_automation(a).map(move |e| (a, e))),
+            _ => None,
+        });
+        ended
+            .flatten()
+            .filter(|(_, e)| !e.seen && !e.waits && e.rank == AttentionRank::NeedsYou)
+            .filter(|(a, ended)| {
+                let chat = ended.run.and_then(|r| r.session);
+                if run_of(&a.id, ended.run.map(|r| &r.id)).is_some_and(&visible)
+                    || chat.is_some_and(|id| visible(Selection::Agent(id)))
+                {
+                    self.seen.insert(ended.cause_id.clone());
+                }
+                !self.seen.contains(&ended.cause_id)
+            })
+            .count()
+    }
+}
+
+/// The run `run` in its automation `id`.
+pub fn run_of(id: &AutomationId, run: Option<&AutomationRunId>) -> Option<Selection> {
+    Some(Selection::Automation {
+        id: AutomationKey::of(id)?,
+        run: run.and_then(RunKey::of),
+    })
 }
 
 /// The banners posted in this process that may still be listed, so each
@@ -273,9 +319,15 @@ pub struct Posted {
     /// Each agent's banner and the cause it tells.
     agents: HashMap<SessionId, String>,
     shells: HashSet<chasm_model::TerminalId>,
+    /// Each run's banner, by the run in its automation.
+    runs: HashMap<Selection, (AutomationNoticeKind, Option<SessionId>)>,
 }
 
 impl Posted {
+    pub fn run(&mut self, run: Selection, kind: AutomationNoticeKind, chat: Option<SessionId>) {
+        self.runs.insert(run, (kind, chat));
+    }
+
     pub fn agent(&mut self, session: SessionId, cause_id: &str) {
         self.agents.insert(session, cause_id.to_owned());
     }
@@ -289,12 +341,13 @@ impl Posted {
         match leaf {
             Selection::Agent(id) => self.agents.contains_key(&id),
             Selection::Terminal(id) => self.shells.contains(&id),
+            Selection::Automation { .. } => self.runs.contains_key(&leaf),
         }
     }
 
     /// Counts what an earlier process may have posted for `project` as
     /// posted: the banners of its agents that draw attention, and of its
-    /// shells.
+    /// shells and automations.
     pub fn adopt(&mut self, rows: &HashMap<Key, Row>, project: &ProjectId) {
         for row in rows.values() {
             match row {
@@ -304,6 +357,13 @@ impl Posted {
                     }
                 }
                 Row::Terminal(t) if t.worktree.project == *project => self.shell(t.id),
+                Row::Automation(a) if a.project == *project => {
+                    for run in a.latest.iter().chain(&a.waiting).chain(&a.finding) {
+                        if let Some(of) = run_of(&a.id, Some(&run.id)) {
+                            self.run(of, AutomationNoticeKind::Finding, run.session);
+                        }
+                    }
+                }
                 _ => {}
             }
         }
@@ -312,7 +372,9 @@ impl Posted {
     /// Takes out the banners to dismiss: those whose agent or shell is
     /// `seen`, and, against current `rows`, those whose agent's cause is no
     /// longer its effective one (answered, replaced, snoozed or archived),
-    /// whose agent or shell is gone, or whose project is muted.
+    /// whose agent or shell is gone, or whose project is muted. A run's goes
+    /// too once the user opened it, or it no longer waits or goes on as it
+    /// says.
     pub fn stale(
         &mut self,
         rows: Option<&HashMap<Key, Row>>,
@@ -342,6 +404,44 @@ impl Posted {
             let keep = !(gone || seen(Selection::Terminal(terminal)));
             if !keep {
                 stale.push(Selection::Terminal(terminal));
+            }
+            keep
+        });
+        self.runs.retain(|&of, &mut (kind, chat)| {
+            let gone = rows.is_some_and(|rows| {
+                let Selection::Automation { id, run } = of else {
+                    return true;
+                };
+                let Some(Row::Automation(row)) = rows.get(&Key::Automation { id: id.id() }) else {
+                    return true;
+                };
+                let listed = (row.latest.iter().chain(&row.waiting).chain(&row.finding))
+                    .find(|r| run == RunKey::of(&r.id));
+                let going = listed.is_some_and(|r| r.outcome.is_none());
+                let over = match kind {
+                    AutomationNoticeKind::Overrun => !going,
+                    AutomationNoticeKind::Asks => {
+                        let chat = chat.and_then(|id| rows.get(&Key::Session { id }));
+                        !going
+                            || !matches!(chat, Some(Row::Session(s))
+                                if s.effective_attention.is_some())
+                    }
+                    AutomationNoticeKind::Paused => row.paused.is_none(),
+                    // Nobody has any left to open. An older one than those
+                    // listed may still be.
+                    AutomationNoticeKind::Finding | AutomationNoticeKind::Changes => {
+                        !attention::of_automation(row).any(|a| {
+                            !a.seen && (a.waits || a.rank == AttentionRank::FinishedUnread)
+                        })
+                    }
+                    // It says when it failed, also once a later run worked.
+                    AutomationNoticeKind::Failed => false,
+                };
+                over || listed.is_some_and(|r| r.seen) || muted(rows, of)
+            });
+            let keep = !(gone || seen(of) || chat.is_some_and(|id| seen(Selection::Agent(id))));
+            if !keep {
+                stale.push(of);
             }
             keep
         });

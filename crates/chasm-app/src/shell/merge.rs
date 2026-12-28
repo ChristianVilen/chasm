@@ -233,11 +233,8 @@ impl Shell {
                     }),
                 ..
             } => {
-                self.toast(
-                    merged(branch, into, *commits, *rebased),
-                    Some(ToastAction::Remove(merging.worktree)),
-                    cx,
-                );
+                let text = merged(branch, into, *commits, *rebased);
+                self.toast_merged(merging.worktree, text, cx);
             }
             ActResult::Done { .. } => {}
             ActResult::Rejected {
@@ -279,6 +276,23 @@ impl Shell {
             }
         }
         cx.notify();
+    }
+
+    /// Says that `worktree` merged, and offers to remove it. chasmd removes
+    /// that of an automation's run by itself, and the run's page says that it
+    /// merged.
+    pub(super) fn toast_merged(
+        &mut self,
+        worktree: WorktreeRef,
+        text: String,
+        cx: &mut Context<Self>,
+    ) {
+        if self.run_at(&worktree).is_none() {
+            return self.toast(text, Some(ToastAction::Remove(worktree)), cx);
+        }
+        if !self.tells_of(&worktree) {
+            self.toast(text, None, cx);
+        }
     }
 
     /// What the agent of `session`, which `reason` keeps at work, does, as a

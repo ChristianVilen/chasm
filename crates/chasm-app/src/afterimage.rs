@@ -19,8 +19,8 @@ use chasm_config::{SidebarSort, ThemeId, ThemeSetting};
 use chasm_model::SessionId;
 use chasm_protocol::layout::{Binding, Node, WorkspaceSelection, WorktreeLayout};
 use chasm_protocol::{
-    AppConfig, DaemonPhase, DaemonRow, Disposition, ProfileRow, ProjectId, PullRequest, Row,
-    SessionStatus,
+    AppConfig, AutomationOutcome, DaemonPhase, DaemonRow, Disposition, ProfileRow, ProjectId,
+    PullRequest, ReportKind, Row, SessionStatus,
 };
 use serde::{Deserialize, Serialize};
 
@@ -243,6 +243,7 @@ fn of_profile<'a>(rows: impl IntoIterator<Item = &'a Row>, active: Option<&str>)
             Row::Worktree(w) => !others.contains(&w.project),
             Row::Terminal(t) => !others.contains(&t.worktree.project),
             Row::Session(s) => s.profile.is_empty() || s.profile == active,
+            Row::Automation(a) => a.profile.as_deref().is_none_or(|p| p == active),
             _ => true,
         })
         .collect()
@@ -294,6 +295,20 @@ fn neutral(row: &Row, archived: &mut bool) -> Option<Row> {
             t.command = None;
             t.last_command = None;
             Some(Row::Terminal(t))
+        }
+        // What it found and whether it runs may have changed since.
+        Row::Automation(a) => {
+            let mut a = a.clone();
+            a.finding = None;
+            a.failing = None;
+            for run in a.latest.iter_mut().chain(&mut a.waiting) {
+                run.seen = true;
+                run.outcome = Some(AutomationOutcome::Reported {
+                    kind: ReportKind::Quiet,
+                    text: String::new(),
+                });
+            }
+            Some(Row::Automation(a))
         }
         Row::Project(p) => {
             let mut p = p.clone();

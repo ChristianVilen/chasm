@@ -74,6 +74,9 @@ pub struct SyncHub {
     /// Every answer to a browser call, in order.
     #[cfg(test)]
     pub browser_replies: Vec<(u64, Result<chasm_protocol::BrowserReply, String>)>,
+    /// Every answer to a call on other machines, in order.
+    #[cfg(test)]
+    pub machine_replies: Vec<(ActionId, Result<chasm_protocol::MachineAnswer, String>)>,
     #[cfg(test)]
     acked: Vec<ActionId>,
 }
@@ -89,6 +92,7 @@ impl EventEmitter<Acked> for SyncHub {}
 impl EventEmitter<chasm_protocol::OpenBrowser> for SyncHub {}
 impl EventEmitter<super::state::BrowserCalled> for SyncHub {}
 impl EventEmitter<super::state::BrowserCallEnded> for SyncHub {}
+impl EventEmitter<chasm_protocol::MachineCall> for SyncHub {}
 
 /// A fetch's result, delivered once to the view that asked, by
 /// [`SyncHub::fetch_to`] or [`SyncHub::fetch_then`]; never broadcast.
@@ -326,6 +330,8 @@ impl SyncHub {
             #[cfg(test)]
             browser_replies: Vec::new(),
             #[cfg(test)]
+            machine_replies: Vec::new(),
+            #[cfg(test)]
             acked: Vec::new(),
         }
     }
@@ -417,6 +423,9 @@ impl SyncHub {
         }
         for ended in changes.browser_ended {
             cx.emit(ended);
+        }
+        for call in changes.machine_calls {
+            cx.emit(call);
         }
     }
 
@@ -683,6 +692,8 @@ impl SyncHub {
     /// instead of silently replaying before a cancellation check.
     pub fn discard(&mut self, id: ActionId) -> bool {
         self.ack_replies.remove(&id);
+        #[cfg(test)]
+        self.acked.extend([id]);
         self.client.discard(id)
     }
 
@@ -827,6 +838,17 @@ impl SyncHub {
             self.status_focus.push(focus.clone());
         }
         self.client.status_focus(focus);
+    }
+
+    /// Answers a call on other machines.
+    pub fn machine_reply(
+        &mut self,
+        id: ActionId,
+        result: Result<chasm_protocol::MachineAnswer, String>,
+    ) {
+        #[cfg(test)]
+        self.machine_replies.push((id, result.clone()));
+        self.client.machine_reply(id, result);
     }
 
     /// Answers an agent's browser call.

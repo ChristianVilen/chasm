@@ -58,6 +58,7 @@ impl Shell {
             (open.view).update(cx, |view, cx| view.set_machines(machines, cx));
         }
         self.usage_machine_changed(cx);
+        self.refresh_palette(cx);
     }
 
     /// The hub of `host`, this shell's or another's.

@@ -244,6 +244,29 @@ impl Machines {
         cx.run_until_parked();
     }
 
+    /// `rows` as [`Self::index`] has them, and then without those of `keys`:
+    /// a change, where another snapshot would be a new start.
+    pub fn index_without(
+        &self,
+        host: &HostId,
+        rows: Vec<Row>,
+        keys: Vec<Key>,
+        cx: &mut VisualTestContext,
+    ) {
+        let hub = self.hub(host, cx);
+        let handle = hub.read_with(cx, |hub, _| hub.handle(&Topic::Index {}).unwrap());
+        let events = snapshot(handle, TopicSnapshot::Index { rows });
+        let Event::Resubscribed { sub, .. } = events[0] else {
+            unreachable!();
+        };
+        let ops = (keys.into_iter()).map(chasm_protocol::Op::Remove).collect();
+        let msg = ServerMsg::Delta { sub, seq: 1, ops };
+        for events in [events, vec![Event::Topic { handle, msg }]] {
+            hub.update(cx, |hub, cx| hub.apply_events(events, cx));
+            cx.run_until_parked();
+        }
+    }
+
     /// Says that `host`'s activity goes up to `seq`, and has no rows.
     fn answer_activity(&self, host: &HostId, seq: u64, cx: &mut VisualTestContext) {
         let body = FetchBody::ActivitySince {
@@ -463,9 +486,9 @@ fn the_bar_counts_and_opens_every_connected_machines_agents(cx: &mut TestAppCont
     // From either machine a click opens the session on its own.
     let open = |host: &HostId, n, cx: &mut VisualTestContext| {
         let shell = m.root.read_with(cx, |root, _| root.active_shell().clone());
-        let session = Hosted::new(host.clone(), sid(n));
+        let agent = Hosted::new(host.clone(), Selection::Agent(sid(n)));
         shell.update(cx, |shell, cx| {
-            shell.status_bar_asked(&status_bar::bar::Asked::Open(session), cx)
+            shell.status_bar_asked(&status_bar::bar::Asked::Open(agent), cx)
         });
         cx.run_until_parked();
         m.root.read_with(cx, |root, _| root.active_host().clone())

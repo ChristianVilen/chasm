@@ -1624,7 +1624,7 @@ impl Actions {
                     .unwrap_or(true);
                 if close {
                     let _ = handle.update(cx, |_, window, cx| {
-                        crate::shell::leave_answers(window, cx);
+                        crate::shell::leave_typed(window, cx);
                         window.remove_window();
                     });
                 }
@@ -1633,7 +1633,7 @@ impl Actions {
             false
         });
         if close {
-            crate::shell::leave_answers(window, cx);
+            crate::shell::leave_typed(window, cx);
         }
         close
     }

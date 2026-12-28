@@ -151,8 +151,9 @@ impl Root {
         let place = match self.reopening {
             Some(_) => last_place::get(cx),
             None => {
-                let page = self.active_shell().read(cx).page_beside_chat(cx);
-                Place::new(&self.active_host, page)
+                let shell = self.active_shell().read(cx);
+                Place::new(&self.active_host, shell.page_beside_chat(cx))
+                    .showing(shell.loose.or(shell.place_to_open))
             }
         };
         last_place::set(place.folding(&self.collapsed_hosts), cx);

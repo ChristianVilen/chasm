@@ -27,6 +27,7 @@ use gpui::{
 
 use super::opening::Stage;
 use super::{Notice, Shell, placeholder, read_only};
+use crate::chat::automations::FromCard;
 use crate::chat::{self, ChatView};
 use crate::hosts::{HostId, HostRegistry};
 use crate::icons::{Icon, icon, status_icon};
@@ -256,6 +257,8 @@ impl Shell {
             (Some(chat), Some(_)) => chat.update(cx, |chat, cx| chat.set_mode(mode, cx)),
             (None, Some(session)) => {
                 self.loose_chat = Some(mount(session, mode, cx));
+                // A run's chat may come after its page took the keys.
+                self.focus_selected = true;
             }
             _ => {}
         }
@@ -497,7 +500,7 @@ impl Shell {
             move |_, _, switched: &chat::LocalDraftSwitched, cx| match switched {
                 chat::LocalDraftSwitched::Session(session) => {
                     let session = crate::hosts::Hosted::new(HostId::Local, *session);
-                    cx.emit(super::WindowEvent::OpenSession(session));
+                    cx.emit(super::WindowEvent::OpenOn(session.map(Selection::Agent)));
                 }
                 chat::LocalDraftSwitched::Worktree(worktree) => {
                     cx.emit(super::WindowEvent::OpenLocalWorktree(worktree.clone()));
@@ -505,9 +508,26 @@ impl Shell {
             },
         )
         .detach();
+        cx.subscribe(&chat, |this, chat, asks: &FromCard, cx| {
+            this.card_asks(&chat, asks, cx);
+        })
+        .detach();
+        // Its live state may be here already, from before it was listened to.
+        let (this, new) = (cx.weak_entity(), chat.clone());
+        cx.defer(move |cx| {
+            let _ = this.update(cx, |this, cx| this.tell_automation_cards(&new, cx));
+        });
         cx.subscribe(&chat, |this, _, show: &chat::ShowSession, cx| {
             this.show(Selection::Agent(show.0), cx);
         })
+        .detach();
+        cx.subscribe(
+            &chat,
+            move |this, chat, again: &chat::TryRunAgain, cx| match this.ended_run(session) {
+                Some(automation) => this.run_automation(automation, cx),
+                None => chat.update(cx, |chat, cx| chat.retry(&again.text, Vec::new(), cx)),
+            },
+        )
         .detach();
         cx.subscribe(&chat, |this, _, sign_in: &chat::SignIn, cx| {
             // Opened over the window once it is at hand, as an editor is.
@@ -954,9 +974,11 @@ impl Shell {
             selected,
             multi,
         });
-        let content = match shows {
-            Selection::Agent(id) => self.agent_pane(id, slot.and_then(|s| s.chat.clone()), at, cx),
-            Selection::Terminal(id) => self.terminal_pane(id, at, cx),
+        let content = match binding {
+            Binding::Agent { session } => {
+                self.agent_pane(*session, slot.and_then(|s| s.chat.clone()), at, cx)
+            }
+            Binding::Terminal { terminal } => self.terminal_pane(*terminal, at, cx),
         };
         let (worktree, window) = (tab.worktree.clone(), tab.window.id);
         let ended = shows
@@ -1063,6 +1085,7 @@ impl Shell {
         match shows {
             Selection::Agent(id) => self.agent_pane(id, self.loose_chat.clone(), None, cx),
             Selection::Terminal(id) => self.terminal_pane(id, None, cx),
+            Selection::Automation { id, run } => self.automation_page(id, run, cx),
         }
     }
 

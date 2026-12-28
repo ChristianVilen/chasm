@@ -88,8 +88,8 @@ impl Visits {
                 if let Some(w) = &visit.worktree {
                     v.insert("worktree".into(), w.clone().into());
                 }
-                if let Some(s) = visit.shows {
-                    let binding = serde_json::to_value(s.binding()).unwrap_or(Value::Null);
+                if let Some(binding) = visit.shows.and_then(Selection::binding) {
+                    let binding = serde_json::to_value(binding).unwrap_or(Value::Null);
                     v.insert("shows".into(), binding);
                 }
                 (project.0.clone(), Value::Object(v))
@@ -211,6 +211,7 @@ pub fn resume(
                 Some(t) => t.worktree.project == *project,
                 None => return false,
             },
+            Selection::Automation { .. } => return false,
         };
         placed || of_project
     };

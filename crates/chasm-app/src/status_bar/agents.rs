@@ -1,12 +1,15 @@
-//! The bar's agents item, and the card it opens on hover: the agents that
-//! need the user, work, or finished with nobody having read it. Which those
+//! The bar's agents item, and the card it opens on hover: the agents and
+//! automations' runs that need the user, work, or finished with nobody
+//! having read it. Which those
 //! are, their icons and their times are the sidebar's to say.
 
 use std::collections::HashMap;
 use std::rc::Rc;
 
 use chasm_model::SessionId;
-use chasm_protocol::{AttentionReason, PeekPreview, SessionStatus};
+use chasm_protocol::{
+    AttentionRank, AttentionReason, AutomationRunRow, PeekPreview, SessionStatus,
+};
 use gpui::{
     App, Context, Div, FontWeight, InteractiveElement as _, ParentElement as _, SharedString,
     Stateful, StatefulInteractiveElement as _, Styled as _, div, prelude::*,
@@ -15,10 +18,13 @@ use gpui::{
 use super::bar::{Asked, StatusBar};
 use crate::hosts::{HostId, Hosted};
 use crate::icons::Icon;
+use crate::sidebar::attention::{RunAttention, Why};
+use crate::sidebar::automations as words;
 use crate::sidebar::model::AgentRow;
 use crate::sidebar::traversal::Key;
 use crate::sidebar::{SidebarModel, agent_glyph_tone, clock, detail, status_label};
 use crate::style::{self, GlyphTone, Typed as _};
+use crate::workspace::Selection;
 
 /// The card's width, in design pixels.
 const WIDTH: f32 = 330.;
@@ -55,12 +61,19 @@ impl Summary {
     /// Of all `machines`; unknown before any has an index.
     pub fn of(machines: &[Machine]) -> Option<Self> {
         let agents = machines.iter().flat_map(|m| m.model.agents());
-        (!machines.is_empty()).then(|| {
-            agents.fold(Self::default(), |all, row| Self {
-                sessions: all.sessions + 1,
-                needs_you: all.needs_you || matches!(Key::of(row), Some(Key::NeedsYou(..))),
+        (!machines.is_empty())
+            .then(|| {
+                agents.fold(Self::default(), |all, row| Self {
+                    sessions: all.sessions + 1,
+                    needs_you: all.needs_you || matches!(Key::of(row), Some(Key::NeedsYou(..))),
+                })
             })
-        })
+            .map(|all| Self {
+                needs_you: all.needs_you
+                    || (machines.iter().flat_map(|m| m.model.runs_counted()))
+                        .any(|run| run.rank == AttentionRank::NeedsYou),
+                ..all
+            })
     }
 
     pub(super) fn text(self) -> String {
@@ -124,11 +137,11 @@ impl Group {
     }
 }
 
-/// One agent in the card.
+/// One agent or run in the card.
 #[derive(Clone, Debug, PartialEq)]
 pub(super) struct Line {
     host: HostId,
-    pub id: SessionId,
+    pub opens: Selection,
     glyph: (Icon, GlyphTone),
     pub title: String,
     /// The server it is on.
@@ -166,7 +179,7 @@ impl Told {
 
     /// The next agent to fetch the preview of, and its cause.
     pub fn missing(&self, machine: &Machine) -> Option<(SessionId, String)> {
-        machine.model.agents().find_map(|row| {
+        listed(&machine.model).find_map(|row| {
             let cause = Self::cause(row)?;
             let known = self.0.get(&(machine.host.clone(), row.id));
             (!known.is_some_and(|(of, _)| of == cause)).then(|| (row.id, cause.to_owned()))
@@ -210,7 +223,6 @@ impl Told {
 fn says(host: &HostId, row: &AgentRow, group: Group, told: &Told) -> Option<String> {
     let text = match group {
         Group::NeedsYou => match row.effective.as_ref().map(|c| &c.reason) {
-            // The index names only the tool.
             Some(AttentionReason::Approval { tool }) => {
                 let line = told.of(host, row).or(row.open_request.as_deref());
                 let call = line
@@ -247,40 +259,103 @@ fn project(row: &AgentRow, model: &SidebarModel) -> String {
         })
 }
 
+/// The agents of `model` and the chats of its automations' runs.
+fn listed(model: &SidebarModel) -> impl Iterator<Item = &AgentRow> {
+    (model.agents()).chain(model.run_chats().map(|(chat, _)| chat))
+}
+
+/// What a line of the card tells of.
+enum Entry<'a> {
+    Agent(&'a AgentRow),
+    /// How a run ended.
+    Run(RunAttention<'a>, Option<&'a AutomationRunRow>),
+}
+
 impl Agents {
     /// What the card shows of `machines` at `now_ms`, and when its times
     /// next read differently.
     pub fn of(machines: &[Machine], told: &Told, now_ms: i64) -> (Self, Option<i64>) {
-        let mut rows: Vec<(Group, &Machine, &AgentRow)> = Vec::new();
+        let mut rows: Vec<(Group, Option<Key>, &Machine, Entry<'_>)> = Vec::new();
         let mut idle = 0;
         for machine in machines {
-            for row in machine.model.agents() {
+            let runs: Vec<_> = machine.model.runs_counted().collect();
+            // Listed for how it ended, which its chat would repeat.
+            let ended = |row: &AgentRow| {
+                let shown = machine.model.shown_as(Selection::Agent(row.id));
+                (runs.iter()).any(|run| run.opens == shown && matches!(run.why, Why::Ended(_)))
+            };
+            for row in listed(&machine.model) {
+                if row.run_of.is_some() && ended(row) {
+                    continue;
+                }
                 match Group::of(row) {
-                    Some(group) => rows.push((group, machine, row)),
-                    None => idle += 1,
+                    // Those at work have no key and stay in the sidebar's
+                    // order.
+                    Some(group) => {
+                        let key = Key::of(row).filter(|_| group != Group::Working);
+                        rows.push((group, key, machine, Entry::Agent(row)));
+                    }
+                    None if row.run_of.is_none() => idle += 1,
+                    None => {}
+                }
+            }
+            for run in runs {
+                if let Why::Ended(ended) = run.why {
+                    let group = match run.rank {
+                        AttentionRank::NeedsYou => Group::NeedsYou,
+                        AttentionRank::FinishedUnread => Group::Finished,
+                    };
+                    let key = Some(Key::of_run(&run));
+                    rows.push((group, key, machine, Entry::Run(run, ended)));
                 }
             }
         }
-        // In the order the next-attention key goes; those at work have no
-        // key and stay in the sidebar's order.
-        rows.sort_by_key(|(group, _, row)| Key::of(row).filter(|_| *group != Group::Working));
+        // In the order the next-attention key goes.
+        rows.sort_by_key(|(_, key, ..)| *key);
         let next = (rows.iter())
-            .filter_map(|(.., row)| clock::next_change(row, now_ms))
+            .filter_map(|(.., entry)| match entry {
+                Entry::Agent(row) => clock::next_change(row, now_ms),
+                Entry::Run(run, _) => Some(now_ms + 60_000 - (now_ms - run.at_ms).max(0) % 60_000),
+            })
             .min();
-        let line = |group, machine: &Machine, row: &AgentRow| Line {
-            host: machine.host.clone(),
-            id: row.id,
-            glyph: agent_glyph_tone(Some(row)),
-            title: row.title.clone(),
-            server: machine.name.clone(),
-            project: project(row, &machine.model),
-            detail: says(&machine.host, row, group, told),
-            age: clock::slot(row, now_ms).map(|slot| slot.text),
+        let line = |group, machine: &Machine, entry: &Entry<'_>| match entry {
+            Entry::Agent(row) => Line {
+                host: machine.host.clone(),
+                opens: Selection::Agent(row.id),
+                glyph: agent_glyph_tone(Some(row)),
+                title: row.title.clone(),
+                server: machine.name.clone(),
+                project: project(row, &machine.model),
+                detail: says(&machine.host, row, group, told),
+                age: clock::slot(row, now_ms).map(|slot| slot.text),
+            },
+            Entry::Run(run, ended) => Line {
+                host: machine.host.clone(),
+                opens: run.opens,
+                glyph: match group {
+                    _ if run.waits => (Icon::Dot, GlyphTone::Accent),
+                    Group::NeedsYou => (Icon::StatusFailed, GlyphTone::Fail),
+                    _ => (Icon::Dot, GlyphTone::Accent),
+                },
+                title: run.automation.name.clone(),
+                server: machine.name.clone(),
+                project: words::project_name(run.automation, &machine.model)
+                    .unwrap_or_default()
+                    .to_owned(),
+                detail: words::folder_gone(run.automation, &machine.model)
+                    .filter(|_| group == Group::NeedsYou)
+                    .or_else(|| words::result(ended.as_ref()?))
+                    .map(|text| match run.waits {
+                        true => format!("To merge: {text}"),
+                        false => text,
+                    }),
+                age: Some(crate::sidebar::ago(run.at_ms, now_ms)),
+            },
         };
         let groups = Group::ALL.into_iter().filter_map(|group| {
             let lines: Vec<Line> = (rows.iter())
                 .filter(|(of, ..)| *of == group)
-                .map(|(_, machine, row)| line(group, machine, row))
+                .map(|(_, _, machine, entry)| line(group, machine, entry))
                 .collect();
             (!lines.is_empty()).then_some((group, lines))
         });
@@ -346,12 +421,20 @@ impl Agents {
 
 impl Line {
     fn render(&self, cx: &mut Context<StatusBar>) -> Stateful<Div> {
+        let of = match self.opens {
+            Selection::Agent(id) => id.to_string(),
+            Selection::Terminal(id) => id.to_string(),
+            Selection::Automation { id, run } => match run {
+                Some(run) => run.id().0,
+                None => id.id().0,
+            },
+        };
         let id = SharedString::from(match &self.host {
-            HostId::Local => format!("status-agent-{}", self.id),
-            HostId::Remote(server) => format!("status-agent-{}-{}", server.as_str(), self.id),
+            HostId::Local => format!("status-agent-{of}"),
+            HostId::Remote(server) => format!("status-agent-{}-{of}", server.as_str()),
         });
         let (selector, target) = (id.to_string(), id.clone());
-        let session = Hosted::new(self.host.clone(), self.id);
+        let opens = Hosted::new(self.host.clone(), self.opens);
         let (icon, tone) = self.glyph;
         let second = (self.server.iter().map(|s| s.as_ref()))
             .chain([self.project.as_str()])
@@ -364,16 +447,19 @@ impl Line {
                 .items_center()
                 .gap(style::space::S8)
                 .child(
-                    div()
-                        .flex_none()
-                        .child(crate::status_fade::status_glyph_for(
+                    div().flex_none().child(match self.opens {
+                        Selection::Agent(id) => crate::status_fade::status_glyph_for(
                             &self.host,
-                            self.id,
+                            id,
                             "status-bar",
                             icon,
                             style::icon::I14,
                             tone.color(),
-                        )),
+                        )
+                        .into_any_element(),
+                        _ => crate::icons::status_icon(icon, style::icon::I14, tone.color())
+                            .into_any_element(),
+                    }),
                 )
                 .child(
                     div()
@@ -407,7 +493,7 @@ impl Line {
             .active(|s| s.bg(style::press()))
             .on_click(cx.listener(move |this, _, _, cx| {
                 this.close();
-                cx.emit(Asked::Open(session.clone()));
+                cx.emit(Asked::Open(opens.clone()));
                 cx.notify();
             }))
             .child(line(cx))
@@ -503,7 +589,12 @@ pub(crate) mod tests {
     fn groups(model: &[Machine]) -> (Vec<(Group, Vec<SessionId>)>, usize) {
         let (agents, _) = Agents::of(model, &Told::default(), 100_000);
         let groups = (agents.groups.iter())
-            .map(|(group, lines)| (*group, lines.iter().map(|l| l.id).collect()))
+            .map(|(group, lines)| {
+                (
+                    *group,
+                    lines.iter().map(|l| l.opens.agent().unwrap()).collect(),
+                )
+            })
             .collect();
         (groups, agents.idle)
     }
@@ -676,7 +767,12 @@ pub(crate) mod tests {
         told.hear((build.clone(), id(5)), "cause 5".into(), Some(&preview));
         let (agents, _) = Agents::of(&machines, &told, 100_000);
         let lines = |group: usize| {
-            let of = |l: &Line| (l.server.as_ref().map(|s| s.to_string()), l.id);
+            let of = |l: &Line| {
+                (
+                    l.server.as_ref().map(|s| s.to_string()),
+                    l.opens.agent().unwrap(),
+                )
+            };
             agents.groups[group].1.iter().map(of).collect::<Vec<_>>()
         };
         let there = Some("build".to_owned());

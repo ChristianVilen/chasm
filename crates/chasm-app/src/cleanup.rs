@@ -1744,7 +1744,10 @@ fn note_text(r: &Row) -> Option<(String, Option<gpui::Rgba>, String)> {
         });
     }
     let (agents, terminals) = match r.inspection.ready() {
-        Some(i) => (i.agents.len(), i.terminals.len()),
+        Some(i) => (
+            i.agents.iter().filter(|a| !a.keeps_chat).count(),
+            i.terminals.len(),
+        ),
         None => (r.c.agents as usize, r.c.terminals as usize),
     };
     if agents > 0 {

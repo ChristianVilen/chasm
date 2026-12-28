@@ -214,6 +214,7 @@ impl Shell {
             (LayoutAction::OpenAgent { .. } | LayoutAction::Place { .. }, Some(shows)) if late => {
                 match shows {
                     Selection::Terminal(id) => Ahead::terminal(Some(id)),
+                    Selection::Automation { .. } => return None,
                     Selection::Agent(id) => {
                         let name = sidebar::model::agent_name(self.all.agent(id));
                         let known = ChatAhead {
@@ -362,7 +363,7 @@ impl Shell {
         if !self.answers_late() {
             return;
         }
-        let of = Selection::Terminal(id).binding();
+        let of = Binding::Terminal { terminal: id };
         let pane = self.tab.as_ref().and_then(|tab| {
             let leaves = tab.window.root.leaves();
             leaves.into_iter().find(|(_, b)| **b == of).map(|(p, _)| p)

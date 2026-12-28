@@ -135,7 +135,10 @@ impl ChatView {
                 return None;
             }
             let ItemBody::UserMessage {
-                text, attachments, ..
+                text,
+                attachments,
+                source,
+                ..
             } = &first.item.body
             else {
                 return None;
@@ -154,7 +157,7 @@ impl ChatView {
             };
             Some(Prompt::from_message(
                 first.item.id.clone(),
-                text,
+                super::minimap::without_header(text, source.as_ref()),
                 attachments,
                 work,
                 first.item.at_ms,

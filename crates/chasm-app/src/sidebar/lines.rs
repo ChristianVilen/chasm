@@ -1129,7 +1129,7 @@ pub(super) fn row_button(id: SharedString, glyph: Icon, tip: &'static str) -> St
 }
 
 /// [`row_button`] without a tooltip.
-fn bare_button(id: SharedString, glyph: Icon) -> Stateful<Div> {
+pub(super) fn bare_button(id: SharedString, glyph: Icon) -> Stateful<Div> {
     let group = SharedString::from(format!("{id}-button"));
     let selector = id.clone();
     div()

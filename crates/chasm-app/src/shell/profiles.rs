@@ -406,9 +406,14 @@ impl Shell {
         let there = match selection {
             Selection::Agent(id) => self.model.agent(id).is_some_and(|a| !a.archived()),
             Selection::Terminal(id) => self.model.shell(id).is_some(),
+            Selection::Automation { id, .. } => self.model.automation(id).is_some(),
         };
         if !there {
-            return self.hint("That agent or shell is gone", cx);
+            let gone = match selection {
+                Selection::Automation { .. } => "That automation is gone",
+                _ => "That agent or shell is gone",
+            };
+            return self.hint(gone, cx);
         }
         self.show(selection, cx);
         // The sidebar is another profile's now, scrolled wherever it was.

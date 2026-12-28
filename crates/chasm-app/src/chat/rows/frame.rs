@@ -196,7 +196,7 @@ pub(in crate::chat::rows) fn row_id(key: &RowKey) -> ElementId {
     ElementId::NamedInteger("row".into(), h.finish())
 }
 
-pub(in crate::chat::rows) fn faint_line(text: &'static str) -> Div {
+pub(in crate::chat::rows) fn faint_line(text: impl Into<SharedString>) -> Div {
     div()
         .flex()
         .justify_center()
@@ -204,7 +204,7 @@ pub(in crate::chat::rows) fn faint_line(text: &'static str) -> Div {
         .items_center()
         .ty(style::ty::CAPTION)
         .text_color(style::faint())
-        .child(text)
+        .child(text.into())
 }
 
 /// A one-line row of the transcript's column (`.tfold`): a 12 px glyph

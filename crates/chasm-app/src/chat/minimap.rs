@@ -1340,7 +1340,7 @@ fn popup_shadow() -> Vec<gpui::BoxShadow> {
 /// comment. chasmd lists earlier prompts as shown already.
 fn shown<'a>(
     text: &'a str,
-    source: Option<&chasm_model::PromptSource>,
+    source: Option<&'a chasm_model::PromptSource>,
     attachments: &[chasm_model::Attachment],
 ) -> &'a str {
     chasm_model::browser_note::shown_with(without_header(text, source), attachments)
@@ -1458,11 +1458,15 @@ impl Line {
     }
 }
 
-/// A prompt another agent sent without the header that names it.
-fn without_header<'a>(text: &'a str, source: Option<&chasm_model::PromptSource>) -> &'a str {
+/// A prompt another agent sent without the header that names it, or an
+/// automation's without what chasmd says around it.
+pub(super) fn without_header<'a>(
+    text: &'a str,
+    source: Option<&'a chasm_model::PromptSource>,
+) -> &'a str {
     match source {
         Some(chasm_model::PromptSource::Agent { .. }) => chasm_model::without_agent_header(text),
-        _ => text,
+        _ => chasm_model::PromptSource::prompt(source, text),
     }
 }
 

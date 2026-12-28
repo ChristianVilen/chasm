@@ -440,7 +440,7 @@ pub fn control(args: &[&str], cx: &mut App) -> Result<String> {
 /// What the window's views hold typed.
 pub fn typed(cx: &App) -> Unsaved {
     (app_window::current(cx).and_then(|w| w.read(cx).ok()))
-        .map(|root| root.shell().read(cx).typed(cx))
+        .map(|root| root.typed(cx))
         .unwrap_or_default()
 }
 

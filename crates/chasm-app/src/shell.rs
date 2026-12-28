@@ -11,6 +11,15 @@ mod approval_tests;
 mod archive;
 #[cfg(test)]
 mod archive_row_tests;
+mod automation_commands;
+mod automation_draft;
+pub(crate) mod automation_editor;
+mod automation_runs;
+mod automation_tree;
+mod automations;
+pub(crate) use automations::ROOMY_H;
+#[cfg(test)]
+mod automations_tests;
 mod banners;
 mod browser;
 mod changes_split;
@@ -38,6 +47,7 @@ mod dimmed_tests;
 mod ease_tests;
 mod edit;
 mod link_diff;
+pub(crate) use automation_draft::Draft as AutomationDraft;
 #[cfg(target_os = "linux")]
 pub(crate) use desktop::open_url;
 pub(crate) use device::{
@@ -45,7 +55,7 @@ pub(crate) use device::{
     init_replace as init_replace_device, then,
 };
 use device::{ReplaceDevice, ReplaceEvent};
-pub(crate) use relaunch::{leave_answers, typed_in};
+pub(crate) use relaunch::{leave_typed, typed_in};
 #[cfg(test)]
 mod comments_recipient_tests;
 mod former;
@@ -206,6 +216,7 @@ use crate::text_size::{self, TerminalSize, TextSize};
 use crate::titlebar;
 use crate::visits::{self, Resume, Visits};
 use crate::workspace::{self, AgentIntent, LayoutOps, Outcome, Overlay, Place, Selection};
+use automation_editor::{DiscardChanges, DiscardEvent};
 use marks::Seen;
 use opening::{ChatAhead, Spot};
 use rename::{RenameTarget, Renaming};
@@ -404,6 +415,8 @@ enum PendingSheet {
         name: String,
         ends: Vec<String>,
     },
+    /// Asking before the unsaved changes to the automation are dropped.
+    DiscardAutomation(crate::workspace::AutomationKey),
     /// Asking before a merge rebases a branch under an agent at work.
     RebaseBusy(merge::BusyMerge),
     /// Asking before the worktree's device is deleted for one of another
@@ -483,6 +496,8 @@ pub struct Shell {
     browser_owner: Option<SessionId>,
     /// What the last window had beside a chat, until that chat shows.
     page_to_open: Option<crate::last_place::Page>,
+    /// The automation to show once the window's views are in.
+    place_to_open: Option<Selection>,
     browser_divider: browser::Divider,
     /// The browser or device shown over the tabs, if one is.
     beside_max: Option<browser::Maximised>,
@@ -555,6 +570,8 @@ pub struct Shell {
     renaming: Option<Renaming>,
     /// The conversation of an agent outside every worktree.
     loose_chat: Option<Entity<ChatView>>,
+    /// What the page of an automation shows beside the `Index`.
+    automations: automations::Automations,
     departures: HashMap<SessionId, chat::Departure>,
     /// The chat chosen from the palette's watches, whose popover opens
     /// for the watch once the chat is selected.
@@ -882,6 +899,8 @@ pub struct Shell {
     /// The main area as last drawn is too narrow for a header's buttons
     /// beside those of a setup that stopped.
     main_narrow: bool,
+    /// The window is too low for more than the main area's content needs.
+    main_short: bool,
     /// The sidebar is hidden, its width given to the main area; kept in
     /// the `display` beside the sizes.
     sidebar_hidden: bool,
@@ -969,6 +988,7 @@ impl Shell {
                     branch,
                     pr,
                 } = edge
+                    && !this.tells_of(worktree)
                 {
                     this.toast(
                         format!("Removed {branch} · PR #{pr} merged"),
@@ -1256,6 +1276,7 @@ impl Shell {
             ops: LayoutOps::default(),
             renaming: None,
             loose_chat: None,
+            automations: Default::default(),
             departures: HashMap::new(),
             watch_menu_for: None,
             recovery: None,
@@ -1290,6 +1311,7 @@ impl Shell {
             browsers: HashMap::new(),
             browser_owner: None,
             page_to_open: None,
+            place_to_open: None,
             browser_divider: Default::default(),
             beside_max: None,
             devices: device::Devices::new(devices),
@@ -1419,6 +1441,7 @@ impl Shell {
             controls: titlebar::Controls::default(),
             sidebar_width: sidebar::WIDTH,
             main_narrow: false,
+            main_short: false,
             sidebar_hidden: false,
             main_edge: Rc::default(),
             sidebar_rev: 0,
@@ -1635,6 +1658,7 @@ impl Shell {
 
     fn index_changed(&mut self, cx: &mut Context<Self>) {
         self.update_leaving(cx);
+        self.retry_automation();
         let hub = self.hub.read(cx);
         let Some((View::Index(rows), current)) = hub.view(&self.index) else {
             self.sidebar_rev += 1;
@@ -1660,6 +1684,7 @@ impl Shell {
         self.set_reading_along(read_along, cx);
         self.follow_prompts(&model, cx);
         model.mark_underway(&self.underway.sessions);
+        model.away = !self.host.id().is_local() && !self.hub.read(cx).state().connected();
         self.archive_revision = revision;
         if let Some(server_id) = remote_synced
             && let Some(reg) = HostRegistry::try_global(cx)
@@ -1681,7 +1706,7 @@ impl Shell {
         // shown under came back while the user was still reading it.
         let returning = self.former_checkout().and_then(|(project, f)| {
             Some((
-                self.loose?,
+                (self.loose).filter(|s| s.agent().is_some())?,
                 WorktreeRef {
                     project: project.clone(),
                     path: f.path.clone(),
@@ -1716,7 +1741,11 @@ impl Shell {
         if self.loaded && !fresh_snapshot && !cx.reduce_motion() {
             crate::status_fade::note_changes_for(self.host.id(), &self.all, &model);
         }
-        self.all = Rc::new(model);
+        let carried_on = self.loaded && current && !fresh_snapshot;
+        let before_all = std::mem::replace(&mut self.all, Rc::new(model));
+        if carried_on {
+            self.offer_undo_of_deleted(&before_all, cx);
+        }
         // Another connection's are news until While away summed them up.
         if current && self.summed_up == Some(connection) {
             self.note_causes(cx);
@@ -1766,12 +1795,19 @@ impl Shell {
                     self.model.hidden.sessions.contains(&id)
                         || self.model.agent(id).is_some_and(AgentRow::archived)
                 }
+                Some(Selection::Automation { id, .. }) => {
+                    self.model.automation(id).is_none() && !self.keeps_unsaved(id, cx)
+                }
                 None => false,
             };
-            if gone {
+            if let Some(Selection::Automation { id, .. }) = self.loose.filter(|_| gone) {
+                self.close_gone_automation(id, cx);
+            } else if gone {
                 self.loose = None;
                 self.focus_selected = true;
             }
+            self.settle_automation();
+            self.reopen_undone(cx);
             if let Some((pick, worktree)) = returning
                 && self.model.selected_worktree(Some(pick)).as_ref() == Some(&worktree)
             {
@@ -1994,15 +2030,16 @@ impl Shell {
 
     /// The agents and terminals the user can see now: the leaves of the
     /// tab on screen, a read-only split pane's too, or what shows by
-    /// itself; none under a sheet or the chooser, History, or the changes
-    /// panel or browser maximised, only the popup's terminal under the popup, and
-    /// none while the window isn't key or is off screen.
+    /// itself; none under a sheet or the chooser, History, an automation's
+    /// editor, or the changes panel or browser maximised, only the popup's
+    /// terminal under the popup, and none while the window isn't key or is off
+    /// screen.
     pub(crate) fn visible_leaves(&self) -> Vec<Selection> {
         // The popup shows over History and the changes panel.
         let overlay = match &self.popup {
             _ if self.hides_tabs() => Overlay::Sheet,
             Some(popup) => Overlay::Popup(popup.shown.map(|(id, _)| id)),
-            None if self.panes_covered() => Overlay::Sheet,
+            None if self.panes_covered() || self.edits_page() => Overlay::Sheet,
             None => Overlay::None,
         };
         workspace::visible_leaves(
@@ -2057,7 +2094,13 @@ impl Shell {
     /// what keys, commands and menus for a chat act on. A page or panel may
     /// cover it.
     pub(crate) fn chat_in_view(&self) -> Option<SessionId> {
-        self.selected().and_then(Selection::agent)
+        self.selected().and_then(|s| self.session_of(s))
+    }
+
+    /// The session whose chat `selection` shows: an agent's own, or that of
+    /// an automation's run.
+    fn session_of(&self, selection: Selection) -> Option<SessionId> {
+        selection.agent().or_else(|| self.run_chat(selection))
     }
 
     /// The chat in view, else what is selected: what has the keys while
@@ -2279,6 +2322,8 @@ impl Shell {
         let moved = recorded != self.recorded;
         let left = worktree != self.worktree;
         if reprofiled {
+            // The user left a page they switched away from.
+            self.automations.shown = None;
             self.left_profile(cx);
         }
         // chasmd moved on, the app's doing or not: it shows what chasmd
@@ -2339,10 +2384,11 @@ impl Shell {
         self.recorded = recorded;
         self.place = place;
         self.tab = tab;
-        let shown = self.chat_in_view();
+        let shown = self.visited();
         traversal::observe(&mut self.traversal, shown);
         self.settle_preview(true);
         self.workspace_loaded = true;
+        self.open_last_place();
         self.note_visit();
         self.keep_live_projects(cx);
         self.save_ui_state(cx);
@@ -2410,6 +2456,13 @@ impl Shell {
         if rescoped {
             self.jobs_model_changed(cx);
             self.usage_model_changed(cx);
+            if let Some(Selection::Automation { id, .. }) = self.loose
+                && self.loaded
+                && self.model.automation(id).is_none()
+                && !self.keeps_unsaved(id, cx)
+            {
+                self.close_gone_automation(id, cx);
+            }
         }
         self.send_layout(cx);
         self.run_pending_jump(cx);
@@ -2596,8 +2649,7 @@ impl Shell {
     /// its worktree. One outside every worktree shows by itself.
     fn show(&mut self, selection: Selection, cx: &mut Context<Self>) {
         // The chat it shows, where that is known already.
-        let chat = (selection.agent())
-            .or_else(|| (self.selected() == Some(selection)).then(|| self.chat_in_view())?);
+        let chat = self.session_of(selection);
         if (self.watch_menu_for.as_ref()).is_some_and(|(session, _)| chat != Some(*session)) {
             self.watch_menu_for = None;
         }
@@ -2615,6 +2667,7 @@ impl Shell {
         if (self.pending_cmd.as_ref()).is_some_and(|p| chat != Some(p.session())) {
             self.pending_cmd = None;
         }
+        let selection = self.all.shown_as(selection);
         // Another profile's shows once the window shows that profile.
         if self.jump_elsewhere(selection, cx) || self.switch_pending() {
             return;
@@ -2625,6 +2678,10 @@ impl Shell {
         // Now, so a reveal of its line finds it.
         if self.unfold_workers_showing(selection, cx) {
             self.save_ui_state(cx);
+        }
+        if let Selection::Automation { .. } = selection {
+            self.show_loose(selection, cx);
+            return;
         }
         let found = match self.hub.read(cx).view(&self.workspace) {
             Some((View::Workspace(view), _)) => workspace::find(view, selection),
@@ -2666,18 +2723,17 @@ impl Shell {
             return;
         }
         let target = workspace::target(&worktree);
-        let action = match selection {
-            Selection::Agent(session) => LayoutAction::OpenAgent { target, session },
-            Selection::Terminal(_) => LayoutAction::Place {
+        let action = match selection.binding() {
+            Some(Binding::Agent { session }) => LayoutAction::OpenAgent { target, session },
+            Some(binding @ Binding::Terminal { .. }) => LayoutAction::Place {
                 target,
-                resource: PlaceResource::Existing {
-                    binding: selection.binding(),
-                },
+                resource: PlaceResource::Existing { binding },
                 at: Placement::NewTab {
                     name: None,
                     activate: true,
                 },
             },
+            None => return self.show_loose(selection, cx),
         };
         self.layout_showing(action, selection, cx);
         self.select_worktree_showing(worktree, Some(selection), cx);
@@ -2709,13 +2765,30 @@ impl Shell {
         match selection {
             Selection::Agent(id) => self.model.agent(id).is_some(),
             Selection::Terminal(id) => self.model.shell(id).is_some(),
+            Selection::Automation { id, .. } => self.model.automation(id).is_some(),
+        }
+    }
+
+    fn unfold_automations(&mut self, cx: &mut Context<Self>) {
+        if self.folds.unfold_automations() {
+            self.ui_dirty = true;
+            self.save_ui_state(cx);
+            cx.notify();
         }
     }
 
     /// Shows an agent or shell by itself, outside any tab: no tab can
     /// show it, as when its worktree is gone.
     fn show_loose(&mut self, selection: Selection, cx: &mut Context<Self>) {
-        if let Some(project) = self.model.project_of(selection).cloned() {
+        if let Selection::Automation { .. } = selection {
+            self.unfold_automations(cx);
+            // The section of all machines folds as this one's.
+            if let Some(local) =
+                (self.peers.get(&HostId::Local)).filter(|_| !self.host.id().is_local())
+            {
+                cx.defer(move |cx| local.update(cx, |s, cx| s.unfold_automations(cx)));
+            }
+        } else if let Some(project) = self.model.project_of(selection).cloned() {
             self.unfold(&project);
             self.save_ui_state(cx);
         }
@@ -2728,6 +2801,7 @@ impl Shell {
         self.recovery = None;
         self.returning = None;
         self.loose = Some(selection);
+        self.settle_automation();
         self.loose_after = self.ops.supersede_selections();
         self.focus_selected = true;
         self.note_visit();
@@ -2744,6 +2818,9 @@ impl Shell {
             return;
         }
         let (project, worktree, shows) = match self.loose {
+            // It stands over the projects: a project goes on where the
+            // user was in it.
+            Some(Selection::Automation { .. }) => return,
             Some(loose) => {
                 let Some(project) = self.model.project_of(loose) else {
                     return;
@@ -2967,6 +3044,14 @@ impl Shell {
                 self.save_ui_state(cx);
                 cx.notify();
             }
+            SidebarEvent::ToggleAutomations => {
+                self.folds.toggle_automations();
+                self.ui_dirty = true;
+                self.save_ui_state(cx);
+                cx.notify();
+            }
+            SidebarEvent::Automation(id, act) => self.do_with_automation(id, act, cx),
+            SidebarEvent::StopRun(run) => self.stop_automation_run(run, cx),
             SidebarEvent::OpenPort(port) => {
                 self.open_server_page(port, cx);
             }
@@ -3182,7 +3267,7 @@ impl Shell {
     /// Focus mode on `project`, going to it unless it is in view: to its
     /// first worktree with tabs, else with lines, else its main one.
     fn focus_on(&mut self, project: ProjectId, cx: &mut Context<Self>) {
-        if self.shown_worktree().is_none_or(|w| w.project != project) {
+        if self.project_in_view() != Some(&project) {
             let busy = (self.all_projects(cx).projects.iter())
                 .find(|p| p.group.id == project)
                 .and_then(|p| {
@@ -3691,8 +3776,7 @@ impl Shell {
         if self.modal_open() || !self.lists_current(cx) {
             return;
         }
-        let in_view = (self.selected_worktree().map(|w| w.project))
-            .and_then(|id| self.model.projects.iter().find(|p| p.id == id));
+        let in_view = self.selected_project();
         if let Some(no_git) = in_view.and_then(|p| p.no_git()) {
             self.notice = Some(Notice::Failed(format!("{no_git}.")));
             cx.notify();
@@ -3834,14 +3918,14 @@ impl Shell {
                          removed in its project's menu."
                         )))
                     }
+                    // The page of its run says so.
+                    None if self.tells_of(&worktree) => {}
                     None => self.toast(format!("{merged}Removed {name}"), restore, cx),
                 }
             }
-            RemoveEvent::Merged { worktree, text } => self.toast(
-                text.clone(),
-                Some(ToastAction::Remove(worktree.clone())),
-                cx,
-            ),
+            RemoveEvent::Merged { worktree, text } => {
+                self.toast_merged(worktree.clone(), text.clone(), cx)
+            }
             RemoveEvent::OpenTerminal(worktree) => self.new_shell(worktree.clone(), cx),
         }
         if shown {
@@ -3937,8 +4021,11 @@ impl Shell {
             } => {
                 let host_suffix = HostRegistry::try_global(cx)
                     .and_then(|r| r.read(cx).host_suffix(self.host.id()));
+                let automations = self.automations_of(&project);
                 let view = cx.new(|cx| {
-                    CloseProject::new(name, ends, window, cx).with_host_suffix(host_suffix)
+                    CloseProject::new(name, ends, window, cx)
+                        .with_automations(automations)
+                        .with_host_suffix(host_suffix)
                 });
                 let sub = cx.subscribe_in(&view, window, move |this, _, e: &CloseEvent, _, cx| {
                     this.sheet = None;
@@ -3948,6 +4035,24 @@ impl Shell {
                     }
                     cx.notify();
                 });
+                (view.into(), sub)
+            }
+            PendingSheet::DiscardAutomation(id) => {
+                let Some(name) = (self.automation_editor(id))
+                    .map(|e| e.read(cx).draft().saved_name().to_owned())
+                else {
+                    return;
+                };
+                let view = cx.new(|cx| DiscardChanges::new(id, name, window, cx));
+                let sub =
+                    cx.subscribe_in(&view, window, move |this, _, e: &DiscardEvent, _, cx| {
+                        this.sheet = None;
+                        this.focus_selected = true;
+                        if matches!(e, DiscardEvent::Confirmed) {
+                            this.close_editor(id, cx);
+                        }
+                        cx.notify();
+                    });
                 (view.into(), sub)
             }
             PendingSheet::RebaseBusy(asked) => {
@@ -4965,6 +5070,9 @@ impl Shell {
                 },
                 None => return,
             },
+            // Only its editor has fields for the keys.
+            Some(Selection::Automation { id, .. }) => (self.automation_editor(id))
+                .map_or_else(|| self.focus.clone(), |e| e.focus_handle(cx)),
             None => self.focus.clone(),
         };
         self.focus_selected = false;
@@ -6251,7 +6359,14 @@ pub(crate) enum WindowEvent {
     CopyFromLocal(crate::hosts::ServerId),
     DisconnectServer(crate::hosts::ServerId),
     ReconnectServer(crate::hosts::ServerId),
-    OpenSession(Hosted<SessionId>),
+    OpenOn(Hosted<Selection>),
+    /// Says `text` where the user is, with a button that does `undo`.
+    Offer {
+        text: String,
+        undo: toasts::ToastAction,
+    },
+    /// Does in the other machine what a row of its in the sidebar does.
+    ActOn(Hosted<Box<SidebarEvent>>),
     /// Switches to the machine of the visit Back or Forward is going to.
     GoToVisit {
         host: HostId,
@@ -6427,9 +6542,10 @@ impl Root {
                 Self::build_mounted_host(handle, paths.clone(), &peers, active, window, cx);
             if active {
                 let page = page.take();
-                mounted
-                    .shell
-                    .update(cx, |shell, _| shell.page_to_open = page);
+                mounted.shell.update(cx, |shell, _| {
+                    shell.page_to_open = page;
+                    shell.place_to_open = last.automation();
+                });
             }
             shells.insert(id, mounted);
         }
@@ -6710,12 +6826,16 @@ impl Root {
                 shell.update(cx, |s, cx| s.arrive_at_visit(*forward, cx));
                 cx.notify();
             }
-            WindowEvent::OpenSession(session) => {
-                self.collapsed_hosts.remove(&session.host);
-                self.activate_host(session.host.clone(), window, cx);
-                if let Some(shell) = self.shell_for(&session.host).cloned() {
+            WindowEvent::ActOn(target) => {
+                let Hosted { host, value } = target.clone();
+                self.handle_hosted_sidebar_event(host, *value, window, cx);
+            }
+            WindowEvent::OpenOn(target) => {
+                self.collapsed_hosts.remove(&target.host);
+                self.activate_host(target.host.clone(), window, cx);
+                if let Some(shell) = self.shell_for(&target.host).cloned() {
                     shell.update(cx, |s, cx| {
-                        s.show(Selection::Agent(session.value), cx);
+                        s.show(target.value, cx);
                         s.focus_selected = true;
                     });
                 }
@@ -6765,6 +6885,11 @@ impl Root {
             }
             WindowEvent::RefreshStatus => {
                 cx.notify();
+            }
+            WindowEvent::Offer { text, undo } => {
+                self.active_shell()
+                    .clone()
+                    .update(cx, |s, cx| s.toast(text.clone(), Some(undo.clone()), cx));
             }
             WindowEvent::Say { text, failed } => {
                 self.active_shell()
@@ -7142,12 +7267,21 @@ impl Root {
                     | SidebarEvent::OpenGithub(_, _)
                     | SidebarEvent::OpenSubagent(_)
                     | SidebarEvent::OpenMenu(_, _)
+                    | SidebarEvent::Automation(_, _)
                     | SidebarEvent::NewAgentIn(_)
                     | SidebarEvent::NewShell(_)
                     | SidebarEvent::ShowWorktreeOp(_)
             );
             if switches {
-                self.collapsed_hosts.remove(&host);
+                // Automations have a section of their own above the hosts.
+                if !matches!(
+                    event,
+                    SidebarEvent::Select(Selection::Automation { .. })
+                        | SidebarEvent::Automation(..)
+                        | SidebarEvent::OpenMenu(MenuTarget::Automation(_), _)
+                ) {
+                    self.collapsed_hosts.remove(&host);
+                }
                 for (other_host, other_mounted) in &self.shells {
                     if other_host != &host {
                         other_mounted.shell.update(cx, |s, _| {
@@ -7159,10 +7293,16 @@ impl Root {
                 self.activate_host(host.clone(), window, cx);
             }
         }
-        if let SidebarEvent::Select(Selection::Agent(id)) = &event {
-            self.traversal = None;
+        if let SidebarEvent::Select(selection) = &event {
+            if selection.terminal().is_none() {
+                self.traversal = None;
+            }
             if let Some(shell) = self.shell_for(&host).cloned() {
-                shell.update(cx, |s, cx| s.allow_mark_seen_for(*id, cx));
+                shell.update(cx, |s, cx| {
+                    if let Some(id) = s.session_of(*selection) {
+                        s.allow_mark_seen_for(id, cx);
+                    }
+                });
             }
         }
         if matches!(event, SidebarEvent::Settings) {
@@ -7306,22 +7446,19 @@ impl Root {
         let host_ids = HostRegistry::try_global(cx)
             .map(|r| r.read(cx).host_ids())
             .unwrap_or_else(|| vec![HostId::Local]);
-        let mut candidates: Vec<(traversal::Key, HostId, SessionId)> = Vec::new();
+        let mut candidates: Vec<(traversal::Key, HostId)> = Vec::new();
         for host_id in host_ids {
             let Some(shell) = self.shell_for(&host_id) else {
                 continue;
             };
             let s = shell.read(cx);
-            for agent in s.attention_agents() {
-                if rank.is_some_and(|r| !agent.effective.as_ref().is_some_and(|e| e.rank == r)) {
-                    continue;
-                }
-                if let Some(key) = traversal::Key::of(agent) {
-                    candidates.push((key, host_id.clone(), agent.id));
-                }
-            }
+            let keys = s.attention_keys();
+            candidates.extend(
+                keys.filter(|key| rank.is_none_or(|r| key.rank() == r))
+                    .map(|key| (key, host_id.clone())),
+            );
         }
-        candidates.sort_by(|a, b| a.0.cmp(&b.0).then_with(|| a.1.cmp(&b.1)));
+        candidates.sort();
         if candidates.is_empty() {
             self.traversal = None;
             let active = self.active_shell().clone();
@@ -7331,31 +7468,27 @@ impl Root {
             return;
         }
         let current = self.traversal.as_ref();
-        let in_view = self.active_shell().read(cx).chat_in_view();
+        let in_view = self.active_shell().read(cx).visited();
         let active_host = self.active_host.clone();
         let next_ix = match current {
             Some((cur_key, cur_host)) => candidates
                 .iter()
-                .position(|(k, h, _)| (k, h) > (cur_key, cur_host))
+                .position(|(k, h)| (k, h) > (cur_key, cur_host))
                 .unwrap_or(0),
             None => {
                 let at = candidates
                     .iter()
-                    .position(|(_, ch, id)| ch == &active_host && Some(*id) == in_view);
+                    .position(|(k, h)| h == &active_host && Some(k.opens()) == in_view);
                 match at {
                     Some(i) => (i + 1) % candidates.len(),
                     None => 0,
                 }
             }
         };
-        let (key, target_host, session) = candidates[next_ix].clone();
+        let (key, target_host) = candidates[next_ix].clone();
         self.traversal = Some((key, target_host.clone()));
         self.collapsed_hosts.remove(&target_host);
-        self.open_selection(
-            Hosted::new(target_host, Selection::Agent(session)),
-            window,
-            cx,
-        );
+        self.open_selection(Hosted::new(target_host, key.opens()), window, cx);
     }
 
     /// Returns the local host's shell.
@@ -7393,7 +7526,7 @@ impl Root {
         if let Some(shell) = self.shell_for(&target.host).cloned() {
             shell.update(cx, |s, cx| {
                 s.show(target.value, cx);
-                if let Selection::Agent(id) = target.value {
+                if let Some(id) = s.session_of(target.value) {
                     s.allow_mark_seen_for(id, cx);
                 }
             });
@@ -7427,6 +7560,8 @@ impl Root {
     ) -> bool {
         let switched = self.switch_host(host, window, cx);
         if switched {
+            // The user goes here now, wherever Back was on its way to.
+            self.active_shell().read(cx).cancel_navigation();
             self.note_arrival(window, cx);
         }
         switched
@@ -7456,6 +7591,10 @@ impl Root {
         }
         if let Some(new_shell) = self.shell_for(&host).cloned() {
             new_shell.update(cx, |s, cx| s.set_active_host(true, window, cx));
+            if let Some(old_shell) = self.shell_for(&prev).cloned() {
+                let offers = old_shell.update(cx, |old, _| old.give_undo());
+                new_shell.update(cx, |new, cx| new.take_undo(offers, cx));
+            }
         }
         cx.notify();
         true
@@ -7644,6 +7783,7 @@ impl Shell {
         // A popup that ended gives input back to the chat in this frame.
         self.reconcile_popup(window, cx);
         self.settle_preview(cx.has_active_drag());
+        self.sync_automation(cx);
         self.reconcile_panes(window, cx);
         self.open_pending_worktree_form(cx);
         self.fill_pending_prefill(cx);
@@ -7699,6 +7839,8 @@ impl Shell {
         self.main_narrow = window.viewport_size().width
             - style::r(self.sidebar_width).to_pixels(rem)
             < style::r(setup::ROOMY).to_pixels(rem);
+        self.main_short =
+            window.viewport_size().height < style::r(automations::ROOMY_H).to_pixels(rem);
         let now = peek::Surroundings {
             selected,
             connection,
@@ -7754,6 +7896,7 @@ impl Shell {
         let github = self.github_popover(window, cx);
         let chats = self.visible_chats();
         self.show_chat_ink(&spinners, sidebar_scope, &chats, cx);
+        self.close_changes_of_gone_run(cx);
         self.aim_changes(cx);
         self.tell_changes_width(window, cx);
         let stamp = self.pane_stamp(window, cx);
@@ -8676,7 +8819,7 @@ pub(crate) mod tests {
         PANES.with(Cell::get)
     }
 
-    pub(super) fn theme_app_config(
+    pub(crate) fn theme_app_config(
         theme: chasm_config::ThemeSetting,
         light_theme: chasm_config::ThemeId,
         dark_theme: chasm_config::ThemeId,

@@ -1378,13 +1378,17 @@ impl<A: Clone + 'static> RenderOnce for MenuPanel<A> {
                             )
                             .into_any_element()
                     } else {
-                        // A label beside a detail keeps its width, and the
-                        // detail has the rest: the menu widens to fit it,
-                        // up to the widest a menu is, and cuts it short
-                        // past that. A label with a subtitle is cut short
-                        // itself.
+                        // The menu widens to fit a label and its detail, up
+                        // to the widest a menu is. Past that the longer of
+                        // the two is cut short, or the reason a disabled item
+                        // gives. A label with a subtitle is cut short itself.
                         let fixed = item.detail.is_some()
                             && (item.subtitle.is_none() || item.aside.is_some());
+                        let short_label = (item.detail.as_ref()).is_some_and(|detail| {
+                            item.aside.is_none()
+                                && (!item.enabled
+                                    || item.label.chars().count() < detail.chars().count())
+                        });
                         row.h(r(row_height(item, false)))
                             .gap(r(9.))
                             .children(
@@ -1399,8 +1403,7 @@ impl<A: Clone + 'static> RenderOnce for MenuPanel<A> {
                             .child(
                                 div()
                                     .map(|label| match fixed {
-                                        // Full width unless the menu is
-                                        // full, then cut with an ellipsis.
+                                        true if short_label => label.flex_none().max_w_full(),
                                         true => label.flex_shrink(1.).min_w_0(),
                                         false => label.flex_1().min_w_0(),
                                     })
@@ -1443,6 +1446,9 @@ impl<A: Clone + 'static> RenderOnce for MenuPanel<A> {
                             .children(item.detail.clone().map(|detail| {
                                 let detail = div()
                                     .map(|detail| match fixed {
+                                        true if short_label => {
+                                            detail.flex_shrink(1.).min_w_0().truncate().ml_auto()
+                                        }
                                         // Keeps its own width, at the end.
                                         true => detail.flex_none().ml_auto(),
                                         false => detail.flex_1().min_w_0().truncate(),

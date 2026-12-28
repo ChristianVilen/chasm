@@ -9,9 +9,13 @@
 
 use std::collections::HashMap;
 
-use chasm_protocol::{AttentionReason, Key, PeekPreview, Row, SessionSummary};
+use chasm_protocol::{
+    AttentionReason, AutomationLeft, AutomationNotice, AutomationNoticeKind, AutomationRow, Key,
+    PeekPreview, Row, SessionSummary,
+};
 use chasm_ui::notify::Content;
 
+use crate::sidebar::automations as words;
 use crate::sidebar::limit::Limit;
 
 /// Characters of a title at most.
@@ -59,7 +63,10 @@ pub fn content_for_host(
     {
         subtitle.push(project.clone());
     }
-    subtitle.extend(worktree_label(row, rows));
+    // A run in the project's own checkout is named by the project, as what
+    // its runs came to is.
+    let own_checkout = row.run_of.is_some() && in_main_checkout(row, rows);
+    subtitle.extend(worktree_label(row, rows).filter(|_| !own_checkout));
     subtitle.extend(profile_label(row, rows));
     let thread_base = match &row.project {
         Some(project) => format!("project:{}", project.0),
@@ -71,6 +78,109 @@ pub fn content_for_host(
         body: body(row, reason, preview),
         thread: host_thread(host_thread_id, thread_base),
     }
+}
+
+/// The banner that tells `notice` of the automation `row`, whose chat has
+/// not asked: which run it is of another day than today, and in one line how
+/// that went; or that the project's folder is gone.
+pub fn of_automation(
+    row: &AutomationRow,
+    rows: &HashMap<Key, Row>,
+    notice: &AutomationNotice,
+    host_label: Option<&str>,
+    host_thread_id: Option<&str>,
+    now_ms: i64,
+) -> Content {
+    let project = match rows.get(&Key::Project {
+        id: row.project.clone(),
+    }) {
+        Some(Row::Project(project)) => Some(project.display_name().to_owned()),
+        _ => None,
+    };
+    let run = &notice.run;
+    let text = match notice.kind {
+        AutomationNoticeKind::Paused if project.is_none() => {
+            "Paused: its project's folder is gone".to_owned()
+        }
+        AutomationNoticeKind::Paused => "Its folder is gone, so its automations are paused".into(),
+        AutomationNoticeKind::Overrun => {
+            format!("Still running since {}", words::when(run.begun_ms, now_ms))
+        }
+        AutomationNoticeKind::Asks => "Waiting for you".to_owned(),
+        AutomationNoticeKind::Finding
+        | AutomationNoticeKind::Failed
+        | AutomationNoticeKind::Changes => {
+            let said = words::result(run);
+            let changed = matches!(run.left, Some(AutomationLeft::Changes { .. }));
+            let left = notice.kind == AutomationNoticeKind::Changes || changed;
+            match (run.waits && left, said) {
+                (false, said) => said.unwrap_or_default(),
+                (true, None) => "Left changes".to_owned(),
+                (true, Some(said)) if words::Look::of(run) == words::Look::Failed => {
+                    format!("Left changes. {said}")
+                }
+                (true, Some(said)) => format!("Left changes: {said}"),
+            }
+        }
+    };
+    let text = match notice.kind {
+        // It says since when.
+        AutomationNoticeKind::Overrun => text,
+        _ => words::dated(run, text, now_ms),
+    };
+    let body = match notice.earlier {
+        0 => clip(&text, BODY_CHARS),
+        n => {
+            let earlier = format!(" (and {n} earlier)");
+            clip(&text, BODY_CHARS - earlier.len()) + &earlier
+        }
+    };
+    // A missing folder is the project's, whose other automations it pauses too.
+    let (title, project) = match (notice.kind, project) {
+        (AutomationNoticeKind::Paused, Some(project)) => (project, None),
+        (_, project) => (row.name.clone(), project),
+    };
+    let subtitle: Vec<String> = (host_label.map(str::to_owned).into_iter())
+        .chain(project)
+        .chain(run_branch(notice))
+        .chain(profile_named(row.profile.as_deref(), rows))
+        .collect();
+    Content {
+        title: clip(&title, TITLE_CHARS),
+        subtitle: subtitle.join(SEPARATOR),
+        body,
+        thread: host_thread(host_thread_id, format!("project:{}", row.project.0)),
+    }
+}
+
+/// The branch of the run's own worktree, where it left changes there or
+/// waits there for the user.
+fn run_branch(notice: &AutomationNotice) -> Option<String> {
+    let run = &notice.run;
+    // A missing folder is the project's; merged or removed changes are
+    // nowhere to go to.
+    let there = match notice.kind {
+        AutomationNoticeKind::Paused => false,
+        AutomationNoticeKind::Asks => true,
+        _ => run.waits && run.left.is_some(),
+    };
+    let path = run.worktree.as_deref().filter(|_| there)?;
+    run.branch.clone().or_else(|| dir_name(path))
+}
+
+/// Whether the session works in its project's main checkout.
+fn in_main_checkout(row: &SessionSummary, rows: &HashMap<Key, Row>) -> bool {
+    let key = row.worktree.as_ref().map(|worktree| Key::Worktree {
+        project: worktree.project.clone(),
+        path: worktree.path.clone(),
+    });
+    matches!(key.and_then(|key| rows.get(&key)), Some(Row::Worktree(w)) if w.main)
+}
+
+fn dir_name(path: &str) -> Option<String> {
+    std::path::Path::new(path)
+        .file_name()
+        .map(|name| name.to_string_lossy().into_owned())
 }
 
 /// `thread` as host `id`'s own, so that banners of two hosts never stack
@@ -101,7 +211,6 @@ fn body(row: &SessionSummary, reason: &AttentionReason, preview: Option<&PeekPre
             None => "Finished".to_owned(),
         },
         AttentionReason::Approval { tool } => {
-            // The peek names what the call acts on; the row only the tool.
             let call = (preview.and_then(|p| p.reason.as_deref()))
                 .or(row.open_request.as_deref())
                 .and_then(|line| line.strip_prefix("approve "))
@@ -120,7 +229,7 @@ fn body(row: &SessionSummary, reason: &AttentionReason, preview: Option<&PeekPre
             Limit::needing(*resets_at_ms).label(crate::sidebar::now_ms())
         }
         AttentionReason::TurnFailed { message } => {
-            let label = crate::chat::error_label::error_label(message);
+            let label = chasm_model::error_label(message);
             with("Turn failed", Some(label.as_deref().unwrap_or(message)))
         }
         // Claude can say so while its profile is signed in.
@@ -156,23 +265,24 @@ fn worktree_label(row: &SessionSummary, rows: &HashMap<Key, Row>) -> Option<Stri
         Some(Row::Worktree(w)) => w.branch.clone(),
         _ => None,
     };
-    branch.or_else(|| {
-        std::path::Path::new(&worktree.path)
-            .file_name()
-            .map(|name| name.to_string_lossy().into_owned())
-    })
+    branch.or_else(|| dir_name(&worktree.path))
 }
 
 /// The session's profile's label, unless it is the default or the only
 /// one.
 fn profile_label(row: &SessionSummary, rows: &HashMap<Key, Row>) -> Option<String> {
+    profile_named(Some(&row.profile), rows)
+}
+
+/// The label of the profile `id`, unless it is the default or the only one.
+fn profile_named(id: Option<&str>, rows: &HashMap<Key, Row>) -> Option<String> {
     let Some(Row::Daemon(daemon)) = rows.get(&Key::Daemon {}) else {
         return None;
     };
     if daemon.profiles.len() < 2 {
         return None;
     }
-    let profile = daemon.profiles.iter().find(|p| p.id == row.profile)?;
+    let profile = daemon.profiles.iter().find(|p| Some(p.id.as_str()) == id)?;
     (!profile.default).then(|| profile.label.clone())
 }
 

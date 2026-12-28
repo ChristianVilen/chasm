@@ -283,6 +283,7 @@ impl ChatView {
         let (id, note_id, image, glyph) = match disclosure {
             Disclosure::Layout(image) => ("layout", "layout-note", image, Icon::Region),
             Disclosure::Callouts(image) => ("callouts", "callouts-note", image, Icon::Pencil),
+            Disclosure::Earlier => unreachable!("no note has it"),
         };
         let open = self.disclosed.contains(&(key.clone(), disclosure));
         let toggled = key.clone();

@@ -33,12 +33,12 @@ impl Shell {
             None => None,
         };
         if let Some(loose) = self.loose.and(self.leaf_in_view()) {
-            let binding = match loose {
-                Selection::Terminal(terminal) => Binding::Terminal { terminal },
-                Selection::Agent(session) => Binding::Agent { session },
+            let title = match loose {
+                Selection::Automation { .. } => Some("this automation".to_owned()),
+                _ => title(loose.binding().as_ref()),
             };
             return prefix::Here {
-                title: title(Some(&binding)),
+                title,
                 panes: 1,
                 window: None,
                 closes: loose.terminal().is_some(),

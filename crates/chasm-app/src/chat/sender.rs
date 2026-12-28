@@ -4,7 +4,7 @@
 
 use std::collections::HashMap;
 
-use chasm_model::{ChasmSource, PromptSource, SessionId};
+use chasm_model::{ChasmSource, EarlierRun, PromptSource, SessionId};
 use chasm_protocol::{Key, Row};
 
 use super::agent_report::AgentReport;
@@ -60,7 +60,7 @@ pub(crate) enum Sender {
 /// header that says the same.
 pub(crate) fn of<'a>(
     text: &'a str,
-    source: Option<&PromptSource>,
+    source: Option<&'a PromptSource>,
     name: impl FnOnce(SessionId) -> String,
 ) -> (Sender, &'a str) {
     match source {
@@ -78,11 +78,35 @@ pub(crate) fn of<'a>(
             }
             let body = match why {
                 ChasmSource::Heartbeat { .. } => super::heartbeats::wake_parts(text).1,
+                ChasmSource::Automation { prompt, .. } => prompt,
                 _ => text,
             };
             (Sender::Chasm(reason(why, name)), body)
         }
     }
+}
+
+/// The runs before that a run's agent was told of, a line each: when, for
+/// one told by itself, and how it ended.
+pub(crate) fn earlier(runs: &[EarlierRun], now_ms: i64) -> Vec<(Option<String>, String)> {
+    (runs.iter())
+        .map(|run| match run {
+            EarlierRun::Quiet { count: 1 } => (None, "1 run with nothing to tell".to_owned()),
+            EarlierRun::Quiet { count } => (None, format!("{count} runs with nothing to tell")),
+            EarlierRun::Told {
+                at_ms, how, text, ..
+            } => {
+                let what = match (how.as_str(), text.as_str()) {
+                    ("attention" | "quiet", text) if !text.is_empty() => text.to_owned(),
+                    ("unable", text) => format!("Couldn't check: {text}"),
+                    (how, "") => crate::fmt::capitalised(how),
+                    (how, text) => format!("{}: {text}", crate::fmt::capitalised(how)),
+                };
+                let at = crate::sidebar::automations::when_title(*at_ms, now_ms);
+                (Some(at), what)
+            }
+        })
+        .collect()
 }
 
 #[cfg(test)]
@@ -94,6 +118,7 @@ mod tests {
     }
 
     fn read(text: &str, source: Option<PromptSource>) -> (Sender, &str) {
+        let source = Box::leak(Box::new(source));
         of(text, source.as_ref(), |_| "Plan the release".to_owned())
     }
 

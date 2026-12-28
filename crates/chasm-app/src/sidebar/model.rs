@@ -11,14 +11,14 @@ use std::rc::Rc;
 
 use chasm_model::{ActionId, ApprovalMode, Harness, RunSeq, SessionId, TerminalId};
 use chasm_protocol::{
-    AttentionRank, DaemonPhase, DiffStat, Disposition, EffectiveAttention, HarnessRow, ProfileRow,
-    ProjectId, ProjectKind, PullRequest, Row, RunStop, SessionRole, SessionStatus, SessionSummary,
-    SubagentSummary, TerminalKind, TerminalLifecycle, TerminalRow, TurnClock, UsageLimit,
-    WorktreeOpRow, WorktreeRef, WorktreeRow,
+    AttentionRank, AutomationRow, DaemonPhase, DiffStat, Disposition, EffectiveAttention,
+    HarnessRow, ProfileRow, ProjectId, ProjectKind, PullRequest, Row, RunStop, SessionRole,
+    SessionStatus, SessionSummary, SubagentSummary, TerminalKind, TerminalLifecycle, TerminalRow,
+    TurnClock, UsageLimit, WorktreeOpRow, WorktreeRef, WorktreeRow,
 };
 
 use crate::paths::basename;
-use crate::workspace::Selection;
+use crate::workspace::{AutomationKey, RunKey, Selection};
 
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct SidebarModel {
@@ -47,6 +47,10 @@ pub struct SidebarModel {
     /// list has them, as they show only beside their parents and under
     /// their automations.
     pub unlisted: Vec<AgentRow>,
+    /// Oldest first.
+    pub automations: Vec<AutomationRow>,
+    /// It is a server's that isn't connected, as last known.
+    pub away: bool,
     pub daemon: Option<DaemonPhase>,
     /// Whether chasmd can start each harness's agents, in the profile shown.
     pub harnesses: Vec<HarnessRow>,
@@ -513,6 +517,8 @@ pub struct AgentRow {
     /// When it was last active, background work included.
     pub last_activity_ms: i64,
     pub role: SessionRole,
+    /// The automation's run it is the chat of.
+    pub run_of: Option<(AutomationKey, RunKey)>,
     /// The agent that started it, when one did; it may be gone since.
     pub parent: Option<SessionId>,
     /// The model chosen for its lead, if one was.
@@ -554,7 +560,7 @@ pub(super) fn agent_title(s: &SessionSummary) -> String {
 }
 
 impl AgentRow {
-    pub(super) fn new(s: &SessionSummary) -> Self {
+    pub(crate) fn new(s: &SessionSummary) -> Self {
         Self {
             id: s.id,
             harness: s.harness,
@@ -595,6 +601,8 @@ impl AgentRow {
             changed_ms: s.changed_ms,
             last_activity_ms: s.last_activity_ms,
             role: s.role,
+            run_of: (s.run_of.as_ref())
+                .and_then(|of| Some((AutomationKey::of(&of.automation)?, RunKey::of(&of.run)?))),
             parent: s.parent,
             model: s.model.clone(),
             subagents: s.subagents.clone(),
@@ -618,20 +626,17 @@ impl AgentRow {
     /// Whether a prompt on its way has it at work, past what it says of an
     /// earlier turn: only what it still asks of the user stands.
     pub fn works_on_prompt(&self) -> bool {
-        let asks = || {
-            use chasm_protocol::AttentionReason;
-            self.needs_attention()
-                && (self.effective.as_ref()).is_some_and(|e| {
-                    matches!(
-                        e.reason,
-                        AttentionReason::Approval { .. }
-                            | AttentionReason::Secret {}
-                            | AttentionReason::Question {}
-                            | AttentionReason::UnsupportedRequest { .. }
-                    )
-                })
-        };
-        self.underway && !asks()
+        self.underway && !self.asks_the_user()
+    }
+
+    /// Whether it shows as at work.
+    pub fn works(&self) -> bool {
+        super::agent_glyph_tone(Some(self)).0 == crate::icons::Icon::StatusRunning
+    }
+
+    /// Whether its agent waits for an answer: an approval, a question.
+    pub fn asks_the_user(&self) -> bool {
+        self.needs_attention() && (self.effective.as_ref()).is_some_and(|e| e.reason.is_request())
     }
 
     /// Whether its session waits on the user, in the Index's word, and
@@ -759,8 +764,10 @@ impl SidebarModel {
         let mut harnesses = Vec::new();
         let mut profiles = Vec::new();
         let mut setups = Vec::new();
+        let mut automations = Vec::new();
         for row in rows {
             match row {
+                Row::Automation(a) => automations.push((**a).clone()),
                 Row::WorktreeOp(op) => {
                     if op.kind != chasm_protocol::WorktreeOpKind::Remove {
                         setups.push((**op).clone());
@@ -809,6 +816,7 @@ impl SidebarModel {
             }
         }
         setups.sort_by_key(|op| (op.started_ms, op.id));
+        automations.sort_by(|a, b| a.id.cmp(&b.id));
         for w in worktrees {
             if let Some(project) = projects.get_mut(&w.project) {
                 let folder = project.kind.is_folder();
@@ -974,6 +982,8 @@ impl SidebarModel {
             command_popups,
             archived: reuse.cloned().unwrap_or_else(|| Archived::new(archived)),
             unlisted,
+            automations,
+            away: false,
             daemon,
             harnesses,
             profiles,
@@ -1113,6 +1123,11 @@ impl SidebarModel {
                 Archived::new(self.archived.iter().filter(mine).cloned().collect())
             },
             unlisted: self.unlisted.iter().filter(mine).cloned().collect(),
+            automations: (self.automations.iter())
+                .filter(|a| a.profile.as_deref().is_none_or(|id| id == active))
+                .cloned()
+                .collect(),
+            away: self.away,
             daemon: self.daemon.clone(),
             harnesses: self
                 .profile(active)
@@ -1139,15 +1154,63 @@ impl SidebarModel {
     /// The project of `selection`: an agent's, a shell's worktree's.
     pub fn project_of(&self, selection: Selection) -> Option<&ProjectId> {
         match selection {
-            Selection::Agent(id) => self.agent(id)?.project.as_ref(),
+            Selection::Agent(id) => {
+                let agent = self.agent(id)?;
+                // The folder of a run whose worktree is gone is in none.
+                let run_of = || Some(&self.automation(agent.run_of?.0)?.project);
+                agent.project.as_ref().or_else(run_of)
+            }
             Selection::Terminal(id) => Some(&self.shell(id)?.worktree.project),
+            Selection::Automation { id, .. } => Some(&self.automation(id)?.project),
         }
+    }
+
+    pub fn automation(&self, id: AutomationKey) -> Option<&AutomationRow> {
+        let id = id.id();
+        self.automations.iter().find(|a| a.id == id)
+    }
+
+    /// The chat of a run of `id` that waits for the user, the newest first.
+    pub fn asking_run(&self, id: AutomationKey) -> Option<&AgentRow> {
+        (self.unlisted.iter().rev())
+            .find(|a| a.run_of.is_some_and(|(of, _)| of == id) && a.asks_the_user())
+    }
+
+    /// The chat of a run of `row` that is over whose agent works on a reply
+    /// of the user's, or else that did and wasn't looked at since: the
+    /// newest.
+    pub fn replying_run(&self, row: &AutomationRow) -> Option<&AgentRow> {
+        // Nothing goes on there as far as is known, nor can be opened.
+        if self.away {
+            return None;
+        }
+        let id = AutomationKey::of(&row.id)?;
+        let going = (row.latest.as_ref()).filter(|run| run.outcome.is_none());
+        let going = going.and_then(|run| RunKey::of(&run.id));
+        let over =
+            |a: &&AgentRow| (a.run_of).is_some_and(|(of, run)| of == id && Some(run) != going);
+        let all = || self.unlisted.iter().rev().filter(over);
+        (all().find(|a| a.works()))
+            .or_else(|| all().find(|a| a.needs_attention() && !a.asks_the_user()))
+    }
+
+    /// `selection`, or for the chat of an automation's run, that run in its
+    /// automation, which is where it shows.
+    pub fn shown_as(&self, selection: Selection) -> Selection {
+        (selection.agent())
+            .and_then(|id| self.agent(id)?.run_of)
+            .filter(|(id, _)| self.automation(*id).is_some())
+            .map_or(selection, |(id, run)| Selection::Automation {
+                id,
+                run: Some(run),
+            })
     }
 
     /// The profile whose rows hold `selection`: an agent's own, a shell's
     /// project's. `None` when no profile is known for it.
     pub fn profile_of(&self, selection: Selection) -> Option<&str> {
         match selection {
+            Selection::Automation { id, .. } => self.automation(id)?.profile.as_deref(),
             Selection::Agent(id) => {
                 Some(self.agent(id)?.profile.as_str()).filter(|p| !p.is_empty())
             }
@@ -1169,14 +1232,18 @@ impl SidebarModel {
         project.profile.as_deref()
     }
 
-    /// Profile `id`'s agents that wait on the user, as the Dock counts
-    /// them, and its agents not archived.
+    /// Profile `id`'s agents and automations' runs that wait on the user,
+    /// and its agents not archived.
     pub fn counts(&self, id: &str) -> (usize, usize) {
         let agents = || self.agents().filter(|a| a.profile == id);
         let needs = agents()
             .filter(|a| a.disposition.is_none() && a.needs_you)
             .count();
-        (needs, agents().count())
+        let runs = (self.runs_counted())
+            .filter(|run| run.rank == AttentionRank::NeedsYou)
+            .filter(|run| run.automation.profile.as_deref().is_none_or(|p| p == id))
+            .count();
+        (needs + runs, agents().count())
     }
 
     /// Marks the agents a prompt has at work before the `Index` says so.
@@ -1296,18 +1363,28 @@ impl SidebarModel {
     }
 
     /// The worktree the selection works in, as a popup shell needs one: a
-    /// shell's own, fixed when it was created, or the listed worktree an
-    /// agent's cwd is in, ended or not. None for an agent outside every
+    /// shell's own, fixed when it was created, the listed worktree an
+    /// agent's cwd is in, ended or not, or the main one of an automation's
+    /// project. None for an agent outside every
     /// listed worktree.
     pub fn selected_worktree(&self, selected: Option<Selection>) -> Option<WorktreeRef> {
         let selected = selected?;
         if let Selection::Agent(id) = selected {
             return self.agent(id)?.worktree.clone();
         }
+        if let Selection::Automation { .. } = selected {
+            let project = self.project_of(selected)?;
+            let project = self.projects.iter().find(|p| p.id == *project)?;
+            let main = project.worktrees.iter().find(|w| w.main)?;
+            return Some(WorktreeRef {
+                project: project.id.clone(),
+                path: main.path.clone(),
+            });
+        }
         self.projects.iter().find_map(|p| {
             let w = p.worktrees.iter().find(|w| match selected {
                 Selection::Terminal(id) => w.shells.iter().any(|s| s.id == id),
-                Selection::Agent(_) => false,
+                Selection::Agent(_) | Selection::Automation { .. } => false,
             })?;
             Some(WorktreeRef {
                 project: p.id.clone(),
@@ -1317,9 +1394,10 @@ impl SidebarModel {
     }
 
     /// Where a new agent goes: the selected shell's worktree, the selected
-    /// agent's worktree or its own directory outside one, else the first
-    /// listed project's main worktree, else Home, which the empty state
-    /// offers, else none. `listed` says which projects the sidebar lists.
+    /// agent's worktree or its own directory outside one, else the main
+    /// worktree of the selected automation's project or the first listed
+    /// one, else Home, which the empty state offers, else none. `listed`
+    /// says which projects the sidebar lists.
     pub fn new_agent_target_in(
         &self,
         selected: Option<Selection>,
@@ -1342,6 +1420,8 @@ impl SidebarModel {
         if let Some(a) = selected
             .and_then(Selection::agent)
             .and_then(|id| self.agent(id))
+            // The folder of a run without its worktree is gone.
+            .filter(|a| a.run_of.is_none() || a.worktree.is_some())
         {
             return Some(Target {
                 project: a.project.clone(),
@@ -1351,7 +1431,9 @@ impl SidebarModel {
                     .map_or_else(|| a.cwd.clone(), |w| w.path.clone()),
             });
         }
-        let p = (self.projects.iter().find(|p| listed(p)))
+        let own = selected.and_then(|s| self.project_of(s));
+        let p = (self.projects.iter().find(|p| Some(&p.id) == own))
+            .or_else(|| self.projects.iter().find(|p| listed(p)))
             .or_else(|| self.projects.iter().find(|p| p.kind == ProjectKind::Home))?;
         Some(Target {
             project: Some(p.id.clone()),
@@ -1363,18 +1445,11 @@ impl SidebarModel {
         })
     }
 
-    /// The git project a new worktree goes in: the selected shell's or
-    /// agent's, else the first. A folder project has none.
+    /// The git project a new worktree goes in: the selected shell's,
+    /// agent's or automation's, else the first. A folder project has none.
     pub fn new_worktree_project(&self, selected: Option<Selection>) -> Option<&ProjectGroup> {
-        let shell_project = selected
-            .and_then(Selection::terminal)
-            .and_then(|id| self.shell(id))
-            .and_then(|s| self.projects.iter().find(|p| p.id == s.worktree.project));
-        shell_project
-            .or_else(|| {
-                let project = self.agent(selected?.agent()?)?.project.as_ref()?;
-                self.projects.iter().find(|p| p.id == *project)
-            })
+        let own = selected.and_then(|s| self.project_of(s));
+        (self.projects.iter().find(|p| Some(&p.id) == own))
             .filter(|p| p.kind.is_git())
             .or_else(|| self.projects.iter().find(|p| p.kind.is_git()))
     }
@@ -2075,74 +2150,49 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn side_chats_are_listed_nowhere_but_are_found() {
-        let side_chat = |n: u8, cwd: &str, project: Option<&str>, archived: bool| {
-            let mut row = session(n, cwd, project, SessionStatus::Working {});
-            if let Row::Session(s) = &mut row {
-                s.role = SessionRole::SideChat { of: id(1) };
-                s.disposition = archived.then_some(Disposition::Archived { since_ms: 0 });
+    fn side_chats_and_automation_runs_are_listed_nowhere_but_are_found() {
+        for role in [
+            SessionRole::SideChat { of: id(1) },
+            SessionRole::AutomationRun {},
+        ] {
+            let side = matches!(role, SessionRole::SideChat { .. });
+            let unlisted = |n: u8, cwd: &str, project: Option<&str>, archived: bool| {
+                let mut row = session(n, cwd, project, SessionStatus::Working {});
+                if let Row::Session(s) = &mut row {
+                    s.role = role;
+                    if !side {
+                        s.title = Some("Nightly check".into());
+                    }
+                    s.disposition = archived.then_some(Disposition::Archived { since_ms: 0 });
+                }
+                row
+            };
+            let rows = vec![
+                project("p1", "alpha", "/a"),
+                worktree("p1", "/a", Some("main"), true),
+                session(1, "/a", Some("p1"), SessionStatus::Idle {}),
+                unlisted(2, "/a", Some("p1"), false),
+                unlisted(3, "/elsewhere", None, false),
+                unlisted(4, "/a", Some("p1"), true),
+            ];
+            let model = SidebarModel::build(&rows);
+            for scoped in [&model, &model.scoped("")] {
+                let listed: Vec<_> = (scoped.agents().chain(&scoped.archived))
+                    .map(|a| a.id)
+                    .collect();
+                assert_eq!(listed, [id(1)], "only the parent is listed");
+                assert_eq!(scoped.counts("").1, 1);
+                for n in [2, 3, 4] {
+                    let found = scoped.agent(id(n)).expect("found, also when archived");
+                    assert_eq!(found.role, role);
+                    let title = if side { SIDE_CHAT } else { "Nightly check" };
+                    assert_eq!(found.title, title);
+                }
+                let open: Vec<_> = scoped.side_chats_of(id(1)).map(|a| a.id).collect();
+                let of_parent = if side { vec![id(2), id(3)] } else { vec![] };
+                assert_eq!(open, of_parent, "the parent's, archived aside");
+                assert!(scoped.side_chats_of(id(2)).next().is_none());
             }
-            row
-        };
-        let rows = vec![
-            project("p1", "alpha", "/a"),
-            worktree("p1", "/a", Some("main"), true),
-            session(1, "/a", Some("p1"), SessionStatus::Idle {}),
-            side_chat(2, "/a", Some("p1"), false),
-            side_chat(3, "/elsewhere", None, false),
-            side_chat(4, "/a", Some("p1"), true),
-        ];
-        let model = SidebarModel::build(&rows);
-        let listed: Vec<_> = model
-            .agents()
-            .chain(&model.archived)
-            .map(|a| a.id)
-            .collect();
-        assert_eq!(listed, [id(1)], "only the parent is listed");
-        for scoped in [&model, &model.scoped("")] {
-            let found = scoped.agent(id(2)).expect("a side chat is found");
-            assert_eq!(found.role, SessionRole::SideChat { of: id(1) });
-            assert_eq!(found.title, SIDE_CHAT);
-            assert!(scoped.agent(id(3)).is_some());
-            assert!(scoped.agent(id(4)).is_some(), "archived too");
-            let open: Vec<_> = scoped.side_chats_of(id(1)).map(|a| a.id).collect();
-            assert_eq!(open, [id(2), id(3)], "the parent's, archived aside");
-            assert!(scoped.side_chats_of(id(2)).next().is_none());
-        }
-    }
-
-    #[test]
-    fn automation_runs_are_in_no_list_or_count_but_are_found() {
-        let run = |n: u8, cwd: &str, project: Option<&str>, archived: bool| {
-            let mut row = session(n, cwd, project, SessionStatus::Working {});
-            if let Row::Session(s) = &mut row {
-                s.role = SessionRole::AutomationRun {};
-                s.title = Some("Nightly check".into());
-                s.disposition = archived.then_some(Disposition::Archived { since_ms: 0 });
-            }
-            row
-        };
-        let rows = vec![
-            project("p1", "alpha", "/a"),
-            worktree("p1", "/a", Some("main"), true),
-            session(1, "/a", Some("p1"), SessionStatus::Idle {}),
-            run(2, "/a", Some("p1"), false),
-            run(3, "/elsewhere", None, false),
-            run(4, "/a", Some("p1"), true),
-        ];
-        let model = SidebarModel::build(&rows);
-        for scoped in [&model, &model.scoped("")] {
-            let listed: Vec<_> = (scoped.agents().chain(&scoped.archived))
-                .map(|a| a.id)
-                .collect();
-            assert_eq!(listed, [id(1)]);
-            assert_eq!(scoped.counts("").1, 1);
-            for n in [2, 3, 4] {
-                let found = scoped.agent(id(n)).expect("a run is found");
-                assert_eq!(found.role, SessionRole::AutomationRun {});
-                assert_eq!(found.title, "Nightly check");
-            }
-            assert!(scoped.side_chats_of(id(1)).next().is_none());
         }
     }
 

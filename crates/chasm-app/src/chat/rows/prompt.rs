@@ -54,10 +54,7 @@ impl ChatView {
         if let Some(report) = AgentReport::folding(text, source) {
             return self.report_card(key, &item.id, &report, actions, open, ix, cx);
         }
-        let sender = source.map(|source| match source {
-            chasm_model::PromptSource::Agent { session, .. } => Sender::Agent(*session),
-            chasm_model::PromptSource::Chasm { reason } => Sender::Chasm(reason.clone()),
-        });
+        let sender = source.map(Sender::of);
         self.user(
             key,
             text,
@@ -181,6 +178,9 @@ impl ChatView {
                 let (head, body, foot) = crate::chat::heartbeats::wake_parts(text);
                 (Some(head), body, foot)
             }
+            Some(Sender::Chasm(chasm_model::ChasmSource::Automation { prompt, .. })) => {
+                (None, prompt.as_str(), None)
+            }
             // The sender's label says who sent it, which the header the
             // agent got with it says again.
             Some(Sender::Agent(_)) => (None, chasm_model::without_agent_header(text), None),
@@ -249,7 +249,8 @@ impl ChatView {
                     } else {
                         format!("Show more · {lines} lines")
                     })
-            }));
+            }))
+            .children(self.earlier_runs(key, &from, cx));
         // The actions go in the room beside the bubble, by its last line.
         let bubble = (!full.is_empty()).then(|| {
             div()
@@ -283,7 +284,7 @@ impl ChatView {
                     }
                     chasm_model::ChasmSource::Moved { .. } => Icon::Branch,
                     chasm_model::ChasmSource::Watch {} => Icon::Search,
-                    chasm_model::ChasmSource::Automation { .. } => Icon::Loop,
+                    chasm_model::ChasmSource::Automation { .. } => Icon::Automation,
                     chasm_model::ChasmSource::Device {} => Icon::Device,
                 };
                 let label = match &reason {
@@ -404,6 +405,77 @@ impl ChatView {
         }
     }
 
+    /// The line in the first prompt of an automation's run, `from` it, that
+    /// opens to the earlier results the agent was told with it.
+    fn earlier_runs(
+        &self,
+        key: &RowKey,
+        from: &Option<Sender>,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
+        let Some(Sender::Chasm(chasm_model::ChasmSource::Automation { earlier, .. })) = from else {
+            return None;
+        };
+        if earlier.is_empty() {
+            return None;
+        }
+        let open = (self.disclosed).contains(&(key.clone(), super::Disclosure::Earlier));
+        let toggled = key.clone();
+        let now = crate::sidebar::now_ms();
+        let list = open.then(|| {
+            div()
+                .debug_selector(|| "earlier-runs-list".to_owned())
+                .flex()
+                .flex_col()
+                .gap(style::space::S4)
+                .children(sender::earlier(earlier, now).into_iter().map(|(at, what)| {
+                    div()
+                        .flex()
+                        .gap(style::space::S8)
+                        .children(at.map(|at| {
+                            div()
+                                .flex_none()
+                                .text_color(style::faint())
+                                .child(SharedString::from(at))
+                        }))
+                        .child(div().min_w_0().child(SharedString::from(what)))
+                }))
+        });
+        let line = div()
+            .id("earlier-runs")
+            .debug_selector(|| "earlier-runs".to_owned())
+            .relative()
+            .children(crate::dev_control::maybe_target(|| "earlier-runs"))
+            .flex()
+            .items_center()
+            .gap(style::space::S4)
+            .cursor_pointer()
+            .hover(|s| s.text_color(style::text()))
+            .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                if !this.dragged(cx) {
+                    this.toggle_disclosure(toggled.clone(), super::Disclosure::Earlier, cx)
+                }
+            }))
+            .child(ui::chevron(open, style::icon::I12))
+            .child("Also told how earlier runs ended");
+        Some(
+            div()
+                .mt(style::space::S8)
+                .pt(style::space::S6)
+                .border_t_1()
+                .border_dashed()
+                .border_color(style::border())
+                .flex()
+                .flex_col()
+                .gap(style::space::S6)
+                .ty(style::ty::CAPTION)
+                .text_color(style::muted())
+                .child(line)
+                .children(list)
+                .into_any_element(),
+        )
+    }
+
     /// The card of report `report` chasm sent on another agent, on row
     /// `key` as row `ix`: a header that says who and what happened, then
     /// the gist of what it says, or with `open`, all of it, selectable as
@@ -512,7 +584,12 @@ impl ChatView {
     }
 
     /// `text` as a prompt's markup, in row `ix`.
-    fn prompt_doc(&mut self, ix: usize, text: &str, cx: &mut Context<Self>) -> AnyElement {
+    pub(in crate::chat) fn prompt_doc(
+        &mut self,
+        ix: usize,
+        text: &str,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
         let doc = self.prompt_docs.get(text);
         let decorations = self.prompt_decorations(&doc, cx);
         chasm_markup_view::render_decorated(
@@ -865,13 +942,13 @@ impl ChatView {
     }
 }
 
-/// The text of a prompt from `source` its bubble draws: a heartbeat's
-/// own words, an agent's without the header that names it, as the
+/// The text of a prompt from `source` its bubble draws: a heartbeat's and
+/// an automation's own words, an agent's without the header that names it, as the
 /// bubble's label does, and a folding report's without the header its
 /// card's says again.
 pub(in crate::chat) fn bubble_text<'a>(
     text: &'a str,
-    source: Option<&chasm_model::PromptSource>,
+    source: Option<&'a chasm_model::PromptSource>,
 ) -> &'a str {
     if let Some(report) = AgentReport::folding(text, source) {
         return report.body;
@@ -880,6 +957,9 @@ pub(in crate::chat) fn bubble_text<'a>(
         Some(chasm_model::PromptSource::Chasm {
             reason: chasm_model::ChasmSource::Heartbeat { .. },
         }) => crate::chat::heartbeats::wake_parts(text).1,
+        Some(chasm_model::PromptSource::Chasm {
+            reason: chasm_model::ChasmSource::Automation { prompt, .. },
+        }) => prompt,
         Some(chasm_model::PromptSource::Agent { .. }) => chasm_model::without_agent_header(text),
         _ => text,
     }
@@ -907,6 +987,15 @@ pub(in crate::chat) enum Sender {
     Agent(chasm_model::SessionId),
     /// Chasm itself, for this reason.
     Chasm(chasm_model::ChasmSource),
+}
+
+impl Sender {
+    pub(in crate::chat::rows) fn of(source: &chasm_model::PromptSource) -> Self {
+        match source {
+            chasm_model::PromptSource::Agent { session, .. } => Self::Agent(*session),
+            chasm_model::PromptSource::Chasm { reason } => Self::Chasm(reason.clone()),
+        }
+    }
 }
 
 /// How a prompt's bubble stands out from the user's own.
@@ -947,10 +1036,15 @@ pub(crate) fn prompt_bubble(kind: Bubble) -> Div {
 /// What a prompt too long to show whole shows while folded.
 /// It is the start of the text, so offsets in it are the text's.
 pub(crate) fn folded_prompt(text: &str) -> Option<String> {
-    if text.lines().count() <= USER_LINES {
+    fold_after(text, USER_LINES)
+}
+
+/// The first `lines` lines of `text`, if it has more.
+pub(crate) fn fold_after(text: &str, lines: usize) -> Option<String> {
+    if text.lines().count() <= lines {
         return None;
     }
-    let end = (text.match_indices('\n').nth(USER_LINES - 1)).map_or(text.len(), |(i, _)| i);
+    let end = (text.match_indices('\n').nth(lines - 1)).map_or(text.len(), |(i, _)| i);
     Some(text[..end].trim_end_matches('\r').to_owned())
 }
 

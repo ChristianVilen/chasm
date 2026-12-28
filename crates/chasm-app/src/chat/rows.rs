@@ -56,7 +56,9 @@ use tool::{card::*, input::*, title::*};
 pub(super) use frame::{DOT, centered, column, plain, row_gap, running_for, toggle, whole_secs};
 pub(crate) use frame::{ellipsis, fold_header};
 pub(crate) use notice::{context_row, context_text};
+use prompt::Sender;
 pub(super) use prompt::bubble_text;
+pub(super) use prompt::fold_after;
 pub(crate) use prompt::{Bubble, folded_prompt, prompt_bubble};
 pub(super) use request::always_option_label;
 pub(crate) use run::calls_sentence;
@@ -121,6 +123,24 @@ impl ChatView {
             .into_any_element()
     }
 
+    /// What stands in the place of messages that aren't in: at once if they
+    /// can't come, as their server is away, else only once they are slow. It
+    /// has the line's room from the start, as the list measures a row once.
+    fn pending_line(&self, scope: &ScopeId, cx: &App) -> AnyElement {
+        let hub = self.hub.read(cx);
+        let line = if hub.state().offline() && !hub.host().is_local() {
+            let hosts = crate::hosts::HostRegistry::try_global(cx);
+            let name = hosts.map_or("the server", |r| r.read(cx).host_display_name(hub.host()));
+            faint_line(format!("Messages show once {name} is connected")).into_any_element()
+        } else {
+            let line =
+                faint_line("Loading messages…").debug_selector(|| "loading-messages".to_owned());
+            let id = SharedString::from(format!("loading-messages-{scope:?}"));
+            chasm_ui::fade::after_loading_delay(id, line).into_any_element()
+        };
+        div().h(style::r(24.)).child(line).into_any_element()
+    }
+
     /// `row`, drawn as item `ix` of the list it is in: the transcript's,
     /// or the agent pane's while that draws.
     pub(super) fn render_row_of(
@@ -145,19 +165,15 @@ impl ChatView {
                 cx.defer_in(window, |this, _, cx| this.load_pane_older_in_view(cx));
                 faint_line("Loading earlier messages…").into_any_element()
             }
-            RowKey::Pending(_) => faint_line("Loading messages…")
-                .debug_selector(|| "loading-messages".to_owned())
-                .into_any_element(),
+            RowKey::Pending(scope) => self.pending_line(scope, cx),
             RowKey::Files(turn) => self.files_card(&row.key, *turn, &row.members, ix, cx),
             // Drawn in its prompt's row, or in the dock.
             RowKey::Skill(..) | RowKey::Unsent(_) => div().into_any_element(),
-            RowKey::Ci(_, text) => centered(
-                column()
-                    .ty(style::ty::CAPTION)
-                    .text_color(style::muted())
-                    .child(text.clone()),
-            )
-            .into_any_element(),
+            RowKey::Ci(_, text) => div()
+                .ty(style::ty::CAPTION)
+                .text_color(style::muted())
+                .child(text.clone())
+                .into_any_element(),
             RowKey::Finding(id) => {
                 // Drawn means measured or near the viewport; older cards
                 // page in once the oldest is in view.
@@ -167,6 +183,7 @@ impl ChatView {
                 self.finding_card(*id, cx)
             }
             RowKey::Watch(id) => self.watch_card(id, cx),
+            RowKey::Automation(id) => self.automation_card(*id, ix, cx),
             RowKey::Status => match self.status {
                 // The question's card says it waits on the user.
                 Some(super::model::Status::Waiting) if !self.asked_rows(cx).is_empty() => {
@@ -216,7 +233,7 @@ impl ChatView {
                         &row.key,
                         &p.text,
                         &p.attachments,
-                        None,
+                        p.source.as_ref().map(Sender::of),
                         None,
                         open,
                         None,

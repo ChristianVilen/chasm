@@ -36,6 +36,8 @@ pub enum RowKey {
     Finding(chasm_protocol::FindingId),
     /// The card of a watch that runs.
     Watch(chasm_protocol::WatchId),
+    /// The card of an automation made in the chat.
+    Automation(crate::workspace::AutomationKey),
     /// Where a scope's older items load, above its first shown row.
     Older(ScopeId),
     /// An item on its own row, or the first part of its text.
@@ -229,6 +231,20 @@ fn repeats_compaction_error(view: &TimelineView, row: &TimelineRow) -> bool {
         && before.next().is_none_or(|item| item.turn != prev.turn)
 }
 
+/// `row` is an error that nothing follows.
+fn is_last_error(view: &TimelineView, row: &TimelineRow) -> bool {
+    matches!(
+        &row.item.body,
+        ItemBody::Notice {
+            notice: Notice::Error { .. }
+        }
+    ) && view
+        .rows
+        .values()
+        .next_back()
+        .is_some_and(|last| last.item.id == row.item.id)
+}
+
 /// The shown rows of `turn` are changes to the agent's context alone, as
 /// a context command's are: a compaction or a reset.
 pub fn context_only(view: &TimelineView, turn: TurnId) -> bool {
@@ -261,6 +277,7 @@ pub struct ChatModel {
     seams: HashMap<ScopeId, (TimelinePos, BTreeSet<TimelinePos>)>,
     /// The turn running, whose files aren't listed yet.
     running: Option<TurnId>,
+    waits_out_limit: bool,
     /// Calls with live output in the projected scopes, including those
     /// tucked into a run while another call has its live row.
     pub(super) streaming_calls: HashMap<ItemId, ScopeId>,
@@ -322,6 +339,13 @@ impl ChatModel {
     pub fn typed_skill<'a>(&self, prompt: &'a str) -> Option<&'a str> {
         let word = prompt.split_whitespace().next()?;
         (prompt.starts_with(word) && self.skills.contains(word)).then_some(word)
+    }
+
+    /// Sets whether the agent waits out a usage limit and goes on by itself,
+    /// which the line over the composer says: the error it met isn't shown
+    /// meanwhile.
+    pub fn set_waits_out_limit(&mut self, waits: bool) {
+        self.waits_out_limit = waits;
     }
 
     pub fn set_running(&mut self, turn: Option<TurnId>) {
@@ -541,6 +565,7 @@ impl ChatModel {
                 || is_go_on(item)
                 || answers_plan(&plans, item)
                 || repeats_compaction_error(view, item)
+                || (main && self.waits_out_limit && is_last_error(view, item))
             {
                 continue;
             }
@@ -1187,6 +1212,14 @@ pub(super) fn watch_card(
         0,
         rehash(0, (loaded, paused)),
     );
+    row.gap = Gap::Normal;
+    row
+}
+
+/// The row of an automation's card, drawn again when what it is `drawn`
+/// from changes.
+pub(super) fn automation_card(id: crate::workspace::AutomationKey, drawn: impl Hash) -> Row {
+    let mut row = row(RowKey::Automation(id), 0, rehash(0, drawn));
     row.gap = Gap::Normal;
     row
 }

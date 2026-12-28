@@ -1,5 +1,5 @@
-//! ⌃F Space walks the active profile's sessions that need the user,
-//! including folded projects and detached agents.
+//! ⌃F Space walks the active profile's sessions and automations' runs that
+//! need the user, including folded projects and detached agents.
 //!
 //! The order is [`Key`]'s. A [`Cursor`] keeps the key of the session last
 //! jumped to, so the next press goes on from there even once that
@@ -8,18 +8,19 @@
 
 use std::cmp::Reverse;
 
-use chasm_model::SessionId;
 use chasm_protocol::AttentionRank;
 
+use super::attention::RunAttention;
 use super::model::AgentRow;
+use crate::workspace::Selection;
 
-/// A session's place in the order of what needs the user: those that
+/// A session's or run's place in the order of what needs the user: those that
 /// can't go on without the user, the longest waiting first, then unread
 /// turns, the newest first, then by ID.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Key {
-    NeedsYou(i64, SessionId),
-    Unread(Reverse<i64>, SessionId),
+    NeedsYou(i64, Selection),
+    Unread(Reverse<i64>, Selection),
 }
 
 impl Key {
@@ -29,15 +30,35 @@ impl Key {
             return None;
         }
         let cause = agent.effective.as_ref()?;
-        Some(match cause.rank {
-            AttentionRank::NeedsYou => Self::NeedsYou(cause.cause_ms, agent.id),
-            AttentionRank::FinishedUnread => Self::Unread(Reverse(cause.cause_ms), agent.id),
-        })
+        Some(Self::new(
+            cause.rank,
+            cause.cause_ms,
+            Selection::Agent(agent.id),
+        ))
     }
 
-    pub fn session(self) -> SessionId {
+    pub fn of_run(run: &RunAttention<'_>) -> Self {
+        Self::new(run.rank, run.at_ms, run.opens)
+    }
+
+    fn new(rank: AttentionRank, since_ms: i64, opens: Selection) -> Self {
+        match rank {
+            AttentionRank::NeedsYou => Self::NeedsYou(since_ms, opens),
+            AttentionRank::FinishedUnread => Self::Unread(Reverse(since_ms), opens),
+        }
+    }
+
+    pub fn rank(self) -> AttentionRank {
         match self {
-            Self::NeedsYou(_, id) | Self::Unread(_, id) => id,
+            Self::NeedsYou(..) => AttentionRank::NeedsYou,
+            Self::Unread(..) => AttentionRank::FinishedUnread,
+        }
+    }
+
+    /// The agent, or the run in its automation.
+    pub fn opens(self) -> Selection {
+        match self {
+            Self::NeedsYou(_, opens) | Self::Unread(_, opens) => opens,
         }
     }
 }
@@ -59,14 +80,14 @@ pub enum Step {
     /// Only the session shown, or on its way, needs the user.
     Stay,
     /// Show this session.
-    Go(SessionId),
+    Go(Selection),
 }
 
 /// Notes what is shown now: once the session jumped to shows, the jump
 /// has landed, and showing anything else after that ends the cursor.
-pub fn observe(cursor: &mut Option<Cursor>, shown: Option<SessionId>) {
+pub fn observe(cursor: &mut Option<Cursor>, shown: Option<Selection>) {
     if let Some(c) = cursor {
-        if shown == Some(c.at.session()) {
+        if shown == Some(c.at.opens()) {
             c.landed = true;
         } else if c.landed {
             *cursor = None;
@@ -85,25 +106,25 @@ pub fn refused(cursor: &mut Option<Cursor>) {
 /// One press of ⌃F Space with `shown`'s chat in view: the session
 /// after the cursor's, or after the shown one if there's no cursor,
 /// wrapping. A jump on its way counts as shown.
-pub fn step<'a>(
+pub fn step(
     cursor: &mut Option<Cursor>,
-    agents: impl IntoIterator<Item = &'a AgentRow>,
-    shown: Option<SessionId>,
+    keys: impl IntoIterator<Item = Key>,
+    shown: Option<Selection>,
 ) -> Step {
     observe(cursor, shown);
-    let mut keys: Vec<Key> = agents.into_iter().filter_map(Key::of).collect();
+    let mut keys: Vec<Key> = keys.into_iter().collect();
     keys.sort_unstable();
     if keys.is_empty() {
         *cursor = None;
         return Step::Empty;
     }
     let current = match cursor {
-        Some(c) if !c.landed => Some(c.at.session()),
+        Some(c) if !c.landed => Some(c.at.opens()),
         _ => shown,
     };
     let anchor = (cursor.map(|c| c.at))
-        .or_else(|| keys.iter().copied().find(|k| Some(k.session()) == current));
-    let other = |k: &&Key| Some(k.session()) != current;
+        .or_else(|| keys.iter().copied().find(|k| Some(k.opens()) == current));
+    let other = |k: &&Key| Some(k.opens()) != current;
     let next = anchor
         .and_then(|a| keys.iter().filter(other).find(|k| **k > a))
         .or_else(|| keys.iter().find(other));
@@ -114,14 +135,27 @@ pub fn step<'a>(
         at: next,
         landed: false,
     });
-    Step::Go(next.session())
+    Step::Go(next.opens())
 }
 
 #[cfg(test)]
 mod tests {
+    use chasm_model::SessionId;
     use chasm_protocol::{AttentionReason, Disposition, EffectiveAttention, SessionStatus};
 
     use super::*;
+
+    fn step<'a>(
+        cursor: &mut Option<Cursor>,
+        rows: impl IntoIterator<Item = &'a AgentRow>,
+        shown: Option<Selection>,
+    ) -> Step {
+        super::step(cursor, rows.into_iter().filter_map(Key::of), shown)
+    }
+
+    fn go(n: u16) -> Step {
+        Step::Go(Selection::Agent(sid(n)))
+    }
 
     fn sid(n: u16) -> SessionId {
         format!("01JEB6Q8Z3M4N5P6Q7R8S9T{n:03}").parse().unwrap()
@@ -167,6 +201,7 @@ mod tests {
             changed_ms: None,
             last_activity_ms: 0,
             role: Default::default(),
+            run_of: None,
             parent: None,
             model: None,
             subagents: Vec::new(),
@@ -181,19 +216,23 @@ mod tests {
         row(n, Some(AttentionRank::FinishedUnread), ms)
     }
 
-    fn agent(n: u16) -> Option<SessionId> {
-        Some(sid(n))
+    fn agent(n: u16) -> Option<Selection> {
+        Some(Selection::Agent(sid(n)))
     }
 
     /// Presses from `shown`, the jump showing each time, and returns
     /// where each press went.
-    fn presses(rows: &[AgentRow], mut shown: Option<SessionId>, n: usize) -> Vec<u16> {
+    fn presses(rows: &[AgentRow], mut shown: Option<Selection>, n: usize) -> Vec<u16> {
         let mut cursor = None;
         let mut went = Vec::new();
         for _ in 0..n {
             match step(&mut cursor, rows, shown) {
                 Step::Go(id) => {
-                    went.push(rows.iter().position(|r| r.id == id).unwrap() as u16);
+                    went.push(
+                        rows.iter()
+                            .position(|r| Selection::Agent(r.id) == id)
+                            .unwrap() as u16,
+                    );
                     shown = Some(id);
                     observe(&mut cursor, shown);
                 }
@@ -236,7 +275,7 @@ mod tests {
         assert_eq!(step(&mut None, &rows, None), Step::Empty);
         let rows = [rows[0].clone(), rows[1].clone(), unread(4, 5)];
         let mut cursor = None;
-        assert_eq!(step(&mut cursor, &rows, None), Step::Go(sid(4)));
+        assert_eq!(step(&mut cursor, &rows, None), go(4));
         observe(&mut cursor, agent(4));
         assert_eq!(step(&mut cursor, &rows, agent(4)), Step::Stay);
     }
@@ -245,7 +284,7 @@ mod tests {
     fn nothing_needing_you_clears_the_cursor() {
         let mut cursor = None;
         let rows = [urgent(1, 10), urgent(2, 20)];
-        assert_eq!(step(&mut cursor, &rows, None), Step::Go(sid(1)));
+        assert_eq!(step(&mut cursor, &rows, None), go(1));
         assert_eq!(step(&mut cursor, &[], agent(1)), Step::Empty);
         assert_eq!(cursor, None);
     }
@@ -253,10 +292,10 @@ mod tests {
     #[test]
     fn a_shown_session_goes_on_to_the_next() {
         let rows = [urgent(1, 10), urgent(2, 20), urgent(3, 30)];
-        assert_eq!(step(&mut None, &rows, agent(2)), Step::Go(sid(3)));
-        assert_eq!(step(&mut None, &rows, agent(3)), Step::Go(sid(1)));
+        assert_eq!(step(&mut None, &rows, agent(2)), go(3));
+        assert_eq!(step(&mut None, &rows, agent(3)), go(1));
         // A shown session that needs nothing starts from the top.
-        assert_eq!(step(&mut None, &rows, agent(9)), Step::Go(sid(1)));
+        assert_eq!(step(&mut None, &rows, agent(9)), go(1));
     }
 
     #[test]
@@ -264,7 +303,7 @@ mod tests {
         let rows = [urgent(1, 10)];
         let mut cursor = None;
         assert_eq!(step(&mut cursor, &rows, agent(1)), Step::Stay);
-        assert_eq!(step(&mut cursor, &rows, None), Step::Go(sid(1)));
+        assert_eq!(step(&mut cursor, &rows, None), go(1));
         // Pressed again before it shows: it's on its way.
         assert_eq!(step(&mut cursor, &rows, None), Step::Stay);
         assert_eq!(step(&mut cursor, &rows, agent(1)), Step::Stay);
@@ -274,51 +313,51 @@ mod tests {
     fn a_seen_turn_keeps_its_place() {
         let mut rows = vec![urgent(1, 10), unread(2, 500), unread(3, 400)];
         let mut cursor = None;
-        assert_eq!(step(&mut cursor, &rows, None), Step::Go(sid(1)));
+        assert_eq!(step(&mut cursor, &rows, None), go(1));
         observe(&mut cursor, agent(1));
-        assert_eq!(step(&mut cursor, &rows, agent(1)), Step::Go(sid(2)));
+        assert_eq!(step(&mut cursor, &rows, agent(1)), go(2));
         observe(&mut cursor, agent(2));
         // Seeing it clears its cause.
         rows[1] = row(2, None, 0);
-        assert_eq!(step(&mut cursor, &rows, agent(2)), Step::Go(sid(3)));
+        assert_eq!(step(&mut cursor, &rows, agent(2)), go(3));
     }
 
     #[test]
     fn a_cleared_or_vanished_next_is_skipped() {
         let rows = [urgent(1, 10), urgent(2, 20), urgent(3, 30)];
         let mut cursor = None;
-        assert_eq!(step(&mut cursor, &rows, agent(1)), Step::Go(sid(2)));
+        assert_eq!(step(&mut cursor, &rows, agent(1)), go(2));
         observe(&mut cursor, agent(2));
         // 2's request was answered, then 3 went away.
         let rows = [urgent(1, 10), row(2, None, 0)];
-        assert_eq!(step(&mut cursor, &rows, agent(2)), Step::Go(sid(1)));
+        assert_eq!(step(&mut cursor, &rows, agent(2)), go(1));
         let mut cursor = None;
         let rows = [urgent(1, 10), urgent(2, 20), urgent(3, 30)];
-        assert_eq!(step(&mut cursor, &rows, None), Step::Go(sid(1)));
+        assert_eq!(step(&mut cursor, &rows, None), go(1));
         observe(&mut cursor, agent(1));
         // 2 is gone altogether: the next is 3, not a restart.
         let rows = [urgent(1, 10), urgent(3, 30)];
-        assert_eq!(step(&mut cursor, &rows, agent(1)), Step::Go(sid(3)));
+        assert_eq!(step(&mut cursor, &rows, agent(1)), go(3));
     }
 
     #[test]
     fn presses_before_a_jump_shows_go_on() {
         let rows = [urgent(1, 10), urgent(2, 20), urgent(3, 30)];
         let mut cursor = None;
-        assert_eq!(step(&mut cursor, &rows, None), Step::Go(sid(1)));
+        assert_eq!(step(&mut cursor, &rows, None), go(1));
         // Neither jump has shown yet.
-        assert_eq!(step(&mut cursor, &rows, None), Step::Go(sid(2)));
+        assert_eq!(step(&mut cursor, &rows, None), go(2));
         observe(&mut cursor, agent(1));
-        assert_eq!(step(&mut cursor, &rows, agent(1)), Step::Go(sid(3)));
+        assert_eq!(step(&mut cursor, &rows, agent(1)), go(3));
     }
 
     #[test]
     fn a_refused_jump_is_tried_again() {
         let rows = [urgent(1, 10)];
         let mut cursor = None;
-        assert_eq!(step(&mut cursor, &rows, None), Step::Go(sid(1)));
+        assert_eq!(step(&mut cursor, &rows, None), go(1));
         refused(&mut cursor);
-        assert_eq!(step(&mut cursor, &rows, None), Step::Go(sid(1)));
+        assert_eq!(step(&mut cursor, &rows, None), go(1));
         // One that showed stays.
         observe(&mut cursor, agent(1));
         refused(&mut cursor);
@@ -329,26 +368,26 @@ mod tests {
     fn other_navigation_starts_over() {
         let rows = [unread(1, 30), unread(2, 20), unread(3, 10)];
         let mut cursor = None;
-        assert_eq!(step(&mut cursor, &rows, None), Step::Go(sid(1)));
+        assert_eq!(step(&mut cursor, &rows, None), go(1));
         observe(&mut cursor, agent(1));
         // Seen, then the user went elsewhere and back to where it began.
         let rows = [row(1, None, 0), unread(2, 20), unread(3, 10)];
         observe(&mut cursor, agent(3));
         observe(&mut cursor, None);
         assert_eq!(cursor, None);
-        assert_eq!(step(&mut cursor, &rows, agent(3)), Step::Go(sid(2)));
+        assert_eq!(step(&mut cursor, &rows, agent(3)), go(2));
     }
 
     #[test]
     fn a_shown_session_whose_cause_moved_is_passed_over() {
         let mut cursor = None;
         let rows = [urgent(1, 10), urgent(2, 20)];
-        assert_eq!(step(&mut cursor, &rows, None), Step::Go(sid(1)));
+        assert_eq!(step(&mut cursor, &rows, None), go(1));
         observe(&mut cursor, agent(1));
         // 1 answered, then asked again: its key is now after 2's.
         let rows = [urgent(1, 40), urgent(2, 20)];
-        assert_eq!(step(&mut cursor, &rows, agent(1)), Step::Go(sid(2)));
+        assert_eq!(step(&mut cursor, &rows, agent(1)), go(2));
         observe(&mut cursor, agent(2));
-        assert_eq!(step(&mut cursor, &rows, agent(2)), Step::Go(sid(1)));
+        assert_eq!(step(&mut cursor, &rows, agent(2)), go(1));
     }
 }

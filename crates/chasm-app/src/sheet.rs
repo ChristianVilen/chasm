@@ -130,7 +130,7 @@ pub(crate) fn block_with(
                 } else {
                     color
                 }))
-                .child(div().flex_1().child(SharedString::from(heading)))
+                .child(div().flex_1().min_w_0().child(SharedString::from(heading)))
                 .children(action),
         )
         .children(rows)

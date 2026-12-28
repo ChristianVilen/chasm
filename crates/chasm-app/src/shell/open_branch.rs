@@ -45,7 +45,7 @@ impl Shell {
             return;
         }
         let project = project.or_else(|| {
-            let in_view = self.selected_worktree().map(|w| w.project);
+            let in_view = self.selected_project().map(|p| p.id.clone());
             in_view.or_else(|| {
                 let first = self.model.new_worktree_project(self.leaf_in_view())?;
                 Some(first.id.clone())

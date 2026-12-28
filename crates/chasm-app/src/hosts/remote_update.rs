@@ -117,6 +117,10 @@ impl RemoteUpdate {
         self.in_flight.is_some()
     }
 
+    pub(super) fn skew(&self) -> Option<SkewKind> {
+        self.skew
+    }
+
     pub fn hint(&self) -> UpdateHint {
         let elsewhere = match self.skew {
             Some(SkewKind::DesktopOlder) => Some(UpdateHint::ThisApp),

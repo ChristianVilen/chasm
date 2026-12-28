@@ -1,7 +1,7 @@
 //! What is typed in the app and not with chasmd, kept on disk while the
 //! app starts itself again ([`crate::relaunch`]), and the answers of a
 //! chat that closes until its session's next one: the composers' unsaved
-//! drafts, actions chasmd hasn't acknowledged, answers being written to an
+//! drafts, changes to automations, actions chasmd hasn't acknowledged, answers being written to an
 //! agent's questions, and comments on a worktree's changes.
 //!
 //! [`FILE`] in the channel's data directory holds it, private to the user
@@ -31,6 +31,8 @@ use crate::actions::Actions;
 use crate::actions::draft::DraftMachine;
 use crate::changes::KeptComments;
 use crate::chat::KeptAnswers;
+use crate::hosts::HostId;
+use crate::shell::AutomationDraft;
 use crate::sync::SyncHub;
 
 /// The file, in the channel's data directory.
@@ -49,6 +51,24 @@ pub struct Unsaved {
     pub acts: Vec<(ActionId, Value)>,
     pub answers: Vec<(SessionId, KeptAnswers)>,
     pub comments: Option<KeptComments>,
+    /// Unsaved changes to automations, with the host of each. One that
+    /// another build wrote and this one can't read is left out.
+    #[serde(deserialize_with = "readable")]
+    pub automations: Vec<(String, AutomationDraft)>,
+}
+
+fn readable<'de, D: serde::Deserializer<'de>>(
+    from: D,
+) -> Result<Vec<(String, AutomationDraft)>, D::Error> {
+    let all = Vec::<(String, Value)>::deserialize(from)?;
+    let read = |(host, draft)| match serde_json::from_value(draft) {
+        Ok(draft) => Some((host, draft)),
+        Err(e) => {
+            eprintln!("chasm-app: unsaved changes to an automation can't be read: {e}");
+            None
+        }
+    };
+    Ok(all.into_iter().filter_map(read).collect())
 }
 
 impl Unsaved {
@@ -57,6 +77,7 @@ impl Unsaved {
             && self.acts.is_empty()
             && self.answers.is_empty()
             && self.comments.is_none()
+            && self.automations.is_empty()
     }
 }
 
@@ -164,6 +185,38 @@ pub fn take_comments(cx: &mut App) -> Option<KeptComments> {
     })
 }
 
+/// The changes to the automations of `host` left for the window, which has
+/// them from now on.
+pub fn take_automations(host: &HostId, cx: &mut App) -> Vec<AutomationDraft> {
+    let Some(kept) = global(cx) else {
+        return Vec::new();
+    };
+    kept.update(cx, |this, _| {
+        let host = host.to_string();
+        let (drafts, others) = std::mem::take(&mut this.left.automations)
+            .into_iter()
+            .partition::<Vec<_>, _>(|(of, _)| *of == host);
+        this.left.automations = others;
+        if !drafts.is_empty() {
+            this.rewrite();
+        }
+        drafts.into_iter().map(|(_, draft)| draft).collect()
+    })
+}
+
+/// Leaves `drafts`, unsaved changes to automations with the host of each, for
+/// the next window, in this process or another.
+pub fn leave_automations(drafts: Vec<(String, AutomationDraft)>, cx: &mut App) {
+    if let Some(kept) = global(cx).filter(|_| !drafts.is_empty()) {
+        kept.update(cx, |this, _| {
+            let left = &mut this.left.automations;
+            left.retain(|(_, d)| !drafts.iter().any(|(_, new)| new.id == d.id));
+            left.extend(drafts);
+            this.rewrite();
+        });
+    }
+}
+
 /// Whether the changes panel was open, with comments to take up.
 pub fn comments_were_open(cx: &App) -> bool {
     global(cx)
@@ -206,6 +259,13 @@ fn with_the_rest(mut views: Unsaved, kept: &Kept, cx: &App) -> Unsaved {
     let open: Vec<SessionId> = views.answers.iter().map(|(s, _)| *s).collect();
     let untaken = (kept.left.answers.iter()).filter(|(s, _)| !open.contains(s));
     views.answers.extend(untaken.cloned());
+    let open: Vec<_> = views
+        .automations
+        .iter()
+        .map(|(_, d)| d.id.clone())
+        .collect();
+    let untaken = (kept.left.automations.iter()).filter(|(_, d)| !open.contains(&d.id));
+    views.automations.extend(untaken.cloned());
     if views.comments.is_none() {
         views.comments = kept.left.comments.clone();
     }

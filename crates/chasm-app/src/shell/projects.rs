@@ -141,10 +141,12 @@ impl Shell {
         }
     }
 
-    /// The project of the selected worktree.
+    /// The project of the selected worktree, or of what is shown outside
+    /// every worktree: an automation's run whose worktree is gone.
     pub(super) fn selected_project(&self) -> Option<&crate::sidebar::model::ProjectGroup> {
-        let selected = self.selected_worktree()?;
-        (self.model.projects.iter()).find(|p| p.id == selected.project)
+        let worktree = self.selected_worktree().map(|w| w.project);
+        let selected = worktree.or_else(|| self.current_project())?;
+        (self.model.projects.iter()).find(|p| p.id == selected)
     }
 
     /// Mutes `project`'s banners and sounds, or unmutes them.

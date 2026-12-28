@@ -153,7 +153,7 @@ impl Shell {
                 let group = self.model.projects.iter().find(|p| p.id == *id)?;
                 let closing = self.closing(id, cx);
                 // Its heading shows, so focus on it is in effect.
-                let here = self.shown_worktree().is_some_and(|w| w.project == *id);
+                let here = self.project_in_view() == Some(id);
                 let focus = match () {
                     _ if here && self.folds.focused => menu::FocusItem::Unfocus,
                     _ if here || can_act => menu::FocusItem::Focus,
@@ -198,6 +198,20 @@ impl Shell {
             MenuTarget::Emoji(id) => {
                 let group = self.model.projects.iter().find(|p| p.id == *id)?;
                 Some(menu::emoji_menu(group, can_act))
+            }
+            MenuTarget::Automation(id) | MenuTarget::AutomationMore(id) => {
+                let row = self.model.automation(*id)?;
+                let offline = self.automations_offline(cx);
+                let items = match &menu.target {
+                    MenuTarget::Automation(_) => sidebar::automation_acts::menu,
+                    _ => sidebar::automation_acts::more_menu,
+                };
+                Some(items(
+                    *id,
+                    row,
+                    &self.model,
+                    offline.as_ref().map(|o| o.why.as_str()),
+                ))
             }
             MenuTarget::Icon(id) => {
                 let group = self.model.projects.iter().find(|p| p.id == *id)?;
@@ -485,6 +499,7 @@ impl Shell {
                                 this.open_menu_at(MenuTarget::Icon(project), at, cx);
                             }
                         }
+                        menu::Pick::Automation(id, act) => this.do_with_automation(id, act, cx),
                         menu::Pick::ChooseEmoji(project) => {
                             if let Some(at) = at {
                                 this.open_menu_at(MenuTarget::Emoji(project), at, cx);

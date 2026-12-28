@@ -26,7 +26,6 @@ use gpui::{
 use super::ChatView;
 use super::findings::runs;
 use super::heartbeats::{button, clock, until};
-use super::rows::{centered, column};
 use super::ui::{self, Tone};
 use crate::actions::Busy;
 use crate::icons::{Icon, icon};
@@ -667,7 +666,7 @@ impl ChatView {
             .child(head)
             .child(body)
             .child(foot);
-        centered(column().child(card)).into_any_element()
+        card.into_any_element()
     }
 
     /// The header's mark: how many watches run for this chat, which

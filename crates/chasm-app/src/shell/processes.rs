@@ -216,12 +216,12 @@ impl Shell {
 
     /// Tells chasmd what this window shows, which it doesn't remove on
     /// merge: the active tab's worktree and its panes' sessions and
-    /// terminals, and the worktree a removal sheet reviews; nothing while
-    /// the window is hidden.
+    /// terminals, or the run read instead of it, and the worktree a removal
+    /// sheet reviews; nothing while the window is hidden.
     pub(super) fn sync_showing(&mut self, cx: &mut Context<Self>) {
         let mut showing = chasm_client::Showing::default();
         if self.host_visible() {
-            if let Some(tab) = &self.tab {
+            if let Some(tab) = self.tab.as_ref().filter(|_| self.loose.is_none()) {
                 showing.worktrees.push(tab.worktree.clone());
                 for (_, binding) in tab.visible() {
                     match binding {
@@ -229,6 +229,10 @@ impl Shell {
                         Binding::Terminal { terminal } => showing.terminals.push(terminal),
                     }
                 }
+            }
+            if let Some(session) = self.loose.and_then(|at| self.run_chat(at)) {
+                showing.sessions.push(session);
+                showing.worktrees.extend(self.selected_worktree());
             }
             if let Some(worktree) = self.sheet_worktree(cx)
                 && !showing.worktrees.contains(&worktree)

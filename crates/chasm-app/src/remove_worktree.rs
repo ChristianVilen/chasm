@@ -981,7 +981,7 @@ impl RemoveWorktree {
                 style::muted(),
             ));
         }
-        let agents = inspection.agents.len();
+        let agents = inspection.agents.iter().filter(|a| !a.keeps_chat).count();
         if agents > 0 {
             c = c.child(note(
                 &format!(
