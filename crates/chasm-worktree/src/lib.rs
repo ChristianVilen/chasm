@@ -60,6 +60,7 @@ pub mod procs;
 pub mod publish;
 pub mod rebase;
 pub mod remove;
+mod repo_config;
 pub mod size;
 pub mod snapshot;
 pub mod transfer;

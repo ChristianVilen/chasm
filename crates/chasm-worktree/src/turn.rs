@@ -5,7 +5,8 @@
 //! waits for a second at most, and for the config's not at all: the one that
 //! comes second fails. `git worktree prune`, too, would forget a worktree
 //! another removal has moved and not yet unregistered. The short steps that
-//! do any of this take turns.
+//! do any of this take turns. Each write of the config also takes one of its
+//! own, as those outside a removal do (`repo_config`).
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};

@@ -11,6 +11,7 @@ use std::time::Instant;
 
 use chasm_catalog::Tools;
 
+use crate::repo_config::RepoConfig;
 use crate::{git, history, merge};
 
 /// A push, as it was seen.
@@ -161,8 +162,9 @@ pub fn push(
     if get("remote")?.is_some() && get("merge")?.is_some() {
         return Ok(false);
     }
-    git::run(tools, dir, ["config", &key("remote"), push.remote])?;
-    git::run(tools, dir, ["config", &key("merge"), &to])?;
+    let config = RepoConfig::lock(tools, dir)?;
+    config.set(&key("remote"), push.remote)?;
+    config.set(&key("merge"), &to)?;
     Ok(true)
 }
 

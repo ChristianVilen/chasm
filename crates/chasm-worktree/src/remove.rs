@@ -25,6 +25,7 @@ use crate::create;
 use crate::git;
 use crate::hooks::{self, StepCtx, StepError};
 use crate::inspect::{self, Inspection, Token};
+use crate::repo_config::RepoConfig;
 use crate::snapshot::{self, Snapshot};
 use crate::trash;
 use crate::turn;
@@ -494,11 +495,9 @@ impl RemovePlan {
                         ],
                     ) {
                         Ok(Some(_)) => {
-                            if let Err(e) = git::run(
-                                tools,
-                                &self.main_root,
-                                ["config", "--local", "--remove-section", &section],
-                            ) {
+                            if let Err(e) = RepoConfig::lock(tools, &self.main_root)
+                                .and_then(|config| config.remove_section(&section))
+                            {
                                 config_error = Some(e.into());
                             }
                         }
@@ -573,28 +572,9 @@ impl RemovePlan {
                 _ => not(e.into()),
             };
         }
-        // Its config, the record of its base among it, goes too.
-        let _ = git::run(
-            tools,
-            &self.main_root,
-            [
-                "config",
-                "--local",
-                "--remove-section",
-                &format!("branch.{name}"),
-            ],
-        );
-        let _ = git::run(
-            tools,
-            &self.main_root,
-            [
-                "config",
-                "--local",
-                "--unset-all",
-                &crate::create::push_upstream_key(&name),
-                &format!("^{}$", regex_escape(crate::create::PUSH_UPSTREAM)),
-            ],
-        );
+        // The branch is gone, whatever becomes of its config.
+        let _ = RepoConfig::lock(tools, &self.main_root)
+            .and_then(|config| crate::create::forget_branch(&config, &name));
         BranchOutcome::Deleted { name }
     }
 }

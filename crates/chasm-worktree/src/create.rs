@@ -40,6 +40,7 @@ use crate::fetch;
 use crate::git;
 use crate::hooks::{self, StepCtx, StepError};
 use crate::panes::PaneLayout;
+use crate::repo_config::{self, RepoConfig};
 
 /// How long [`CreatePlan::refresh_index`] may keep a worktree waiting.
 const REFRESH_TIMEOUT: Duration = Duration::from_secs(5);
@@ -1009,8 +1010,25 @@ impl CreatePlan {
             // Moves the branch's config, its recorded base included, with
             // it. A name git refuses, as one a branch's path is under or
             // one taken meanwhile, gives way to the next.
-            match git::run(tools, &self.main_root, ["branch", "-m", old, &name]) {
+            let config = RepoConfig::lock(tools, &self.main_root)?;
+            let rename =
+                |from: &str, to: &str| git::run(tools, &self.main_root, ["branch", "-m", from, to]);
+            match rename(old, &name) {
                 Ok(_) => return Ok(Ok(name)),
+                // The branch has its new name by then, its config the old.
+                Err(e) if repo_config::locked(&e) => {
+                    let sections = [old, &name].map(|b| format!("branch.{b}"));
+                    let Err(e) = config.rename_section(&sections[0], &sections[1]) else {
+                        return Ok(Ok(name));
+                    };
+                    // Without its base it would merge into the main branch.
+                    if let Err(back) = rename(&name, old)
+                        && !repo_config::locked(&back)
+                    {
+                        return Err(format!("{e}; renaming {name} back to {old}: {back}"));
+                    }
+                    return Ok(Err(format!("kept {old}: {e}")));
+                }
                 Err(e) => refused = e.into(),
             }
         }
@@ -1047,18 +1065,22 @@ impl CreatePlan {
             stand_in = format!("{PLACED_PREFIX}{}", self.handle);
             stand_in.as_str()
         };
-        let added = git::run_leased(
-            tools,
-            &self.main_root,
-            [
-                "worktree".as_ref(),
-                "add".as_ref(),
-                "--orphan".as_ref(),
-                "-b".as_ref(),
-                branch.as_ref(),
-                self.path.as_os_str(),
-            ],
-        );
+        // Where worktrees have relative paths, the first one says so in the
+        // config.
+        let added = RepoConfig::lock(tools, &self.main_root)?.retry(|| {
+            git::run_leased(
+                tools,
+                &self.main_root,
+                [
+                    "worktree".as_ref(),
+                    "add".as_ref(),
+                    "--orphan".as_ref(),
+                    "-b".as_ref(),
+                    branch.as_ref(),
+                    self.path.as_os_str(),
+                ],
+            )
+        });
         Ok(added.is_ok())
     }
 
@@ -1088,7 +1110,7 @@ impl CreatePlan {
             && let Some(head) = &w.head
             && self.as_made(tools, head)?
         {
-            git::run(tools, &self.main_root, ["branch", "-D", &self.branch])?;
+            delete_branch(tools, &self.main_root, &self.branch)?;
         }
         Ok(())
     }
@@ -1358,7 +1380,7 @@ impl CreatePlan {
         let at = git::commit(tools, root, &format!("refs/heads/{}", self.branch));
         if unused && matches!(at, Ok(Some(at)) if self.as_made(tools, &at) == Ok(true)) {
             // The step's own error is the one to show.
-            let _ = git::run(tools, root, ["branch", "-D", &self.branch]);
+            let _ = delete_branch(tools, root, &self.branch);
         }
     }
 
@@ -1455,21 +1477,18 @@ impl CreatePlan {
                 self.record_base(tools, base)?;
                 if let Some(parent) = &self.parent_branch {
                     let key = format!("branch.{}.chasm-parent-branch", self.branch);
-                    git::run(tools, &self.main_root, ["config", "--local", &key, parent])?;
+                    RepoConfig::lock(tools, &self.main_root)?.set(&key, parent)?;
                 }
                 Ok(())
             }
             Source::RemoteBranch { remote, head_ref } => {
                 let b = &self.branch;
-                for (key, value) in [
-                    (format!("branch.{b}.remote"), remote.clone()),
-                    (
-                        format!("branch.{b}.merge"),
-                        format!("refs/heads/{head_ref}"),
-                    ),
-                ] {
-                    git::run(tools, &self.main_root, ["config", "--local", &key, &value])?;
-                }
+                let config = RepoConfig::lock(tools, &self.main_root)?;
+                config.set(&format!("branch.{b}.remote"), remote)?;
+                config.set(
+                    &format!("branch.{b}.merge"),
+                    &format!("refs/heads/{head_ref}"),
+                )?;
                 Ok(())
             }
             Source::PullRequest {
@@ -1502,9 +1521,11 @@ impl CreatePlan {
                     }
                     config.push((push_upstream_key(b), PUSH_UPSTREAM.to_owned()));
                 }
+                let shared = RepoConfig::lock(tools, &self.main_root)?;
                 for (key, value) in config {
-                    git::run(tools, &self.main_root, ["config", "--local", &key, &value])?;
+                    shared.set(&key, &value)?;
                 }
+                drop(shared);
                 self.record_base(tools, &format!("{base_remote}/{base_ref}"))
             }
             Source::Existing
@@ -1532,20 +1553,26 @@ impl CreatePlan {
         let root = &self.main_root;
         if let Some(url) = url {
             let key = format!("remote.{remote}.url");
-            let have = || git::maybe(tools, root, ["config", "--local", "--get", &key]);
-            let mismatch = || StepError::failed(format!("remote {remote} isn't {url}"));
-            match have().map_err(StepError::failed)? {
+            // Another checkout of the same fork may be adding it.
+            let config = RepoConfig::lock(tools, root).map_err(StepError::failed)?;
+            let have = git::maybe(tools, root, ["config", "--local", "--get", &key]);
+            match have.map_err(StepError::failed)? {
                 None => {
                     (ctx.on_line)(&format!("git remote add {remote} {url}"));
-                    if let Err(e) = git::run(tools, root, ["remote", "add", remote, url]) {
-                        // Another checkout of the same fork may have added it.
-                        if have().ok().flatten().as_deref() != Some(url.as_str()) {
-                            return Err(StepError::failed(e));
-                        }
-                    }
+                    // What `git remote add` writes, its URL last: a remote
+                    // with one is whole, wherever this is cut short.
+                    config
+                        .set(
+                            &format!("remote.{remote}.fetch"),
+                            &format!("+refs/heads/*:refs/remotes/{remote}/*"),
+                        )
+                        .and_then(|()| config.set(&key, url))
+                        .map_err(StepError::failed)?;
                 }
                 Some(have) if have == *url => {}
-                Some(_) => return Err(mismatch()),
+                Some(_) => {
+                    return Err(StepError::failed(format!("remote {remote} isn't {url}")));
+                }
             }
         }
         let mut fetches = vec![(remote, vec![head_ref.as_str()])];
@@ -2129,15 +2156,29 @@ pub(crate) const WORKMUX_BASE_KEY: &str = "workmux-base";
 /// Records `base` as the base of `branch`, in the repository at `root`,
 /// clearing any strict parent-branch override.
 pub fn set_base(tools: &Tools, root: &Path, branch: &str, base: &str) -> Result<(), String> {
-    let key = format!("branch.{branch}.{BASE_KEY}");
-    git::run(tools, root, ["config", "--local", &key, base])?;
-    let parent_key = format!("branch.{branch}.chasm-parent-branch");
-    let _ = git::maybe(
-        tools,
-        root,
-        ["config", "--local", "--unset-all", &parent_key],
-    );
+    let config = RepoConfig::lock(tools, root)?;
+    config.set(&format!("branch.{branch}.{BASE_KEY}"), base)?;
+    // One left would still be merged into.
+    config.unset(&format!("branch.{branch}.chasm-parent-branch"), None)?;
     Ok(())
+}
+
+/// Deletes `branch`, whatever it has, and its config.
+fn delete_branch(tools: &Tools, root: &Path, branch: &str) -> Result<(), git::Error> {
+    let config = RepoConfig::lock(tools, root)?;
+    git::run(tools, root, ["branch", "-D", branch])?;
+    // git only warns where it couldn't change the config.
+    forget_branch(&config, branch)
+}
+
+/// Removes the config of `branch`, which is deleted, the record of its base
+/// among it: another branch of the name would take it for its own.
+pub(crate) fn forget_branch(config: &RepoConfig<'_>, branch: &str) -> Result<(), git::Error> {
+    config.remove_section(&format!("branch.{branch}"))?;
+    config.unset(
+        &push_upstream_key(branch),
+        Some(&format!("^{}$", PUSH_UPSTREAM.replace('.', "\\."))),
+    )
 }
 
 #[cfg(test)]

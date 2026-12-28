@@ -18,7 +18,7 @@ use chasm_worktree::inspect::{self, Upstream};
 use chasm_worktree::land::{self, LandRequest, Landed};
 use chasm_worktree::remove::{self, BranchOutcome, RemoveError};
 use chasm_worktree::snapshot::{self, EXPIRY_MS};
-use chasm_worktree::{CreatePlan, CreateRequest, FailKind, StepCtx, create, list};
+use chasm_worktree::{CreatePlan, CreateRequest, FailKind, Source, Step, StepCtx, create, list};
 
 mod support;
 use support::{link_script, real_git};
@@ -3540,6 +3540,103 @@ fn worktrees_made_at_once_share_the_fetch_of_their_base() {
             });
         }
     });
+}
+
+/// Has another process hold the config's lock, for `long` if given.
+fn config_locked<T>(sb: &Sandbox, long: Option<Duration>, meanwhile: impl FnOnce() -> T) -> T {
+    let lock = sb.root.join(".git/config.lock");
+    fs::write(&lock, "").unwrap();
+    std::thread::scope(|s| {
+        if let Some(long) = long {
+            let lock = &lock;
+            s.spawn(move || {
+                std::thread::sleep(long);
+                fs::remove_file(lock).unwrap();
+            });
+        }
+        meanwhile()
+    })
+}
+
+#[test]
+fn a_branch_renamed_while_the_config_is_locked_keeps_its_base() {
+    let sb = Sandbox::new("");
+    let mut plan = plan_named(&sb, "wt-temp", None).unwrap();
+    sb.create(&plan, 0).1.unwrap();
+    let state = || {
+        (
+            sb.git(&plan.path, &["symbolic-ref", "--short", "HEAD"]),
+            sb.git(
+                &sb.root,
+                &["config", "--get-regexp", r"^branch\..*\.chasm-base$"],
+            ),
+        )
+    };
+    let named = |name: &str| (name.to_owned(), format!("branch.{name}.chasm-base main"));
+
+    // Never let go of, it leaves the branch as it was.
+    let kept = config_locked(&sb, None, || plan.rename_branch(&sb.tools, "login"));
+    let why = kept.unwrap().unwrap_err();
+    assert!(why.contains("could not lock config file"), "{why}");
+    assert_eq!(state(), named("wt-temp"));
+
+    let short = Some(Duration::from_millis(200));
+    let renamed = config_locked(&sb, short, || plan.rename_branch(&sb.tools, "login"));
+    assert_eq!(renamed.unwrap().as_deref(), Ok("login"));
+    assert_eq!(state(), named("login"));
+
+    // Undone, a branch leaves no base for the next of its name.
+    plan.branch = "login".into();
+    config_locked(&sb, short, || plan.unplace(&sb.tools)).unwrap();
+    let config = fs::read_to_string(sb.root.join(".git/config")).unwrap();
+    assert!(!config.contains("chasm-base"), "{config}");
+}
+
+#[test]
+fn pull_requests_of_one_fork_checked_out_at_once_share_its_whole_remote() {
+    let sb = Sandbox::new("");
+    fetched_branch(&sb, "origin", "topic");
+    fetched_branch(&sb, "ada", "patch");
+    let url = sb.git(&sb.root, &["remote", "get-url", "ada"]);
+    sb.git(&sb.root, &["remote", "remove", "ada"]);
+    let plans = [1, 2, 3, 4].map(|number| {
+        let mut plan = plan_named(&sb, &format!("pr-{number}"), Some("main")).unwrap();
+        plan.source = Source::PullRequest {
+            number,
+            remote: "ada".into(),
+            url: Some(url.clone()),
+            push_remote: Some("ada".into()),
+            head_ref: "patch".into(),
+            base_remote: "origin".into(),
+            base_ref: "main".into(),
+            existing: false,
+        };
+        plan.steps = vec![Step::Fetch { number }, Step::Worktree];
+        plan
+    });
+    config_locked(&sb, Some(Duration::from_millis(200)), || {
+        std::thread::scope(|s| {
+            for plan in &plans {
+                s.spawn(|| sb.create(plan, 0).1.unwrap());
+            }
+        });
+    });
+    for plan in &plans {
+        let key = |name: &str| format!("branch.{}.{name}", plan.branch);
+        assert_eq!(
+            sb.git(&sb.root, &["config", &key("chasm-base")]),
+            "origin/main"
+        );
+        // Told only where the remote has what it fetches.
+        assert_eq!(
+            sb.git(&plan.path, &["rev-parse", "--abbrev-ref", "@{u}"]),
+            "ada/patch"
+        );
+    }
+    assert_eq!(
+        sb.git(&sb.root, &["config", "--get-all", "remote.ada.fetch"]),
+        "+refs/heads/*:refs/remotes/ada/*"
+    );
 }
 
 /// A branch with a commit of its own that started from the remote's `main`,
