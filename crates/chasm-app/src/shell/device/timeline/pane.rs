@@ -22,6 +22,7 @@ use super::super::rim::Seen;
 use super::super::{DeviceEvent, DevicePane};
 use super::axis::{Axis, Laid};
 use super::band::{Columns, Room};
+use super::clip::Clip;
 use super::playback::{Past, Playback};
 use super::reader::{Found, LogRow, Logs, Reader};
 use super::runs::RunsMenu;
@@ -101,7 +102,9 @@ pub(in crate::shell::device) struct Timeline {
     /// The time under the pointer.
     pub(super) hover: Option<u64>,
     pub(super) dragging: bool,
-    plays: Option<Task<()>>,
+    /// The stretch that is being marked for a video.
+    pub(super) clip: Option<Clip>,
+    pub(super) plays: Option<Task<()>>,
     pub(super) logs_open: bool,
     pub(super) logs: Logs,
     /// The time the log was asked for last.
@@ -183,6 +186,7 @@ impl Timeline {
             columns: Rc::default(),
             hover: None,
             dragging: false,
+            clip: None,
             plays: None,
             logs_open: false,
             logs: Logs::default(),
@@ -210,7 +214,7 @@ impl Timeline {
 
     /// What the track shows as it is laid out, and how far along it `x` in
     /// the window is.
-    fn laid_at(&self, x: Pixels) -> Option<(Laid<'_>, f32)> {
+    pub(super) fn laid_at(&self, x: Pixels) -> Option<(Laid<'_>, f32)> {
         let track = self.track.get()?;
         let width = f32::from(track.size.width);
         let along = f32::from(x - track.left()).clamp(0., width);
@@ -218,7 +222,7 @@ impl Timeline {
     }
 
     /// The time at `x` in the window.
-    fn time_at(&self, x: Pixels) -> Option<u64> {
+    pub(super) fn time_at(&self, x: Pixels) -> Option<u64> {
         let (laid, along) = self.laid_at(x)?;
         Some(laid.t(along))
     }
@@ -259,7 +263,7 @@ impl Timeline {
         }
     }
 
-    fn set_window(&mut self, from: f64, len: f64) {
+    pub(super) fn set_window(&mut self, from: f64, len: f64) {
         let all = self.axis.len();
         self.window =
             (len < all).then(|| (from.clamp(0., all - len.max(CLOSEST)), len.max(CLOSEST)));
@@ -362,6 +366,7 @@ impl Timeline {
             .collect();
         self.story = story;
         self.lay_out();
+        self.plan_clip();
     }
 
     fn lay_out(&mut self) {
@@ -486,6 +491,7 @@ impl DevicePane {
         timeline.window = None;
         timeline.hover = None;
         timeline.dragging = false;
+        timeline.clip = None;
         timeline.logs = Logs::default();
         timeline.logs_asked = None;
         timeline.sought = None;
@@ -566,7 +572,7 @@ impl DevicePane {
             }
             false => {
                 timeline.plays = None;
-                timeline.dragging = false;
+                timeline.end_drag();
                 timeline.hover = None;
                 timeline.playback.pause();
             }
@@ -641,6 +647,7 @@ impl DevicePane {
         let timeline = &mut self.timeline;
         (timeline.open, timeline.wanted) = (false, false);
         timeline.menu = None;
+        timeline.leave_clip();
         timeline.at = None;
         timeline.hover = None;
         timeline.plays = None;
@@ -948,8 +955,9 @@ impl DevicePane {
             return cx.notify();
         }
         let Some(at) = self.timeline.at else { return };
-        if at >= self.timeline.story.end {
-            let start = self.timeline.story.start;
+        let (start, end) = self.timeline.plays_over();
+        // The end's own handle shows the last picture, with nothing after it.
+        if at < start || at.saturating_add(1) >= end {
             self.look_at(start, cx);
         }
         // Along the axis, on which a time without anything takes none.
@@ -966,8 +974,9 @@ impl DevicePane {
                     };
                     let axis = &this.timeline.axis;
                     let to = axis.t(axis.x(at) + gone).max(at + 1);
-                    let on = to < this.timeline.story.end;
-                    this.look_at(to, cx);
+                    let (_, end) = this.timeline.plays_over();
+                    let on = to < end;
+                    this.look_at(to.min(end), cx);
                     if !on {
                         this.timeline.plays = None;
                     }
@@ -993,6 +1002,9 @@ impl DevicePane {
         if mods.control || mods.alt || mods.platform || mods.function {
             return false;
         }
+        if self.clip_key(key.key.as_str(), mods.shift, cx) {
+            return true;
+        }
         match (key.key.as_str(), mods.shift) {
             ("left", false) => self.step(false, cx),
             ("right", false) => self.step(true, cx),
@@ -1012,6 +1024,9 @@ impl DevicePane {
 
     pub(super) fn press_track(&mut self, x: Pixels, cx: &mut Context<Self>) {
         self.timeline.plays = None;
+        if self.take_handle(x, cx) {
+            return;
+        }
         if let Some(t) = self.timeline.meant_at(x) {
             self.look_at(t, cx);
         }
@@ -1020,10 +1035,17 @@ impl DevicePane {
     }
 
     pub(super) fn drag_track(&mut self, x: Pixels, cx: &mut Context<Self>) {
+        if self.drag_handle(x, cx) {
+            return;
+        }
         if let Some(t) = self.timeline.time_at(x) {
             self.timeline.hover = Some(t);
             self.look_at(t, cx);
         }
+    }
+
+    pub(super) fn stop_playing(&mut self) {
+        self.timeline.plays = None;
     }
 
     pub(super) fn hover_track(&mut self, x: Option<Pixels>, cx: &mut Context<Self>) {

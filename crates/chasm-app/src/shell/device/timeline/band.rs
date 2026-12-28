@@ -432,6 +432,7 @@ impl DevicePane {
                 .child(self.band_head(cx))
                 .child(self.track(cx))
                 .children(self.scale())
+                .children(self.clip_rows(cx))
         })
     }
 
@@ -462,7 +463,8 @@ impl DevicePane {
         let timeline = &self.timeline;
         let back = self.looking_back();
         let Said { time, says, color } = match timeline.hover.or(timeline.at) {
-            Some(t) if timeline.exporting.is_none() => timeline.say(t),
+            // The clip's own rows tell of what is being saved.
+            Some(t) if timeline.exporting.is_none() || timeline.clip.is_some() => timeline.say(t),
             _ => timeline.say_live(),
         };
         let full = says.clone();
@@ -522,6 +524,7 @@ impl DevicePane {
                         cx.listener(|this, _: &ClickEvent, _, cx| this.step_moment(true, cx)),
                     ),
                 )
+                .child(self.clip_button(cx))
         });
         let log_says = match timeline.logs_open {
             true => "Hide the log",
@@ -541,6 +544,15 @@ impl DevicePane {
                     this.go_live(cx)
                 }))
         });
+        if timeline.clip.is_some() {
+            // Its rows are below the track, and the keys go by the handles.
+            return row()
+                .pt(style::space::S4)
+                .h(style::r(28.))
+                .pl(style::space::S6)
+                .child(said)
+                .children(mark);
+        }
         let runs = self.runs_button(cx);
         // Not by how long this moment's words are, or the rows would jump from
         // one to the next.
@@ -714,6 +726,7 @@ impl DevicePane {
         let axis = timeline.axis.clone();
         let (laid_out, columns) = (timeline.track.clone(), timeline.columns.clone());
         let pane = cx.weak_entity();
+        let clip = timeline.clip.as_ref().map(|clip| clip.ends());
         // Where they were last painted. The pointer's coming paints anew.
         let explained = columns.borrow().as_ref().map(Columns::explained);
         let explained =
@@ -757,6 +770,10 @@ impl DevicePane {
                     if let Some(t) = at {
                         line(t, style::text(), px(2.));
                     }
+                    if let Some((from, until)) = clip {
+                        let [from, until] = [from, until].map(|t| laid.place(t));
+                        super::clip::paint(from, until, track, window);
+                    }
                 });
             },
         )
@@ -773,6 +790,7 @@ impl DevicePane {
             .cursor_pointer()
             .child(painted)
             .children(explained)
+            .children(timeline.handles())
             .children(maybe_target(|| "device-track"))
             .on_mouse_down(
                 MouseButton::Left,
@@ -1020,7 +1038,7 @@ fn follow_drag(pane: &gpui::WeakEntity<DevicePane>, window: &mut Window) {
     window.on_mouse_event(move |event: &MouseUpEvent, phase, _, cx| {
         if phase == gpui::DispatchPhase::Capture && event.button == MouseButton::Left {
             let _ = released.update(cx, |this, cx| {
-                if std::mem::take(&mut this.timeline.dragging) {
+                if this.timeline.end_drag() {
                     this.timeline.hover = None;
                     cx.notify();
                 }

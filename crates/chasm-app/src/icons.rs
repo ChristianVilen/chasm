@@ -129,6 +129,7 @@ icons! {
     ReportBack => "report-back.svg",
     Restore => "restore.svg",
     Rocket => "rocket.svg",
+    Scissors => "scissors.svg",
     Search => "search.svg",
     Server => "server.svg",
     Shield => "shield.svg",

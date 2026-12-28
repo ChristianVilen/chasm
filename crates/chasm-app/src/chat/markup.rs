@@ -7,7 +7,7 @@
 
 pub(crate) mod marks;
 mod raster;
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", test))]
 pub(crate) use raster::drawn;
 
 use crate::chat::viewer::ImageHost as _;

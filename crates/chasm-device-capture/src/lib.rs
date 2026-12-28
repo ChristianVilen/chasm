@@ -65,6 +65,7 @@ mod still;
 mod viewer;
 
 pub use geometry::{Geometry, Orientation};
+pub use nv12::Patch;
 pub use outline::Outline;
 pub use record::{Entry, FileClock, Index, RecordingConfig, RecordingEvent, StopReason};
 pub use wire::{PROTOCOL, ScreenState};
@@ -76,7 +77,7 @@ pub use client::{ClientState, Frame, FrameClient, Pictures, Refusal};
 #[cfg(target_os = "macos")]
 pub use clock::now_ns;
 #[cfg(target_os = "macos")]
-pub use export::{ExportError, Part, export};
+pub use export::{Drawn, ExportError, Part, export};
 #[cfg(target_os = "macos")]
 pub use fit::Fitter;
 #[cfg(target_os = "macos")]

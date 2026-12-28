@@ -520,3 +520,140 @@ fn a_crash_is_told_once_an_agent_has_its_answer(cx: &mut TestAppContext) {
         assert_eq!(strip.intersect(&see), see, "{width}");
     }
 }
+
+/// Opens the clip at the third second, where the agent's touch is, and where
+/// its track is.
+fn clip(pane: &Entity<DevicePane>, cx: &mut VisualTestContext) -> gpui::Bounds<gpui::Pixels> {
+    let track = open(cx);
+    pane.update(cx, |p, cx| p.look_at(5 * SECOND, cx));
+    cx.run_until_parked();
+    press("device-clip", cx);
+    track
+}
+
+fn press(id: &'static str, cx: &mut VisualTestContext) {
+    let at = cx.debug_bounds(id).unwrap_or_else(|| panic!("no {id}"));
+    cx.simulate_click(at.center(), Modifiers::none());
+    cx.run_until_parked();
+}
+
+fn ends(pane: &Entity<DevicePane>, cx: &mut VisualTestContext) -> Option<(f64, f64)> {
+    let secs = |t: u64| (t as f64 / SECOND as f64 * 10.).round() / 10.;
+    pane.read_with(cx, |p, _| {
+        let (from, until) = p.timeline.clip.as_ref()?.ends();
+        Some((secs(from), secs(until)))
+    })
+}
+
+#[gpui::test]
+fn a_clip_is_marked_with_handles_that_show_their_picture(cx: &mut TestAppContext) {
+    let shim = Shim::start();
+    let (pane, cx) = mount(&shim.paths, cx);
+    go_live(&pane, cx);
+    tell(&pane, cx);
+    let track = clip(&pane, cx);
+    // The turn of the touch at the third second, with some room.
+    assert_eq!(ends(&pane, cx), Some((2.5, 4.6)));
+    assert_eq!(at(&pane, cx), Some(5.));
+
+    let from = cx.debug_bounds("device-clip-from").expect("a handle");
+    let until = cx.debug_bounds("device-clip-until").expect("a handle");
+    let away = (until.center().x - from.center().x) / 2.;
+    let to = until.center() - point(away, px(0.));
+    cx.simulate_mouse_down(until.center(), MouseButton::Left, Modifiers::none());
+    cx.simulate_mouse_move(to, MouseButton::Left, Modifiers::none());
+    cx.run_until_parked();
+    let (start, now) = ends(&pane, cx).unwrap();
+    assert!(start == 2.5 && (now - 3.5).abs() < 0.2, "{now}");
+    assert!((at(&pane, cx).unwrap() - now).abs() < 0.1);
+    // Never over the other.
+    let left = point(track.left(), track.center().y);
+    cx.simulate_mouse_move(left, MouseButton::Left, Modifiers::none());
+    assert_eq!(ends(&pane, cx), Some((2.5, 3.)));
+    cx.simulate_mouse_move(to, MouseButton::Left, Modifiers::none());
+    cx.simulate_mouse_up(to, MouseButton::Left, Modifiers::none());
+    // Let go of, it stays.
+    cx.simulate_mouse_move(left, None, Modifiers::none());
+    assert_eq!(ends(&pane, cx), Some((2.5, now)));
+
+    // The keys go by the handle moved last, also after a look elsewhere.
+    let elsewhere = point(track.right() - px(2.), track.center().y);
+    cx.simulate_click(elsewhere, Modifiers::none());
+    assert_eq!(ends(&pane, cx), Some((2.5, now)));
+    cx.simulate_keystrokes("shift-right");
+    assert_eq!(ends(&pane, cx), Some((2.5, 24.)));
+    assert!(at(&pane, cx).unwrap() > 23.9);
+    cx.simulate_keystrokes("shift-left");
+    assert_eq!(ends(&pane, cx), Some((2.5, 3.)));
+    cx.simulate_keystrokes("right");
+    assert_eq!(ends(&pane, cx), Some((2.5, 3.1)));
+
+    // From the end it plays from the beginning.
+    cx.simulate_keystrokes("space");
+    assert_eq!(at(&pane, cx), Some(2.5));
+    assert!(pane.read_with(cx, |p, _| p.timeline.plays.is_some()));
+}
+
+#[gpui::test]
+fn a_handle_moves_as_far_as_the_pointer(cx: &mut TestAppContext) {
+    let shim = Shim::start();
+    let (pane, cx) = mount(&shim.paths, cx);
+    go_live(&pane, cx);
+    tell(&pane, cx);
+    let before = pane.read_with(cx, |p, _| p.timeline.window);
+    clip(&pane, cx);
+    // Pressed beside its middle and hardly moved.
+    let handle = cx.debug_bounds("device-clip-until").expect("a handle");
+    let press = handle.center() + point(px(7.), px(0.));
+    cx.simulate_mouse_down(press, MouseButton::Left, Modifiers::none());
+    let to = press - point(px(1.), px(0.));
+    cx.simulate_mouse_move(to, MouseButton::Left, Modifiers::none());
+    cx.simulate_mouse_up(to, MouseButton::Left, Modifiers::none());
+    cx.run_until_parked();
+    let after = cx.debug_bounds("device-clip-until").expect("a handle");
+    let moved = f32::from(handle.center().x - after.center().x);
+    assert!((moved - 1.).abs() < 0.3, "{moved}");
+
+    // What was nearer for it isn't once it is left, also for what is live.
+    pane.update(cx, |p, cx| p.go_live(cx));
+    assert_eq!(pane.read_with(cx, |p, _| p.timeline.window), before);
+}
+
+#[gpui::test]
+fn escape_leaves_the_clip_before_the_past(cx: &mut TestAppContext) {
+    let shim = Shim::start();
+    let (pane, cx) = mount(&shim.paths, cx);
+    go_live(&pane, cx);
+    tell(&pane, cx);
+    clip(&pane, cx);
+    let long = |cx: &mut VisualTestContext| {
+        pane.read_with(cx, |p, _| {
+            let plan = p.timeline.clip.as_ref()?.plan()?;
+            Some(plan.long() as f64 / SECOND as f64)
+        })
+    };
+    let short = long(cx).unwrap();
+    press("device-clip-skip", cx);
+    assert!(long(cx).unwrap() >= short);
+    press("device-clip-taps", cx);
+
+    // While a video is saved it calls that off first.
+    let called_off = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    pane.update(cx, |p, cx| {
+        p.timeline.exporting = Some((0.4, called_off.clone()));
+        cx.notify();
+    });
+    cx.run_until_parked();
+    assert!(cx.debug_bounds("device-clip-stop").is_some());
+    cx.simulate_keystrokes("escape");
+    assert!(called_off.load(std::sync::atomic::Ordering::Relaxed));
+    assert!(ends(&pane, cx).is_some());
+    pane.update(cx, |p, _| p.timeline.exporting = None);
+
+    let looked = at(&pane, cx);
+    cx.simulate_keystrokes("escape");
+    assert_eq!(ends(&pane, cx), None);
+    assert_eq!(at(&pane, cx), looked);
+    cx.simulate_keystrokes("escape");
+    assert_eq!(at(&pane, cx), None);
+}

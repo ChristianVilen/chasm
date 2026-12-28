@@ -99,6 +99,29 @@ impl Trace {
     fn upto(&self, t: u64) -> &[(u64, Point)] {
         &self.path[..self.path.partition_point(|(at, _)| *at <= t).max(1)]
     }
+
+    /// The way it went by `t`, unless it stayed where it was.
+    fn trail(&self, t: u64, strength: f32) -> Option<Shape> {
+        let path = self.upto(t);
+        let went = path.iter().any(|(_, p)| distance(*p, path[0].1) > STILL);
+        (strength > 0. && went).then(|| Shape::Trail {
+            path: path.iter().map(|(_, at)| *at).collect(),
+            strength,
+        })
+    }
+
+    /// When it was lifted, if a finger whose end nobody told was at `ended`:
+    /// without that, where it moved last.
+    fn gone(&self, ended: Option<u64>) -> u64 {
+        let last = self.path.last().map_or(self.down, |(at, _)| *at);
+        self.up.or(ended).unwrap_or(last)
+    }
+
+    /// From when to when it shows, if a finger whose end nobody told was
+    /// lifted at `ended`.
+    fn lasted(&self, ended: Option<u64>) -> (u64, u64) {
+        (self.down, self.gone(ended) + TRAIL.max(LIFTED))
+    }
 }
 
 /// Where an agent was from a time on.
@@ -186,6 +209,8 @@ pub(super) struct Deeds {
     parts: HashMap<u128, (u128, bool)>,
     /// When control changed.
     changes: Vec<u64>,
+    /// The ways of fingers that were part of no command, as the user's are.
+    own: Vec<Trace>,
 }
 
 impl Deeds {
@@ -244,6 +269,22 @@ impl Deeds {
                 let (id, _) = *self.parts.get(action)?;
                 self.get_mut(id)?.input(t, event);
                 id
+            }
+            Entry::Input {
+                action: None,
+                event:
+                    InputEvent::Touch {
+                        finger, phase, at, ..
+                    },
+                error,
+                ..
+                // A lift that went wrong is the end of it all the same.
+            } if error.is_none() || matches!(phase, TouchPhase::Up | TouchPhase::Cancel) => {
+                if self.own.len() >= MAX_DEEDS {
+                    self.own.drain(..MAX_DEEDS / 4);
+                }
+                trace(&mut self.own, t, *finger, *phase, *at);
+                return None;
             }
             Entry::SecureInput {
                 action: Some(action),
@@ -370,16 +411,10 @@ impl Deeds {
                 }
             }
             for trace in deed.traces.iter().filter(|trace| trace.down <= t) {
-                let up = trace.up.filter(|up| *up <= t);
+                let up = trace.up.or(deed.ended).filter(|up| *up <= t);
                 let path = trace.upto(t);
                 let at = path[path.len() - 1].1;
-                let trail = up.map_or(1., |up| fading(up, TRAIL));
-                if trail > 0. && path.iter().any(|(_, p)| distance(*p, path[0].1) > STILL) {
-                    shapes.push(Shape::Trail {
-                        path: path.iter().map(|(_, at)| *at).collect(),
-                        strength: trail,
-                    });
-                }
+                shapes.extend(trace.trail(t, up.map_or(1., |up| fading(up, TRAIL))));
                 let strength = up.map_or(1., |up| fading(up, LIFTED));
                 if strength > 0. {
                     let hold = deed.aim(trace.down, false).and_then(|(_, aim)| aim.hold_ms);
@@ -407,6 +442,55 @@ impl Deeds {
             None => shapes.append(&mut fingers),
         }
         (shapes, moves.get())
+    }
+
+    /// What shows at `t` of the user's own fingers, also of those that
+    /// commands of theirs moved. The pane leaves them out: whose they are
+    /// sees them.
+    #[cfg_attr(not(any(target_os = "macos", test)), allow(dead_code))]
+    pub fn own_shapes(&self, t: u64) -> Vec<Shape> {
+        let upto = self.own.partition_point(|trace| trace.down <= t);
+        let own = self.own[upto.saturating_sub(TOGETHER)..upto].iter();
+        let upto = self.all.partition_point(|d| d.began <= t);
+        let theirs = (self.all[upto.saturating_sub(TOGETHER)..upto].iter())
+            .filter(|d| d.actor == Actor::User)
+            .flat_map(|d| d.traces.iter().map(|trace| (trace, d.ended)));
+        let mut shapes = Vec::new();
+        for (trace, ended) in own.map(|trace| (trace, None)).chain(theirs) {
+            if trace.down > t {
+                continue;
+            }
+            let since = t.saturating_sub(trace.gone(ended));
+            let left = |takes: u64| (1. - since as f32 / takes as f32).max(0.);
+            shapes.extend(trace.trail(t, left(TRAIL)));
+            if left(LIFTED) > 0. {
+                let path = trace.upto(t);
+                shapes.push(Shape::Finger {
+                    at: path[path.len() - 1].1,
+                    strength: left(LIFTED),
+                    held: None,
+                });
+            }
+        }
+        shapes
+    }
+
+    /// From when to when fingers were down between two times, or on their way
+    /// there, each with the time that its mark takes to go.
+    pub fn touches(&self, from: u64, until: u64) -> Vec<(u64, u64)> {
+        let deeds = self.all.iter().flat_map(|deed| {
+            let aimed = deed.aims.iter().map(|(at, _)| (*at, at + GLIDE));
+            // What it was about to touch goes with it, if it never did.
+            let missed = !deed.aims.is_empty() && deed.traces.is_empty();
+            let ended = deed.ended.filter(|_| missed);
+            let left = ended.map(|ended| (ended, ended + LIFTED));
+            let traces = deed.traces.iter().map(|trace| trace.lasted(deed.ended));
+            aimed.chain(left).chain(traces)
+        });
+        let own = self.own.iter().map(|trace| trace.lasted(None));
+        (deeds.chain(own))
+            .filter(|(a, b)| *a < until && *b > from)
+            .collect()
     }
 
     /// Where the agent is that did the last of `deeds`, while it goes on,
@@ -448,29 +532,7 @@ impl Deed {
         match event {
             InputEvent::Touch {
                 finger, phase, at, ..
-            } => {
-                if *phase == TouchPhase::Down {
-                    self.traces.push(Trace {
-                        finger: *finger,
-                        down: t,
-                        up: None,
-                        path: vec![(t, *at)],
-                    });
-                    return;
-                }
-                let is = |trace: &&mut Trace| trace.finger == *finger && trace.up.is_none();
-                let Some(trace) = self.traces.iter_mut().rfind(is) else {
-                    return;
-                };
-                let lifted = *phase != TouchPhase::Move;
-                if lifted {
-                    trace.up = Some(t);
-                }
-                let last = trace.path.last().map(|(_, last)| distance(*last, *at));
-                if last.is_none_or(|away| away >= APART || lifted && away > 0.) {
-                    trace.path.push((t, *at));
-                }
-            }
+            } => trace(&mut self.traces, t, *finger, *phase, *at),
             InputEvent::Text { text } => {
                 let before = match self.typed.take() {
                     Some(Typed::Text(before)) => before,
@@ -653,6 +715,31 @@ impl Deed {
             _ if result.unanswered => "nothing answered it".into(),
             _ => return None,
         })
+    }
+}
+
+/// Adds what a finger did at `t` to the ways of fingers.
+fn trace(traces: &mut Vec<Trace>, t: u64, finger: u8, phase: TouchPhase, at: Point) {
+    if phase == TouchPhase::Down {
+        traces.push(Trace {
+            finger,
+            down: t,
+            up: None,
+            path: vec![(t, at)],
+        });
+        return;
+    }
+    let is = |trace: &&mut Trace| trace.finger == finger && trace.up.is_none();
+    let Some(trace) = traces.iter_mut().rfind(is) else {
+        return;
+    };
+    let lifted = phase != TouchPhase::Move;
+    if lifted {
+        trace.up = Some(t);
+    }
+    let last = trace.path.last().map(|(_, last)| distance(*last, at));
+    if last.is_none_or(|away| away >= APART || lifted && away > 0.) {
+        trace.path.push((t, at));
     }
 }
 

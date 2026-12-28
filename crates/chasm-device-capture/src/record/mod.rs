@@ -32,7 +32,7 @@ pub use encoder::probe_recording;
 #[cfg(all(test, target_os = "macos"))]
 pub(crate) use movie::Movie;
 #[cfg(target_os = "macos")]
-pub(crate) use mp4::{Sample, ticks};
+pub(crate) use mp4::{Sample, TIMESCALE, ticks};
 #[cfg(target_os = "macos")]
 pub(crate) use plain::PlainMovie;
 #[cfg(target_os = "macos")]

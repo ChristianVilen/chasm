@@ -2014,7 +2014,7 @@ fn size_tip(s: &WorktreeSize) -> String {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
-enum Tick {
+pub(crate) enum Tick {
     Off,
     Some,
     On,
@@ -2032,7 +2032,7 @@ impl Tick {
 }
 
 /// A checkbox's box: ticked, dashed for a group partly selected, or empty.
-fn tick(state: Tick, disabled: bool) -> gpui::AnyElement {
+pub(crate) fn tick(state: Tick, disabled: bool) -> gpui::AnyElement {
     div()
         .size(style::r(14.))
         .flex()
