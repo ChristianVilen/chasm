@@ -1130,16 +1130,16 @@ fn a_direct_ctrl_or_alt_key_without_cmd_warns() {
     );
 }
 
-/// The keys that scroll a terminal work in one alone, whatever their
+/// The keys that scroll a terminal, or send from it, work in one alone, whatever their
 /// modifiers, and leave the composer its own.
 #[test]
-fn keys_that_scroll_a_terminal_are_a_terminals_alone() {
+fn keys_of_a_terminal_are_a_terminals_alone() {
     let parsed = parse(
-        "keys:\n  direct:\n    alt-x: terminal-page-up\n    ctrl-u: terminal-top\n  composer:\n    shift-home: send\n    cmd-home: send\n    alt-x: send\n",
+        "keys:\n  direct:\n    alt-x: terminal-page-up\n    ctrl-u: terminal-top\n    alt-s: terminal-send-to-chat\n  composer:\n    shift-home: send\n    cmd-home: send\n    alt-x: send\n    alt-s: send\n",
     );
     assert_eq!(rendered(&parsed), Vec::<String>::new());
     let bound = parsed.config.unwrap().keys.composer_bindings();
-    for key in ["shift-home", "cmd-home", "alt-x"] {
+    for key in ["shift-home", "cmd-home", "alt-x", "alt-s"] {
         assert!(bound.iter().any(|(k, _)| k == key), "{key}");
     }
 }

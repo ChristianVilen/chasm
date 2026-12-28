@@ -298,6 +298,9 @@ impl Shell {
                     link.as_deref(),
                     selection.as_ref(),
                     addable,
+                    selection
+                        .as_ref()
+                        .and_then(|to| self.menu_send(*id, to, cx)),
                     in_pane,
                     !self.host.id().is_local(),
                 ))
@@ -726,6 +729,13 @@ impl Shell {
                                     (menu::TerminalPick::AddToChat, Some(to)) => {
                                         this.add_selection(id, to, cx)
                                     }
+                                    (
+                                        menu::TerminalPick::SendToChat,
+                                        Some(menu::AddTo::Chat { session, .. }),
+                                    ) => {
+                                        this.terminal_pick(id, pick, window, cx);
+                                        this.send_selection(id, session, cx)
+                                    }
                                     _ => this.terminal_pick(id, pick, window, cx),
                                 }
                             }
@@ -799,7 +809,7 @@ impl Shell {
         let cmd = match pick {
             TerminalPick::Copy => return pane.update(cx, |p, cx| p.copy(cx)),
             // The menu says which chat, so it is added from there.
-            TerminalPick::AddToChat => return,
+            TerminalPick::AddToChat | TerminalPick::SendToChat => return,
             TerminalPick::CopyRecentContext => {
                 return self.copy_terminal_context(id, mounted.run, cx);
             }

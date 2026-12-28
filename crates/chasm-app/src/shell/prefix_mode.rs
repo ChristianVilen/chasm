@@ -258,7 +258,9 @@ impl Shell {
         match command {
             // Its own key passes on where it can't act; run from here it
             // says why, or waits for the page to show.
-            Some(prefix::Cmd::AnnotatePage) => self.run(prefix::Cmd::AnnotatePage, window, cx),
+            Some(cmd @ (prefix::Cmd::AnnotatePage | prefix::Cmd::TerminalSendToChat)) => {
+                self.run(cmd, window, cx)
+            }
             Some(command) => window.dispatch_action(Box::new(Run(command)), cx),
             None => {}
         }

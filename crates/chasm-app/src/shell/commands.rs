@@ -227,6 +227,7 @@ impl Shell {
                 return self.editor_blocked(false, cx).map(Into::into);
             }
             Cmd::TerminalAddToChat => return self.selection_blocked(cx).and_then(why),
+            Cmd::TerminalSendToChat => return self.send_blocked(cx),
             // Another machine may have the visit to go to.
             Cmd::Navigate { forward } => {
                 let to = self.navigation_target(forward, cx);

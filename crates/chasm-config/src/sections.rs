@@ -244,8 +244,8 @@ impl Merge<'_> {
         let Ok(key) = keys::parse_key(&entry.key) else {
             return;
         };
-        let scrolls = matches!(binding, KeyBinding::Command(name) if keys::scrolls_terminal(name));
-        if scrolls || keys::terminal_direct(canonical) {
+        let terminals = matches!(binding, KeyBinding::Command(name) if keys::terminal_only(name));
+        if terminals || keys::terminal_direct(canonical) {
             return;
         }
         if cfg!(not(target_os = "macos")) {

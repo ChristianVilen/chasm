@@ -37,7 +37,7 @@ A few prefix keys lead a two-key sequence:
 
 If you prefer direct shortcuts only, you can disable the prefix key by setting `keys.prefix_key: none` in [Configuration](/configuration/).
 
-> **Terminal passthrough:** On macOS, direct shortcuts use `⌘` so they never conflict with terminal programs. On Linux and Windows, direct shortcuts use `Ctrl+Shift+…` (plus `Ctrl+Tab`, `Ctrl+PgUp/PgDn`, `Ctrl+±/0`, `Ctrl+Alt+N`, `Ctrl+Alt+E` and `Ctrl+Alt+F` on Linux, and `Ctrl+Shift+F3` on Windows) so plain `Ctrl` and `Alt` chords go straight to your shell or editor. The one exception, `⌥PageUp` / `⌥PageDown` (`Alt+PageUp` / `Alt+PageDown`) for [moving between messages](#moving-between-messages), goes to the terminal while one has focus.
+> **Terminal passthrough:** On macOS, direct shortcuts use `⌘` so they never conflict with terminal programs. On Linux and Windows, direct shortcuts use `Ctrl+Shift+…` (plus `Ctrl+Tab`, `Ctrl+PgUp/PgDn`, `Ctrl+±/0`, `Ctrl+Alt+Enter` while text is selected, `Ctrl+Alt+N`, `Ctrl+Alt+E` and `Ctrl+Alt+F` on Linux, and `Ctrl+Shift+F3` on Windows) so plain `Ctrl` and `Alt` chords go straight to your shell or editor. The one exception, `⌥PageUp` / `⌥PageDown` (`Alt+PageUp` / `Alt+PageDown`) for [moving between messages](#moving-between-messages), goes to the terminal while one has focus.
 
 ## Panes and splits
 
@@ -202,6 +202,17 @@ These move through the output of the terminal that has focus.
 - Full-screen programs such as `vim` and `less` have no scrollback, so these keys don't scroll there. On Linux and Windows the program gets them instead.
 
 To use other keys, bind `terminal-page-up`, `terminal-page-down`, `terminal-top` and `terminal-bottom` under `keys.direct` in [Configuration](/configuration/). They work only while a terminal has focus, so the same keys keep their meaning elsewhere.
+
+## Sending a terminal's selection to a chat
+
+| Action | macOS | Linux / Windows |
+| --- | --- | --- |
+| Send the selected text to the chat beside the terminal | `⌘↩` | `Ctrl+Alt+Enter` |
+
+- The text goes as a message of its own, and the chat's draft stays as it is. It's queued if the agent is working. See [Send output to an agent](/terminals/#send-it-at-once).
+- It works while a terminal has focus and text is selected in it. Otherwise the key keeps its meaning: without a selection it goes to the program, and in a prompt `⌘↩` sends the prompt.
+
+To use another key, bind `terminal-send-to-chat` under `keys.direct` in [Configuration](/configuration/).
 
 ## Copying the agent's last command
 

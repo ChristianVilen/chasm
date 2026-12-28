@@ -52,6 +52,7 @@ use crate::keyboard::{
     Clear, KEY_CONTEXT, KeyDown, Keyboard, Paste, Scroll, SelectAll, key_events,
 };
 use crate::pointer;
+use crate::selection::Selection;
 use crate::theme::TerminalTheme;
 use crate::trace;
 use crate::view::{Missing, SelectedText, TerminalFont, TerminalView, ViewRequest};
@@ -1382,6 +1383,21 @@ impl TerminalPane {
     /// Whether text is selected.
     pub fn has_selection(&self, cx: &App) -> bool {
         self.view.read(cx).has_selection()
+    }
+
+    /// What is selected: see [`TerminalView::selection`].
+    pub fn selection(&self, cx: &App) -> Option<Selection> {
+        self.view.read(cx).selection().cloned()
+    }
+
+    /// Lets go of the selection: see [`TerminalView::deselect`].
+    pub fn deselect(&mut self, selection: &Selection, cx: &mut Context<Self>) {
+        (self.view).update(cx, |view, cx| view.deselect(selection, cx));
+    }
+
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn show_selected(&mut self, text: &str, lost: bool, cx: &mut Context<Self>) {
+        (self.view).update(cx, |view, cx| view.show_selected(text, lost, cx));
     }
 
     /// The selection's text: see [`TerminalView::selected_text`].

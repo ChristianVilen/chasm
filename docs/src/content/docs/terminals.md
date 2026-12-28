@@ -15,7 +15,7 @@ Out of the box, terminals support:
 - **Scrollback search:** search across both the live screen and scrollback history with case-sensitivity and regex toggles.
 - **Clickable links and paths:** `⌘`-click (`Ctrl`-click on Linux/Windows) a URL to open it in your browser, or a file path from a compiler error or stack trace (like `src/main.rs:12:5`) to jump straight to that file and line. Local pages, such as `http://localhost:5173`, open in [Chasm's browser](/browser-preview/) beside an agent of the same tab or worktree; add `Shift` to open them in your system browser.
 - **Copy on select:** selecting text copies it to your clipboard automatically (can be toggled in [Configuration](/configuration/)).
-- **Add output to a chat:** select text, right-click it and choose **Add to 'chat title'** to put it in that chat's draft. See [Send output to an agent](#send-output-to-an-agent).
+- **Add output to a chat:** select text, right-click it and choose **Add to 'chat title'** to put it in that chat's draft, or press `⌘↩` (`Ctrl+Alt+Enter` on Linux and Windows) to send it to the chat beside the terminal at once. See [Send output to an agent](#send-output-to-an-agent).
 
 ## Send output to an agent
 
@@ -28,6 +28,20 @@ The selection can reach into the scrollback. Wrapped lines are joined and colors
 To do the same without the mouse, run **Add terminal selection to chat** from the command palette, or bind a key to `terminal-add-to-chat` in [Configuration](/configuration/). It has no key by default.
 
 If a command is still running in a popup, the popup stays open and the chip is added once it closes.
+
+### Send it at once
+
+To send the text without writing anything, select it and press `⌘↩` (`Ctrl+Alt+Enter` on Linux and Windows), or right-click and choose **Send to 'Fix login'**. It goes to the chat as a message of its own:
+
+- What you've typed or attached in that chat's draft stays there and isn't sent.
+- An idle agent starts on it. If the agent is working, the message is queued. A short notice names the chat and says which.
+- The terminal keeps the keyboard, and the selection is cleared once the message is sent. If it can't be sent, the selection stays and Chasm says why.
+
+It's only sent to a chat you can see: one beside the terminal in its tab, or under its popup. If there are several, it's the one you used last. If there's none, for example while the terminal is zoomed, the key does what **Add to 'Fix login'** does, and the menu doesn't offer **Send to**.
+
+If the first lines of the selection have already left the scrollback, nothing is sent. What's left is added to the chat's draft instead, so you can decide.
+
+Without a selection, the key goes to the program in the terminal. To use another key, bind `terminal-send-to-chat` in [Configuration](/configuration/). The command palette has it as **Send terminal selection to chat**.
 
 ## Finished commands
 

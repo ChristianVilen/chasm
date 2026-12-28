@@ -767,6 +767,76 @@ impl TerminalView {
         self.selection.as_ref().is_some_and(|s| !s.is_empty())
     }
 
+    /// What is selected, to tell later whether it still is.
+    pub fn selection(&self) -> Option<&Selection> {
+        self.selection.as_ref().filter(|s| !s.is_empty())
+    }
+
+    /// Lets go of the selection, unless it is no longer `selection`.
+    pub fn deselect(&mut self, selection: &Selection, cx: &mut Context<Self>) {
+        if self.selection.as_ref() == Some(selection) {
+            self.clear_selection();
+            self.grid.mark_all();
+            cx.notify();
+        }
+    }
+
+    /// Shows `text` on one row, selected, with older lines that left the
+    /// scrollback if `lost`.
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn show_selected(&mut self, text: &str, lost: bool, cx: &mut Context<Self>) {
+        use chasm_shim_protocol::{Cell, Color, Cursor, CursorShape, Width};
+        let cell = |c: char| Cell {
+            text: c.to_string().into(),
+            width: Width::Single,
+            fg: Color::fg(),
+            bg: Color::bg(),
+            underline: None,
+            flags: 0,
+            link: None,
+        };
+        let row = Row {
+            wrapped: false,
+            cells: text.chars().map(cell).collect(),
+        };
+        let first = 5;
+        let cols = row.cells.len();
+        let frame = Frame {
+            stream_gen: 1,
+            rev: 1,
+            full: true,
+            size: (cols as u16, 1),
+            cursor: Cursor {
+                col: 0,
+                row: 0,
+                shape: CursorShape::Block,
+                visible: true,
+                blinking: false,
+            },
+            alt_screen: false,
+            history_len: 0,
+            rows: vec![(0, row)],
+            palette: None,
+            title: None,
+            history_start: first,
+            history_gen: Some(1),
+            modes: None,
+            palette_resets: Vec::new(),
+            default_colors: None,
+            links: Vec::new(),
+            shift: None,
+            packed: None,
+        };
+        let _ = self.apply_frame(&frame, cx);
+        let point = |line, col| SelectionPoint {
+            line: LineId::Primary(line),
+            col,
+        };
+        let start = if lost { first - 2 } else { first };
+        self.selection = Some(Selection::between(point(start, 0), point(first, cols)));
+        cx.notify();
+    }
+
     /// Selects all the text of the screen shown: on the primary screen the
     /// scrollback too, down to the last row written or the cursor's.
     pub fn select_all(&mut self, cx: &mut Context<Self>) {

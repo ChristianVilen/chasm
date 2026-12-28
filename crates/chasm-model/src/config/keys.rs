@@ -155,7 +155,7 @@ impl Keys {
         let taken: std::collections::BTreeSet<_> = self
             .direct_bindings()
             .into_iter()
-            .filter(|(_, b)| !matches!(b, KeyBinding::Command(name) if scrolls_terminal(name)))
+            .filter(|(_, b)| !matches!(b, KeyBinding::Command(name) if terminal_only(name)))
             .map(|(key, _)| canonical(&key))
             .chain(self.prefix_key.as_deref().map(canonical))
             .collect();
@@ -338,6 +338,7 @@ pub const COMMAND_NAMES: &[&str] = &[
     "terminal-top",
     "terminal-bottom",
     "terminal-add-to-chat",
+    "terminal-send-to-chat",
     "text-larger",
     "text-smaller",
     "text-reset",
@@ -378,13 +379,18 @@ pub const COMMAND_NAMES: &[&str] = &[
     "choose-device",
 ];
 
-/// Whether the command `name` scrolls the terminal that has the keys. Its
-/// direct keys work there, whatever their modifiers, and nowhere else, so
-/// elsewhere they keep what they do, as Shift+Home selects in a text field.
-pub fn scrolls_terminal(name: &str) -> bool {
+/// Whether the command `name` is one of the terminal that has the keys:
+/// scrolling it, or sending what is selected in it. Its direct keys work
+/// there, whatever their modifiers, and nowhere else, so elsewhere they keep
+/// what they do, as Shift+Home selects in a text field and ⌘↩ sends.
+pub fn terminal_only(name: &str) -> bool {
     matches!(
         name,
-        "terminal-page-up" | "terminal-page-down" | "terminal-top" | "terminal-bottom"
+        "terminal-page-up"
+            | "terminal-page-down"
+            | "terminal-top"
+            | "terminal-bottom"
+            | "terminal-send-to-chat"
     )
 }
 
@@ -577,6 +583,9 @@ pub const DEFAULT_DIRECT: &[(&str, &str)] = &[
     ("shift-pagedown", "terminal-page-down"),
     ("shift-home", "terminal-top"),
     ("shift-end", "terminal-bottom"),
+    // Ctrl+Enter is the program's and Ctrl+Shift+Enter zooms. AltGr types
+    // nothing with Enter, so Windows can have it too.
+    ("ctrl-alt-enter", "terminal-send-to-chat"),
     ("ctrl-=", "text-larger"),
     ("ctrl-+", "text-larger"),
     ("ctrl--", "text-smaller"),
@@ -690,6 +699,7 @@ pub const DEFAULT_DIRECT: &[(&str, &str)] = &[
     ("cmd-pagedown", "terminal-page-down"),
     ("cmd-home", "terminal-top"),
     ("cmd-end", "terminal-bottom"),
+    ("cmd-enter", "terminal-send-to-chat"),
     ("cmd-=", "text-larger"),
     ("cmd-+", "text-larger"),
     ("cmd--", "text-smaller"),

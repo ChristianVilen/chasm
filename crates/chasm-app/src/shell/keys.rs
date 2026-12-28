@@ -371,6 +371,9 @@ impl Shell {
             }
             // The popup's terminal has a selection of its own.
             Cmd::TerminalAddToChat if self.popup.is_some() => return self.add_shown_selection(cx),
+            Cmd::TerminalSendToChat if self.popup.is_some() => {
+                return self.send_shown_selection(cx);
+            }
             Cmd::ShowKeys => return self.toggle_keys(window, cx),
             _ => {}
         }
@@ -480,6 +483,7 @@ impl Shell {
             }
             Cmd::NewAgentTab => self.new_agent(cx),
             Cmd::TerminalAddToChat => self.add_shown_selection(cx),
+            Cmd::TerminalSendToChat => self.send_shown_selection(cx),
             Cmd::ReopenSideChat => self.reopen_last_side_chat(cx),
             Cmd::NewWorktree => self.new_worktree(window, cx),
             Cmd::OpenBranch => self.open_branches(None, window, cx),

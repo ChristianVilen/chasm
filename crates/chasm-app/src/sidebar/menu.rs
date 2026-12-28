@@ -226,6 +226,8 @@ pub enum TerminalPick {
     Copy,
     /// Adds the selection to the draft of the menu's chat.
     AddToChat,
+    /// Sends the selection to the menu's chat.
+    SendToChat,
     CopyRecentContext,
     Paste,
     SelectAll,
@@ -261,6 +263,15 @@ impl AddTo {
             Self::New(_) => "a new chat".to_owned(),
         }
     }
+}
+
+/// Sending a terminal's selection to its menu's chat, which is on screen.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SendItem {
+    /// The key that does the same, as it is shown.
+    pub key: Option<String>,
+    /// Whether that chat takes messages now.
+    pub enabled: bool,
 }
 
 /// Where a worktree opens outside Chasm.
@@ -1816,11 +1827,13 @@ pub fn status_bar_menu(own: bool, can_act: bool) -> Vec<MenuItem<Pick>> {
 
 /// A terminal's menu: a link's items first when it opened on one, Copy
 /// and adding to a chat while text is selected, the latter `addable` while
-/// that chat takes it, and splitting only for a terminal in a pane.
+/// that chat takes it, sending to a chat `send` offers it to, and splitting
+/// only for a terminal in a pane.
 pub fn terminal_menu(
     link: Option<&str>,
     selection: Option<&AddTo>,
     addable: bool,
+    send: Option<SendItem>,
     in_pane: bool,
     remote: bool,
 ) -> Vec<MenuItem<Pick>> {
@@ -1833,6 +1846,11 @@ pub fn terminal_menu(
         items.push(term("Copy", TerminalPick::Copy));
         let add = term(&format!("Add to {}", to.name()), TerminalPick::AddToChat);
         items.push(add.enabled(addable));
+        if let Some(send) = send {
+            let label = format!("Send to {}", to.name());
+            let pick = Pick::Terminal(TerminalPick::SendToChat);
+            items.push(item(label, send.key, pick).enabled(send.enabled));
+        }
     }
     items.extend([
         term(
@@ -3570,7 +3588,7 @@ pub(crate) mod tests {
     #[test]
     fn a_servers_web_links_open_and_its_files_are_copied() {
         let first = |uri: &str| {
-            terminal_menu(Some(uri), None, false, true, true)[0]
+            terminal_menu(Some(uri), None, false, None, true, true)[0]
                 .action
                 .clone()
         };
@@ -3578,7 +3596,7 @@ pub(crate) mod tests {
         assert_eq!(first(&public), Some(Pick::OpenUrl(public.clone())));
         let own = "http://localhost:3000/".to_owned();
         assert_eq!(first(&own), Some(Pick::OpenUrl(own.clone())));
-        let copied = &terminal_menu(Some(&own), None, false, true, true)[1];
+        let copied = &terminal_menu(Some(&own), None, false, None, true, true)[1];
         assert_eq!(copied.label, "Copy remote URL");
         assert_eq!(copied.action, Some(Pick::Copy(own)));
         assert_eq!(
@@ -3641,7 +3659,7 @@ pub(crate) mod tests {
     fn terminal_context_copy_is_independent_of_selection() {
         let to = AddTo::New(None);
         for selected in [false, true] {
-            let items = terminal_menu(None, selected.then_some(&to), true, true, false);
+            let items = terminal_menu(None, selected.then_some(&to), true, None, true, false);
             let has = |label: &str, pick| {
                 items.iter().any(|item| {
                     item.enabled && item.label == label && item.action == Some(Pick::Terminal(pick))
@@ -3663,7 +3681,7 @@ pub(crate) mod tests {
                 session: format!("{:026}", 1).parse().unwrap(),
                 title: title.into(),
             };
-            let items = terminal_menu(None, Some(&to), addable, true, false);
+            let items = terminal_menu(None, Some(&to), addable, None, true, false);
             let add = Some(Pick::Terminal(TerminalPick::AddToChat));
             let item = items.iter().find(|i| i.action == add).unwrap();
             (item.label.to_string(), item.enabled)
@@ -3685,6 +3703,31 @@ pub(crate) mod tests {
             .0,
             "Add to 'Fix the login page's redirect…'"
         );
+    }
+
+    #[test]
+    fn a_terminal_s_menu_offers_to_send_under_adding() {
+        let to = AddTo::Chat {
+            session: format!("{:026}", 1).parse().unwrap(),
+            title: "Fix login".into(),
+        };
+        let send = |enabled| SendItem {
+            key: Some("⌘↩".into()),
+            enabled,
+        };
+        for enabled in [true, false] {
+            let items = terminal_menu(None, Some(&to), true, Some(send(enabled)), true, false);
+            let at = (items.iter())
+                .position(|i| i.action == Some(Pick::Terminal(TerminalPick::AddToChat)))
+                .unwrap();
+            let item = &items[at + 1];
+            assert_eq!(item.label, "Send to 'Fix login'");
+            assert_eq!(item.detail.as_deref(), Some("⌘↩"));
+            assert_eq!(item.enabled, enabled);
+        }
+        let items = terminal_menu(None, Some(&to), true, None, true, false);
+        let sends = Some(Pick::Terminal(TerminalPick::SendToChat));
+        assert!(items.iter().all(|i| i.action != sends));
     }
 
     #[test]

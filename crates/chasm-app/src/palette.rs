@@ -1016,6 +1016,12 @@ const SPECS: &[Spec] = &[
         "send output text agent draft attach context",
     ),
     spec(
+        "terminal-send-to-chat",
+        "Send terminal selection to chat",
+        Group::View,
+        "output text agent message prompt queue",
+    ),
+    spec(
         "text-larger",
         "Larger text",
         Group::View,

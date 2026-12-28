@@ -1142,15 +1142,19 @@ impl Shell {
         // The layout can turn a bound key into another character (Shift+1
         // into !). Match repeats against the keystroke that ran the action.
         cx.observe_keystrokes(|this, event, window, _| {
-            if this.active_host
-                && !this.keys_taken()
-                && let Some(Run(
+            let ran = (event.action.as_deref())
+                .and_then(|action| action.as_any().downcast_ref::<Run>())
+                .map(|run| run.0);
+            let once = match ran {
+                Some(
                     prefix::Cmd::Script(_) | prefix::Cmd::ApproveRequest | prefix::Cmd::DenyRequest,
-                )) = event
-                    .action
-                    .as_deref()
-                    .and_then(|action| action.as_any().downcast_ref::<Run>())
-            {
+                ) => !this.keys_taken(),
+                // It works in a popup too. Once the selection is sent the
+                // key is the program's.
+                Some(prefix::Cmd::TerminalSendToChat) => true,
+                _ => false,
+            };
+            if this.active_host && once {
                 this.prefix.held = Some(Held::new(&event.keystroke.key, window.modifiers()));
             }
         })
@@ -7776,6 +7780,10 @@ impl Shell {
                 // Where no page shows to annotate its key does nothing,
                 // and goes on to the focused page or field.
                 if *cmd == prefix::Cmd::AnnotatePage && !this.annotate_key_applies(cx) {
+                    return cx.propagate();
+                }
+                // Without a selection its key is the program's.
+                if *cmd == prefix::Cmd::TerminalSendToChat && !this.send_key_applies(window, cx) {
                     return cx.propagate();
                 }
                 this.run(*cmd, window, cx)

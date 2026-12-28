@@ -60,6 +60,9 @@ pub enum Busy {
     Comments(SessionId),
     /// A note on a browser's page or a device's screen, sent as a prompt.
     Note(SessionId),
+    /// Text selected in a terminal, sent as a prompt. Who sends it says why
+    /// it was refused.
+    Output(SessionId),
     /// An answer sent as a prompt, independent of the composer's draft.
     AsyncAnswer(SessionId, String),
     /// A Restore or Delete of a stashed draft, by the action that stashed
@@ -78,6 +81,7 @@ impl Busy {
         match self {
             Self::Request(s, _)
             | Self::Note(s)
+            | Self::Output(s)
             | Self::Interrupt(s)
             | Self::Stop(s, _)
             | Self::Outbox(s, _)
@@ -1233,6 +1237,7 @@ impl Actions {
                 // render, so trying again would repeat the rejection at
                 // once. The session's next turn is marked as usual.
                 Busy::Seen(_) => {}
+                Busy::Output(session) => self.prompts.remove(session, acked.id),
                 Busy::Request(session, request) if matches!(reason, Rejection::Expired {}) => {
                     let msg = describe(reason);
                     self.expired.insert((session, request), msg.clone());

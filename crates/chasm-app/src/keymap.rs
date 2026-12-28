@@ -133,9 +133,8 @@ impl Keymap {
     pub fn for_hints(&self, terminal: bool) -> Self {
         let mut map = self.clone();
         if terminal {
-            map.direct.retain(|(key, cmd, _)| {
-                matches!(cmd, Cmd::TerminalScroll(_)) || chasm_config::terminal_direct(key)
-            });
+            map.direct
+                .retain(|(key, cmd, _)| cmd.terminal_only() || chasm_config::terminal_direct(key));
         }
         map
     }
@@ -548,6 +547,12 @@ fn lost_keys(keys: &chasm_config::Keys) -> Vec<(&'static str, Lost)> {
 }
 
 impl Cmd {
+    /// Whether its direct keys work in a focused terminal alone, as
+    /// [`chasm_config::keys::terminal_only`] says of its name.
+    fn terminal_only(self) -> bool {
+        matches!(self, Cmd::TerminalScroll(_) | Cmd::TerminalSendToChat)
+    }
+
     /// Whether it is pressed again and again in a row, as resizing is, so
     /// a sequence's first key leading only to such commands stays on. Each
     /// keeps the selected pane selected, so the next key acts on it too.
@@ -682,6 +687,7 @@ impl Cmd {
             "terminal-top" => TerminalScroll(Scroll::Top),
             "terminal-bottom" => TerminalScroll(Scroll::Bottom),
             "terminal-add-to-chat" => TerminalAddToChat,
+            "terminal-send-to-chat" => TerminalSendToChat,
             "text-larger" => TextLarger,
             "text-smaller" => TextSmaller,
             "text-reset" => TextReset,
@@ -924,6 +930,11 @@ pub fn apply(keymap: &Keymap, cx: &mut App) {
             bind(cx, key, *scroll, chasm_terminal_view::KEY_CONTEXT);
             continue;
         }
+        // The shell passes it on while no text is selected.
+        if cmd.terminal_only() {
+            bind(cx, key, Run(*cmd), chasm_terminal_view::KEY_CONTEXT);
+            continue;
+        }
         let reach = if chasm_config::terminal_direct(key) {
             Reach::Everywhere
         } else {
@@ -1002,7 +1013,7 @@ mod tests {
         let map = Keymap::default();
         for (key, cmd) in map.direct_keys() {
             // Bound in a terminal alone, so an editor keeps them.
-            if matches!(cmd, Cmd::TerminalScroll(_)) {
+            if cmd.terminal_only() {
                 continue;
             }
             // Alt chords are the running program's.
@@ -1700,6 +1711,43 @@ mod tests {
                 ]
             );
         });
+    }
+
+    /// The key that sends a terminal's selection is bound there alone: in the
+    /// composer it still sends the draft.
+    #[gpui::test]
+    fn the_key_that_sends_a_selection_is_the_terminals(cx: &mut gpui::TestAppContext) {
+        const KEY: &str = by_platform!("cmd-enter", "ctrl-alt-enter");
+        let contexts = |cx: &mut gpui::TestAppContext| -> Vec<(String, String)> {
+            cx.update(|cx| {
+                (cx.key_bindings().borrow().bindings())
+                    .filter(|b| {
+                        let run = b.action().as_any().downcast_ref::<Run>();
+                        run.is_some_and(|run| run.0 == Cmd::TerminalSendToChat)
+                    })
+                    .map(|b| {
+                        let context = b.predicate().map(|p| p.to_string());
+                        let key = b.keystrokes()[0].inner().unparse(KEY_OS);
+                        (canonical(&key), context.unwrap_or_default())
+                    })
+                    .collect()
+            })
+        };
+        let in_terminal = |key: &str| (canonical(key), chasm_terminal_view::KEY_CONTEXT.to_owned());
+        cx.update(|cx| apply(&Keymap::default(), cx));
+        assert_eq!(contexts(cx), [in_terminal(KEY)]);
+        let map = Keymap::default();
+        let sends = by_platform!("cmd-enter", "ctrl-enter");
+        assert!((map.composer.iter()).any(|(k, c)| k == sends && *c == Some("steer")));
+        let map = configured(&format!(
+            "keys:\n  direct:\n    {KEY}: none\n    alt-s: terminal-send-to-chat\n"
+        ));
+        assert_eq!(
+            map.for_hints(true).bound_to(Cmd::TerminalSendToChat).len(),
+            1
+        );
+        cx.update(|cx| apply(&map, cx));
+        assert_eq!(contexts(cx), [in_terminal("alt-s")]);
     }
 
     /// The keys that scroll a terminal are bound there alone, reach its

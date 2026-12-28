@@ -254,6 +254,9 @@ pub enum Cmd {
     /// Adds the text selected in the terminal on screen to the draft of
     /// the chat beside it.
     TerminalAddToChat,
+    /// Sends the text selected in the terminal on screen to the chat on
+    /// screen beside it, as a message of its own.
+    TerminalSendToChat,
     /// A step up in the text size.
     TextLarger,
     /// A step down in the text size.
@@ -683,6 +686,11 @@ const DIRECT_GROUPS: &[(&str, &[Row])] = &[
                 &["terminal-top", "terminal-bottom"],
                 &["⌘Home", "⌘End"],
                 "top / bottom of terminal",
+            ),
+            row(
+                &["terminal-send-to-chat"],
+                &["⌘↩"],
+                "send terminal selection",
             ),
             row(
                 &["text-larger", "text-smaller"],

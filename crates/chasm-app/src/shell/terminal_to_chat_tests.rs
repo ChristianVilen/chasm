@@ -1,10 +1,12 @@
 use chasm_model::Attachment;
 use chasm_protocol::layout::Placed;
 use chasm_protocol::{Created, Key, Op, SessionStatus, TerminalKind};
-use gpui::{Entity, Focusable as _, TestAppContext, VisualTestContext};
+use gpui::{Entity, Keystroke, TestAppContext, VisualTestContext};
 
 use super::super::approval_tests::{beside_one_agent, select, settle, shown};
-use super::super::tests::{ack, acted, id, index_delta, last_acted, serve_chats};
+use super::super::machines_tests::{mount as machines, server};
+use super::super::tests::{ack, acted, id, index_delta, last_acted, serve_chats, serve_chats_of};
+use super::super::watch_tests::serve_live;
 use super::super::*;
 use super::*;
 use crate::prefix::Cmd;
@@ -310,4 +312,357 @@ fn a_copy_that_lacks_lines_says_so_as_adding_does(cx: &mut TestAppContext) {
     shell.read_with(cx, |shell, _| {
         assert_eq!(shell.hint.as_ref().map(|h| h.0.as_ref()), Some(GONE));
     });
+}
+
+const SEND_KEY: &str = chasm_editor::by_platform!("cmd-enter", "ctrl-alt-enter");
+
+/// Selects `text` in the terminal, which gets the keys. Older lines of it
+/// are gone if `lost`.
+fn select_text(shell: &Entity<Shell>, cx: &mut VisualTestContext, text: &str, lost: bool) {
+    let pane = shell.read_with(cx, |shell, _| shell.terminals[&id(TERMINAL)].pane.clone());
+    cx.update(|window, cx| {
+        pane.update(cx, |pane, cx| pane.show_selected(text, lost, cx));
+        window.focus(&pane.focus_handle(cx), cx);
+    });
+    cx.run_until_parked();
+}
+
+fn selects(shell: &Entity<Shell>, cx: &mut VisualTestContext) -> bool {
+    shell.read_with(cx, |shell, cx| {
+        shell.terminals[&id(TERMINAL)]
+            .pane
+            .read(cx)
+            .has_selection(cx)
+    })
+}
+
+/// Presses the key that sends, and lets go of it.
+fn press_send(cx: &mut VisualTestContext) {
+    cx.simulate_keystrokes(SEND_KEY);
+    let keystroke = Keystroke::parse(SEND_KEY).unwrap();
+    cx.simulate_event(gpui::KeyUpEvent { keystroke });
+    cx.run_until_parked();
+}
+
+/// The prompts sent: to whom, their text, what is attached and how.
+fn sent(cx: &mut VisualTestContext) -> Vec<(SessionId, String, Vec<Attachment>, SendMode)> {
+    (acted(cx).into_iter())
+        .filter_map(|(_, action)| match action {
+            Action::Send {
+                session,
+                text,
+                attachments,
+                mode,
+                consumes_draft_rev,
+                ..
+            } => {
+                assert_eq!(consumes_draft_rev, None, "the draft stays");
+                Some((session, text, attachments, mode))
+            }
+            _ => None,
+        })
+        .collect()
+}
+
+fn answer(cx: &mut VisualTestContext, result: ActResult) {
+    let (action, _) = last_acted(cx, |a| matches!(a, Action::Send { .. })).expect("a prompt");
+    ack(cx, action, result);
+}
+
+fn done() -> ActResult {
+    ActResult::Done {
+        created: None,
+        draft_rev: None,
+    }
+}
+
+fn last_toast(shell: &Entity<Shell>, cx: &mut VisualTestContext) -> Option<String> {
+    shell.read_with(cx, |shell, _| {
+        (shell.toasts.toasts.iter().last()).map(|t| t.text.to_string())
+    })
+}
+
+fn hint_of(shell: &Entity<Shell>, cx: &mut VisualTestContext) -> Option<String> {
+    shell.read_with(cx, |shell, _| shell.hint.as_ref().map(|h| h.0.to_string()))
+}
+
+#[gpui::test]
+fn the_key_sends_to_the_chat_beside_and_leaves_its_draft(cx: &mut TestAppContext) {
+    let (shell, cx) = shown(cx, 1, &[]);
+    let _home = store(cx);
+    index(cx, 1, &[0, 1]);
+    // Agent 0 was used last.
+    select(cx, 1, 3, false);
+    cx.update(|_, cx| {
+        Actions::global(cx).update(cx, |a, cx| a.edited(id(0), "why does", cx));
+    });
+    select_text(&shell, cx, "error: no", false);
+    press_send(cx);
+    let went = sent(cx);
+    let [(to, text, files, SendMode::Queue)] = &went[..] else {
+        panic!("{went:?}")
+    };
+    assert_eq!((*to, text.as_str()), (id(0), ""));
+    let [file] = &files[..] else {
+        panic!("{files:?}")
+    };
+    let source = shell.read_with(cx, |shell, _| shell.terminal_source(id(TERMINAL)));
+    assert_eq!(file.terminal(), Some(&source));
+    // Until chasmd has it, the selection stays and isn't sent again.
+    assert!(selects(&shell, cx));
+    press_send(cx);
+    assert_eq!(sent(cx).len(), 1);
+    answer(cx, done());
+    assert!(!selects(&shell, cx));
+    let name = shell.read_with(cx, |shell, _| to_name(shell, 0));
+    assert_eq!(last_toast(&shell, cx), Some(format!("Sent to {name}")));
+    assert_eq!(draft(cx, 0), ("why does".to_owned(), Vec::new()));
+    shell.read_with(cx, |shell, _| {
+        assert_eq!(shell.selected(), Some(Selection::Terminal(id(TERMINAL))));
+    });
+    cx.update(|window, cx| {
+        let pane = &shell.read(cx).terminals[&id(TERMINAL)].pane;
+        assert!(pane.focus_handle(cx).is_focused(window));
+    });
+}
+
+fn to_name(shell: &Shell, n: u8) -> String {
+    to(shell.model.agent(id(n)).unwrap()).name()
+}
+
+#[gpui::test]
+fn a_working_agent_gets_it_queued(cx: &mut TestAppContext) {
+    let (shell, cx) = shown(cx, 3, &[]);
+    let _home = store(cx);
+    index(cx, 1, &[0, 1]);
+    let live = crate::chat::tests::running_live();
+    serve_live(cx, 1, live, 40);
+    select_text(&shell, cx, "error: no", false);
+    press_send(cx);
+    assert!(matches!(&sent(cx)[..], [(to, _, _, SendMode::Queue)] if *to == id(1)));
+    answer(cx, done());
+    let name = shell.read_with(cx, |shell, _| to_name(shell, 1));
+    assert_eq!(last_toast(&shell, cx), Some(format!("Queued for {name}")));
+}
+
+#[gpui::test]
+fn without_a_selection_the_key_goes_on_to_the_program(cx: &mut TestAppContext) {
+    let (shell, cx) = shown(cx, 3, &[]);
+    let _home = store(cx);
+    index(cx, 1, &[0, 1]);
+    select_text(&shell, cx, "error: no", false);
+    let applies = |shell: &Entity<Shell>, cx: &mut VisualTestContext| {
+        cx.update(|window, cx| shell.read(cx).send_key_applies(window, cx))
+    };
+    assert!(applies(&shell, cx));
+    let pane = shell.read_with(cx, |shell, _| shell.terminals[&id(TERMINAL)].pane.clone());
+    pane.update(cx, |pane, cx| {
+        let selection = pane.selection(cx).unwrap();
+        pane.deselect(&selection, cx);
+    });
+    assert!(!applies(&shell, cx));
+    press_send(cx);
+    assert_eq!(sent(cx), []);
+    assert_eq!(hint_of(&shell, cx), None);
+}
+
+#[gpui::test]
+fn a_chat_out_of_view_gets_it_in_its_draft(cx: &mut TestAppContext) {
+    let (shell, cx) = shown(cx, 3, &[]);
+    let _home = store(cx);
+    index(cx, 1, &[0, 1]);
+    // The terminal alone is on screen.
+    select(cx, 1, 3, true);
+    select_text(&shell, cx, "error: no", false);
+    let to = shell.read_with(cx, |shell, _| shell.chat_beside(id(TERMINAL)));
+    shell.read_with(cx, |shell, cx| {
+        assert_eq!(shell.menu_send(id(TERMINAL), &to, cx), None)
+    });
+    press_send(cx);
+    select(cx, 2, 2, false);
+    settle(cx);
+    assert_eq!(sent(cx), []);
+    assert_eq!(draft(cx, 1).1.len(), 1);
+}
+
+#[gpui::test]
+fn the_menu_sends_to_the_chat_in_view(cx: &mut TestAppContext) {
+    let (shell, cx) = shown(cx, 3, &[]);
+    let _home = store(cx);
+    index(cx, 1, &[0, 1]);
+    select_text(&shell, cx, "error: no", false);
+    let to = shell.read_with(cx, |shell, _| shell.chat_beside(id(TERMINAL)));
+    let item = shell.read_with(cx, |shell, cx| shell.menu_send(id(TERMINAL), &to, cx));
+    let key = chasm_config::display_key(SEND_KEY);
+    assert_eq!(
+        item,
+        Some(SendItem {
+            key: Some(key),
+            enabled: true
+        })
+    );
+    let AddTo::Chat { session, .. } = to else {
+        panic!("{to:?}")
+    };
+    shell.update(cx, |shell, cx| {
+        shell.send_selection(id(TERMINAL), session, cx)
+    });
+    cx.run_until_parked();
+    assert!(matches!(&sent(cx)[..], [(to, ..)] if *to == session));
+}
+
+#[gpui::test]
+fn a_refused_selection_stays_and_says_why(cx: &mut TestAppContext) {
+    let (shell, cx) = shown(cx, 3, &[]);
+    let _home = store(cx);
+    index(cx, 1, &[0, 1]);
+    select_text(&shell, cx, "error: no", false);
+    press_send(cx);
+    let reason = chasm_protocol::Rejection::RunUnavailable {};
+    let why = describe(&reason);
+    answer(cx, ActResult::Rejected { reason });
+    assert!(selects(&shell, cx));
+    let session = sent(cx)[0].0;
+    let notice = shell.update(cx, |shell, _| shell.notice.take().unwrap().into_text());
+    assert!(notice.starts_with("Not sent to '"), "{notice}");
+    assert!(notice.contains(&why), "{notice}");
+    // It is said once, and sends again.
+    cx.update(|_, cx| assert_eq!(Actions::global(cx).read(cx).notice(session), None));
+    press_send(cx);
+    assert_eq!(sent(cx).len(), 2);
+}
+
+#[gpui::test]
+fn a_part_left_in_the_scrollback_is_added_and_not_sent(cx: &mut TestAppContext) {
+    let (shell, cx) = shown(cx, 3, &[]);
+    let _home = store(cx);
+    index(cx, 1, &[0, 1]);
+    select_text(&shell, cx, "error: no", true);
+    press_send(cx);
+    let toast = last_toast(&shell, cx).unwrap();
+    assert!(toast.contains("added to the draft of '"), "{toast}");
+    assert!(toast.ends_with("not sent."), "{toast}");
+    select(cx, 1, 2, false);
+    settle(cx);
+    assert_eq!(sent(cx), []);
+    assert_eq!(draft(cx, 1).1.len(), 1);
+    assert!(selects(&shell, cx));
+}
+
+#[gpui::test]
+fn an_agent_that_takes_no_messages_says_why(cx: &mut TestAppContext) {
+    let (shell, cx) = shown(cx, 3, &[]);
+    let _home = store(cx);
+    index(cx, 1, &[0, 1]);
+    select_text(&shell, cx, "error: no", false);
+    let chat = shell.read_with(cx, |shell, _| shell.slots[&id(2)].chat.clone().unwrap());
+    chat.update(cx, |chat, cx| chat.set_checkout_missing(true, cx));
+    shell.update(cx, |shell, cx| shell.send_shown_selection(cx));
+    cx.run_until_parked();
+    assert!(hint_of(&shell, cx).unwrap().contains("directory is gone"));
+    assert_eq!(sent(cx), []);
+    assert!(selects(&shell, cx));
+}
+
+#[gpui::test]
+fn held_down_the_key_sends_once_and_types_nothing(cx: &mut TestAppContext) {
+    let (shell, cx) = shown(cx, 3, &[]);
+    let _home = store(cx);
+    index(cx, 1, &[0, 1]);
+    select_text(&shell, cx, "error: no", false);
+    cx.simulate_keystrokes(SEND_KEY);
+    cx.run_until_parked();
+    answer(cx, done());
+    assert!(!selects(&shell, cx));
+    // Its repeats are swallowed until it is let go of.
+    let held = |shell: &Shell| shell.prefix.held.as_ref().is_some_and(|h| h.is("enter"));
+    shell.read_with(cx, |shell, _| assert!(held(shell)));
+    let keystroke = Keystroke::parse(SEND_KEY).unwrap();
+    cx.simulate_event(gpui::KeyUpEvent { keystroke });
+    shell.read_with(cx, |shell, _| assert!(!held(shell)));
+}
+
+#[gpui::test]
+fn while_chasmd_is_away_nothing_is_sent(cx: &mut TestAppContext) {
+    let (shell, cx) = shown(cx, 3, &[]);
+    let _home = store(cx);
+    index(cx, 1, &[0, 1]);
+    select_text(&shell, cx, "error: no", false);
+    let hub = cx.update(|_, cx| SyncHub::global(cx));
+    hub.update(cx, |hub, cx| {
+        let lost = chasm_client::Event::State(chasm_client::ConnState::Connecting);
+        hub.apply_events(vec![lost], cx)
+    });
+    press_send(cx);
+    let hint = hint_of(&shell, cx);
+    assert_eq!(
+        hint.as_deref(),
+        Some("chasmd isn't connected. Nothing can be sent now.")
+    );
+    assert_eq!(sent(cx), []);
+    assert!(selects(&shell, cx));
+}
+
+/// A server's agent reads the text from its server's store, so it goes there
+/// first. The message goes to the server's chasmd, not this machine's.
+#[gpui::test]
+fn on_a_server_the_text_goes_there_before_the_message(cx: &mut TestAppContext) {
+    let host = server("a");
+    let (m, cx) = machines(&["a"], cx);
+    let _home = store(cx);
+    let there = std::sync::Arc::new(crate::remote_ports::tests::FakeForwards::default());
+    m.reg.update(cx, |reg, _| {
+        reg.set_forwards(host.remote_id().unwrap(), there.clone())
+    });
+    m.connect(&host, super::super::machines_tests::chats(&[1]), 1, cx);
+    m.go(&host, 1, cx);
+    let hub = m.hub(&host, cx);
+    serve_chats_of(&hub, crate::chat::tests::live(1, ""), cx);
+    let shell = m.shell(&host, cx);
+    let start = |cx: &mut VisualTestContext| {
+        let (told, went) = async_channel::bounded(1);
+        shell.update(cx, |shell, cx| {
+            let chat = shell.selected_chat().unwrap().clone();
+            cx.spawn(async move |this, cx| {
+                let sent = send(&this, &chat, selected("error: no"), cx).await;
+                let _ = told.try_send(sent);
+            })
+            .detach();
+        });
+        cx.run_until_parked();
+        went
+    };
+    let prompts = |cx: &mut VisualTestContext| {
+        hub.read_with(cx, |hub, _| {
+            let sends = |(_, a): &&(ActionId, Action)| matches!(a, Action::Send { .. });
+            hub.acted()
+                .iter()
+                .filter(sends)
+                .cloned()
+                .collect::<Vec<_>>()
+        })
+    };
+
+    let refused = || chasm_client::ssh::SshError::Outdated;
+    *there.refuses.lock().unwrap() = Some(refused);
+    let why = start(cx).try_recv().unwrap().unwrap_err();
+    assert!(why.contains("too old"), "{why}");
+    assert!(prompts(cx).is_empty());
+
+    *there.refuses.lock().unwrap() = None;
+    let sending = start(cx);
+    assert!(sending.try_recv().is_err());
+    assert_eq!(*there.attached.lock().unwrap(), [b"error: no".to_vec()]);
+    let went = prompts(cx);
+    let [(action_id, Action::Send { session, .. })] = &went[..] else {
+        panic!("{went:?}")
+    };
+    assert_eq!(*session, id(1));
+    let (action_id, result) = (*action_id, done());
+    hub.update(cx, |hub, cx| {
+        hub.apply_events(vec![chasm_client::Event::Ack { action_id, result }], cx)
+    });
+    cx.run_until_parked();
+    assert_eq!(sending.try_recv().unwrap(), Ok(false));
+    assert_eq!(sent(cx), [], "this machine's chasmd isn't asked");
 }

@@ -147,6 +147,15 @@ keys:
     g: popup git
 ```
 
+Some commands work on the terminal that has focus, so their `direct` keys work only there and keep their meaning elsewhere: `terminal-page-up`, `terminal-page-down`, `terminal-top`, `terminal-bottom` and `terminal-send-to-chat`, which [sends the selected text to the chat beside the terminal](/terminals/#send-it-at-once):
+
+```yaml
+keys:
+  direct:
+    cmd-enter: none          # the macOS default; ctrl-alt-enter elsewhere
+    cmd-shift-s: terminal-send-to-chat
+```
+
 See [Keyboard shortcuts](/keyboard-shortcuts/) for the full list of default bindings and available commands.
 
 ## Agents and titles

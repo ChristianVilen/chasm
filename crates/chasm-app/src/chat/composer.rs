@@ -625,6 +625,39 @@ impl ChatView {
         Ok(true)
     }
 
+    /// Why the chat takes no message sent to it from elsewhere, such as a
+    /// terminal beside it, in a sentence; `None` if it does.
+    pub(crate) fn refuses_message(&self, cx: &App) -> Option<String> {
+        match self.no_composer() {
+            // What covers the chat keeps nothing from it.
+            Some(super::NoComposer::Covered) | None => {}
+            Some(why) => return Some(why.why().to_owned()),
+        }
+        // `no_composer` lets an answer through.
+        if self.checkout_missing {
+            return Some(super::NoComposer::CheckoutMissing.why().to_owned());
+        }
+        if Turn::of(self.live_ref(cx)).unsupported {
+            return Some("Deny the agent’s request or interrupt it first.".to_owned());
+        }
+        if self.starts_elsewhere(cx)
+            || self.should_submit_destination(cx)
+            || self.launching()
+            || self.remote_launch_in_flight(cx)
+            || self.remote_launch_settled(cx)
+        {
+            return Some("The chat starts in another place with its first message.".to_owned());
+        }
+        let (why, _) = self.blank_facts(cx)?.unavailable()?;
+        Some(format!("{}.", crate::actions::capitalized(&why)))
+    }
+
+    /// Whether a message sent now waits: behind a turn, a prompt on its way
+    /// or the worktree's setup.
+    pub(crate) fn queues_message(&self, cx: &App) -> bool {
+        self.show_follow_up(&Turn::of(self.live_ref(cx))) || self.setup_row().is_some()
+    }
+
     /// Opens, updates or closes the completion menu for the word at the
     /// caret. Unless `again`, choices already found for it are kept.
     pub(super) fn complete(&mut self, again: bool, cx: &mut Context<Self>) {
@@ -2331,7 +2364,7 @@ impl ChatView {
     /// follows it from there, so what the user just sent is in view.
     /// Following, the list lands on the sent row once it is laid out, not
     /// on the end as it was before the row went in.
-    fn follow_sent(&mut self, cx: &mut Context<Self>) {
+    pub(crate) fn follow_sent(&mut self, cx: &mut Context<Self>) {
         self.dismiss_new();
         self.cancel_jump();
         self.list.set_follow_mode(FollowMode::Tail);

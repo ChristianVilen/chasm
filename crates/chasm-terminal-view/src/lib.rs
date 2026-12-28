@@ -44,6 +44,7 @@ pub use pane::{
     TerminalSettings,
 };
 pub use pointer::Copy;
+pub use selection::Selection;
 pub use theme::TerminalTheme;
 pub use trace::ENV as TRACE_ENV;
 pub use view::{LinkRouter, Missing, SelectedText, TerminalFont, TerminalView, ViewRequest};
