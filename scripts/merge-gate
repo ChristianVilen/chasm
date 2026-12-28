@@ -31,6 +31,11 @@
 # merge, but is recorded in flaky-tests.tsv in the repository's Git directory,
 # as time, branch, test and try; `just flaky` counts them.
 #
+# How long a passed gate took goes to gate-times.tsv beside it: a line for the
+# whole, as step `all`, and one for each step that compiles, as time, branch,
+# group, step, seconds building, seconds testing, and the worker's load and
+# number of other checks at the start.
+#
 # A merge into another branch than main skips the lints for macOS and the type
 # check for Windows: that branch's own merge into main runs them on everything
 # it brings. See scripts/other-platform.
@@ -200,7 +205,45 @@ if [[ $target != main ]]; then
   export CHASM_LINUX_ONLY=1
 fi
 export NEXTEST_PROFILE=gate
+started=$(mktemp)
+trap 'rm -f "$started"' EXIT
+begin=$SECONDS
 run scripts/route-check run --no-wake "$group"
+took=$((SECONDS - begin))
+
+# The directory keeps the logs of older runs.
+steps=()
+for log in target/check-logs/*.log; do
+  [[ ! $log -nt $started ]] || steps+=("$log")
+done
+common=$(git rev-parse --path-format=absolute --git-common-dir)
+busy=$'\t'
+[[ ! target/check-logs/load.log -nt $started ]] || busy=$(tr ' ' '\t' <target/check-logs/load.log)
+# Cargo ends with `Finished ... in 1m 46s`, nextest with `Summary [  15.936s]`.
+awk -v before="$(date +%Y-%m-%dT%H:%M:%S)"$'\t'"$(git branch --show-current)"$'\t'"$group" \
+  -v busy="$busy" -v took="$took" '
+  function seconds(text,  parts, n, i, sum) {
+    n = split(text, parts, " ")
+    for (i = 1; i <= n; i++)
+      sum += parts[i] * (parts[i] ~ /h$/ ? 3600 : parts[i] ~ /m$/ ? 60 : 1)
+    return sum
+  }
+  BEGIN { OFS = "\t"; print before, "all", took, "", busy }
+  / Finished .* target\(s\) in / {
+    step = FILENAME
+    gsub(/.*\/|\.log$/, "", step)
+    sub(/.* in /, "")
+    built[step] += seconds($0)
+  }
+  / Summary \[/ {
+    step = FILENAME
+    gsub(/.*\/|\.log$/, "", step)
+    sub(/.* Summary \[ */, "")
+    sub(/s\].*/, "")
+    tested[step] += $0
+  }
+  END { for (step in built) print before, step, built[step], tested[step], busy }
+' ${steps[@]+"${steps[@]}"} </dev/null >>"$common/gate-times.tsv"
 
 # Only the logs of this run's checks: the directory keeps older ones.
 logs=()
@@ -211,7 +254,7 @@ tab=$'\t'
 flaky=$(sed -nE 's/^(\[[a-z]+\])? *FLAKY ([0-9]+)\/[0-9]+ \[[^]]*\] (.*[^ ]) *$/\3'"$tab"'\2/p' "${logs[@]}" 2>/dev/null |
   sort -u) || true
 if [[ -n $flaky ]]; then
-  list=$(git rev-parse --path-format=absolute --git-common-dir)/flaky-tests.tsv
+  list=$common/flaky-tests.tsv
   before=$(date +%Y-%m-%dT%H:%M:%S)$tab$(git branch --show-current)
   while IFS= read -r line; do
     printf '%s\t%s\n' "$before" "$line" >>"$list"

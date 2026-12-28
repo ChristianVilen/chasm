@@ -25,6 +25,10 @@ fi
 case $kind in
   check | check-all | app | gate | gate-app)
     if [[ ${RROUTE_SIDE-} == remote ]]; then
+      # How busy the machine is, for the times scripts/merge-gate records: the
+      # load, and how many other checks run.
+      mkdir -p target/check-logs
+      echo "$(cut -d ' ' -f 1 /proc/loadavg) $(pgrep -xc checkle)" >target/check-logs/load.log || true
       kind=remote-$kind
     fi
     exec checkle run "$kind" "$@"

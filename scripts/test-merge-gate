@@ -225,6 +225,20 @@ FLAKY_NAME=test FLAKY_LOG=$flaky_log gate "a flaky test is recorded" 0 "check" \
   "flaky, passed on a retry: chasm-lone::it waits::for_it$"
 recorded "flaky|chasm-lone other|3,flaky|chasm-lone::it waits::for_it|2"
 
+times=.git/gate-times.tsv
+rm "$times"
+FLAKY_NAME=clippy ROUTE_FAIL=check FLAKY_LOG='[stderr]     Finished dev [unoptimized] target(s) in 9.00s' \
+  gate "a failed gate's times aren't recorded" 1 "check"
+[[ ! -e $times ]] || { echo "FAIL: recorded $(cat "$times")" >&2; failures=$((failures + 1)); }
+FLAKY_NAME=test FLAKY_LOG='[stderr]     Finished test [unoptimized] target(s) in 1m 46s
+[stderr]     Finished test [unoptimized] target(s) in 0.25s
+[stderr]      Summary [  15.936s] 9 tests run: 9 passed, 0 skipped' gate "a gate's times are recorded" 0 "check"
+got=$(cut -f2- "$times" | sed -E 's/(\tall\t)[0-9]+/\1N/' | tr '\t' '|' | paste -sd, -)
+if [[ $got != "flaky|check|all|N|||,flaky|check|test|106.25|15.936||" ]]; then
+  echo "FAIL: recorded the times $got" >&2
+  failures=$((failures + 1))
+fi
+
 branch shared
 change assets/icon
 CHASM_BLESS=1 gate "a change outside crates runs both without rewriting fixtures" 0 "gate"

@@ -73,6 +73,9 @@ adds it to `flaky-tests.tsv` in the repository's Git directory. `just flaky`
 shows how often each test was retried. A successful merge doesn't show the
 gate's output, so this list is where flaky tests come to light.
 
+Each passed gate adds the seconds of its compiling steps, and how busy the
+worker was, to `gate-times.tsv` in the same directory.
+
 The gate clears `CHASM_BLESS` so checks always compare fixtures. When a branch
 needs checks, it probes the worker and, if that fails to connect, calls
 `rroute machine wake` once and waits up to one minute. Without a configured
