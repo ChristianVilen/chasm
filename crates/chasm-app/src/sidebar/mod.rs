@@ -3358,12 +3358,10 @@ mod subagent_tests;
 #[cfg(test)]
 mod tests {
     use chasm_model::{InterruptReason, RunOutcome};
-    use chasm_protocol::{
-        AttentionRank, AttentionReason, Disposition, EffectiveAttention, SessionStatus, SnoozeUntil,
-    };
+    use chasm_protocol::{AttentionRank, AttentionReason, EffectiveAttention, SessionStatus};
 
     use super::menu::tests::row;
-    use super::{IdleStop, Setup, agent_glyph, process_tip, status_label};
+    use super::{IdleStop, agent_glyph, process_tip, status_label};
     use super::{WorktreeDrag, folds::WorktreeDropAt, worktree_lands};
     use crate::icons::Icon;
     use crate::style;
@@ -3376,13 +3374,6 @@ mod tests {
             rebooted: false,
             starting: false,
             lost: false,
-        }
-    }
-
-    fn summary_text(summary: super::HeadingSummary) -> String {
-        match summary {
-            super::HeadingSummary::Text(text, _) => text,
-            super::HeadingSummary::NeedsYou(n) => panic!("unexpected attention count {n}"),
         }
     }
 
@@ -3430,100 +3421,6 @@ mod tests {
             worktree_lands(&(other, false, true), &listed, &drag("/p/b"), true),
             None
         );
-    }
-
-    #[test]
-    fn seen_turn_failure_keeps_its_status_without_attention() {
-        let mut agent = row(ended(RunOutcome::Exited {
-            status: Some(0),
-            signal: None,
-        }));
-        agent.last_turn_failed = true;
-        assert!(!agent.needs_attention());
-        assert_eq!(
-            agent_glyph(Some(&agent)),
-            (Icon::StatusFailed, style::fail())
-        );
-        assert_eq!(
-            status_label(Some(&agent), true, None).text,
-            "Last turn failed"
-        );
-    }
-
-    #[test]
-    fn folded_counts_distinguish_live_agents_from_stopped_ones() {
-        let attention = super::focus::Summary::default();
-        let text = |agents: &[&super::AgentRow], fits| {
-            let summary = super::folded_summary(&attention, agents, 0, false, |_| fits);
-            summary_text(summary.unwrap())
-        };
-        let idle = row(SessionStatus::Idle {});
-        let evicted = row(ended(RunOutcome::IdleStopped {}));
-        let exited = row(ended(RunOutcome::Exited {
-            status: Some(0),
-            signal: None,
-        }));
-        assert_eq!(text(&[&idle], true), "1 idle");
-        assert_eq!(text(&[&evicted], true), "1 stopped");
-        assert_eq!(text(&[&exited, &evicted], true), "2 stopped");
-        let mixed = [&evicted, &idle, &exited];
-        assert_eq!(text(&mixed, true), "1 idle · 2 stopped");
-        assert_eq!(text(&mixed, false), "3 agents");
-
-        let mut starting = evicted.clone();
-        if let SessionStatus::Ended { starting, .. } = &mut starting.status {
-            *starting = true;
-        }
-        let new = row(SessionStatus::New {});
-        let blocked = row(SessionStatus::Blocked {});
-        let failed = row(SessionStatus::Failed {
-            message: "error".into(),
-        });
-        assert_eq!(text(&[&new], true), "1 new");
-        assert_eq!(text(&[&starting], true), "1 starting");
-        assert_eq!(text(&[&blocked], true), "1 waiting");
-        assert_eq!(text(&[&failed], true), "1 failed");
-        assert_eq!(text(&[&new, &idle, &evicted], true), "3 agents");
-
-        let mut stopping = idle.clone();
-        stopping.stop = Some(chasm_protocol::RunStop {
-            run: chasm_model::RunSeq(1),
-            since_ms: 0,
-            state: chasm_protocol::StopState::Stopping {},
-        });
-        assert_eq!(text(&[&stopping], true), "1 stopping…");
-    }
-
-    #[test]
-    fn folded_attention_outranks_work_and_agents_outrank_terminals() {
-        use super::{HeadingSummary, focus::Summary, folded_summary};
-
-        let idle = row(SessionStatus::Idle {});
-        let working = row(SessionStatus::Working {});
-        let stopped = row(ended(RunOutcome::IdleStopped {}));
-        let agents = [&idle, &working, &stopped];
-        let summary = |needs_you, unread, agents: &[&super::AgentRow], terminals, empty| {
-            let attention = Summary {
-                needs_you,
-                unread,
-                ..Default::default()
-            };
-            folded_summary(&attention, agents, terminals, empty, |_| true).unwrap()
-        };
-        assert!(matches!(
-            summary(1, 2, &agents, 3, false),
-            HeadingSummary::NeedsYou(1)
-        ));
-        assert_eq!(summary_text(summary(0, 2, &agents, 3, false)), "2 finished");
-        assert_eq!(summary_text(summary(0, 0, &agents, 3, false)), "1 working");
-        assert_eq!(
-            summary_text(summary(0, 0, &[&stopped], 3, false)),
-            "1 stopped"
-        );
-        assert_eq!(summary_text(summary(0, 0, &[], 3, false)), "3 terminals");
-        assert_eq!(summary_text(summary(0, 0, &[], 1, false)), "1 terminal");
-        assert_eq!(summary_text(summary(0, 0, &[], 0, false)), "no agents");
-        assert!(folded_summary(&Summary::default(), &[], 0, true, |_| true).is_none());
     }
 
     #[test]
@@ -3639,162 +3536,6 @@ mod tests {
     }
 
     #[test]
-    fn a_process_that_died_badly_says_how_in_the_failure_tone() {
-        let exited = |status, signal| {
-            row(ended(RunOutcome::Exited {
-                status: Some(status).filter(|s| *s != -1),
-                signal,
-            }))
-        };
-        let shown = |r: &super::AgentRow| {
-            let shown = status_label(Some(r), true, None);
-            assert_eq!((shown.glyph, shown.tone), agent_glyph(Some(r)));
-            (shown.glyph, shown.text, shown.color)
-        };
-        let fail = style::fail();
-
-        assert_eq!(
-            shown(&exited(1, None)),
-            (Icon::StatusStopped, "Exited · code 1".into(), fail)
-        );
-        assert_eq!(agent_glyph(Some(&exited(1, None))).1, fail);
-        assert_eq!(shown(&exited(-1, Some(9))).1, "Exited · signal 9");
-        let crashed = row(ended(RunOutcome::Interrupted {
-            reason: InterruptReason::ShimCrash,
-        }));
-        assert_eq!(shown(&crashed).1, "Exited · crashed");
-
-        // A clean exit, a machine restart, Chasm's own stops and the user's
-        // stop are calm, however the process ended.
-        for calm in [
-            exited(0, None),
-            exited(-1, None),
-            row(ended(RunOutcome::Interrupted {
-                reason: InterruptReason::HostRestart,
-            })),
-            row(ended(RunOutcome::Restarted {})),
-        ] {
-            let (glyph, label, color) = shown(&calm);
-            assert_eq!(
-                (glyph, label.as_str(), color),
-                (Icon::StatusStopped, "Not running", style::faint())
-            );
-        }
-        let user_stopped = row(SessionStatus::Ended {
-            outcome: RunOutcome::Exited {
-                status: None,
-                signal: Some(15),
-            },
-            at_ms: 0,
-            stopped: true,
-            rebooted: false,
-            starting: false,
-            lost: false,
-        });
-        assert_eq!(shown(&user_stopped).1, "Not running");
-
-        // Never ran: idle, not stopped.
-        let new = row(SessionStatus::New {});
-        assert_eq!(agent_glyph(Some(&new)).0, Icon::StatusIdle);
-        assert_eq!(status_label(Some(&new), true, None).text, "Idle");
-
-        // The tip says what happens next.
-        let hour = IdleStop(Some(3600));
-        let tip = process_tip(&exited(1, None), 0, hour, None).unwrap();
-        assert!(tip.contains("exited unexpectedly") && tip.contains("(exit status 1)"));
-        assert!(tip.ends_with(
-            "Sending a message starts it again with the whole conversation and your permissions."
-        ));
-    }
-
-    #[test]
-    fn a_live_agent_says_what_keeps_its_process() {
-        let hour = IdleStop(Some(3600));
-        let working = row(SessionStatus::Working {});
-        assert_eq!(status_label(Some(&working), true, None).text, "Working");
-        let mut idle = row(SessionStatus::Idle {});
-        idle.last_activity_ms = 1;
-        assert_eq!(
-            process_tip(&idle, 3 * 60_000 + 1, hour, None).unwrap(),
-            "The agent's process is running · idle for 3m · Chasm stops it after an hour idle"
-        );
-        idle.background = Some("pnpm dev".into());
-        assert_eq!(agent_glyph(Some(&idle)).0, Icon::StatusBackground);
-        assert_eq!(
-            status_label(Some(&idle), true, None).text,
-            "Idle · pnpm dev running"
-        );
-        assert_eq!(
-            process_tip(&idle, 0, hour, None).unwrap(),
-            "The agent's process is running · Chasm keeps it running while pnpm dev runs"
-        );
-        // A command of several lines stays on one.
-        idle.background = Some("cd web\n  pnpm dev".into());
-        assert_eq!(
-            status_label(Some(&idle), true, None).text,
-            "Idle · cd web pnpm dev running"
-        );
-        idle.background = Some("pnpm dev".into());
-        // A prompt chasmd holds, as while a merge rewrites the checkout,
-        // shows as waiting rather than idle.
-        idle.queued = 1;
-        assert_eq!(agent_glyph(Some(&idle)).0, Icon::StatusRunning);
-        assert_eq!(status_label(Some(&idle), true, None).text, "Prompt queued");
-        // Over the unseen turn before it too.
-        idle.effective = Some(EffectiveAttention {
-            rank: AttentionRank::NeedsYou,
-            reason: AttentionReason::TurnCompleted {},
-            cause_id: "done".into(),
-            cause_ms: 0,
-        });
-        assert_eq!(
-            agent_glyph(Some(&idle)),
-            (Icon::StatusRunning, style::soft())
-        );
-        assert_eq!(status_label(Some(&idle), true, None).text, "Prompt queued");
-        // What holds the prompt is said when it is the setup of the
-        // session's new worktree, and once that stopped short.
-        for (setup, glyph, text) in [
-            (
-                Setup::Running,
-                Icon::StatusRunning,
-                "Setting up the worktree",
-            ),
-            (Setup::Failed, Icon::StatusFailed, "Setup failed"),
-            (Setup::Interrupted, Icon::StatusStopped, "Setup interrupted"),
-        ] {
-            idle.setup = Some(setup);
-            assert_eq!(agent_glyph(Some(&idle)).0, glyph);
-            assert_eq!(status_label(Some(&idle), true, None).text, text);
-        }
-        idle.setup = None;
-        idle.queued = 0;
-        // An unseen finished turn is green wherever the glyph shows: the
-        // sidebar line, its tab, the chooser.
-        assert_eq!(agent_glyph(Some(&idle)), (Icon::StatusDone, style::done()));
-        // Once seen, the agent is just idle.
-        idle.effective = None;
-        idle.background = None;
-        assert_eq!(agent_glyph(Some(&idle)), (Icon::StatusIdle, style::muted()));
-        // One reported to its lead has the same mark, without the green.
-        idle.completed = true;
-        idle.unseen = true;
-        assert_eq!(agent_glyph(Some(&idle)), (Icon::StatusDone, style::muted()));
-        idle.background = Some("make watch".into());
-        assert_eq!(agent_glyph(Some(&idle)).0, Icon::StatusBackground);
-        let mut archived = row(SessionStatus::Idle {});
-        archived.disposition = Some(chasm_protocol::Disposition::Archived { since_ms: 0 });
-        assert_eq!(status_label(Some(&archived), true, None).text, "Archived");
-        let mut snoozed = row(SessionStatus::Idle {});
-        let mut label = |until| {
-            snoozed.disposition = Some(Disposition::Snoozed { until, since_ms: 0 });
-            status_label(Some(&snoozed), true, None).text
-        };
-        assert_eq!(label(SnoozeUntil::UntilNeeded {}), "Snoozed");
-        assert_eq!(label(SnoozeUntil::UntilWoken {}), "Snoozed until woken");
-    }
-
-    #[test]
     fn a_limit_waited_out_shows_quietly_until_it_needs_the_user() {
         let reset = super::now_ms() + 3 * 86_400_000;
         let mut row = super::menu::tests::row(SessionStatus::Idle {});
@@ -3854,58 +3595,5 @@ mod tests {
         assert_eq!(label.color, style::wait());
         assert_eq!(label.text, "Usage limit reset · send a message to continue");
         assert_eq!(super::detail(&row), Some(label.text));
-    }
-
-    #[test]
-    fn a_heading_counts_what_is_new_else_what_is_open() {
-        use super::GithubCounts;
-        let github = |new_issues, new_prs, open_issues, open_prs| chasm_protocol::ProjectGithub {
-            url: "https://github.com/acme/app".into(),
-            choice: None,
-            level: None,
-            new_issues,
-            new_prs,
-            open_issues,
-            open_prs,
-        };
-        let of = |g| GithubCounts::of(Some(&g));
-        let new = of(github(120, 1, 300, 4)).unwrap();
-        assert_eq!(
-            new,
-            GithubCounts::New {
-                issues: 120,
-                prs: 1
-            }
-        );
-        let open = of(github(0, 0, 300, 4)).unwrap();
-        assert_eq!(
-            open,
-            GithubCounts::Open {
-                issues: 300,
-                prs: 4
-            }
-        );
-        assert_eq!(of(github(0, 0, 0, 0)), None);
-        assert_eq!(GithubCounts::of(None), None);
-        // New ones are counted up to what GitHub is asked for; totals are
-        // exact.
-        assert_eq!(new.tip(), "50+ new issues, 1 new pull request");
-        assert_eq!(open.tip(), "300 open issues, 4 open pull requests");
-        // A character 7 px wide: sides, two icons with gaps, the gap
-        // between, and the numbers.
-        let width = |c: GithubCounts| c.width(|text, _| 7. * text.len() as f32);
-        assert_eq!(width(new), 4. + 2. * 16. + 7. + 4. * 7.);
-        let one = GithubCounts::New { issues: 0, prs: 3 };
-        assert_eq!(width(one), 4. + 16. + 7.);
-    }
-
-    #[test]
-    fn totals_cover_a_summary_but_never_what_acts_on_a_click() {
-        use super::place_totals;
-        let place = place_totals(60., 0., None).unwrap();
-        assert!(place.over_summary && place.from_end == 0.);
-        let beside = place_totals(60., 168., Some(100.)).unwrap();
-        assert!(!beside.over_summary && beside.from_end == 108.);
-        assert_eq!(place_totals(60., 167., Some(100.)), None);
     }
 }

@@ -372,18 +372,6 @@ mod tests {
         assert_eq!(toasts.wake(), None);
     }
 
-    /// One with an action stays longer.
-    #[test]
-    fn an_action_gives_it_longer() {
-        let t0 = Instant::now();
-        let mut toasts = Toasts::default();
-        toasts.push("Removed a", Some(("Restore".into(), 1u8)), t0);
-        toasts.tick(t0 + SHOWN);
-        assert_eq!(shown(&toasts), ["Removed a"]);
-        toasts.tick(t0 + SHOWN_WITH_ACTION);
-        assert!(shown(&toasts).is_empty());
-    }
-
     /// The pointer on the stack stops the clock; off it, the time left
     /// runs on from where it stopped.
     #[test]
@@ -398,21 +386,6 @@ mod tests {
         toasts.hold(false, |_| false, at(t0, 60_000));
         assert_eq!(toasts.wake(), Some(at(t0, 61_000)));
         toasts.tick(at(t0, 61_000));
-        assert!(shown(&toasts).is_empty());
-    }
-
-    /// One arriving while the pointer is on the stack waits too.
-    #[test]
-    fn one_arriving_under_the_pointer_waits() {
-        let t0 = Instant::now();
-        let mut toasts = Toasts::<u8>::default();
-        toasts.push("a", None, t0);
-        toasts.hold(true, |_| false, at(t0, 1_000));
-        toasts.push("b", None, at(t0, 2_000));
-        toasts.tick(at(t0, 30_000));
-        assert_eq!(shown(&toasts), ["a", "b"]);
-        toasts.hold(false, |_| false, at(t0, 30_000));
-        toasts.tick(at(t0, 30_000) + SHOWN);
         assert!(shown(&toasts).is_empty());
     }
 

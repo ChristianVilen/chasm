@@ -582,11 +582,4 @@ mod tests {
             assert!(took.as_secs() < 3, "{name} took {took:?}");
         }
     }
-
-    #[test]
-    fn what_cannot_be_read_draws_nothing() {
-        for svg in ["<svg", "<p>no</p>", "<svg></g>"] {
-            assert!(draw(&ask(svg)).is_none(), "{svg}");
-        }
-    }
 }

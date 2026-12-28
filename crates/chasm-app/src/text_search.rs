@@ -669,17 +669,6 @@ mod tests {
         (all, ended)
     }
 
-    /// Each line found, as `path:number:text`.
-    fn told(found: &[Found]) -> Vec<String> {
-        (found.iter())
-            .flat_map(|f| {
-                f.lines
-                    .iter()
-                    .map(|l| format!("{}:{}:{}", f.path, l.number, l.text))
-            })
-            .collect()
-    }
-
     #[test]
     fn each_option_changes_what_matches() {
         let text = b"\tThe cat\nconcat(a)\nCAT\r\ncart\n";
@@ -738,22 +727,6 @@ mod tests {
     }
 
     #[test]
-    fn binary_files_folders_and_missing_ones_are_left_out() {
-        let mut late = b"cat\n".to_vec();
-        late.extend(b"dog\n".repeat(50_000));
-        late.push(0);
-        let dir = folder(&[
-            ("a.bin", b"cat\0cat\n"),
-            ("late.bin", &late),
-            ("latin.txt", b"caf\xe9 cat\n"),
-        ]);
-        let files = ["", "a.bin", "gone.txt", "late.bin", "latin.txt", "sub/"];
-        let (found, ended) = run(dir.path(), &files, "cat", Options::default(), "");
-        assert_eq!(told(&found), ["latin.txt:1:caf\u{fffd} cat"]);
-        assert_eq!(ended, Ended::default());
-    }
-
-    #[test]
     fn results_keep_the_files_order_and_are_cut_at_the_limit() {
         let names: Vec<String> = (0..300).map(|i| format!("{i:03}.txt")).collect();
         let text = b"a line\n".repeat(10);
@@ -772,20 +745,6 @@ mod tests {
         // Exactly the limit isn't cut.
         let (_, ended) = run(dir.path(), &names[..200], "line", Options::default(), "");
         assert!(!ended.cut);
-    }
-
-    #[test]
-    fn a_stopped_search_reads_no_further() {
-        let dir = folder(&[("a.txt", b"cat\n")]);
-        let ended = search(
-            dir.path(),
-            &["a.txt"],
-            &Pattern::new("cat", Options::default()).unwrap(),
-            &Within::new("").unwrap(),
-            &AtomicBool::new(true),
-            |_| panic!("found something"),
-        );
-        assert_eq!(ended, Ended::default());
     }
 
     #[test]

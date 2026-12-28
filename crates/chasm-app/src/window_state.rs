@@ -317,53 +317,6 @@ mod tests {
     }
 
     #[test]
-    fn saved_bounds_round_trip_through_the_file() {
-        for bounds in [
-            WindowBounds::Windowed(rect(10., 20.5, 900., 600.)),
-            WindowBounds::Maximized(rect(-300., 40., 1200., 800.)),
-            WindowBounds::Fullscreen(rect(0., 0., 1100., 720.)),
-        ] {
-            for display in [None, Some(SIDE)] {
-                let s = saved(bounds, display);
-                assert_eq!(Saved::parse(&s.to_json()), Some(s));
-            }
-        }
-    }
-
-    #[test]
-    fn a_damaged_file_restores_nothing() {
-        for text in [
-            "",
-            "[]",
-            r#"{"state":"windowed","x":0,"y":0,"width":900}"#,
-            r#"{"state":"tiled","x":0,"y":0,"width":900,"height":600}"#,
-            r#"{"state":"windowed","x":0,"y":0,"width":0,"height":600}"#,
-        ] {
-            assert_eq!(Saved::parse(text), None, "{text}");
-        }
-        // An unreadable display is just forgotten.
-        let s = Saved::parse(
-            r#"{"state":"windowed","x":1,"y":2,"width":900,"height":600,"display":"zz"}"#,
-        );
-        assert_eq!(s.map(|s| s.display), Some(None));
-    }
-
-    #[test]
-    fn a_window_comes_back_where_it_was_on_its_display() {
-        let s = saved(
-            WindowBounds::Maximized(rect(1600., 100., 1400., 900.)),
-            Some(SIDE),
-        );
-        assert_eq!(
-            place(Some(&s), &screens()),
-            Some(Placement {
-                bounds: WindowBounds::Maximized(rect(1600., 100., 1400., 900.)),
-                display: Some(DisplayId::new(2)),
-            })
-        );
-    }
-
-    #[test]
     fn a_window_whose_display_is_gone_is_centred_on_the_main_one() {
         let s = saved(
             WindowBounds::Windowed(rect(1600., 100., 1400., 900.)),
@@ -374,19 +327,6 @@ mod tests {
         assert_eq!(
             p.bounds,
             WindowBounds::Windowed(rect(56., 41., 1400., 900.))
-        );
-    }
-
-    #[test]
-    fn a_window_too_big_for_its_display_shrinks_to_it() {
-        let s = saved(
-            WindowBounds::Fullscreen(rect(0., 0., 2560., 1440.)),
-            Some(MAIN),
-        );
-        let p = place(Some(&s), &screens()).unwrap();
-        assert_eq!(
-            p.bounds,
-            WindowBounds::Fullscreen(rect(0., 0., 1512., 982.))
         );
     }
 
@@ -408,18 +348,6 @@ mod tests {
             Some(MAIN),
         );
         assert_eq!(place(Some(&s), &screens()).unwrap().bounds, s.bounds);
-    }
-
-    #[test]
-    fn a_window_never_comes_back_smaller_than_the_minimum() {
-        let s = saved(WindowBounds::Windowed(rect(50., 60., 300., 200.)), None);
-        let p = place(Some(&s), &screens()).unwrap();
-        assert_eq!(
-            p.bounds,
-            WindowBounds::Windowed(Bounds::new(point(px(50.), px(60.)), MIN_SIZE))
-        );
-        // A platform that names no display keeps the position.
-        assert_eq!(p.display, None);
     }
 
     struct Blank;

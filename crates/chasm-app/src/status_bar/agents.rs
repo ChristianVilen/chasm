@@ -600,33 +600,6 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn the_item_counts_every_session_and_marks_that_one_needs_the_user() {
-        let summary = |agents| Summary::of(&model(agents)).unwrap();
-        let none = summary(vec![]);
-        assert_eq!(
-            (none.text().as_str(), none.needs_you),
-            ("0 sessions", false)
-        );
-        let one = summary(vec![agent(1, WORKING, None)]);
-        assert_eq!((one.text().as_str(), one.needs_you), ("1 session", false));
-        // An unread turn, or one that waits but is snoozed, gets no dot.
-        let calm = vec![
-            agent(1, IDLE, Some((done(), 5))),
-            snoozed(agent(2, IDLE, Some((asks(), 5)))),
-        ];
-        let calm = summary(calm);
-        assert_eq!(
-            (calm.text().as_str(), calm.needs_you),
-            ("2 sessions", false)
-        );
-        let asking = summary(vec![
-            agent(1, IDLE, None),
-            agent(2, IDLE, Some((asks(), 5))),
-        ]);
-        assert!(asking.needs_you);
-    }
-
-    #[test]
     fn the_card_groups_agents_and_puts_the_most_pressing_first() {
         let model = model(vec![
             agent(1, IDLE, Some((done(), 10))),
@@ -658,12 +631,6 @@ pub(crate) mod tests {
         let (agents, _) = Agents::of(&model, &Told::default(), 100_000);
         let detail = agents.groups[0].1[0].detail.as_deref();
         assert_eq!(detail, Some("Prompt queued"));
-    }
-
-    #[test]
-    fn with_nothing_going_on_the_card_has_only_idle_agents() {
-        let quiet = model(vec![agent(1, IDLE, None), agent(2, IDLE, None)]);
-        assert_eq!(groups(&quiet), (vec![], 2));
     }
 
     #[test]

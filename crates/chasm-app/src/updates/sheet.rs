@@ -174,11 +174,6 @@ impl UpdateSheet {
     fn page(&self) -> f32 {
         (f32::from(self.scroll.bounds().size.height) - 40.).max(LINE)
     }
-
-    #[cfg(test)]
-    pub(super) fn scroll_y(&self) -> f32 {
-        f32::from(self.scroll.offset().y)
-    }
 }
 
 impl Render for UpdateSheet {

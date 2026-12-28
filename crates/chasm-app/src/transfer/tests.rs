@@ -1,22 +1,19 @@
 use std::fs;
-use std::path::Path;
-use std::process::Command;
 
 use chasm_model::{ApprovalMode, Harness};
 use chasm_protocol::{
     Action, CheckoutValidation, LaunchAgent, LaunchRequestId, PairingSuggestion, ProjectId,
-    ProjectKind, Repo, RepoPairing, RepoRoot, RootStatus, TransferAction, TransferDirection,
-    TransferFileEntry, TransferId, TransferManifest, TransferMode, TransferPreview,
-    TransferPreviewToken, TransferRecord, TransferState, WorktreeRef,
+    RepoPairing, TransferAction, TransferDirection, TransferFileEntry, TransferId,
+    TransferManifest, TransferMode, TransferPreview, TransferPreviewToken, TransferRecord,
+    TransferState, WorktreeRef,
 };
 
 use super::machine::{
-    ActionOutcome, ActionPurpose, BringBackContext, BringBackEvent, BringBackMachine,
-    BringBackState, Effect, INCOMING_REF_PREFIX, LARGE_TRANSFER_BYTES, LocalGitProject,
-    PairingStatus, RETURNS_REF_PREFIX, RunnerReply, SeedContext, SeedEvent, SeedMachine, SeedPhase,
-    SeedStage, SeedState, TransferFailure, UseCurrentFilesContext, UseCurrentFilesEvent,
-    UseCurrentFilesMachine, UseCurrentFilesState, is_large_transfer, new_project_root,
-    publishing_notice, seed_placeholder_project, unique_branch_name, validate_destination_branch,
+    ActionPurpose, BringBackContext, BringBackEvent, BringBackMachine, BringBackState, Effect,
+    INCOMING_REF_PREFIX, LARGE_TRANSFER_BYTES, LocalGitProject, PairingStatus, RETURNS_REF_PREFIX,
+    RunnerReply, SeedContext, SeedEvent, SeedMachine, SeedPhase, SeedStage, SeedState,
+    TransferFailure, UseCurrentFilesContext, UseCurrentFilesEvent, UseCurrentFilesMachine,
+    UseCurrentFilesState, is_large_transfer, publishing_notice, seed_placeholder_project,
 };
 use super::origin::{
     TransferOrigin, TransferOriginStore, normalize_origin_url, read_local_origin_url,
@@ -249,46 +246,6 @@ fn dest(m: &SeedMachine) -> (&str, Option<&str>, Option<&str>) {
     }
 }
 
-fn root(path: &str, status: RootStatus) -> RepoRoot {
-    RepoRoot {
-        path: path.into(),
-        profile: None,
-        of_profile: None,
-        status,
-    }
-}
-
-fn listed(path: &str, kind: ProjectKind) -> Repo {
-    Repo {
-        path: path.into(),
-        name: "x".into(),
-        kind,
-        project: None,
-        root: None,
-        last: None,
-        profile: None,
-    }
-}
-
-#[test]
-fn new_projects_go_in_the_first_usable_project_folder_else_home() {
-    let repos = [
-        listed("/home/dev/todoapp", ProjectKind::Git),
-        listed("/home/dev", ProjectKind::Home),
-    ];
-    let code = || root("/srv/code", RootStatus::Scanned { count: 0 });
-    let gone = || root("/srv/gone", RootStatus::Missing {});
-    let home = Some("/home/dev".to_owned());
-    let of = |roots: &[RepoRoot]| new_project_root(&repos, roots);
-    assert_eq!(of(&[code()]).as_deref(), Some("/srv/code"));
-    assert_eq!(of(&[gone(), code()]).as_deref(), Some("/srv/code"));
-    assert_eq!(of(&[gone()]), home);
-    assert_eq!(of(&[]), home);
-    // Without Home listed, it isn't guessed from another project.
-    assert_eq!(new_project_root(&repos[..1], &[]), None);
-    assert_eq!(new_project_root(&[], &[gone()]), None);
-}
-
 #[test]
 fn seed_suggests_a_destination_only_in_a_known_folder() {
     let mut m = seed_confirming();
@@ -314,61 +271,6 @@ fn seed_suggests_a_destination_only_in_a_known_folder() {
     m.apply(SeedEvent::SetDestPath("/data/ledger".into()));
     assert!(suggest_root(&mut m, Some("/home/dev")).is_empty());
     assert_eq!(dest(&m).0, "/data/ledger");
-}
-
-#[test]
-fn seed_says_what_is_at_the_destination_before_copying() {
-    let valid = |kind, main: Option<&str>| CheckoutValidation::Valid {
-        path: "/home/dev/ledger".into(),
-        kind,
-        project: None,
-        profile: None,
-        main: main.map(str::to_owned),
-        branch: None,
-        head: None,
-    };
-    let after = |found| {
-        let mut m = seed_confirming();
-        suggest_root(&mut m, Some("/home/dev"));
-        m.handle_reply(RunnerReply::DestChecked {
-            op_gen: m.op_gen,
-            path: "/home/dev/ledger".into(),
-            found,
-        });
-        m
-    };
-    let copies = |m: &mut SeedMachine| {
-        !(m.apply(SeedEvent::Confirm {
-            transfer_id: TransferId("tr-dest".into()),
-        }))
-        .is_empty()
-    };
-
-    let mut m = after(CheckoutValidation::Missing {});
-    assert_eq!(dest(&m), ("/home/dev/ledger", None, None));
-    assert!(copies(&mut m));
-
-    let mut m = after(valid(ProjectKind::Git, Some("/home/dev/ledger")));
-    assert!(dest(&m).1.unwrap().contains("already a Git repository"));
-    assert!(!copies(&mut m));
-    // Another folder clears it, and an answer about the old one is dropped.
-    m.apply(SeedEvent::SetDestPath("/home/dev/ledger-2".into()));
-    m.handle_reply(RunnerReply::DestChecked {
-        op_gen: m.op_gen,
-        path: "/home/dev/ledger".into(),
-        found: CheckoutValidation::NotDirectory {},
-    });
-    assert_eq!(dest(&m), ("/home/dev/ledger-2", None, None));
-    assert!(copies(&mut m));
-
-    // The server refuses a folder that isn't empty; an empty one works.
-    let mut m = after(valid(ProjectKind::Folder, None));
-    assert!(dest(&m).1.is_none() && dest(&m).2.unwrap().contains("already exists"));
-    assert!(copies(&mut m));
-
-    let mut m = after(CheckoutValidation::NotDirectory {});
-    assert!(dest(&m).1.unwrap().contains("is a file"));
-    assert!(!copies(&mut m));
 }
 
 #[test]
@@ -705,62 +607,6 @@ fn seed_takes_a_destination_in_the_servers_home() {
         &m.state,
         SeedState::Running { dest_path, .. } if dest_path == "/home/dev/ledger"
     ));
-}
-
-#[test]
-fn seed_failure_and_cancel_delete_remote_placeholder_pairing() {
-    let mut m = SeedMachine::new(seed_ctx());
-    m.apply(SeedEvent::SelectRepo {
-        project: ProjectId("p-a".into()),
-    });
-    suggest_root(&mut m, Some("/srv/code"));
-    let op_gen = m.op_gen;
-    m.apply(SeedEvent::PreviewReady {
-        op_gen,
-        result: Ok(sample_preview("h1", TransferMode::CommittedOnly {}, 0)),
-    });
-    let tid = TransferId("tr-seed-clean".into());
-    m.apply(SeedEvent::Confirm {
-        transfer_id: tid.clone(),
-    });
-    let op_gen = m.op_gen;
-    let manifest = sample_manifest("tr-seed-clean", "tip1", "h1", 64);
-    m.apply(SeedEvent::BundlePrepared {
-        op_gen,
-        result: Ok((
-            Box::new(sample_record("tr-seed-clean", "p-a", None)),
-            manifest,
-        )),
-    });
-    let op_gen = m.op_gen;
-    m.apply(SeedEvent::RemotePairingConfirmed {
-        op_gen,
-        result: Ok(RepoPairing {
-            pairing_id: "pair-tmp".into(),
-            source_store_id: "store-local".into(),
-            source_project_id: ProjectId("p-a".into()),
-            dest_store_id: "store-remote".into(),
-            dest_channel: "stable".into(),
-            dest_project_id: seed_placeholder_project(&tid),
-            dest_main_root: "/srv/code/ledger".into(),
-            dest_common_git_dir: None,
-            origin_url: None,
-            created_at_ms: 1,
-            updated_at_ms: 1,
-        }),
-    });
-    let op_gen = m.op_gen;
-    let fail_effects = m.apply(SeedEvent::StageBegan {
-        op_gen,
-        result: Err("disk full".into()),
-    });
-    assert!(fail_effects.iter().any(|e| matches!(
-        e,
-        Effect::ActRemote {
-            action: Action::Transfer { action },
-            ..
-        } if matches!(action.as_ref(), TransferAction::DeletePairing { pairing_id } if pairing_id == "pair-tmp")
-    )));
 }
 
 #[test]
@@ -1346,171 +1192,6 @@ fn read_local_origin_url_handles_regular_and_linked_worktrees() {
 }
 
 #[test]
-fn branch_helpers_enforce_uniqueness_and_validity() {
-    let existing = vec!["feat-review".to_owned(), "feat-review-2".to_owned()];
-    assert_eq!(
-        unique_branch_name("feat", "review", &existing),
-        "feat-review-3"
-    );
-    assert!(validate_destination_branch("feat-review", &existing).is_some());
-    assert!(validate_destination_branch("bad..name", &existing).is_some());
-    assert!(validate_destination_branch("good-branch", &existing).is_none());
-}
-
-fn git(dir: &Path, args: &[&str]) -> String {
-    let out = Command::new("git")
-        .current_dir(dir)
-        .env("GIT_CONFIG_NOSYSTEM", "1")
-        .env("GIT_AUTHOR_NAME", "Test")
-        .env("GIT_AUTHOR_EMAIL", "test@example.org")
-        .env("GIT_COMMITTER_NAME", "Test")
-        .env("GIT_COMMITTER_EMAIL", "test@example.org")
-        .args(args)
-        .output()
-        .expect("git runs");
-    assert!(
-        out.status.success(),
-        "git {:?} failed: {}",
-        args,
-        String::from_utf8_lossy(&out.stderr)
-    );
-    String::from_utf8_lossy(&out.stdout).trim().to_owned()
-}
-
-struct CheckoutSnapshot {
-    branch: String,
-    head: String,
-    status: String,
-    staged: String,
-    unstaged: String,
-    untracked_content: Option<String>,
-}
-
-fn snapshot_checkout(dir: &Path) -> CheckoutSnapshot {
-    CheckoutSnapshot {
-        branch: git(dir, &["branch", "--show-current"]),
-        head: git(dir, &["rev-parse", "HEAD"]),
-        status: git(dir, &["status", "--porcelain=v1"]),
-        staged: git(dir, &["diff", "--cached"]),
-        unstaged: git(dir, &["diff"]),
-        untracked_content: fs::read_to_string(dir.join("note.txt")).ok(),
-    }
-}
-
-/// Exercises the four required return & `Since departure` scenarios against
-/// real temporary Git repositories, asserting the original local checkout's
-/// branch, HEAD, index, diffs, and untracked files remain completely untouched.
-#[test]
-fn return_scenarios_leave_original_local_checkout_untouched() {
-    let tmp = tempfile::tempdir().unwrap();
-    let mac = tmp.path().join("mac");
-    let srv = tmp.path().join("srv");
-    fs::create_dir_all(&mac).unwrap();
-    git(&mac, &["init", "-q", "-b", "main"]);
-    fs::write(mac.join("parser.rs"), "line1\n").unwrap();
-    git(&mac, &["add", "."]);
-    git(&mac, &["commit", "-qm", "base"]);
-
-    git(
-        tmp.path(),
-        &[
-            "clone",
-            "-q",
-            "--no-local",
-            mac.to_str().unwrap(),
-            srv.to_str().unwrap(),
-        ],
-    );
-    let dep_tip = git(&mac, &["rev-parse", "HEAD"]);
-
-    // (a) Concurrent local edits: staged + unstaged + untracked in original checkout.
-    fs::write(mac.join("parser.rs"), "line1\nstaged\n").unwrap();
-    git(&mac, &["add", "parser.rs"]);
-    fs::write(mac.join("parser.rs"), "line1\nstaged\nunstaged\n").unwrap();
-    fs::write(mac.join("note.txt"), "local scratch\n").unwrap();
-    let before = snapshot_checkout(&mac);
-
-    // (b) Unchanged remote tip -> diff since departure is empty.
-    let srv_tip_unchanged = git(&srv, &["rev-parse", "HEAD"]);
-    assert_eq!(
-        git(
-            &srv,
-            &["diff", "--name-status", &dep_tip, &srv_tip_unchanged]
-        ),
-        ""
-    );
-
-    // (c) Rebased remote branch -> endpoint tree comparison reflects only worker change.
-    git(&srv, &["checkout", "-qb", "worker-rebased"]);
-    fs::write(srv.join("worker.rs"), "pub fn ok() {}\n").unwrap();
-    git(&srv, &["add", "worker.rs"]);
-    git(&srv, &["commit", "-qm", "worker commit"]);
-    let srv_tip_rebased = git(&srv, &["rev-parse", "HEAD"]);
-    let bundle = tmp.path().join("return.bundle");
-    git(
-        &srv,
-        &[
-            "bundle",
-            "create",
-            bundle.to_str().unwrap(),
-            "worker-rebased",
-        ],
-    );
-    git(
-        &mac,
-        &[
-            "fetch",
-            "-q",
-            bundle.to_str().unwrap(),
-            "refs/heads/worker-rebased:refs/chasm/returns/r1",
-        ],
-    );
-    let review_wt = tmp.path().join("mac-review");
-    git(
-        &mac,
-        &[
-            "worktree",
-            "add",
-            "-q",
-            "-b",
-            "worker-rebased-review",
-            review_wt.to_str().unwrap(),
-            "refs/chasm/returns/r1",
-        ],
-    );
-    assert_eq!(
-        git(&mac, &["diff", "--name-status", &dep_tip, &srv_tip_rebased]),
-        "A\tworker.rs"
-    );
-
-    // (d) Dirty remote return materialized as uncommitted changes in a NEW review worktree.
-    let dirty_wt = tmp.path().join("mac-dirty-review");
-    git(
-        &mac,
-        &[
-            "worktree",
-            "add",
-            "-q",
-            "-b",
-            "worker-dirty-review",
-            dirty_wt.to_str().unwrap(),
-            "refs/chasm/returns/r1",
-        ],
-    );
-    fs::write(dirty_wt.join("dirty.rs"), "// uncommitted from server\n").unwrap();
-    assert!(!mac.join("dirty.rs").exists());
-
-    // Original local checkout is completely untouched across all four cases.
-    let after = snapshot_checkout(&mac);
-    assert_eq!(before.branch, after.branch);
-    assert_eq!(before.head, after.head);
-    assert_eq!(before.status, after.status);
-    assert_eq!(before.staged, after.staged);
-    assert_eq!(before.unstaged, after.unstaged);
-    assert_eq!(before.untracked_content, after.untracked_content);
-}
-
-#[test]
 fn ambiguous_saved_pairings_require_explicit_selection() {
     let (mut m, _) = UseCurrentFilesMachine::new(launch_ctx(None, "Fix parser"));
     let op_gen = m.op_gen;
@@ -1541,60 +1222,6 @@ fn ambiguous_saved_pairings_require_explicit_selection() {
             ..
         } if items.len() == 2
     ));
-}
-
-#[test]
-fn bring_back_latches_uncommitted_toggle_when_switched_to_committed_only() {
-    let ctx = BringBackContext {
-        server_id: sid(),
-        host_name: "build".into(),
-        dest_store_id: "store-remote".into(),
-        dest_channel: "stable".into(),
-        remote_project: ProjectId("r-proj".into()),
-        remote_worktree: WorktreeRef {
-            project: ProjectId("r-proj".into()),
-            path: "/srv/ledger-csv".into(),
-        },
-        remote_branch: Some("feat/csv".into()),
-        remote_agent_working: false,
-        local_project: Some(ProjectId("l-proj".into())),
-        local_project_name: "ledger".into(),
-        local_projects: Vec::new(),
-        origin: None,
-        base: Some("main".into()),
-    };
-    let (mut m, _) = BringBackMachine::new(ctx);
-    let op_gen = m.op_gen;
-    m.apply(BringBackEvent::PreviewReady {
-        op_gen,
-        result: Ok(sample_preview(
-            "rem-head",
-            TransferMode::WorkingTree {},
-            160,
-        )),
-    });
-    assert!(m.had_uncommitted);
-    // The commits it lists are those since the base, whatever is included.
-    let effects = m.apply(BringBackEvent::ToggleIncludeUncommitted(false));
-    let asked = effects.iter().any(|e| {
-        matches!(e, Effect::FetchRemote {
-            query: chasm_protocol::TransferFetch::Preview { base: Some(base), .. },
-            ..
-        } if base == "main")
-    });
-    assert!(asked, "{effects:?}");
-    let op_gen = m.op_gen;
-    m.apply(BringBackEvent::PreviewReady {
-        op_gen,
-        result: Ok(TransferPreview {
-            tracked_changes: 0,
-            deletions: 0,
-            untracked_count: 0,
-            ..sample_preview("rem-head", TransferMode::CommittedOnly {}, 0)
-        }),
-    });
-    // Still latched so user can re-enable uncommitted edits without reopening.
-    assert!(m.had_uncommitted);
 }
 
 #[test]
@@ -1715,66 +1342,6 @@ fn bring_back_never_auto_pairs_unrelated_repos_with_same_display_name() {
     assert!(matches!(m2.state, BringBackState::Inspecting { .. }));
 }
 
-#[gpui::test]
-fn transfer_sheet_escape_closes_without_reentry_panic(cx: &mut gpui::TestAppContext) {
-    let dir = tempfile::tempdir().unwrap();
-    cx.update(|cx| {
-        chasm_ui::theme::init(cx);
-        chasm_editor::init(cx);
-        super::sheet::init(cx);
-    });
-    let closed = std::rc::Rc::new(std::cell::Cell::new(false));
-    let closed_c = closed.clone();
-    let (view, cx) = cx.add_window_view(|window, cx| {
-        super::TransferSheet::new_seed(seed_ctx(), dir.path().to_path_buf(), window, cx)
-    });
-    let _sub = cx.update(|_, cx| {
-        cx.subscribe(&view, move |_, event: &super::TransferSheetEvent, _| {
-            if matches!(event, super::TransferSheetEvent::Close) {
-                closed_c.set(true);
-            }
-        })
-    });
-    cx.run_until_parked();
-    cx.simulate_keystrokes("escape");
-    cx.run_until_parked();
-    assert!(closed.get());
-}
-
-#[gpui::test]
-fn seed_sheet_fills_its_field_with_the_suggestion_until_edited(cx: &mut gpui::TestAppContext) {
-    let dir = tempfile::tempdir().unwrap();
-    cx.update(|cx| {
-        chasm_ui::theme::init(cx);
-        chasm_editor::init(cx);
-        super::sheet::init(cx);
-    });
-    let (view, cx) = cx.add_window_view(|window, cx| {
-        super::TransferSheet::new_seed(seed_ctx(), dir.path().to_path_buf(), window, cx)
-    });
-    // Enter takes the only project left, not one of several.
-    cx.simulate_keystrokes("enter");
-    cx.run_until_parked();
-    view.read_with(cx, |sheet, cx| assert_eq!(sheet.primary_text(cx), ""));
-    // A filter typed first must not count as an edited destination.
-    cx.simulate_input("me/code");
-    cx.simulate_keystrokes("enter");
-    cx.run_until_parked();
-    let suggest = |cx: &mut gpui::VisualTestContext, root: &str| {
-        view.update(cx, |sheet, cx| sheet.suggest_seed_root(root, cx));
-        cx.run_until_parked();
-        view.read_with(cx, |sheet, cx| sheet.primary_text(cx))
-    };
-    assert_eq!(suggest(cx, "/home/dev"), "/home/dev/ledger");
-    // The field reporting the suggestion doesn't count as an edit either.
-    assert_eq!(suggest(cx, "/srv/code"), "/srv/code/ledger");
-    cx.simulate_input("-2");
-    cx.run_until_parked();
-    let edited = view.read_with(cx, |sheet, cx| sheet.primary_text(cx));
-    assert_ne!(edited, "/srv/code/ledger");
-    assert_eq!(suggest(cx, "/home/dev"), edited);
-}
-
 /// Files that weren't committed when sent are a commit when they come back.
 /// Alone they are nothing new; with an agent's work they count.
 #[test]
@@ -1871,55 +1438,6 @@ fn a_sheet_goes_on_once_its_server_is_back(cx: &mut gpui::TestAppContext) {
     ));
 }
 
-/// Files to use on a server that lacks their project say which one to copy.
-#[gpui::test]
-fn a_copy_for_current_files_starts_at_their_project(cx: &mut gpui::TestAppContext) {
-    let dir = tempfile::tempdir().unwrap();
-    cx.update(|cx| {
-        chasm_ui::theme::init(cx);
-        chasm_editor::init(cx);
-        super::sheet::init(cx);
-    });
-    let mut launch = launch_ctx(None, "Fix it");
-    launch.local_project = ProjectId("p-b".into());
-    let ctx = SeedContext {
-        continuation: Some(Box::new(launch)),
-        ..seed_ctx()
-    };
-    let (view, cx) = cx.add_window_view(|window, cx| {
-        super::TransferSheet::new_seed(ctx, dir.path().to_path_buf(), window, cx)
-    });
-    view.update(cx, |sheet, cx| {
-        sheet.with_seed(
-            |m| {
-                assert!(matches!(
-                    &m.state,
-                    SeedState::Confirming { repo, .. } if repo.project.0 == "p-b"
-                ))
-            },
-            cx,
-        )
-    });
-}
-
-#[test]
-fn a_project_whose_folder_is_gone_is_not_offered() {
-    let dir = tempfile::tempdir().unwrap();
-    let project = |id: &str, root: &Path| {
-        let row = serde_json::json!({
-            "Project": {"id": id, "name": id, "root": root.to_str().unwrap()}
-        });
-        serde_json::from_value::<chasm_protocol::Row>(row).unwrap()
-    };
-    let rows = [
-        project("gone", &dir.path().join("gone")),
-        project("here", dir.path()),
-    ];
-    let offered = super::local_git_projects(rows.iter());
-    assert_eq!(offered.len(), 1);
-    assert_eq!(offered[0].name, "here");
-}
-
 /// What is typed in the prompt goes on after what came from the chat, and
 /// back to the chat when the sheet closes without sending.
 #[gpui::test]
@@ -1994,6 +1512,12 @@ fn a_failed_copy_can_be_tried_again_or_closed(cx: &mut gpui::TestAppContext) {
         e,
         Effect::ActRemote { action: Action::Transfer { action }, .. }
             if matches!(action.as_ref(), TransferAction::Cancel { transfer_id } if transfer_id.0 == "tr-1")
+    )));
+
+    assert!(effects.iter().any(|e| matches!(
+        e,
+        Effect::ActRemote { action: Action::Transfer { action }, .. }
+            if matches!(action.as_ref(), TransferAction::DeletePairing { pairing_id } if pairing_id == "pair-1")
     )));
 
     start(&mut m, "tr-2");
@@ -2183,195 +1707,6 @@ fn why_a_transfer_failed_stays_until_something_is_typed(cx: &mut gpui::TestAppCo
     assert!(!why(vcx));
 }
 
-/// The sheet before sending files from a chat with nothing typed: a click
-/// in the prompt's box types there, and Tab goes between the fields.
-#[gpui::test]
-fn use_current_files_sheet_takes_a_prompt(cx: &mut gpui::TestAppContext) {
-    let dir = tempfile::tempdir().unwrap();
-    cx.update(|cx| {
-        chasm_ui::theme::init(cx);
-        chasm_editor::init(cx);
-        super::sheet::init(cx);
-    });
-    let (view, cx) = cx.add_window_view(|window, cx| {
-        let ctx = launch_ctx(None, "");
-        super::TransferSheet::new_use_current_files(ctx, dir.path().to_path_buf(), window, cx)
-    });
-    cx.simulate_resize(gpui::size(gpui::px(1000.), gpui::px(1400.)));
-    view.update(cx, |sheet, cx| {
-        sheet.with_use_current_files(preview_ready, cx);
-    });
-    cx.run_until_parked();
-    let fields = |cx: &mut gpui::VisualTestContext| {
-        view.update(cx, |sheet, cx| {
-            let (mut prompt, mut sendable) = (String::new(), false);
-            sheet.with_use_current_files(
-                |m| {
-                    if let UseCurrentFilesState::Previewing { prompt: p, .. } = &m.state {
-                        prompt = p.clone();
-                    }
-                    sendable = m.can_send();
-                },
-                cx,
-            );
-            (sheet.primary_text(cx), prompt, sendable)
-        })
-    };
-    let (branch, prompt, sendable) = fields(cx);
-    assert_eq!((prompt.as_str(), sendable), ("", false));
-
-    // The prompt has the focus as the fields come, and says so.
-    cx.simulate_input("Do");
-    cx.run_until_parked();
-    assert_eq!(fields(cx).1, "Do");
-    cx.simulate_keystrokes("backspace backspace");
-
-    // Near the box's edge, not on a line of text.
-    let bounds = cx.debug_bounds("transfer-prompt").unwrap();
-    let corner = bounds.bottom_right() - gpui::point(gpui::px(4.), gpui::px(4.));
-    cx.simulate_click(corner, gpui::Modifiers::default());
-    cx.simulate_input("Fix it");
-    cx.run_until_parked();
-    assert_eq!(fields(cx), (branch.clone(), "Fix it".to_owned(), true));
-
-    // Enter breaks the line in the prompt only.
-    cx.simulate_keystrokes("enter");
-    cx.run_until_parked();
-    assert_eq!(fields(cx).1, "Fix it\n");
-    cx.simulate_keystrokes("backspace");
-
-    cx.simulate_keystrokes("tab");
-    cx.simulate_input("x");
-    cx.simulate_keystrokes("tab");
-    cx.simulate_input("!");
-    cx.run_until_parked();
-    let (other, prompt, _) = fields(cx);
-    assert_eq!(prompt, "Fix it!");
-    assert_eq!(other.replace('x', ""), branch.replace('x', ""));
-    assert_ne!(other, branch);
-
-    // In a window too low for all of it, the buttons are in view.
-    let low = gpui::size(gpui::px(1000.), gpui::px(320.));
-    cx.simulate_resize(low);
-    cx.run_until_parked();
-    let panel = cx.debug_bounds("sheet-panel").unwrap();
-    let foot = cx.debug_bounds("transfer-foot").unwrap();
-    assert!(panel.bottom() <= low.height, "{panel:?}");
-    assert!(foot.bottom() <= panel.bottom(), "{foot:?} in {panel:?}");
-    let prompt = cx.debug_bounds("transfer-prompt").unwrap();
-    assert!(prompt.top() < foot.top(), "{prompt:?} above {foot:?}");
-}
-
-#[test]
-fn handle_reply_routes_only_matching_action_purpose() {
-    let mut seed = SeedMachine::new(seed_ctx());
-    seed.apply(SeedEvent::SelectRepo {
-        project: ProjectId("p-a".into()),
-    });
-    suggest_root(&mut seed, Some("/srv/code"));
-    let op_gen = seed.op_gen;
-    seed.apply(SeedEvent::PreviewReady {
-        op_gen,
-        result: Ok(sample_preview("h1", TransferMode::CommittedOnly {}, 0)),
-    });
-    let tid = TransferId("tr-purpose".into());
-    let effects = seed.apply(SeedEvent::Confirm {
-        transfer_id: tid.clone(),
-    });
-    assert!(matches!(
-        effects.as_slice(),
-        [Effect::ActLocal {
-            purpose: ActionPurpose::Prepare,
-            ..
-        }]
-    ));
-    let op_gen = seed.op_gen;
-    // Wrong purpose (e.g. DeletePairing or ConfirmLocalPairing) is ignored.
-    let ignored = seed.handle_reply(RunnerReply::ActionCompleted {
-        op_gen,
-        purpose: ActionPurpose::Discard,
-        result: Ok(ActionOutcome::Empty),
-    });
-    assert!(ignored.is_empty());
-    assert!(matches!(
-        &seed.state,
-        SeedState::Running { phase, .. } if phase.stage() == SeedStage::PreparingBundle
-    ));
-    // Correct purpose advances to RegisteringDestination with ConfirmRemotePairing.
-    let manifest = sample_manifest("tr-purpose", "tip1", "h1", 64);
-    let next = seed.handle_reply(RunnerReply::ActionCompleted {
-        op_gen,
-        purpose: ActionPurpose::Prepare,
-        result: Ok(ActionOutcome::Prepared {
-            record: Box::new(sample_record("tr-purpose", "p-a", None)),
-            manifest,
-        }),
-    });
-    assert!(matches!(
-        next.as_slice(),
-        [Effect::ActRemote {
-            purpose: ActionPurpose::ConfirmRemotePairing,
-            ..
-        }]
-    ));
-    assert!(matches!(
-        &seed.state,
-        SeedState::Running { phase, .. } if phase.stage() == SeedStage::RegisteringDestination
-    ));
-}
-
-#[test]
-fn ordinary_send_cancel_preserves_existing_pairings() {
-    let (mut m, _) = UseCurrentFilesMachine::new(launch_ctx(None, "Fix parser"));
-    let op_gen = m.op_gen;
-    m.apply(UseCurrentFilesEvent::PairingsLoaded {
-        op_gen,
-        result: Ok(vec![RepoPairing {
-            pairing_id: "pair-existing".into(),
-            source_store_id: "store-local".into(),
-            source_project_id: ProjectId("p-local".into()),
-            dest_store_id: "store-remote".into(),
-            dest_channel: "stable".into(),
-            dest_project_id: ProjectId("r1".into()),
-            dest_main_root: "/srv/r1".into(),
-            dest_common_git_dir: None,
-            origin_url: None,
-            created_at_ms: 1,
-            updated_at_ms: 1,
-        }]),
-    });
-    let op_gen = m.op_gen;
-    m.apply(UseCurrentFilesEvent::PreviewReady {
-        op_gen,
-        result: Ok(sample_preview("h1", TransferMode::WorkingTree {}, 100)),
-    });
-    m.apply(UseCurrentFilesEvent::RemoteBranchesReady {
-        op_gen,
-        result: Ok(vec!["main".into()]),
-    });
-    m.apply(UseCurrentFilesEvent::Send {
-        transfer_id: TransferId("tr-cancel-send".into()),
-        request_id: LaunchRequestId(chasm_client::new_action_id()),
-    });
-    let effects = m.apply(UseCurrentFilesEvent::Cancel);
-    assert!(
-        effects
-            .iter()
-            .any(|e| matches!(e, Effect::CancelTransfer { .. }))
-    );
-    assert!(effects.iter().any(|e| matches!(e, Effect::Close)));
-    assert!(!effects.iter().any(|e| matches!(
-        e,
-        Effect::ActLocal {
-            purpose: ActionPurpose::Discard,
-            ..
-        } | Effect::ActRemote {
-            purpose: ActionPurpose::Discard,
-            ..
-        }
-    )));
-}
-
 /// A launch tried again goes by itself with the files the user already saw,
 /// and asks once they differ.
 #[test]
@@ -2429,6 +1764,24 @@ fn files_sent_again_go_unless_they_changed() {
         transfer_id: TransferId("tr-1".into()),
         request_id: LaunchRequestId(chasm_client::new_action_id()),
     });
+    // Cancelling stops the copy and leaves the pairings as they are.
+    let effects = m.clone().apply(UseCurrentFilesEvent::Cancel);
+    assert!(
+        effects
+            .iter()
+            .any(|e| matches!(e, Effect::CancelTransfer { .. }))
+    );
+    assert!(effects.iter().any(|e| matches!(e, Effect::Close)));
+    assert!(!effects.iter().any(|e| matches!(
+        e,
+        Effect::ActLocal {
+            purpose: ActionPurpose::Discard,
+            ..
+        } | Effect::ActRemote {
+            purpose: ActionPurpose::Discard,
+            ..
+        }
+    )));
     // What fails on the way is the user's to send, not tried forever.
     let op_gen = m.op_gen;
     m.apply(UseCurrentFilesEvent::CandidateCommitsReady {

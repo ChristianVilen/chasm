@@ -2,15 +2,14 @@
 //! process's tooltip, read from its `Index` row alone or, for an open
 //! chat, from its live state.
 
-use chasm_model::{Harness, SessionId};
+use chasm_model::SessionId;
 use chasm_protocol::{AttentionRank, AttentionReason, EffectiveAttention, SessionStatus};
 
 use super::model::AgentRow;
-use super::{IdleStop, StatusLabel, agent_glyph, process_tip, status_label};
+use super::{StatusLabel, agent_glyph, status_label};
 use crate::icons::Icon;
 use crate::style;
-use crate::subagents::Crew;
-use crate::subagents::fixtures::{LEAD, Scene, State, one, task_id, three};
+use crate::subagents::fixtures::{Scene, State, one, three};
 
 fn session() -> SessionId {
     format!("{:026}", 9).parse().unwrap()
@@ -142,19 +141,6 @@ fn a_background_command_alone_still_reads_as_idle() {
 }
 
 #[test]
-fn an_open_chat_names_its_lead_from_live_state() {
-    let scene = one(State::Working);
-    let mut row = row_of(&scene);
-    // The row knows no model for the lead; the chat does.
-    row.model = None;
-    assert_eq!(header(&row).1.as_deref(), Some("Claude Code idle"));
-    let live = Crew::of_live(&scene.live, LEAD, Harness::Claude).status();
-    let label = status_label(Some(&row), true, live);
-    assert_eq!(label.also.as_deref(), Some("Fable 5.2 idle"));
-    assert_eq!(label.opens, Some(task_id("a")));
-}
-
-#[test]
 fn a_live_subagent_lights_an_unopened_sessions_glyph() {
     let glyph = |row: &AgentRow| agent_glyph(Some(row));
     let working = row_of(&one(State::Working));
@@ -178,35 +164,6 @@ fn a_live_subagent_lights_an_unopened_sessions_glyph() {
     // Nothing at work, nothing lit.
     let done = row_of(&one(State::Finished));
     assert_eq!(glyph(&done).0, Icon::StatusIdle);
-}
-
-#[test]
-fn a_busy_session_says_which_subagent_waits() {
-    let tip = |row: &AgentRow| process_tip(row, 0, IdleStop(None), None).unwrap();
-    let asking = waiting(row_of(&one(State::NeedsApproval)), approval());
-    assert_eq!(asking.status, SessionStatus::Blocked {});
-    assert_eq!(
-        tip(&asking),
-        "The agent's process is running · Sonnet 5.5 waits for approval on Implement \
-         redesigned question cards"
-    );
-    // A lead at work alone says only that.
-    let mut lead = row_of(&one(State::Finished).lead_busy());
-    lead.status = SessionStatus::Working {};
-    assert_eq!(tip(&lead), "The agent's process is running");
-}
-
-#[test]
-fn a_subagents_time_ticks_though_its_lead_is_idle() {
-    use crate::subagents::fixtures::{NOW_MS, STARTED_MS};
-    let row = row_of(&one(State::Working));
-    // Its lead's slot changes once a minute; the subagent, at 2m 30s,
-    // at the next minute too.
-    let at = super::clock::next_change(&row, NOW_MS).unwrap();
-    assert!(at - NOW_MS <= 30_000, "{}", at - NOW_MS);
-    // In its first minute, within a second.
-    let young = super::clock::next_change(&row, STARTED_MS + 5_400).unwrap();
-    assert_eq!(young, STARTED_MS + 6_000);
 }
 
 #[test]

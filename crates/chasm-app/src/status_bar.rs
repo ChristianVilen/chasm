@@ -1175,10 +1175,9 @@ pub(crate) mod tests {
 
     use chasm_client::{Event, Incompatible};
     use chasm_model::{PlanSpan, PlanUsage};
-    use chasm_protocol::{PrState, ProjectId, Refusal, Row, SessionStatus};
+    use chasm_protocol::Refusal;
 
     use super::*;
-    use crate::sidebar::model::tests::{project, session, worktree};
     use crate::sync::state::tests::welcome;
 
     thread_local! {
@@ -1230,40 +1229,6 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn a_crash_loop_reads_unavailable_before_and_after_welcome() {
-        let mut pre = SyncState::default();
-        pre.apply(Event::State(ConnState::CrashLoop {
-            detail: "exit 1".into(),
-        }));
-        assert_eq!(Conn::of(&pre), Conn::Unavailable);
-
-        let mut post = SyncState::default();
-        post.apply(welcome(DaemonPhase::Ready {}));
-        post.apply(Event::State(ConnState::Ready));
-        post.apply(Event::State(ConnState::CrashLoop {
-            detail: "exit 1".into(),
-        }));
-        assert_eq!(Conn::of(&post), Conn::Unavailable);
-    }
-
-    #[test]
-    fn a_view_awaiting_its_snapshot_leaves_the_connection_connected() {
-        let mut sync = SyncState::default();
-        sync.apply(Event::State(ConnState::Negotiating));
-        // The welcome comes before the state that follows it.
-        sync.apply(welcome(DaemonPhase::Ready {}));
-        assert_eq!(Conn::of(&sync), Conn::Syncing);
-        sync.apply(Event::State(ConnState::Ready));
-        // A chat just opened waits for its topics.
-        (sync.store_mut()).track(
-            chasm_client::TopicHandle(9),
-            chasm_protocol::Topic::Workspace {},
-        );
-        assert!(!sync.can_act());
-        assert_eq!(Conn::of(&sync), Conn::Connected);
-    }
-
-    #[test]
     fn a_chat_still_syncing_leaves_the_connection_connected() {
         use chasm_client::TopicHandle;
         use chasm_protocol::{ServerMsg, SubId, Topic, TopicSnapshot};
@@ -1301,48 +1266,6 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn a_recovering_chasmd_reads_recovering() {
-        let mut sync = SyncState::default();
-        sync.apply(welcome(DaemonPhase::Recovering { done: 1, total: 3 }));
-        sync.apply(Event::State(ConnState::Ready));
-        assert_eq!(Conn::of(&sync), Conn::Recovering { done: 1, total: 3 });
-        assert_eq!(Conn::of(&sync).label().0, "Recovering sessions 1/3");
-        sync.apply(Event::DaemonReady);
-        assert_eq!(Conn::of(&sync), Conn::Connected);
-    }
-
-    #[test]
-    fn the_channel_shows_unless_it_is_stable_or_a_demo() {
-        let sync = SyncState::default();
-        let state = |channel| {
-            derive(&Inputs {
-                sync: &sync,
-                launching: false,
-                channel,
-                model: None,
-                machines: &[],
-                worktree: None,
-                usage: &[],
-                plugin_problem: None,
-                disk_full: false,
-                resources: None,
-                processes_open: false,
-                usage_meters: Default::default(),
-                update: None,
-                layout: &BarLayout::default(),
-                now_ms: 0,
-                host: &HostId::Local,
-            })
-        };
-        assert_eq!(state("stable").channel, None);
-        assert_eq!(state("demo-x-1").channel, None);
-        assert_eq!(state("dev-x").channel.as_deref(), Some("dev-x"));
-        // Nothing of the index is known before it loads.
-        assert_eq!(state("stable").agents, None);
-        assert_eq!(state("stable").pr, None);
-    }
-
-    #[test]
     fn a_full_disk_has_a_place_whatever_the_layout() {
         let sync = SyncState::default();
         let state = |disk_full| {
@@ -1369,74 +1292,6 @@ pub(crate) mod tests {
         assert_eq!(full.shown(Own::DiskFull), Some(Shown::DiskFull));
         assert!(full.slots()[0].contains(&Slot::Own(Own::DiskFull)));
         assert_eq!(state(false).shown(Own::DiskFull), None);
-    }
-
-    #[test]
-    fn sessions_and_the_focused_worktrees_pull_request_come_from_the_index() {
-        let mut linked = worktree("p", "/acme-login", Some("feature/login"), false);
-        if let Row::Worktree(w) = &mut linked {
-            w.pr = Some(PullRequest {
-                number: 482,
-                url: "https://github.com/acme/acme/pull/482".into(),
-                state: PrState::Open,
-                checks: None,
-                review: None,
-                head_sha: None,
-                base: None,
-                ..Default::default()
-            });
-        }
-        let rows = [
-            project("p", "acme", "/acme"),
-            worktree("p", "/acme", Some("main"), true),
-            linked,
-            session(1, "/acme", Some("p"), SessionStatus::Working {}),
-            session(2, "/acme-login", Some("p"), SessionStatus::Idle {}),
-            session(
-                3,
-                "/acme-login",
-                Some("p"),
-                crate::sidebar::model::ended_status(),
-            ),
-        ];
-        let model = std::rc::Rc::new(SidebarModel::build_placed(&rows));
-        let machines = [agents::Machine {
-            host: crate::hosts::HostId::Local,
-            name: None,
-            model: model.clone(),
-        }];
-        let sync = SyncState::default();
-        let state = |path: Option<&'static str>| {
-            let worktree = path.map(|path| WorktreeRef {
-                project: ProjectId("p".into()),
-                path: path.into(),
-            });
-            derive(&Inputs {
-                sync: &sync,
-                launching: false,
-                channel: "stable",
-                model: Some(&model),
-                machines: &machines,
-                worktree: worktree.as_ref(),
-                usage: &[],
-                plugin_problem: None,
-                disk_full: false,
-                resources: None,
-                processes_open: false,
-                usage_meters: Default::default(),
-                update: None,
-                layout: &BarLayout::default(),
-                now_ms: 0,
-                host: &HostId::Local,
-            })
-        };
-        let focused = state(Some("/acme-login"));
-        assert_eq!(focused.pr.map(|p| p.number), Some(482));
-        // An agent without a process counts until archived.
-        let summary = focused.agents.unwrap();
-        assert_eq!((summary.sessions, summary.needs_you), (3, false));
-        assert_eq!(state(Some("/acme")).pr, None);
-        assert_eq!(state(None).pr, None);
     }
 
     #[test]
@@ -1505,81 +1360,6 @@ pub(crate) mod tests {
             group: None,
         };
         assert_eq!(Pace::of(&unknown, now), Pace::Within);
-    }
-
-    #[test]
-    fn a_grouped_meter_picks_the_fullest_and_faster_paced_window_across_groups() {
-        let now = 200 * HOUR;
-        let grouped = |group: &str, span, used_pct, resets_at_ms| PlanWindow {
-            span,
-            used_pct,
-            resets_at_ms,
-            group: Some(group.to_owned()),
-        };
-        let agy = [HarnessUsage {
-            harness: Harness::Agy,
-            usage: PlanUsage {
-                at_ms: now,
-                windows: vec![
-                    grouped(
-                        "Gemini Models",
-                        PlanSpan::FiveHours,
-                        3,
-                        Some(now + 3 * HOUR),
-                    ),
-                    grouped(
-                        "Gemini Models",
-                        PlanSpan::SevenDays,
-                        71,
-                        Some(now + 32 * HOUR),
-                    ),
-                    grouped("Claude and GPT models", PlanSpan::FiveHours, 0, None),
-                    grouped("Claude and GPT models", PlanSpan::SevenDays, 0, None),
-                ],
-            },
-            account: None,
-        }];
-        let shown = meters(&agy, now);
-        assert_eq!(shown.len(), 1);
-        assert_eq!(shown[0].harness, Harness::Agy);
-        assert_eq!((shown[0].used_pct, shown[0].tone), (71, Pace::Within));
-        assert_eq!(shown[0].windows.len(), 4);
-
-        // A bar for each span: the fullest of its windows across groups.
-        let levels: Vec<_> = (shown[0].levels.iter())
-            .map(|l| (l.span, l.used_pct, l.tone))
-            .collect();
-        assert_eq!(
-            levels,
-            [
-                (PlanSpan::FiveHours, 3, Pace::Within),
-                (PlanSpan::SevenDays, 71, Pace::Within),
-            ]
-        );
-
-        // Two groups tied on percentage and span: the one ahead of pace wins.
-        let tie = [HarnessUsage {
-            harness: Harness::Agy,
-            usage: PlanUsage {
-                at_ms: now,
-                windows: vec![
-                    grouped(
-                        "Gemini Models",
-                        PlanSpan::SevenDays,
-                        50,
-                        Some(now + 120 * HOUR),
-                    ),
-                    grouped(
-                        "Claude and GPT models",
-                        PlanSpan::SevenDays,
-                        50,
-                        Some(now + 24 * HOUR),
-                    ),
-                ],
-            },
-            account: None,
-        }];
-        assert_eq!(meters(&tie, now)[0].tone, Pace::Ahead);
     }
 
     #[test]

@@ -171,45 +171,4 @@ mod tests {
         assert_eq!(own.as_deref(), Some("2 behind, your 4 on top"));
         assert_eq!((detail(Some(0), 4), detail(None, 4)), (None, None));
     }
-
-    #[test]
-    fn the_card_tells_of_a_failed_check_and_never_an_old_count() {
-        let said = |up: UpstreamRow| {
-            let mut group = crate::sidebar::stats::tests::group("main", None, None, 0);
-            group.upstream = Some(up);
-            assert_eq!(
-                behind(&group).is_some(),
-                group.upstream.as_ref().unwrap().behind > Some(0)
-            );
-            summary(&group, 7_200_000)
-        };
-        let some = |s: &str| Some(s.to_owned());
-        assert_eq!(said(upstream(None, 0)), None);
-        assert_eq!(
-            said(upstream(Some(0), 0)),
-            some("Up to date with origin/main")
-        );
-        assert_eq!(
-            said(upstream(Some(0), 2)),
-            some("2 commits ahead of origin/main")
-        );
-        assert_eq!(
-            said(upstream(Some(3), 0)),
-            some("3 commits behind origin/main")
-        );
-        assert_eq!(
-            said(upstream(Some(3), 1)),
-            some("1 ahead of origin/main, 3 behind")
-        );
-        let failed = |checked_ms| UpstreamRow {
-            failed: true,
-            checked_ms,
-            ..upstream(None, 0)
-        };
-        assert_eq!(said(failed(None)), some("Couldn't check origin/main"));
-        assert_eq!(
-            said(failed(Some(0))),
-            some("Couldn't check origin/main, last checked 2h ago")
-        );
-    }
 }

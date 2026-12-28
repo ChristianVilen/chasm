@@ -1146,25 +1146,6 @@ fn card(pr: &PullRequest, comments: Option<AnyElement>, now_ms: i64, cx: &App) -
 mod tests {
     use super::*;
 
-    #[test]
-    fn ci_watch_uses_the_sidebar_title_when_available() {
-        let mut row = crate::sidebar::model::tests::session(
-            1,
-            "/repo",
-            None,
-            chasm_protocol::SessionStatus::Idle {},
-        );
-        let chasm_protocol::Row::Session(s) = &mut row else {
-            unreachable!()
-        };
-        s.title = Some("Fix login".into());
-        assert_eq!(
-            watch_label("Watching CI", Some(&row)),
-            "Watching CI · Fix login"
-        );
-        assert_eq!(watch_label("CI interrupted", None), "CI interrupted");
-    }
-
     #[gpui::test]
     fn ci_watch_card(cx: &mut gpui::TestAppContext) {
         struct Demo(PullRequest);

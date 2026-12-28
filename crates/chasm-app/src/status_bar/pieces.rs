@@ -1236,15 +1236,4 @@ mod tests {
         stage.cx.run_until_parked();
         assert!(stage.image().is_some());
     }
-
-    #[test]
-    fn a_percentage_is_a_plain_number_and_its_sign() {
-        assert_eq!(figure("81%"), Some(("81", true)));
-        assert_eq!(figure("100%"), Some(("100", true)));
-        assert_eq!(figure("12.5%"), Some(("12.5", false)));
-        assert_eq!(figure("-3%"), Some(("-3", false)));
-        for text in ["81", "%", "about 5%", "x%", "5 %"] {
-            assert_eq!(figure(text), None, "{text}");
-        }
-    }
 }

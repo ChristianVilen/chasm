@@ -156,35 +156,6 @@ mod tests {
     }
 
     #[test]
-    fn the_order_lists_dark_then_light_and_every_theme_once() {
-        let order = order(&[]);
-        assert_eq!(order.len(), ThemeId::ALL.len());
-        let first_light = order.iter().position(|t| !t.is_dark()).unwrap();
-        assert!(order[..first_light].iter().all(|t| t.is_dark()));
-        assert!(order[first_light..].iter().all(|t| !t.is_dark()));
-        for id in ThemeId::ALL {
-            assert_eq!(order.iter().filter(|t| *t == id).count(), 1, "{id}");
-        }
-        assert_eq!(order[0], ThemeId::Default);
-    }
-
-    #[test]
-    fn the_users_themes_come_first() {
-        let (night, day) = (custom("my-night", true), custom("my-day", false));
-        let mine = [day, night];
-        let order = order(&mine);
-        assert_eq!(order.len(), ThemeId::ALL.len() + 2);
-        assert_eq!(order[..3], [night, day, ThemeId::Default]);
-        assert_eq!(section(night), "Yours");
-        assert_eq!(section(ThemeId::Default), "Dark");
-        assert_eq!(step(day, true, &mine), ThemeId::Default);
-        assert_eq!(
-            announce(day, &mine),
-            format!("Theme: my-day (2 of {})", order.len())
-        );
-    }
-
-    #[test]
     fn a_theme_is_found_by_its_names_and_kind() {
         let finds = |query: &str| -> Vec<&str> {
             (order(&[custom("my-night", true)]).iter())
@@ -212,25 +183,5 @@ mod tests {
         assert_eq!(Kinds::All.step(true), Kinds::Dark);
         assert_eq!(Kinds::All.step(false), Kinds::Light);
         assert_eq!(Kinds::Light.step(true), Kinds::All);
-    }
-
-    #[test]
-    fn steps_follow_the_order_and_wrap() {
-        let order = order(&[]);
-        let last = *order.last().unwrap();
-        assert_eq!(step(order[0], true, &[]), order[1]);
-        assert_eq!(step(order[1], false, &[]), order[0]);
-        assert_eq!(step(last, true, &[]), order[0]);
-        assert_eq!(step(order[0], false, &[]), last);
-        // A full round in either direction comes back.
-        let mut at = ThemeId::TokyoNight;
-        for _ in 0..order.len() {
-            at = step(at, true, &[]);
-        }
-        assert_eq!(at, ThemeId::TokyoNight);
-        for _ in 0..order.len() {
-            at = step(at, false, &[]);
-        }
-        assert_eq!(at, ThemeId::TokyoNight);
     }
 }

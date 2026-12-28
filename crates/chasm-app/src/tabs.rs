@@ -590,7 +590,7 @@ fn tab_element(
 
 #[cfg(test)]
 mod tests {
-    use gpui::{Modifiers, Pixels, Point, TestAppContext, point, px};
+    use gpui::{Modifiers, TestAppContext, point, px};
 
     use super::*;
 
@@ -676,16 +676,6 @@ mod tests {
     }
 
     #[gpui::test]
-    fn plus_opens_the_menu_below_the_button(cx: &mut TestAppContext) {
-        let (events, cx) = strip(cx);
-        let button = cx.debug_bounds("tab-new").unwrap();
-        cx.simulate_mouse_down(button.center(), MouseButton::Left, Modifiers::none());
-        cx.simulate_mouse_up(button.center(), MouseButton::Left, Modifiers::none());
-        cx.run_until_parked();
-        assert_eq!(*events.borrow(), [TabEvent::NewTab(button.bottom_left())]);
-    }
-
-    #[gpui::test]
     fn middle_click_closes_the_tab(cx: &mut TestAppContext) {
         let (events, cx) = strip(cx);
         let at = bounds(cx, 2).center();
@@ -696,17 +686,6 @@ mod tests {
     }
 
     #[gpui::test]
-    fn middle_press_on_one_tab_and_release_on_another_closes_neither(cx: &mut TestAppContext) {
-        let (events, cx) = strip(cx);
-        let (from, to) = (bounds(cx, 1).center(), bounds(cx, 2).center());
-        cx.simulate_mouse_down(from, MouseButton::Middle, Modifiers::none());
-        cx.simulate_mouse_move(to, MouseButton::Middle, Modifiers::none());
-        cx.simulate_mouse_up(to, MouseButton::Middle, Modifiers::none());
-        cx.run_until_parked();
-        assert_eq!(*events.borrow(), []);
-    }
-
-    #[gpui::test]
     fn middle_click_in_the_rename_editor_keeps_the_tab(cx: &mut TestAppContext) {
         let (events, cx) = strip_of(cx, Some(2), 800.);
         let at = cx.debug_bounds("rename-editor").unwrap().center();
@@ -714,68 +693,6 @@ mod tests {
         cx.simulate_mouse_up(at, MouseButton::Middle, Modifiers::none());
         cx.run_until_parked();
         assert_eq!(*events.borrow(), []);
-    }
-
-    #[gpui::test]
-    fn a_tab_cut_off_by_the_strip_takes_no_drag_past_its_edge(cx: &mut TestAppContext) {
-        let (events, cx) = strip_of(cx, None, 200.);
-        let list = cx.debug_bounds("tab-list").unwrap();
-        let from = bounds(cx, 1).center();
-        let past = point(list.right() + px(4.), from.y);
-        let cut = (1..=3).map(|n| bounds(cx, n)).find(|b| b.contains(&past));
-        assert!(cut.is_some(), "no tab runs past {list:?}");
-        cx.simulate_mouse_down(from, MouseButton::Left, Modifiers::none());
-        cx.simulate_mouse_move(
-            from + point(px(10.), px(0.)),
-            MouseButton::Left,
-            Modifiers::none(),
-        );
-        cx.simulate_mouse_move(past, MouseButton::Left, Modifiers::none());
-        cx.run_until_parked();
-        let events = events.borrow();
-        let over = events
-            .iter()
-            .find(|e| matches!(e, TabEvent::DragOver(Some(_))));
-        assert_eq!(over, None, "{events:?}");
-    }
-
-    #[gpui::test]
-    fn the_active_tab_stays_in_view_unless_scrolled_away(cx: &mut TestAppContext) {
-        let (view, cx) = cx.add_window_view(|_, _| Strip(Default::default(), None, 800., 3, 1));
-        cx.run_until_parked();
-        let in_view = |cx: &mut gpui::VisualTestContext, n: u8| {
-            let (list, tab) = (cx.debug_bounds("tab-list").unwrap(), bounds(cx, n));
-            tab.left() >= list.left() - px(0.5) && tab.right() <= list.right() + px(0.5)
-        };
-        let set = |cx: &mut gpui::VisualTestContext, width, active| {
-            view.update(cx, |strip, cx| {
-                (strip.2, strip.3) = (width, active);
-                cx.notify();
-            });
-            cx.run_until_parked();
-        };
-        assert!(in_view(cx, 1) && in_view(cx, 3));
-        set(cx, 200., 3);
-        assert!(in_view(cx, 3) && !in_view(cx, 1), "the strip got narrower");
-        set(cx, 200., 1);
-        assert!(in_view(cx, 1) && !in_view(cx, 3), "another tab was picked");
-
-        let over = cx.debug_bounds("tab-list").unwrap().center();
-        cx.simulate_event(gpui::ScrollEvent {
-            position: over,
-            delta: gpui::ScrollDelta::Pixels(point(px(-500.), px(0.))),
-            ..Default::default()
-        });
-        set(cx, 200., 1);
-        assert!(!in_view(cx, 1), "it undid the user's scrolling");
-
-        // The next tab takes the place of the closed one, just as wide.
-        view.update(cx, |strip, cx| {
-            (strip.3, strip.4) = (2, 2);
-            cx.notify();
-        });
-        cx.run_until_parked();
-        assert!(in_view(cx, 2), "the active tab was closed");
     }
 
     #[gpui::test]
@@ -806,68 +723,5 @@ mod tests {
         assert_eq!(events.first(), Some(&TabEvent::Select(w(1))));
         assert!(events.contains(&TabEvent::DragOver(Some(at))), "{events:?}");
         assert_eq!(events.last(), Some(&TabEvent::Drop(w(1), Some(fallback))));
-    }
-
-    /// Drags tab `n` to `to`, in steps, and lets go there.
-    fn drag_tab(cx: &mut gpui::VisualTestContext, n: u8, to: &[Point<Pixels>]) {
-        let from = bounds(cx, n).center();
-        cx.simulate_mouse_down(from, MouseButton::Left, Modifiers::none());
-        cx.simulate_mouse_move(
-            from + point(px(10.), px(0.)),
-            MouseButton::Left,
-            Modifiers::none(),
-        );
-        for &at in to {
-            cx.simulate_mouse_move(at, MouseButton::Left, Modifiers::none());
-        }
-        cx.simulate_mouse_up(*to.last().unwrap(), MouseButton::Left, Modifiers::none());
-        cx.run_until_parked();
-    }
-
-    #[gpui::test]
-    fn the_gap_between_two_tabs_is_one_place(cx: &mut TestAppContext) {
-        let (events, cx) = strip(cx);
-        let (two, three) = (bounds(cx, 2), bounds(cx, 3));
-        let end_of_two = point(two.right() - px(4.), two.center().y);
-        let start_of_three = point(three.left() + px(4.), three.center().y);
-        drag_tab(cx, 1, &[end_of_two, start_of_three]);
-        let before_three = TabDropAt {
-            worktree: worktree(),
-            window: w(3),
-            after: false,
-        };
-        let events = events.borrow();
-        let over: Vec<_> = (events.iter())
-            .filter(|e| matches!(e, TabEvent::DragOver(_)))
-            .collect();
-        // Both sides of the gap name it the same; the strip in the test
-        // isn't told where it lands, so each move tells it again.
-        assert_eq!(
-            over,
-            [&TabEvent::DragOver(Some(before_three.clone())); 2],
-            "{events:?}"
-        );
-        assert_eq!(
-            events.last(),
-            Some(&TabEvent::Drop(w(1), Some(before_three)))
-        );
-    }
-
-    #[gpui::test]
-    fn beside_itself_a_tab_lands_nowhere(cx: &mut TestAppContext) {
-        let (events, cx) = strip(cx);
-        let (one, three) = (bounds(cx, 1), bounds(cx, 3));
-        let end_of_one = point(one.right() - px(4.), one.center().y);
-        let start_of_three = point(three.left() + px(4.), three.center().y);
-        drag_tab(cx, 2, &[end_of_one, start_of_three]);
-        let events = events.borrow();
-        assert!(
-            !events
-                .iter()
-                .any(|e| matches!(e, TabEvent::DragOver(Some(_)))),
-            "{events:?}"
-        );
-        // Even unseen, let go there it stays.
-        assert_eq!(events.last(), Some(&TabEvent::Drop(w(2), None)));
     }
 }

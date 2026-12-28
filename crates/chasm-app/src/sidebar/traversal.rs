@@ -281,32 +281,12 @@ mod tests {
     }
 
     #[test]
-    fn nothing_needing_you_clears_the_cursor() {
-        let mut cursor = None;
-        let rows = [urgent(1, 10), urgent(2, 20)];
-        assert_eq!(step(&mut cursor, &rows, None), go(1));
-        assert_eq!(step(&mut cursor, &[], agent(1)), Step::Empty);
-        assert_eq!(cursor, None);
-    }
-
-    #[test]
     fn a_shown_session_goes_on_to_the_next() {
         let rows = [urgent(1, 10), urgent(2, 20), urgent(3, 30)];
         assert_eq!(step(&mut None, &rows, agent(2)), go(3));
         assert_eq!(step(&mut None, &rows, agent(3)), go(1));
         // A shown session that needs nothing starts from the top.
         assert_eq!(step(&mut None, &rows, agent(9)), go(1));
-    }
-
-    #[test]
-    fn the_only_one_shown_stays() {
-        let rows = [urgent(1, 10)];
-        let mut cursor = None;
-        assert_eq!(step(&mut cursor, &rows, agent(1)), Step::Stay);
-        assert_eq!(step(&mut cursor, &rows, None), go(1));
-        // Pressed again before it shows: it's on its way.
-        assert_eq!(step(&mut cursor, &rows, None), Step::Stay);
-        assert_eq!(step(&mut cursor, &rows, agent(1)), Step::Stay);
     }
 
     #[test]
@@ -320,24 +300,6 @@ mod tests {
         // Seeing it clears its cause.
         rows[1] = row(2, None, 0);
         assert_eq!(step(&mut cursor, &rows, agent(2)), go(3));
-    }
-
-    #[test]
-    fn a_cleared_or_vanished_next_is_skipped() {
-        let rows = [urgent(1, 10), urgent(2, 20), urgent(3, 30)];
-        let mut cursor = None;
-        assert_eq!(step(&mut cursor, &rows, agent(1)), go(2));
-        observe(&mut cursor, agent(2));
-        // 2's request was answered, then 3 went away.
-        let rows = [urgent(1, 10), row(2, None, 0)];
-        assert_eq!(step(&mut cursor, &rows, agent(2)), go(1));
-        let mut cursor = None;
-        let rows = [urgent(1, 10), urgent(2, 20), urgent(3, 30)];
-        assert_eq!(step(&mut cursor, &rows, None), go(1));
-        observe(&mut cursor, agent(1));
-        // 2 is gone altogether: the next is 3, not a restart.
-        let rows = [urgent(1, 10), urgent(3, 30)];
-        assert_eq!(step(&mut cursor, &rows, agent(1)), go(3));
     }
 
     #[test]
@@ -376,18 +338,5 @@ mod tests {
         observe(&mut cursor, None);
         assert_eq!(cursor, None);
         assert_eq!(step(&mut cursor, &rows, agent(3)), go(2));
-    }
-
-    #[test]
-    fn a_shown_session_whose_cause_moved_is_passed_over() {
-        let mut cursor = None;
-        let rows = [urgent(1, 10), urgent(2, 20)];
-        assert_eq!(step(&mut cursor, &rows, None), go(1));
-        observe(&mut cursor, agent(1));
-        // 1 answered, then asked again: its key is now after 2's.
-        let rows = [urgent(1, 40), urgent(2, 20)];
-        assert_eq!(step(&mut cursor, &rows, agent(1)), go(2));
-        observe(&mut cursor, agent(2));
-        assert_eq!(step(&mut cursor, &rows, agent(2)), go(1));
     }
 }

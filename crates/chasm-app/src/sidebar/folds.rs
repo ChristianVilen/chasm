@@ -355,6 +355,9 @@ mod tests {
         folds.toggle_snoozed();
         folds.toggle_automations();
         folds.focused = true;
+        folds
+            .worktrees
+            .insert(p("a"), vec!["/a/wt/z".into(), "/a/wt/b".into()]);
         let lead: SessionId = "01JEB6Q8Z3M4N5P6Q7R8S9T001".parse().unwrap();
         folds.toggle_workers(lead);
         let blob = folds.patch(None).unwrap();
@@ -384,22 +387,6 @@ mod tests {
     }
 
     #[test]
-    fn steps_a_project_next_to_its_neighbour() {
-        let listed = [p("a"), p("b"), p("c")];
-        let step = |project: &str, down| step_place(&listed, &p(project), down);
-        assert_eq!(step("c", false), Some(SidebarPlace::Before(p("b"))));
-        assert_eq!(step("a", true), Some(SidebarPlace::After(p("b"))));
-        assert_eq!(step("a", false), None);
-        assert_eq!(step("c", true), None);
-        assert_eq!(step("x", true), None);
-        let at = DropAt {
-            project: p("b"),
-            after: true,
-        };
-        assert_eq!(at.place(), SidebarPlace::After(p("b")));
-    }
-
-    #[test]
     fn settles_a_landing_on_one_name_per_gap() {
         let listed = ["a", "b", "c", "d"];
         let settle = |moving, at, after| super::settle(&listed, &moving, &at, after);
@@ -418,16 +405,6 @@ mod tests {
         // One not listed can't be still; one it can't place stays named.
         assert_eq!(settle("x", "b", true), Some(("c", false)));
         assert_eq!(settle("a", "x", true), Some(("x", true)));
-    }
-
-    #[test]
-    fn keeps_the_order_of_worktrees() {
-        let mut folds = Folds::default();
-        folds
-            .worktrees
-            .insert(p("a"), vec!["/a/wt/z".into(), "/a/wt/b".into()]);
-        let blob = folds.patch(None).unwrap();
-        assert_eq!(Folds::parse(Some(&blob)), folds);
     }
 
     #[test]

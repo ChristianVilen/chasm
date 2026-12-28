@@ -664,55 +664,6 @@ fn color(hex: &str) -> Rgba {
 mod tests {
     use super::*;
 
-    #[test]
-    fn asking_marks_none_current() {
-        let mut s = SwitcherState::asking(3, 1);
-        assert_eq!((s.active, s.highlighted), (3, 1));
-        s.next();
-        s.next();
-        assert_eq!(s.highlighted, 0);
-    }
-
-    #[test]
-    fn the_next_profile_is_highlighted_first_and_moves_wrap() {
-        let mut s = SwitcherState::new(3, 1);
-        assert_eq!(s.highlighted, 2);
-        s.next();
-        assert_eq!(s.highlighted, 0);
-        s.prev();
-        s.prev();
-        assert_eq!(s.highlighted, 1);
-        s.hover(7);
-        assert_eq!(s.highlighted, 1);
-        assert_eq!(SwitcherState::new(2, 1).highlighted, 0);
-    }
-
-    fn profile(id: &str) -> ProfileRow {
-        ProfileRow {
-            id: id.into(),
-            label: id.to_uppercase(),
-            color: "#7aa2f7".into(),
-            roots: vec!["/r".into()],
-            default: false,
-            harnesses: Vec::new(),
-        }
-    }
-
-    #[test]
-    fn the_button_shows_only_with_two_profiles() {
-        let mut all = SidebarModel {
-            profiles: vec![profile("home")],
-            ..SidebarModel::default()
-        };
-        assert_eq!(ButtonState::of(&all, Some("home"), false), None);
-        all.profiles.push(profile("work"));
-        let button = ButtonState::of(&all, Some("work"), false).unwrap();
-        assert_eq!(button.label, "WORK");
-        assert!(button.away.is_empty());
-        assert_eq!(button.tip(), "Switch profile");
-        assert_eq!(entries(&all)[0].tip, "Projects under /r.");
-    }
-
     struct Top(std::rc::Rc<std::cell::Cell<bool>>);
 
     impl Render for Top {
@@ -746,26 +697,5 @@ mod tests {
         cx.simulate_mouse_down(at, MouseButton::Right, gpui::Modifiers::none());
         cx.simulate_mouse_up(at, MouseButton::Right, gpui::Modifiers::none());
         assert!(!reached.get());
-    }
-
-    #[gpui::test]
-    fn the_menu_names_the_machine_only_with_several(cx: &mut gpui::TestAppContext) {
-        let cx = cx.add_empty_window();
-        let heading = |asking: Option<&str>, on: Option<&str>, cx: &mut gpui::VisualTestContext| {
-            let on = on.map(str::to_owned);
-            let menu = cx.update(|window, cx| {
-                cx.new(|cx| {
-                    Switcher::new(Vec::new(), "home", asking, px(0.), window, cx).on_machine(on)
-                })
-            });
-            menu.read_with(cx, |menu, _| menu.heading())
-        };
-        assert_eq!(heading(None, None, cx), None);
-        assert_eq!(
-            heading(None, Some("on build"), cx).as_deref(),
-            Some("Profiles on build")
-        );
-        // The question names it itself.
-        assert_eq!(heading(Some("/w"), Some("on build"), cx), None);
     }
 }

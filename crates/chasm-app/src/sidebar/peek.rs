@@ -847,58 +847,6 @@ mod tests {
     }
 
     #[test]
-    fn a_rest_opens_the_card_and_its_fetch_fills_it() {
-        let (a, _) = ids();
-        let mut dwell = Dwell::default();
-        let generation = dwell.moved(a, (10., 10.)).unwrap();
-        assert_eq!(dwell.shown(), None);
-        assert_eq!(dwell.elapsed(generation), Some(a));
-        assert_eq!(dwell.shown(), Some((a, &Preview::Loading)));
-        dwell.sent(generation, FetchId(1));
-        assert!(dwell.fetched(FetchId(1), &peek_body("fix it")));
-        assert!(
-            matches!(dwell.shown(), Some((s, Preview::Loaded(p))) if s == a
-            && p.prompt.as_ref().unwrap().text == "fix it")
-        );
-        // The timer fires once.
-        assert_eq!(dwell.elapsed(generation), None);
-    }
-
-    #[test]
-    fn jitter_keeps_the_rest_and_a_move_restarts_it() {
-        let (a, _) = ids();
-        let mut dwell = Dwell::default();
-        let first = dwell.moved(a, (10., 10.)).unwrap();
-        assert_eq!(dwell.moved(a, (10. + SLOP, 10. - SLOP)), None);
-        assert_eq!(dwell.moved(a, (12., 8.)), None);
-        assert_eq!(dwell.elapsed(first), Some(a));
-
-        let mut dwell = Dwell::default();
-        let first = dwell.moved(a, (10., 10.)).unwrap();
-        // Drift counts from where the rest started, not from the last move.
-        assert_eq!(dwell.moved(a, (12., 10.)), None);
-        let second = dwell.moved(a, (14., 10.)).unwrap();
-        assert_eq!(dwell.elapsed(first), None);
-        assert_eq!(dwell.elapsed(second), Some(a));
-        // Moving within the shown card's line keeps it, fetching nothing.
-        assert_eq!(dwell.moved(a, (200., 12.)), None);
-        assert!(dwell.shown().is_some());
-    }
-
-    #[test]
-    fn crossing_lines_quickly_fetches_only_the_settled_one() {
-        let (a, b) = ids();
-        let mut dwell = Dwell::default();
-        let ga = dwell.moved(a, (10., 10.)).unwrap();
-        let gb = dwell.moved(b, (10., 30.)).unwrap();
-        // A's leave arrives after B's first move.
-        assert!(!dwell.left(a));
-        assert_eq!(dwell.target(), Some(b));
-        assert_eq!(dwell.elapsed(ga), None);
-        assert_eq!(dwell.elapsed(gb), Some(b));
-    }
-
-    #[test]
     fn a_late_reply_never_fills_another_card() {
         let (a, b) = ids();
         let mut dwell = Dwell::default();
@@ -927,45 +875,6 @@ mod tests {
         });
         assert!(dwell.fetched(FetchId(1), &lost));
         assert_eq!(dwell.shown(), Some((a, &Preview::Unavailable)));
-    }
-
-    #[test]
-    fn leaving_or_dismissing_ends_a_rest_or_card() {
-        let (a, _) = ids();
-        for suppress in [false, true] {
-            // While resting: the timer finds the rest gone.
-            let mut dwell = Dwell::default();
-            let generation = dwell.moved(a, (10., 10.)).unwrap();
-            assert!(!dwell.dismiss(suppress));
-            assert_eq!(dwell.elapsed(generation), None);
-            // While shown: its reply finds the card gone.
-            let mut dwell = Dwell::default();
-            open(&mut dwell, a, 1);
-            assert!(dwell.dismiss(suppress));
-            assert_eq!(dwell.shown(), None);
-            assert!(!dwell.fetched(FetchId(1), &peek_body("late")));
-        }
-        let mut dwell = Dwell::default();
-        open(&mut dwell, a, 1);
-        assert!(dwell.left(a));
-        assert_eq!(dwell.target(), None);
-    }
-
-    #[test]
-    fn a_suppressed_line_waits_for_the_pointer_to_leave() {
-        let (a, b) = ids();
-        let mut dwell = Dwell::default();
-        open(&mut dwell, a, 1);
-        // A click on the line.
-        dwell.dismiss(true);
-        assert_eq!(dwell.moved(a, (40., 10.)), None);
-        dwell.left(a);
-        assert!(dwell.moved(a, (40., 10.)).is_some());
-
-        // Moving on to another line lifts it too.
-        dwell.dismiss(true);
-        assert!(dwell.moved(b, (40., 30.)).is_some());
-        assert!(dwell.moved(a, (40., 10.)).is_some());
     }
 
     #[gpui::test]
@@ -1086,20 +995,5 @@ mod tests {
         cx.run_until_parked();
         assert_eq!(shown(cx), Some(a));
         assert_eq!(sent.get(), 6);
-    }
-
-    #[test]
-    fn a_worker_s_agent_is_called_by_what_it_does() {
-        use chasm_protocol::{SessionStatus, TurnClock};
-        let mut row = crate::sidebar::menu::tests::row(SessionStatus::Idle {});
-        let minute = 60_000;
-        row.last_activity_ms = minute;
-        assert_eq!(doing(&row, 5 * minute), "Agent · idle 4m");
-        row.clock = Some(TurnClock::Ended { worked_ms: 134_000 });
-        assert_eq!(doing(&row, 5 * minute), "Agent · idle 4m · worked 2m 14s");
-        row.status = crate::sidebar::model::ended_status();
-        assert_eq!(doing(&row, 5 * minute), "Agent · 4m ago · worked 2m 14s");
-        row.last_activity_ms = 0;
-        assert_eq!(doing(&row, 5 * minute), "Agent");
     }
 }

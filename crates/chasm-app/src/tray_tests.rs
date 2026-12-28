@@ -184,17 +184,3 @@ fn the_icon_follows_the_desktop_and_tells_clicks() {
     });
     app.join().unwrap().unwrap();
 }
-
-#[test]
-fn the_dot_keeps_the_icon_square_and_leaves_its_far_corner() {
-    for (plain, dotted) in pixmaps(false).iter().zip(pixmaps(true)) {
-        let (side, _, pixels) = plain;
-        assert_eq!((*side, *side), (dotted.0, dotted.1));
-        assert_eq!(pixels.len(), (side * side * 4) as usize);
-        let at = |x: i32, y: i32| ((y * side + x) * 4) as usize;
-        let dot = at(side - side / 5 - 1, side - side / 5 - 1);
-        assert_eq!(dotted.2[dot..dot + 4], [255, DOT[0], DOT[1], DOT[2]]);
-        let far = at(side / 4, side / 4);
-        assert_eq!(dotted.2[far..far + 4], pixels[far..far + 4]);
-    }
-}

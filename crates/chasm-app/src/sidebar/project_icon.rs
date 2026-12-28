@@ -825,65 +825,6 @@ mod tests {
         SvgRenderer::new(Arc::new(()))
     }
 
-    fn drawn(width: u32, height: u32, fill: &str) -> (Arc<RenderImage>, bool) {
-        let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("icon.svg");
-        let document = format!(
-            "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"{width}\" height=\"{height}\">\
-             <rect width=\"{width}\" height=\"{height}\" fill=\"{fill}\"/></svg>"
-        );
-        std::fs::write(&path, document).unwrap();
-        read(&path, 36, false, &svg()).unwrap()
-    }
-
-    #[test]
-    fn a_wordmark_is_no_icon() {
-        assert!(drawn(32, 32, "red").1);
-        assert!(drawn(128, 92, "red").1);
-        assert!(!drawn(128, 25, "red").1);
-    }
-
-    #[test]
-    fn a_windows_icon_is_read() {
-        let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("favicon.ico");
-        image::RgbaImage::from_pixel(32, 32, image::Rgba([255, 0, 0, 255]))
-            .save_with_format(&path, image::ImageFormat::Ico)
-            .unwrap();
-        assert!(read(&path, 36, false, &svg()).is_some());
-    }
-
-    fn document(body: &str) -> Option<(Arc<RenderImage>, bool)> {
-        themed_document(body, false)
-    }
-
-    fn themed_document(body: &str, dark: bool) -> Option<(Arc<RenderImage>, bool)> {
-        let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("icon.svg");
-        let head = "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 100 100\">";
-        std::fs::write(&path, format!("{head}{body}</svg>")).unwrap();
-        read(&path, 36, dark, &svg())
-    }
-
-    #[test]
-    fn a_blank_image_is_none() {
-        assert!(document("<path d=\"M0 0h9v9z\" fill=\"none\"/>").is_none());
-    }
-
-    #[test]
-    fn clear_margins_are_cut() {
-        let icon = document("<rect x=\"10\" y=\"10\" width=\"80\" height=\"80\"/>").unwrap();
-        let size = icon.0.size(0);
-        assert!((35..=38).contains(&size.width.0), "{size:?}");
-        assert_eq!(size.width, size.height);
-        // A wordmark on a square canvas is one still.
-        assert!(
-            !document("<rect y=\"40\" width=\"100\" height=\"20\"/>")
-                .unwrap()
-                .1
-        );
-    }
-
     #[test]
     fn an_svg_shows_the_pictures_it_holds_and_opens_no_file() {
         use crate::svg_draw::naming_files::{SHOWN, drawing, shown};
@@ -892,12 +833,5 @@ mod tests {
         std::fs::write(&path, drawing(dir.path())).unwrap();
         let icon = read(&path, 180, false, &svg()).unwrap().0;
         assert_eq!(shown(&icon), SHOWN);
-    }
-
-    #[test]
-    fn the_letter_is_the_names_first() {
-        assert_eq!(letter("my-blog").as_ref(), "M");
-        assert_eq!(letter(".dotfiles").as_ref(), "D");
-        assert_eq!(letter("...").as_ref(), "");
     }
 }

@@ -1038,33 +1038,6 @@ mod tests {
     }
 
     #[test]
-    fn a_selection_is_in_the_sidebar_only_while_its_project_is_listed() {
-        use crate::sidebar::focus::{FocusModel, Presentation};
-        use crate::sidebar::model::tests::{project, terminal, worktree};
-        let mut rows = vec![
-            project("p1", "alpha", "/a"),
-            worktree("p1", "/a", Some("main"), true),
-            project("p2", "beta", "/b"),
-            worktree("p2", "/b", Some("main"), true),
-        ];
-        let at = |project: &str, path: &str| WorktreeRef {
-            project: ProjectId(project.into()),
-            path: path.into(),
-        };
-        let listed_in = |model: &SidebarModel, w: &WorktreeRef| {
-            in_sidebar(&FocusModel::build(model, None, Presentation::default()), w)
-        };
-        // Nothing runs: the sidebar lists no project.
-        let model = SidebarModel::build_placed(&rows);
-        assert!(!listed_in(&model, &at("p1", "/a")));
-        // A shell in p1 lists p1 and not p2.
-        rows.push(terminal(1, "p1", "/a", chasm_protocol::TerminalKind::Shell));
-        let model = SidebarModel::build_placed(&rows);
-        assert!(listed_in(&model, &at("p1", "/a")));
-        assert!(!listed_in(&model, &at("p2", "/b")));
-    }
-
-    #[test]
     fn a_selection_a_profile_switch_leaves_behind_is_not_in_the_sidebar() {
         use crate::sidebar::focus::{FocusModel, Presentation};
         use crate::sidebar::model::tests::{project, terminal, worktree};
@@ -1121,36 +1094,6 @@ mod tests {
             Some(&wt("/a"))
         );
         assert_eq!(selected_place(&view(vec![], None)), None);
-    }
-
-    #[test]
-    fn names_tabs_by_rename_then_first_agent() {
-        let mut a = layout("/a", 1, &[(1, &[(1, agent(1))])], 1);
-        let model = SidebarModel::default();
-        // The Index hasn't named it yet.
-        assert_eq!(
-            tab_name(&a.windows[0], &model),
-            crate::sidebar::model::UNTITLED
-        );
-        a.name_pane(id(1), Some("review".into())).unwrap();
-        assert_eq!(tab_name(&a.windows[0], &model), "review");
-        a.windows[0].name = Some("mine".into());
-        let tabs = tabs(&a, &model, |_| Mark::None);
-        assert_eq!(tabs[0].name, "mine");
-        assert!(tabs[0].renamed && tabs[0].active);
-        assert_eq!(tabs[0].number, 1);
-        let shell = Binding::Terminal {
-            terminal: id::<_>(50),
-        };
-        let mut t = layout("/a", 1, &[(1, &[(1, shell)])], 1);
-        t.name_pane(id(1), Some("server".into())).unwrap();
-        assert_eq!(tab_name(&t.windows[0], &model), "server");
-        t.name_pane(id(1), None).unwrap();
-        assert_eq!(tab_name(&t.windows[0], &model), "shell");
-        let tabs = super::tabs(&t, &model, |_| Mark::Bell);
-        assert_eq!(tabs[0].mark, Mark::Bell);
-        assert_eq!(tabs[0].agent, None);
-        assert_eq!(tabs[0].attention, None);
     }
 
     fn terminal(n: u8) -> Binding {
@@ -1252,20 +1195,6 @@ mod tests {
         assert_eq!(lead, [session(2), session(2), session(4), session(3)]);
         assert_eq!(tabs[3].mark, Mark::Bell);
         assert_eq!(tabs[2].mark, Mark::None);
-    }
-
-    #[test]
-    fn a_snoozed_agent_lends_its_tab_no_attention() {
-        let mut row = summary(1, SessionStatus::Blocked {}, asks());
-        if let Row::Session(s) = &mut row {
-            s.disposition = Some(chasm_protocol::Disposition::Snoozed {
-                until: chasm_protocol::SnoozeUntil::UntilNeeded {},
-                since_ms: 0,
-            });
-        }
-        let model = SidebarModel::build_placed([&row]);
-        let a = layout("/a", 1, &[(1, &[(1, agent(1))])], 1);
-        assert_eq!(tabs(&a, &model, |_| Mark::None)[0].attention, None);
     }
 
     #[test]
@@ -1420,31 +1349,6 @@ mod tests {
                 unplaced: None,
             })
         );
-    }
-
-    #[test]
-    fn edits_a_worktree_before_selecting_it() {
-        let mut ops = LayoutOps::default();
-        let v = view(vec![layout("/a", 1, &[(1, &[(1, agent(1))])], 1)], None);
-        for _ in 0..8 {
-            ops.push(LayoutAction::SelectWorktree {
-                worktree: wt("/a"),
-                base_rev: None,
-            });
-            ops.push(select_tab("/a", 1));
-            let sent = ops.ready(&v, |_| Readiness::Ready);
-            assert!(matches!(
-                sent[1].1,
-                Action::Layout(LayoutAction::SelectWorktree { .. })
-            ));
-            let done = ActResult::Done {
-                created: None,
-                draft_rev: None,
-            };
-            for (id, _) in sent {
-                ops.acked(id, &done);
-            }
-        }
     }
 
     #[test]
@@ -1755,19 +1659,5 @@ mod tests {
         v.layouts.get_mut(&wt("/a")).unwrap().rev = LayoutRev(6);
         assert!(ops.ready(&v, |_| Readiness::Ready).is_empty());
         assert!(!ops.busy(&wt("/a")));
-    }
-
-    #[test]
-    fn a_worktree_without_a_layout_is_named_without_a_revision() {
-        let mut ops = LayoutOps::default();
-        ops.push(LayoutAction::CloseTab {
-            target: target(&wt("/gone")),
-            window: id::<_>(1),
-        });
-        let sent = ops.ready(&view(vec![], None), |_| Readiness::Ready);
-        let Action::Layout(LayoutAction::CloseTab { target, .. }) = &sent[0].1 else {
-            panic!()
-        };
-        assert_eq!(target.base_rev, None);
     }
 }

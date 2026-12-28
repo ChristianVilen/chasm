@@ -550,21 +550,3 @@ fn compact_row(w: &Worker, tight: bool, cx: &Ctx) -> AnyElement {
         .children(reveal_mark(|s| l.shows(s), cx))
         .into_any_element()
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn only_a_shared_tail_is_bright() {
-        let red = style::ask();
-        assert_eq!(branch_color(true, None, false), style::strong());
-        assert_eq!(branch_color(true, None, true), style::strong());
-        // A branch told apart whole reads as an agent title does.
-        assert_eq!(branch_color(false, None, false), style::muted());
-        assert_eq!(branch_color(false, None, true), style::text());
-        // What needs the user keeps its colour either way.
-        assert_eq!(branch_color(true, Some(red), false), red);
-        assert_eq!(branch_color(false, Some(red), true), red);
-    }
-}

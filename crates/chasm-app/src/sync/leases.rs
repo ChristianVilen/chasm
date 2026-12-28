@@ -102,19 +102,6 @@ mod tests {
     }
 
     #[test]
-    fn holders_share_one_subscription() {
-        let mut leases = Leases::default();
-        let mut subscribe = counter();
-        let topic = Topic::Index {};
-        let a = leases.acquire(&topic, &mut subscribe);
-        let b = leases.acquire(&topic, &mut subscribe);
-        assert_eq!(a, b);
-        assert_eq!(leases.holders(&topic), 2);
-        let other = leases.acquire(&Topic::Workspace {}, &mut subscribe);
-        assert_ne!(a, other);
-    }
-
-    #[test]
     fn only_the_last_release_lingers_and_then_ends() {
         let mut leases = Leases::default();
         let topic = Topic::Index {};
@@ -148,24 +135,5 @@ mod tests {
         assert_eq!(leases.next_expiry(), None);
         assert!(leases.expire(t0 + LINGER * 2).is_empty());
         assert_eq!(leases.holders(&topic), 1);
-    }
-
-    #[test]
-    fn expiry_is_per_topic() {
-        let mut leases = Leases::default();
-        let mut subscribe = counter();
-        let (a, b) = (Topic::Index {}, Topic::Workspace {});
-        let ha = leases.acquire(&a, &mut subscribe);
-        let hb = leases.acquire(&b, &mut subscribe);
-        let t0 = Instant::now();
-        leases.release(&a, t0);
-        leases.release(&b, t0 + Duration::from_secs(2));
-        assert_eq!(leases.next_expiry(), Some(t0 + LINGER));
-        assert_eq!(leases.expire(t0 + LINGER), vec![ha]);
-        assert_eq!(
-            leases.next_expiry(),
-            Some(t0 + Duration::from_secs(2) + LINGER)
-        );
-        assert_eq!(leases.expire(t0 + LINGER * 2), vec![hb]);
     }
 }

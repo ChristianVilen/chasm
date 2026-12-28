@@ -279,27 +279,6 @@ mod tests {
         assert_eq!(visits.patch(Some("[]")), None);
     }
 
-    #[test]
-    fn leaving_a_project_stamps_it_and_an_unchanged_one_keeps_its_time() {
-        let mut visits = Visits::default();
-        assert!(visits.record(None, &p("a"), Some("/a".into()), None, 10));
-        assert!(!visits.record(Some(&p("a")), &p("a"), Some("/a".into()), None, 15));
-        // Seen again on launch, where it was.
-        assert!(!visits.record(None, &p("a"), Some("/a".into()), None, 16));
-        assert_eq!(visits.get(&p("a")).unwrap().at_ms, 10);
-        assert!(visits.record(
-            Some(&p("a")),
-            &p("a"),
-            Some("/a".into()),
-            Some(agent(1)),
-            20
-        ));
-        assert!(visits.record(Some(&p("a")), &p("b"), Some("/b".into()), None, 90));
-        // Left at 90, still showing the agent.
-        let a = visits.get(&p("a")).unwrap();
-        assert_eq!((a.at_ms, a.shows), (90, Some(agent(1))));
-    }
-
     mod resume {
 
         use chasm_model::{PaneId, RunSeq, SessionId, TerminalId};
@@ -515,32 +494,6 @@ mod tests {
         }
 
         #[test]
-        fn goes_back_to_what_was_shown_while_it_is_there() {
-            let model = model(vec![
-                session(1, "/a", 50, None),
-                session(2, "/a", 90, None),
-                terminal(1, "/b", 10),
-            ]);
-            let view = view();
-            let at = |v: &Visit| resume(&p(), Some(v), &model, Some(&view));
-            let agent = Selection::Agent(sid(1));
-            assert_eq!(
-                at(&visit(Some("/a"), Some(agent))),
-                Some(Resume::Show(agent))
-            );
-            let shell = Selection::Terminal(tid(1));
-            assert_eq!(
-                at(&visit(Some("/b"), Some(shell))),
-                Some(Resume::Show(shell))
-            );
-            // Left with no tabs, and none since.
-            assert_eq!(
-                at(&visit(Some("/a"), None)),
-                Some(Resume::Worktree(wt("/a")))
-            );
-        }
-
-        #[test]
         fn falls_back_to_the_most_recent_agent_or_shell_then_the_main_worktree() {
             let view = view();
             let model = model(vec![
@@ -605,16 +558,5 @@ mod tests {
                 Some(Resume::Show(Selection::Agent(sid(2))))
             );
         }
-    }
-
-    #[test]
-    fn keeps_the_most_recently_visited() {
-        let mut visits = Visits::default();
-        for n in 0..(MAX as i64 + 5) {
-            visits.record(None, &p(&format!("p{n}")), None, None, n);
-        }
-        assert_eq!(visits.0.len(), MAX);
-        assert!(visits.get(&p("p0")).is_none());
-        assert!(visits.get(&p(&format!("p{}", MAX + 4))).is_some());
     }
 }

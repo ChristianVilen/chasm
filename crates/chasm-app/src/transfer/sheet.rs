@@ -363,15 +363,6 @@ impl TransferSheet {
     }
 
     #[cfg(test)]
-    pub(crate) fn suggest_seed_root(&mut self, root: &str, cx: &mut Context<Self>) {
-        if let ActiveFlow::Seed(m) = &self.flow {
-            let op_gen = m.op_gen;
-            let root = Some(root.to_owned());
-            self.on_runner_reply(RunnerReply::RemoteRoot { op_gen, root }, cx);
-        }
-    }
-
-    #[cfg(test)]
     pub(crate) fn with_seed(
         &mut self,
         change: impl FnOnce(&mut SeedMachine),
@@ -408,11 +399,6 @@ impl TransferSheet {
         }
         self.sync_inputs(cx);
         cx.notify();
-    }
-
-    #[cfg(test)]
-    pub(crate) fn primary_text(&self, cx: &gpui::App) -> String {
-        self.primary_input.read(cx).text().to_owned()
     }
 
     pub(crate) fn new_use_current_files(

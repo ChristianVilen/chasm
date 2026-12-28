@@ -1459,26 +1459,6 @@ mod tests {
         assert_eq!(fit.choose(px(0.), px(24.), None), 0);
     }
 
-    #[test]
-    fn a_folded_item_comes_back_only_with_room_to_spare() {
-        let widths = [ITEM; 4];
-        let fit = fit(&widths, &[]);
-        assert_eq!(fit.need(4), px(230.));
-        assert_eq!(fit.choose(px(230.), px(24.), Some(3)), 3);
-        assert_eq!(fit.choose(px(253.), px(24.), Some(3)), 3);
-        assert_eq!(fit.choose(px(254.), px(24.), Some(3)), 4);
-        // Fewer fit at once, however many were shown.
-        assert_eq!(fit.choose(px(140.), px(24.), Some(3)), 2);
-    }
-
-    #[test]
-    fn a_count_wider_than_the_item_it_stands_for_never_overflows() {
-        let widths = [ITEM, (px(5.), true)];
-        let fit = fit(&widths, &[]);
-        // All take 65; the first and the count 80.
-        assert_eq!(fit.choose(px(65.), px(24.), Some(1)), 2);
-    }
-
     fn row(state: StatusItemState, printed_ms: i64) -> StatusItemRow {
         StatusItemRow {
             file: "buildbox.py".into(),

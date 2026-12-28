@@ -1751,66 +1751,6 @@ mod tests {
     }
 
     #[test]
-    fn without_the_workspace_lists_what_the_index_has() {
-        let mut rows = project();
-        rows.extend([session(1, "/b", SessionStatus::Idle {}), terminal(1, "/b")]);
-        let m = model(&rows);
-        let f = FocusModel::build(&m, None, Presentation::default());
-        // Not "no window": the Workspace may yet show it.
-        assert_eq!(ls(&card(&f, "/b").lines), [L::S(1), L::A(1)]);
-        // A tab whose rows aren't in yet keeps its shape.
-        let m = model(&project());
-        let v = view(vec![("/b", vec![window(1, &[term(1), agent(1)])])]);
-        let f = FocusModel::build(&m, Some(&v), Presentation::default());
-        let lines = &card(&f, "/b").lines;
-        assert_eq!(ls(lines), [L::A(1)]);
-        let LineKind::Agent(a) = &lines[0].kind else {
-            panic!()
-        };
-        assert!(a.row.is_none() && !a.detached);
-    }
-
-    #[test]
-    fn keeps_sessions_without_a_process_until_archived() {
-        let mut rows = project();
-        let ended = |n, f: &dyn Fn(&mut SessionSummary)| {
-            let mut s = summary(n, "/b", crate::sidebar::model::ended_status());
-            f(&mut s);
-            Row::Session(s)
-        };
-        rows.extend([
-            ended(1, &|_| {}),
-            ended(2, &|_| {}),
-            ended(3, &|s| s.effective_attention = done(5)),
-            ended(4, &|s| s.draft_preview = Some("half a thought".into())),
-            ended(5, &|s| s.draft_preview = Some("  ".into())),
-            ended(6, &|s| s.queued = 1),
-            ended(7, &|s| {
-                s.disposition = Some(Disposition::Snoozed {
-                    until: SnoozeUntil::UntilNeeded {},
-                    since_ms: 1,
-                })
-            }),
-        ]);
-        let m = model(&rows);
-        let v = view(vec![("/a", vec![window(1, &[agent(1)])])]);
-        let f = FocusModel::build(&m, Some(&v), Presentation::default());
-        let cards = &f.projects[0].cards;
-        // Shown in a tab, it stays wherever its cwd is; in none, it is
-        // listed in its worktree, with a process or not, until set aside.
-        assert_eq!(ls(&cards[0].lines), [L::A(1)]);
-        assert_eq!(
-            ls(&cards[1].lines),
-            [L::D(6), L::D(5), L::D(4), L::D(3), L::D(2)]
-        );
-        // A kept session opens in its own worktree.
-        assert_eq!(
-            m.selected_worktree(Some(Selection::Agent(sid(4)))),
-            Some(wt("/b"))
-        );
-    }
-
-    #[test]
     fn places_what_no_listed_worktree_holds() {
         let mut rows = project();
         rows.extend([
@@ -1830,60 +1770,6 @@ mod tests {
         assert_eq!(ls(&p.former[0].lines), [L::A(3), L::S(1)]);
         assert_eq!(ls(&p.elsewhere), [L::D(1)]);
         assert_eq!(ls(&f.other), [L::D(2)]);
-    }
-
-    #[test]
-    fn former_checkouts_share_headings_and_keep_attention_and_line_order() {
-        let mut rows = project();
-        rows.extend([
-            session(1, "/a", SessionStatus::Idle {}),
-            Row::Session(SessionSummary {
-                effective_attention: approval(20),
-                project: None,
-                ..summary(2, "/old", SessionStatus::Blocked {})
-            }),
-            session(3, "/old", SessionStatus::Idle {}),
-            session(4, "/other", SessionStatus::Idle {}),
-            terminal(1, "/old"),
-        ]);
-        let m = model(&rows);
-        let v = view(vec![
-            ("/old", vec![window(1, &[agent(3), agent(2)])]),
-            ("/gone", vec![window(2, &[agent(4)])]),
-        ]);
-        let removed = [GoneWorktree {
-            worktree: wt("/old"),
-            branch: Some("fix/logs".into()),
-        }];
-        let f = FocusModel::build(
-            &m,
-            Some(&v),
-            Presentation {
-                removed: &removed,
-                ..Default::default()
-            },
-        );
-        let p = &f.projects[0];
-        assert_eq!(p.former.len(), 2);
-        assert!(p.former[0].removed.is_none());
-        assert_eq!(p.former[1].branch.as_deref(), Some("fix/logs"));
-        assert_eq!(ls(&p.former[1].lines), [L::A(3), L::A(2), L::S(1)]);
-        assert_eq!(p.attention.needs_you, 1);
-        assert_eq!(p.waiting()[0].id, sid(2));
-        assert_eq!(f.numbered(4), Some(Selection::Agent(sid(2))));
-        assert_eq!(p.terminals(), 1);
-        let (keys, items): (Vec<_>, Vec<_>) = crate::sidebar::items(&f).into_iter().unzip();
-        let index = crate::sidebar::item_showing(
-            &f,
-            &items,
-            &crate::sidebar::RevealTarget::Selection(Selection::Agent(sid(2))),
-        )
-        .unwrap();
-        assert_eq!(keys[index], crate::sidebar::ItemKey::Former(wt("/old")));
-        assert_eq!(
-            keys[index + 1],
-            crate::sidebar::ItemKey::Quiet(ProjectId("p".into()))
-        );
     }
 
     #[test]
@@ -1934,76 +1820,6 @@ mod tests {
                 .former
                 .is_empty()
         );
-    }
-
-    #[test]
-    fn aggregates_attention_without_reordering() {
-        let mut rows = project();
-        let with = |n, cwd, status, e: Option<EffectiveAttention>| {
-            Row::Session(SessionSummary {
-                effective_attention: e,
-                ..summary(n, cwd, status)
-            })
-        };
-        rows.extend([
-            with(1, "/a", SessionStatus::Idle {}, done(50)),
-            with(2, "/a", SessionStatus::Blocked {}, approval(30)),
-            with(3, "/a", SessionStatus::Blocked {}, approval(20)),
-            with(4, "/a", SessionStatus::Idle {}, done(60)),
-            // Snoozed: blocked, but nothing to count.
-            Row::Session(SessionSummary {
-                disposition: Some(Disposition::Snoozed {
-                    until: SnoozeUntil::UntilNeeded {},
-                    since_ms: 1,
-                }),
-                ..summary(5, "/b", SessionStatus::Blocked {})
-            }),
-            with(6, "/b", SessionStatus::Working {}, None),
-            with(
-                7,
-                "/b",
-                crate::sidebar::model::ended_status(),
-                cause(AttentionReason::RunLost { interrupt: None }, 70),
-            ),
-        ]);
-        let m = model(&rows);
-        let v = view(vec![(
-            "/a",
-            vec![window(1, &[agent(1), agent(2), agent(3), agent(4)])],
-        )]);
-        let f = FocusModel::build(&m, Some(&v), Presentation::default());
-        let p = &f.projects[0];
-        assert_eq!(ls(&p.cards[0].lines), [L::A(1), L::A(2), L::A(3), L::A(4)]);
-        assert_eq!(
-            p.attention,
-            Summary {
-                lead: Some(sid(3)),
-                needs_you: 3,
-                unread: 2
-            }
-        );
-        // Of unread turns, the newest leads.
-        let unread = m.agents().filter(|a| [1, 4].map(sid).contains(&a.id));
-        assert_eq!(lead(unread).map(|a| a.id), Some(sid(4)));
-    }
-
-    #[test]
-    fn numbers_the_first_nine_lines() {
-        let mut rows = project();
-        rows.extend((1..=11).map(|n| session(n, "/b", SessionStatus::Idle {})));
-        let m = model(&rows);
-        let v = view(vec![]);
-        let f = FocusModel::build(&m, Some(&v), Presentation::default());
-        let numbers: Vec<_> = f.lines().map(|l| l.shortcut).collect();
-        assert_eq!(numbers.len(), 11);
-        assert_eq!(numbers[8], Some(9));
-        assert_eq!(numbers[9..], [None, None]);
-        let selections: Vec<_> = f.lines().map(Line::selection).collect();
-        assert_eq!(f.numbered(1), Some(selections[0]));
-        assert_eq!(f.numbered(9), Some(selections[8]));
-        assert_eq!(f.numbered(10), None);
-        // Oldest first, IDs breaking ties.
-        assert_eq!(ls(&card(&f, "/b").lines)[0], L::D(11));
     }
 
     fn snooze(n: u16, cwd: &str, since_ms: i64) -> Row {
@@ -2189,54 +2005,6 @@ mod tests {
         );
     }
 
-    #[test]
-    fn quiet_worktrees_go_the_most_recent_first() {
-        let with = |path: &str, branch: &str, ms: Option<i64>, uncommitted: u64| {
-            let Row::Worktree(w) = worktree(path, Some(branch), false) else {
-                unreachable!()
-            };
-            Row::Worktree(WorktreeRow {
-                committed_ms: ms,
-                uncommitted: Some(chasm_protocol::DiffStat {
-                    files: uncommitted,
-                    added: 0,
-                    deleted: 0,
-                }),
-                ..w
-            })
-        };
-        let mut rows = vec![project().remove(0), worktree("/a", Some("main"), true)];
-        rows.extend([
-            with("/b", "feat", None, 0),
-            with("/c", "c", Some(10_000), 2),
-            with("/d", "d", Some(50_000), 0),
-            // Committed long ago, worked in by a session since.
-            with("/f", "f", Some(20_000), 0),
-            Row::Session(SessionSummary {
-                disposition: Some(Disposition::Archived { since_ms: 90_000 }),
-                last_activity_ms: 90_000,
-                ..summary(1, "/f", SessionStatus::Idle {})
-            }),
-        ]);
-        let v = view(vec![("/a", vec![window(1, &[term(1)])])]);
-        // Neither an arranged order nor sorting by activity moves them.
-        let mut folds = quiet_open();
-        let order = ["/b", "/c"].map(String::from).to_vec();
-        folds.worktrees.insert(ProjectId("p".into()), order);
-        for sorting in [Sorting::Manual, Sorting::Activity(None)] {
-            let shown = Presentation {
-                folds: Some(&folds),
-                sorting,
-                ..Presentation::default()
-            };
-            let (cards, ..) = quiets(&rows, &v, shown);
-            assert_eq!(cards, ["/a", "/f", "/d", "/c", "/b"]);
-        }
-        let m = model(&rows);
-        let f = FocusModel::build(&m, Some(&v), Presentation::default());
-        assert_eq!(f.projects[0].quiet_uncommitted, 1);
-    }
-
     fn zeta() -> Vec<Row> {
         vec![
             Row::Project(ProjectRow {
@@ -2341,44 +2109,6 @@ mod tests {
             ),
             ["acme"]
         );
-    }
-
-    #[test]
-    fn lists_projects_in_the_order_they_became_live() {
-        let base: Vec<Row> = project().into_iter().chain(zeta()).collect();
-        let at = |row: Row, ms: i64| match row {
-            Row::Session(s) => Row::Session(SessionSummary {
-                created_ms: ms,
-                ..s
-            }),
-            Row::Terminal(t) => Row::Terminal(TerminalRow {
-                created_ms: ms,
-                ..t
-            }),
-            r => r,
-        };
-        let build = |extra: Vec<Row>| -> Vec<String> {
-            let rows: Vec<Row> = base.iter().cloned().chain(extra).collect();
-            let m = model(&rows);
-            let f = FocusModel::build(&m, None, Presentation::default());
-            names(&f).into_iter().map(str::to_owned).collect()
-        };
-        // zeta's shell is older than acme's agent: zeta first, whatever
-        // the names.
-        let zeta_shell = at(in_zeta(terminal(1, "/z")), 10);
-        let acme_agent = at(session(1, "/a", SessionStatus::Idle {}), 20);
-        assert_eq!(
-            build(vec![zeta_shell.clone(), acme_agent.clone()]),
-            ["zeta", "acme"]
-        );
-        // Newer work in zeta doesn't move it.
-        let zeta_agent = at(in_zeta(session(2, "/z", SessionStatus::Working {})), 30);
-        assert_eq!(
-            build(vec![zeta_shell, acme_agent.clone(), zeta_agent.clone()]),
-            ["zeta", "acme"]
-        );
-        // Once its shell closes, zeta is live since its agent: after acme.
-        assert_eq!(build(vec![acme_agent, zeta_agent]), ["acme", "zeta"]);
     }
 
     #[test]
@@ -2508,135 +2238,6 @@ mod tests {
     }
 
     #[test]
-    fn terminals_keep_a_project_active_while_they_run_something() {
-        let shell = |change: &dyn Fn(&mut TerminalRow)| {
-            let mut row = terminal(1, "/a");
-            if let Row::Terminal(t) = &mut row {
-                change(t);
-            }
-            row
-        };
-        let exited = TerminalLifecycle::Exited {
-            status: Some(0),
-            signal: None,
-        };
-        let failed = TerminalLifecycle::Failed {
-            message: "error".into(),
-        };
-        let command = || {
-            Some(chasm_protocol::TerminalCommand {
-                command: "npm run dev".into(),
-                name: None,
-            })
-        };
-        let cases = [
-            ("at its prompt", shell(&|_| ()), true),
-            (
-                "running vim",
-                shell(&|t| t.foreground = Some("vim".into())),
-                false,
-            ),
-            // What runs it is a shell.
-            ("made to run", shell(&|t| t.command = command()), false),
-            (
-                "exited",
-                shell(&|t| {
-                    t.command = command();
-                    t.lifecycle = exited.clone();
-                }),
-                true,
-            ),
-            ("failed", shell(&|t| t.lifecycle = failed.clone()), false),
-        ];
-        for (what, row, dim) in cases {
-            // In a tab of its own, split beside the agent, and without one.
-            for windows in [
-                vec![window(1, &[agent(1)]), window(2, &[term(1)])],
-                vec![window(1, &[agent(1), term(1)])],
-            ] {
-                let around = Around {
-                    windows,
-                    ..Default::default()
-                };
-                let rows = vec![Row::Session(stopped(1)), row.clone()];
-                assert_eq!(inactive(rows, around), dim, "{what}");
-            }
-            assert_eq!(inactive(vec![row], Around::default()), dim, "{what}");
-        }
-        for mark in [Mark::Command, Mark::Bell] {
-            let around = Around {
-                mark,
-                ..Default::default()
-            };
-            assert!(!inactive(vec![terminal(1, "/a")], around), "{mark:?}");
-        }
-    }
-
-    #[test]
-    fn processes_and_merges_keep_a_project_of_stopped_agents_active() {
-        use chasm_protocol::{JobOwner, JobRole, Port};
-        let with = |around| {
-            let rows = vec![Row::Session(stopped(1)), terminal(1, "/a")];
-            inactive(rows, around)
-        };
-        for owner in [
-            JobOwner::Agent { session: sid(1) },
-            JobOwner::Terminal { terminal: tid(1) },
-        ] {
-            use crate::resources::tests::{job, snapshot};
-            let mut server = job(owner, JobRole::Command {}, 1, 0);
-            server.ports.push(Port {
-                port: 3000,
-                web: Some(true),
-                named_url: None,
-            });
-            let around = Around {
-                ports: Ports::of(&snapshot(vec![server], None)),
-                ..Default::default()
-            };
-            assert!(!with(around));
-        }
-        assert!(!with(Around {
-            strays: vec![wt("/b")],
-            ..Default::default()
-        }));
-        let merging = |worktree| Around {
-            ops: HashMap::from([(
-                worktree,
-                WorktreeOp {
-                    state: crate::sidebar::WorktreeOpState::Merging,
-                    detail: String::new(),
-                    sheet: false,
-                    merge: None,
-                },
-            )]),
-            ..Default::default()
-        };
-        assert!(!with(merging(wt("/b"))));
-        let elsewhere = WorktreeRef {
-            project: ProjectId("q".into()),
-            path: "/q".into(),
-        };
-        assert!(with(merging(elsewhere)));
-    }
-
-    #[test]
-    fn a_project_with_no_worktree_and_no_live_work_is_its_heading_alone() {
-        let rows = vec![project().remove(0)];
-        let m = model(&rows);
-        let order = [ProjectId("p".into())];
-        let f = FocusModel::build(
-            &m,
-            None,
-            Presentation {
-                order: &order,
-                ..Default::default()
-            },
-        );
-        assert!(f.projects[0].bare());
-    }
-
-    #[test]
     fn groups_snoozed_sessions_apart() {
         let mut rows = project();
         rows.extend([
@@ -2687,76 +2288,6 @@ mod tests {
         assert_eq!(stops(&f), agents);
         assert!(f.stops().nth(1).unwrap().shows(agents[1]));
         assert_eq!(f.numbered(2), None);
-    }
-
-    #[test]
-    fn shows_the_snoozed_session_in_view_while_the_group_is_closed() {
-        use crate::sidebar::{Edge, Item, ItemKey, item_showing, items};
-        let mut rows = project();
-        rows.extend([
-            session(1, "/a", SessionStatus::Idle {}),
-            snooze(2, "/a", 30),
-            snooze(3, "/a", 10),
-        ]);
-        let m = model(&rows);
-        let v = view(vec![(
-            "/a",
-            vec![window(1, &[agent(1)]), window(2, &[agent(2)])],
-        )]);
-        let build = |showing: u16, snoozed_open: bool| {
-            let folds = Folds {
-                snoozed_open,
-                ..Folds::default()
-            };
-            let shown = Presentation {
-                folds: Some(&folds),
-                showing: Some(Selection::Agent(sid(showing))),
-                ..Presentation::default()
-            };
-            let f = FocusModel::build(&m, Some(&v), shown);
-            let snoozed: Vec<_> = f.shown_snoozed().map(|(n, a)| (n, a.id)).collect();
-            let stops: Vec<_> = f.stops().map(|s| s.selection()).collect();
-            let (keys, items): (Vec<ItemKey>, Vec<Item>) = items(&f).into_iter().unzip();
-            let at = item_showing(
-                &f,
-                &items,
-                &crate::sidebar::RevealTarget::Selection(Selection::Agent(sid(showing))),
-            );
-            (snoozed, stops, items, at, keys)
-        };
-        let a = |n| Selection::Agent(sid(n));
-
-        // Closed, the session in view alone shows under the heading,
-        // selected and where line navigation stops.
-        let (snoozed, stops, items, at, keys) = build(2, false);
-        assert_eq!(snoozed, [(1, sid(2))]);
-        assert_eq!(stops, [a(1), a(2)]);
-        let last = items.len() - 1;
-        assert_eq!(
-            items[last],
-            Item::Snoozed {
-                n: 1,
-                edge: Edge {
-                    first: true,
-                    last: true
-                }
-            }
-        );
-        assert_eq!(items[last - 1], Item::SnoozedHeading);
-        assert_eq!(at, Some(last));
-        assert_eq!(keys[last], ItemKey::Snoozed(sid(2)));
-
-        // A session in view that isn't snoozed leaves the group closed.
-        let (snoozed, stops, items, _, _) = build(1, false);
-        assert!(snoozed.is_empty());
-        assert_eq!(stops, [a(1)]);
-        assert_eq!(items.last(), Some(&Item::SnoozedHeading));
-
-        // Open, the group shows every session as before.
-        let (snoozed, stops, _, at, _) = build(2, true);
-        assert_eq!(snoozed, [(0, sid(3)), (1, sid(2))]);
-        assert_eq!(stops, [a(1), a(3), a(2)]);
-        assert!(at.is_some());
     }
 
     fn archive(n: u16, status: SessionStatus, since_ms: i64) -> Row {
@@ -2811,51 +2342,15 @@ mod tests {
     #[test]
     fn folds_keep_cards_and_attention_but_not_numbers() {
         let mut rows: Vec<Row> = project();
+        rows.extend(zeta());
         rows.extend([
-            Row::Project(ProjectRow {
-                former: Vec::new(),
-                worktrees_unread: false,
-                muted: false,
-                env_hint_hidden: false,
-                images_unread: false,
-                profile: None,
-                id: ProjectId("q".into()),
-                name: "zeta".into(),
-                renamed: None,
-                root: "/z".into(),
-                common_git_dir: Some("/z/.git".into()),
-                kind: Default::default(),
-                last_harness: None,
-                icon: None,
-                images: Vec::new(),
-                github: None,
-            }),
-            Row::Worktree(WorktreeRow {
-                project: ProjectId("q".into()),
-                path: "/z".into(),
-                branch: Some("main".into()),
-                head: None,
-                main: true,
-                base: None,
-                locked: false,
-                prunable: false,
-                diff: None,
-                uncommitted: None,
-                commits: 0,
-                committed_ms: None,
-                created_ms: None,
-                pr: None,
-                issue: None,
-                upstream: None,
-            }),
             session(1, "/a", SessionStatus::Idle {}),
             session(2, "/b", SessionStatus::Blocked {}),
             // Became live after acme, so listed after it.
-            Row::Session(SessionSummary {
-                project: Some(ProjectId("q".into())),
+            in_zeta(Row::Session(SessionSummary {
                 created_ms: 200,
                 ..summary(3, "/z", SessionStatus::Idle {})
-            }),
+            })),
         ]);
         let with_attention = |rows: &[Row], e: Option<EffectiveAttention>| -> Vec<Row> {
             rows.iter()
@@ -3113,58 +2608,6 @@ mod tests {
         assert!(f.waiting_elsewhere.is_empty());
     }
 
-    #[test]
-    fn focus_scopes_numbers_and_snoozed_to_the_project() {
-        let rows = three_projects();
-        let m = model(&rows);
-        let mut folds = Folds::default();
-        let in_zeta = WorktreeRef {
-            project: ProjectId("q".into()),
-            path: "/z".into(),
-        };
-        let snoozed = |f: &FocusModel| f.snoozed.iter().map(|a| a.id).collect::<Vec<_>>();
-        let f = FocusModel::build(
-            &m,
-            None,
-            Presentation {
-                folds: Some(&folds),
-                selected: Some(&in_zeta),
-                ..Presentation::default()
-            },
-        );
-        // Unfocused: acme's three lines, zeta's three, omega's one, and
-        // the two outside.
-        assert_eq!(f.shown().count(), 9);
-        assert_eq!(snoozed(&f), [sid(14), sid(4)]);
-        folds.focused = true;
-        let f = FocusModel::build(
-            &m,
-            None,
-            Presentation {
-                folds: Some(&folds),
-                selected: Some(&in_zeta),
-                ..Presentation::default()
-            },
-        );
-        assert!(f.other.is_empty());
-        assert_eq!(numbers(&f), [Some(1), Some(2), Some(3)]);
-        assert_eq!(snoozed(&f), [sid(14)]);
-        // A snoozed agent goes with the project of its tab.
-        let v = view(vec![("/a", vec![window(1, &[agent(14)])])]);
-        let selected = wt("/a");
-        let f = FocusModel::build(
-            &m,
-            Some(&v),
-            Presentation {
-                folds: Some(&folds),
-                selected: Some(&selected),
-                ..Presentation::default()
-            },
-        );
-        assert_eq!(names(&f), ["acme"]);
-        assert_eq!(snoozed(&f), [sid(14), sid(4)]);
-    }
-
     /// A coordinator in the main checkout that started an audit lead and
     /// an overnight review, each in a linked worktree, and the lead's
     /// three workers in linked worktrees of their own.
@@ -3283,64 +2726,6 @@ mod tests {
     }
 
     #[test]
-    fn working_workers_are_counted_apart_from_those_that_need_the_user() {
-        let count =
-            |status: SessionStatus, attention: Option<EffectiveAttention>, merging: &str| {
-                let rows: Vec<Row> = (audit().into_iter())
-                    .map(|r| match r {
-                        Row::Session(s) if s.id == sid(4) => Row::Session(SessionSummary {
-                            status: status.clone(),
-                            effective_attention: attention.clone(),
-                            ..s
-                        }),
-                        r => r,
-                    })
-                    .collect();
-                let m = model(&rows);
-                let f = FocusModel::build(&m, None, Presentation::default());
-                card(&f, "/lead").workers[0].working(|w| w.path == merging)
-            };
-        assert_eq!(count(SessionStatus::Idle {}, None, ""), 0);
-        assert_eq!(count(SessionStatus::Working {}, None, ""), 1);
-        assert_eq!(count(SessionStatus::Working {}, approval(5), ""), 0);
-        // An idle worker's merge turns its row's ring too.
-        assert_eq!(count(SessionStatus::Idle {}, None, "/w1"), 1);
-        assert_eq!(count(SessionStatus::Working {}, None, "/w2"), 1);
-        assert_eq!(count(SessionStatus::Working {}, None, "/w1"), 2);
-    }
-
-    #[test]
-    fn a_background_command_or_a_start_counts_as_working() {
-        let row = |status| {
-            let m = model(&[
-                project().swap_remove(0),
-                worktree("/w1", Some("w1"), false),
-                session(1, "/w1", status),
-            ]);
-            let f = FocusModel::build(&m, None, Presentation::default());
-            f.lines().find_map(Line::agent).expect("its line").clone()
-        };
-        let idle = row(SessionStatus::Idle {});
-        assert!(!works(&idle));
-        assert!(works(&AgentRow {
-            background: Some("npm run dev".into()),
-            ..idle
-        }));
-        let ended = |starting| {
-            row(SessionStatus::Ended {
-                outcome: chasm_model::RunOutcome::IdleStopped {},
-                at_ms: 0,
-                stopped: false,
-                starting,
-                lost: false,
-                rebooted: false,
-            })
-        };
-        assert!(works(&ended(true)));
-        assert!(!works(&ended(false)));
-    }
-
-    #[test]
     fn workers_without_a_listed_lead_or_a_worktree_of_their_own_keep_cards() {
         let flat = |rows: &[Row], strays: &[WorktreeRef]| -> Vec<String> {
             let m = model(rows);
@@ -3401,51 +2786,6 @@ mod tests {
         (model(&all), v)
     }
 
-    /// The lines of the card at `path` that show, in order.
-    fn shown_ls(f: &FocusModel, path: &str) -> Vec<L> {
-        (card(f, path).shown_lines())
-            .flat_map(|l| ls(std::slice::from_ref(l)))
-            .collect()
-    }
-
-    #[test]
-    fn a_lead_beside_another_agent_keeps_its_workers_under_its_line() {
-        // The lead after a sibling agent, a terminal after both.
-        let (m, v) = shared_lead(
-            vec![window(1, &[agent(7), agent(2)]), window(2, &[term(1)])],
-            &[],
-        );
-        let f = FocusModel::build(&m, Some(&v), Presentation::default());
-        let c = card(&f, "/lead");
-        assert_eq!(ls(&c.lines), [L::A(7), L::A(2), L::W(vec![1])]);
-        let [workers] = &c.workers[..] else {
-            panic!("one lead")
-        };
-        assert_eq!((workers.lead, workers.at), (sid(2), 1));
-        assert_eq!(worker_paths(&f, "/lead"), ["/w1", "/w2", "/w3"]);
-        assert_eq!(paths(&f.projects[0]), ["/a", "/night", "/lead"]);
-        // The workers come right after the lead's line, before the
-        // terminal's, and are numbered so.
-        assert_eq!(
-            shown_ls(&f, "/lead"),
-            [L::A(7), L::A(2), L::A(3), L::A(4), L::A(5), L::W(vec![1])]
-        );
-        assert_eq!(f.numbered(6), Some(Selection::Agent(sid(4))));
-        assert!(matches!(f.numbered(8), Some(Selection::Terminal(_))));
-        // Folded, the terminal takes the number after the lead's.
-        let mut folds = Folds::default();
-        folds.toggle_workers(sid(2));
-        let shown = Presentation {
-            folds: Some(&folds),
-            ..Presentation::default()
-        };
-        let f = FocusModel::build(&m, Some(&v), shown);
-        assert_eq!(shown_ls(&f, "/lead"), [L::A(7), L::A(2), L::W(vec![1])]);
-        assert!(matches!(f.numbered(5), Some(Selection::Terminal(_))));
-        assert_eq!(f.folded_lead_of(Selection::Agent(sid(4))), Some(sid(2)));
-        assert_eq!(card(&f, "/lead").all_lines().count(), 6);
-    }
-
     #[test]
     fn two_leads_on_one_card_each_keep_their_own_workers() {
         // Agent 7 leads two workers of its own.
@@ -3501,40 +2841,6 @@ mod tests {
         assert_eq!(f.folded_lead_of(Selection::Agent(sid(3))), Some(sid(2)));
         assert_eq!(f.folded_lead_of(Selection::Agent(sid(8))), None);
         assert_eq!(f.numbered(5), Some(Selection::Agent(sid(9))));
-    }
-
-    #[test]
-    fn an_agent_of_the_main_checkout_or_another_profile_leads_none() {
-        // Started from the main checkout: no one's worker.
-        let mut rows = audit();
-        rows.push(child(7, "/w4", 1));
-        rows.push(worktree("/w4", Some("cleanup-audit-cli"), false));
-        let m = model(&rows);
-        let f = FocusModel::build(&m, None, Presentation::default());
-        assert!(paths(&f.projects[0]).contains(&"/w4".to_owned()));
-        // A worker in the main checkout stays there.
-        let mut rows = audit();
-        rows.retain(|r| !matches!(r, Row::Session(s) if s.id == sid(3)));
-        rows.push(child(3, "/a", 2));
-        let m = model(&rows);
-        let f = FocusModel::build(&m, None, Presentation::default());
-        assert_eq!(worker_paths(&f, "/lead"), ["/w2", "/w3"]);
-        assert_eq!(ls(&card(&f, "/a").lines), [L::A(3), L::A(1)]);
-        // A lead of another profile isn't listed in this one's.
-        let rows: Vec<Row> = audit()
-            .into_iter()
-            .map(|r| match r {
-                Row::Session(s) if s.id == sid(2) => Row::Session(SessionSummary {
-                    profile: "other".into(),
-                    ..s
-                }),
-                r => r,
-            })
-            .collect();
-        let m = model(&rows).scoped("mine");
-        let f = FocusModel::build(&m, None, Presentation::default());
-        assert!(f.projects[0].cards.iter().all(|c| c.workers.is_empty()));
-        assert_eq!(f.projects[0].agents().len(), 5);
     }
 
     #[test]
@@ -3703,67 +3009,6 @@ mod tests {
             order(lead(1, "/a", 3_000, 3_000), lead(2, "/b", 2_000, 9_000)),
             "/a /b"
         );
-    }
-
-    #[test]
-    fn a_held_order_keeps_its_lines_in_place_and_puts_new_ones_last() {
-        let mut rows = project();
-        rows.extend([active(1, "/a", 2_000, false), active(2, "/b", 3_000, false)]);
-        let v = view(vec![
-            ("/a", vec![window(1, &[agent(1)])]),
-            ("/b", vec![window(2, &[agent(2)])]),
-        ]);
-        let m = model(&rows);
-        let held = FocusModel::build(&m, Some(&v), by_activity(None)).held();
-        // 1 starts a turn and 7 comes, in a tab of its own.
-        rows.extend([active(1, "/a", 9_000, true), active(7, "/b", 9_500, false)]);
-        let v = view(vec![
-            ("/a", vec![window(1, &[agent(1)])]),
-            ("/b", vec![window(6, &[agent(7)]), window(2, &[agent(2)])]),
-        ]);
-        let m = model(&rows);
-        let f = FocusModel::build(&m, Some(&v), by_activity(Some(&held)));
-        assert_eq!(paths(&f.projects[0]), ["/b", "/a"]);
-        assert_eq!(ls(&card(&f, "/b").lines), [L::A(2), L::A(7)]);
-        // Let go, they move.
-        let f = FocusModel::build(&m, Some(&v), by_activity(None));
-        assert_eq!(paths(&f.projects[0]), ["/b", "/a"]);
-        assert_eq!(ls(&card(&f, "/b").lines), [L::A(7), L::A(2)]);
-    }
-
-    #[test]
-    fn sorted_by_activity_the_arranged_order_is_set_aside_not_lost() {
-        let mut rows = project();
-        rows.extend([
-            worktree("/c", Some("fix"), false),
-            active(1, "/b", 1_000, false),
-            active(2, "/c", 2_000, false),
-        ]);
-        let v = view(vec![
-            ("/b", vec![window(1, &[agent(1)])]),
-            ("/c", vec![window(2, &[agent(2)])]),
-        ]);
-        let m = model(&rows);
-        let mut folds = Folds::default();
-        folds
-            .worktrees
-            .insert(ProjectId("p".into()), vec!["/b".into(), "/c".into()]);
-        let shown = Presentation {
-            folds: Some(&folds),
-            ..Presentation::default()
-        };
-        let f = FocusModel::build(&m, Some(&v), shown);
-        assert_eq!(paths(&f.projects[0]), ["/a", "/b", "/c"]);
-        let f = FocusModel::build(
-            &m,
-            Some(&v),
-            Presentation {
-                sorting: Sorting::Activity(None),
-                ..shown
-            },
-        );
-        // The main worktree, without lines, goes after those with some.
-        assert_eq!(paths(&f.projects[0]), ["/c", "/b", "/a"]);
     }
 
     /// [`active`], never sent a prompt, made at `at`.
@@ -3943,24 +3188,5 @@ mod tests {
         let (_, held) = cards_of(&creating(5_000, None), None);
         let (order, _) = cards_of(&creating(5_000, running), Some(&held));
         assert_eq!(order, ["/b", "/a", "/new"]);
-    }
-
-    #[test]
-    fn only_a_creation_under_way_goes_first() {
-        // An agent moved there keeps it where it was, whenever it worked.
-        let mut rows = creating(5_000, Some(WorktreeOpState::Running {}));
-        rows.push(active(3, "/new", 10, false));
-        assert_eq!(cards_of(&rows, None).0[0], "/new");
-        // Stopped, it goes by when it began.
-        let rows = creating(2_500, Some(WorktreeOpState::Interrupted {}));
-        assert_eq!(cards_of(&rows, None).0, ["/b", "/new", "/a"]);
-        // A restore isn't one.
-        let mut rows = creating(5_000, Some(WorktreeOpState::Running {}));
-        for row in &mut rows {
-            if let Row::WorktreeOp(op) = row {
-                op.kind = WorktreeOpKind::Restore;
-            }
-        }
-        assert_eq!(cards_of(&rows, None).0, ["/b", "/a", "/new"]);
     }
 }

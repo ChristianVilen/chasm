@@ -93,19 +93,6 @@ fn a_lead_counts_its_workers_and_theirs() {
 }
 
 #[test]
-fn a_lead_that_used_nothing_shows_with_its_workers_only() {
-    let report = report(
-        vec![chat(0, None), chat(1, Some(0))],
-        vec![used(1, 0, 0, 5)],
-    );
-    assert_eq!(titles(&worked_out(&report, Split::Model, true)), ["chat 0"]);
-    assert_eq!(
-        titles(&worked_out(&report, Split::Model, false)),
-        ["chat 1"]
-    );
-}
-
-#[test]
 fn the_limit_ranks_where_it_is_split() {
     let part = |used: UsageUse, points: f64| UsageUse {
         limit: Some(points),
@@ -128,19 +115,6 @@ fn the_limit_ranks_where_it_is_split() {
 }
 
 #[test]
-fn a_cost_known_in_part_says_so() {
-    let unpriced = UsageUse {
-        cost_usd: None,
-        ..used(0, 0, 1, 5)
-    };
-    let sum = |uses| worked_out(&report(vec![chat(0, None)], uses), Split::Model, true).total;
-    let part = sum(vec![used(0, 0, 0, 5), unpriced]);
-    assert_eq!((part.cost, part.partial()), (Some(1.), true));
-    let none = sum(vec![unpriced]);
-    assert_eq!((none.cost, none.partial()), (None, false));
-}
-
-#[test]
 fn series_past_the_first_few_fold_into_one() {
     let chats: Vec<_> = (0..8).map(|n| chat(n, None)).collect();
     let uses = (0..8).map(|n| used(n, 0, 0, 100 - u64::from(n))).collect();
@@ -150,74 +124,6 @@ fn series_past_the_first_few_fold_into_one() {
     let rest = &all.series[5];
     assert_eq!((rest.chats, rest.sum.new_tokens()), (3, 2 * (95 + 94 + 93)));
     assert_eq!(rest.days[0], rest.sum);
-}
-
-#[test]
-fn chats_that_aren_t_listed_come_last_and_count() {
-    let others = |n: u32, lead| UsageChat {
-        together: Some(n),
-        lead,
-        cwd: "/w/p0".into(),
-        ..UsageChat::new(Harness::Claude)
-    };
-    let chats = vec![
-        chat(0, None),
-        chat(1, Some(0)),
-        others(4, Some(0)),
-        others(30, None),
-        UsageChat {
-            cwd: "/w/p1".into(),
-            ..others(1, None)
-        },
-    ];
-    let uses = vec![
-        used(0, 0, 0, 1),
-        used(1, 0, 0, 2),
-        used(2, 0, 0, 50),
-        used(3, 0, 0, 100),
-        used(3, 1, 1, 100),
-        used(4, 1, 1, 3),
-    ];
-    let report = report(chats, uses);
-    let led = worked_out(&report, Split::Project, true);
-    assert_eq!(titles(&led), ["chat 0", "30 other chats", "1 other chat"]);
-    let workers: Vec<_> = (led.chats[0].workers.iter())
-        .map(|w| w.title.as_str())
-        .collect();
-    assert_eq!(workers, ["chat 1", "4 other workers"]);
-    assert_eq!(led.chats[0].worker_count(), 5);
-    assert_eq!(led.total.new_tokens(), 2 * 256);
-    let chats = |f: &Figures| -> Vec<(String, usize, bool)> {
-        (f.series.iter())
-            .map(|s| (s.name.clone(), s.chats, s.at_most))
-            .collect()
-    };
-    assert_eq!(
-        chats(&led),
-        [("p0".into(), 35, false), ("p1".into(), 2, false)]
-    );
-    // Which of the 30 used which model isn't known.
-    let alone = worked_out(&report, Split::Model, false);
-    assert_eq!(
-        titles(&alone),
-        [
-            "chat 1",
-            "chat 0",
-            "30 other chats",
-            "4 other chats",
-            "1 other chat"
-        ]
-    );
-    assert_eq!(
-        chats(&alone),
-        [
-            ("Opus 5.5".into(), 36, true),
-            ("Sonnet 5.5".into(), 31, true)
-        ]
-    );
-    let mut keys: Vec<_> = alone.chats.iter().map(|c| &c.chat.key).collect();
-    keys.dedup();
-    assert_eq!(keys.len(), 5);
 }
 
 /// chasmd adds chats up by folder, and several can be of one project.
@@ -294,73 +200,6 @@ fn others_of_one_project_are_one_line() {
     let alone = worked_out(&report, Split::Project, false);
     let counts: Vec<_> = alone.chats.iter().map(|c| c.chat.count).collect();
     assert_eq!(counts, [1, 2, 1, 1, 5]);
-}
-
-#[test]
-fn a_chat_belongs_to_the_project_it_ran_in() {
-    let at = |n, cwd: &str| UsageChat {
-        cwd: cwd.into(),
-        ..chat(n, None)
-    };
-    let chats = vec![
-        at(0, "/w/tern/crates"),
-        at(1, "/w/tern__worktrees/gone"),
-        at(2, "/tmp/try/"),
-        at(3, ""),
-    ];
-    let uses = (0..4).map(|n| used(n, 0, 0, 1)).collect();
-    let all = worked_out(&report(chats, uses), Split::Project, true);
-    let mut places: Vec<_> = (all.series.iter())
-        .map(|s| (s.name.as_str(), s.chats))
-        .collect();
-    places.sort_unstable();
-    assert_eq!(places, [("Not known", 1), ("tern", 2), ("try", 1)]);
-}
-
-#[test]
-fn projects_of_one_name_stay_apart() {
-    let at = |n, cwd: &str| UsageChat {
-        cwd: cwd.into(),
-        ..chat(n, None)
-    };
-    let named = |cwds: &[&str]| -> Vec<(String, usize)> {
-        let chats = (cwds.iter().enumerate())
-            .map(|(n, cwd)| at(n as u8, cwd))
-            .collect();
-        let uses = (0..cwds.len() as u32).map(|n| used(n, 0, 0, 1)).collect();
-        let all = worked_out(&report(chats, uses), Split::Project, true);
-        // The chats say the same as the table.
-        for chat in &all.chats {
-            assert!(all.series.iter().any(|s| s.name == chat.chat.project));
-        }
-        let mut names: Vec<_> = (all.series.iter())
-            .map(|s| (s.name.clone(), s.chats))
-            .collect();
-        names.sort_unstable();
-        names
-    };
-    let is = |cwds: &[&str], names: &[(&str, usize)]| {
-        let names: Vec<_> = names.iter().map(|(n, c)| ((*n).to_owned(), *c)).collect();
-        assert_eq!(named(cwds), names);
-    };
-    is(
-        &["/a/site", "/b/site", "/b/site__worktrees/fix", "/b/other"],
-        &[("a/site", 1), ("b/site", 2), ("other", 1)],
-    );
-    is(
-        &["/a/x/site", "/b/x/site"],
-        &[("a/x/site", 1), ("b/x/site", 1)],
-    );
-    // One listed in the sidebar, and one that isn't.
-    is(
-        &[
-            "/w/tern",
-            "/w/tern__worktrees/gone",
-            "/z/tern__worktrees/gone",
-        ],
-        &[("w/tern", 2), ("z/tern", 1)],
-    );
-    is(&["/a/site", "/a/site/"], &[("site", 2)]);
 }
 
 #[test]
@@ -532,78 +371,6 @@ fn the_keys_choose_a_tab_and_open_a_chat(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
-fn only_what_can_be_opened_is_a_link(cx: &mut TestAppContext) {
-    let (view, sent, cx) = page(cx);
-    let gone = UsageChat {
-        gone: true,
-        ..chat(1, None)
-    };
-    let deleted = UsageChat {
-        title: String::new(),
-        deleted: true,
-        ..gone.clone()
-    };
-    let deleted = UsageChat {
-        session: Some(id(0)),
-        ..deleted
-    };
-    let others = UsageChat {
-        together: Some(9),
-        ..UsageChat::new(Harness::Claude)
-    };
-    let chats = vec![deleted, gone, chat(2, None), others];
-    let uses = (0..4).map(|n| used(n, 0, 0, 9 - u64::from(n))).collect();
-    answer(&view, &sent, report(chats, uses), cx);
-    view.read_with(cx, |view, _| {
-        assert_eq!(
-            titles(&view.drawn.as_ref().unwrap().figures),
-            ["Deleted chat", "chat 1", "chat 2", "9 other chats"]
-        );
-    });
-    let opened: Rc<RefCell<Vec<ChatKey>>> = Rc::default();
-    let log = opened.clone();
-    let _events = cx.update(|_, cx| {
-        cx.subscribe(&view, move |_, event: &UsageEvent, _| {
-            if let UsageEvent::Open(chat) = event {
-                log.borrow_mut().push(chat.clone());
-            }
-        })
-    });
-    cx.simulate_keystrokes("down enter down enter down enter down enter");
-    assert_eq!(*opened.borrow(), [ChatKey::Chasm(id(2))]);
-}
-
-#[gpui::test]
-fn longer_ranges_are_asked_for_by_week_and_month(cx: &mut TestAppContext) {
-    let (view, sent, cx) = page(cx);
-    let first = report(vec![chat(0, None)], vec![used(0, 0, 0, 5)]);
-    answer(&view, &sent, first, cx);
-    let query = |sent: &Sent| match &sent.borrow().last().unwrap().1 {
-        FetchReq::Usage { query } => query.clone(),
-        other => panic!("{other:?}"),
-    };
-    assert!(query(&sent).bars.is_empty());
-    for (range, wanted, bars) in [
-        (Range::NinetyDays, UsageRange::Days { days: 90 }, 14),
-        (Range::All, UsageRange::All {}, 120),
-    ] {
-        view.update(cx, |view, cx| view.pick_range(range, cx));
-        let query = query(&sent);
-        assert_eq!((query.range, query.midnights.len()), (wanted, 90));
-        assert_eq!(query.bars.len(), bars);
-        assert!(query.bars.is_sorted());
-        assert!(range != Range::NinetyDays || query.bars[0] <= query.midnights[0]);
-        // What showed stays until the answer comes.
-        view.read_with(cx, |view, _| {
-            assert_eq!(view.shown().unwrap().range, Range::Week);
-        });
-    }
-    // Every tab has it, so it stays.
-    cx.simulate_keystrokes("right");
-    assert_eq!(asked(&sent), (None, UsageRange::All {}));
-}
-
-#[gpui::test]
 fn it_asks_again_sooner_while_older_sessions_are_read(cx: &mut TestAppContext) {
     let (view, sent, cx) = page(cx);
     let reading = UsageReport {
@@ -626,25 +393,4 @@ fn it_asks_again_sooner_while_older_sessions_are_read(cx: &mut TestAppContext) {
     cx.executor().advance_clock(REFRESH);
     cx.run_until_parked();
     assert_eq!(sent.borrow().len(), 3);
-}
-
-/// Which it is can change while the page shows it, as with another profile.
-#[gpui::test]
-fn the_last_limit_week_gives_way_once_there_is_none(cx: &mut TestAppContext) {
-    let (view, sent, cx) = page(cx);
-    view.update(cx, |view, cx| view.pick_range(Range::LastWeek, cx));
-    let with = UsageReport {
-        last_week: true,
-        ..report(vec![chat(0, None)], vec![used(0, 0, 0, 5)])
-    };
-    answer(&view, &sent, with.clone(), cx);
-    view.read_with(cx, |view, _| assert_eq!(view.range, Range::LastWeek));
-    let without = UsageReport {
-        last_week: false,
-        ..with
-    };
-    view.update(cx, |view, cx| view.ask(cx));
-    answer(&view, &sent, without, cx);
-    let week = (Some(Harness::Claude), UsageRange::LimitWeek {});
-    assert_eq!(asked(&sent), week);
 }

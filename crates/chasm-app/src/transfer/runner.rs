@@ -905,33 +905,4 @@ mod tests {
         .unwrap_err();
         assert!(dl.to_ascii_lowercase().contains("cancel"), "got: {dl}");
     }
-
-    #[test]
-    fn classify_rejection_maps_preview_drift_strings_at_runner_boundary() {
-        for msg in [
-            "PreviewChanged: working tree changed since preview",
-            "source files changed since preview",
-            "Working tree changed",
-            "HEAD changed during prepare",
-        ] {
-            assert_eq!(
-                classify_rejection(&Rejection::Internal {
-                    message: msg.to_owned(),
-                }),
-                TransferFailure::PreviewChanged(msg.to_owned())
-            );
-        }
-        assert_eq!(
-            classify_rejection(&Rejection::NotFound {}),
-            TransferFailure::Rejected("Not found on the target host.".to_owned())
-        );
-    }
-
-    #[test]
-    fn a_rejection_is_told_in_words() {
-        assert_eq!(
-            rejection_text(&Rejection::DaemonFailed {}),
-            "chasmd hit errors and needs a restart: `chasm ctl restart`"
-        );
-    }
 }

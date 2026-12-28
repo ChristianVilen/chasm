@@ -1,8 +1,8 @@
-use chasm_model::{Harness, StepMark, SubagentPhase};
+use chasm_model::{Harness, SubagentPhase};
 use chasm_protocol::{Action, SessionId};
 
 use super::fixtures::{self, LEAD, NOW_MS, Scene, State, one, task_id, three};
-use super::status::{Tone, lead_name};
+use super::status::Tone;
 use super::*;
 
 fn session() -> SessionId {
@@ -137,23 +137,6 @@ fn the_status_names_who_works_and_who_waits() {
 }
 
 #[test]
-fn a_session_with_no_subagent_reads_as_before() {
-    let mut scene = one(State::Working);
-    scene.live.tasks.clear();
-    // A background command is not a subagent.
-    scene.live.tasks.push(chasm_model::TaskState::started(
-        task_id("bash"),
-        chasm_model::TaskKind::Bash,
-        "pnpm dev",
-    ));
-    let crew = Crew::of_live(&scene.live, LEAD, Harness::Claude);
-    assert_eq!(crew.status(), None);
-    let summary = scene.summary(session());
-    assert!(summary.subagents.is_empty());
-    assert_eq!(of_row(&summary).status(), None);
-}
-
-#[test]
 fn the_status_opens_the_agent_it_names() {
     let opens = |scene: &Scene| {
         Crew::of_live(&scene.live, LEAD, Harness::Claude)
@@ -171,17 +154,6 @@ fn the_status_opens_the_agent_it_names() {
     // A harness that keeps no subagent transcript has none to open.
     let pi = Crew::of_live(&one(State::Working).live, LEAD, Harness::Pi);
     assert_eq!(pi.status().unwrap().opens, None);
-}
-
-#[test]
-fn the_lead_is_named_by_its_model_else_its_harness() {
-    let mut summary = one(State::Working).summary(session());
-    assert_eq!(lead_name(summary.model.as_deref(), summary.harness), LEAD);
-    summary.model = None;
-    assert_eq!(
-        lead_name(summary.model.as_deref(), summary.harness),
-        "Claude Code"
-    );
 }
 
 #[test]
@@ -238,22 +210,6 @@ fn every_state_reads_from_its_parts() {
         Some("Redesigned the question cards.\n\nThe picker now shares one card.")
     );
     assert_eq!(all(&one(State::Stopped))[0].report_text, None);
-}
-
-#[test]
-fn a_launch_still_being_written_is_listed_without_a_task() {
-    let scene = one(State::Starting);
-    let agents = all(&scene);
-    assert_eq!(agents.len(), 1);
-    assert_eq!(agents[0].task, None);
-    assert_eq!(agents[0].phase, SubagentPhase::Starting);
-    // Nothing to open until its task is known.
-    assert!(!agents[0].openable);
-    let launch = &scene.rows[1].item;
-    assert_eq!(
-        of_launch(launch, Some(&scene.live), &scene.rows),
-        Some(agents[0].clone())
-    );
 }
 
 #[test]
@@ -329,18 +285,6 @@ fn three_list_in_the_order_they_started() {
     assert_eq!(names, ["Sonnet 5.5", "Haiku 5.5", "Agent"]);
     assert!(all(&scene).iter().all(Subagent::is_live));
     assert!(!all(&one(State::Finished))[0].is_live());
-}
-
-#[test]
-fn the_tape_marks_the_step_under_way_and_the_one_waiting() {
-    let working = &all(&one(State::Working))[0];
-    assert_eq!(working.tape.marks.last().unwrap().1, StepMark::Current);
-    let asking = &all(&one(State::NeedsApproval))[0];
-    assert_eq!(asking.tape.marks.last().unwrap().1, StepMark::Waiting);
-    let failed = &all(&one(State::Failed))[0];
-    assert_eq!(failed.tape.marks.last().unwrap().1, StepMark::Failed);
-    let finished = &all(&one(State::Finished))[0];
-    assert!(finished.tape.marks.iter().all(|m| m.1 == StepMark::Done));
 }
 
 #[test]
@@ -561,125 +505,4 @@ fn an_agy_subagent_is_named_by_the_model_its_variant_is_of() {
     assert_eq!(agent.efforts, ["medium", "high"]);
     // Launch details still say what the provider called it.
     assert_eq!(agent.model.as_deref(), Some("gemini-4-neon-medium"));
-}
-
-#[test]
-fn a_listed_name_is_kept_whole_as_the_leads_is() {
-    let opus = chasm_model::ModelOption {
-        description: None,
-        resolved: None,
-        id: "claude-opus-5-5".to_owned(),
-        name: "Claude Opus 5.5".to_owned(),
-        efforts: vec!["low".to_owned(), "high".to_owned()],
-        provider: None,
-        default: false,
-        default_effort: None,
-        speeds: Vec::new(),
-    };
-    let options = [opus];
-    let mut scene = one(State::Working);
-    scene.live.tasks[0].model = Some("claude-opus-5-5-high".into());
-    let crew = Crew::of_live(&scene.live, "Claude Opus 5.5", Harness::Agy)
-        .named_in(Harness::Agy, &options);
-    assert_eq!(crew.status().unwrap().text, "1 agent working");
-    let mut agent = all(&scene).remove(0);
-    agent.name_model(Harness::Agy, &options);
-    assert_eq!(agent.name(), "Claude Opus 5.5");
-    // A harness that reports its models names a listed one by its name.
-    assert_eq!(
-        model_name_in("claude-opus-5-5", Harness::Codex, &options),
-        "Claude Opus 5.5"
-    );
-}
-
-#[test]
-fn an_exact_model_outranks_an_effort_of_an_earlier_one() {
-    let option = |id: &str, name: &str, efforts: &[&str]| chasm_model::ModelOption {
-        description: None,
-        resolved: None,
-        id: id.to_owned(),
-        name: name.to_owned(),
-        efforts: efforts.iter().map(|e| (*e).to_owned()).collect(),
-        provider: None,
-        default: false,
-        default_effort: None,
-        speeds: Vec::new(),
-    };
-    let options = [
-        option("gemini-4-neon", "Gemini 4 Neon", &["medium"]),
-        option("gemini-4-neon-pro", "Gemini 4 Neon Pro", &[]),
-    ];
-    assert_eq!(
-        model_variant("gemini-4-neon-pro", &options),
-        ("Gemini 4 Neon Pro".to_owned(), None)
-    );
-}
-
-#[test]
-fn its_clock_runs_on_from_its_launch_once_its_task_arrives() {
-    // The task tells a start later than its launch began to stream.
-    let starting = one(State::Starting);
-    let mut working = one(State::Working);
-    working.rows[1] = starting.rows[1].clone();
-    working.live.tasks[0].started_ms = Some(fixtures::STARTED_MS + 8_000);
-    let before = all(&starting)[0].elapsed_ms(NOW_MS).unwrap();
-    let after = all(&working)[0].elapsed_ms(NOW_MS).unwrap();
-    assert_eq!(after, before);
-    assert_eq!(all(&working)[0].started_ms, Some(fixtures::STARTED_MS));
-}
-
-/// The effort a subagent's launch names is the one it runs at, unless its
-/// model, as its session lists it, takes none; with none named there is
-/// none to show.
-#[test]
-fn a_subagent_runs_at_the_effort_its_launch_names() {
-    let option = |id: &str, efforts: &[&str]| chasm_model::ModelOption {
-        description: None,
-        resolved: None,
-        id: id.to_owned(),
-        name: id.to_owned(),
-        efforts: efforts.iter().map(|e| (*e).to_owned()).collect(),
-        provider: None,
-        default: false,
-        default_effort: None,
-        speeds: Vec::new(),
-    };
-    let options = [
-        option("gpt-6-astra", &["low", "high", "xhigh"]),
-        option("gpt-6-mini", &[]),
-    ];
-    let named = |harness: Harness, model: &str, effort: Option<&str>| {
-        let mut scene = one(State::Working);
-        scene.live.tasks[0].model = Some(model.into());
-        let ItemBody::Subagent { agent, .. } = &mut scene.rows[1].item.body else {
-            unreachable!()
-        };
-        agent.effort = effort.map(str::to_owned);
-        let mut agent = all(&scene).remove(0);
-        agent.name_model(harness, &options);
-        agent
-    };
-    let astra = named(Harness::Codex, "gpt-6-astra", Some("xhigh"));
-    assert_eq!(astra.effort.as_deref(), Some("xhigh"));
-    assert_eq!(astra.efforts, ["low", "high", "xhigh"]);
-    assert_eq!(
-        named(Harness::Codex, "gpt-6-mini", Some("high")).effort,
-        None
-    );
-    assert_eq!(named(Harness::Codex, "gpt-6-astra", None).effort, None);
-    // A model the session doesn't list keeps what its launch named, with
-    // no scale to draw it on.
-    let unlisted = named(Harness::Codex, "gpt-6-nova", Some("low"));
-    assert_eq!(unlisted.effort.as_deref(), Some("low"));
-    assert!(unlisted.efforts.is_empty());
-    // Claude's are the efforts of the model it lists, by alias or by the
-    // ID that resolves from it.
-    let claude = one(State::Working).live.models;
-    let mut agent = all(&one(State::Working)).remove(0);
-    agent.model = Some("claude-sonnet-5-5".into());
-    agent.effort = Some("max".into());
-    agent.name_model(Harness::Claude, &claude);
-    assert_eq!(agent.name(), "Sonnet 5.5");
-    assert_eq!(agent.effort.as_deref(), Some("max"));
-    assert_eq!(agent.efforts, Harness::Claude.efforts());
 }

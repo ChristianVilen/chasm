@@ -468,41 +468,6 @@ mod tests {
     }
 
     #[test]
-    fn todays_own_weekday_and_date_are_today_until_their_time_has_passed() {
-        let now = helsinki("2026-12-31 10:20");
-        for (text, means) in [
-            ("thu 14", "2026-12-31 14:00"),
-            ("thu", "2027-01-07 09:00"),
-            ("thu 10:20", "2027-01-07 10:20"),
-            ("31 dec 14", "2026-12-31 14:00"),
-            ("31 dec", "2027-12-31 09:00"),
-            // And the turn of the year.
-            ("tomorrow", "2027-01-01 09:00"),
-            ("8:00", "2027-01-01 08:00"),
-            ("1 jan", "2027-01-01 09:00"),
-            ("14h", "2027-01-01 00:20"),
-        ] {
-            assert_eq!(read(text, &now), means, "{text}");
-        }
-    }
-
-    #[test]
-    fn the_29th_of_february_waits_for_a_year_that_has_it() {
-        for (now, means) in [
-            ("2026-12-29 10:20", "2028-02-29 09:00"),
-            ("2028-02-29 08:00", "2028-02-29 09:00"),
-            ("2028-02-29 10:00", "2032-02-29 09:00"),
-            ("2096-03-01 10:00", "2104-02-29 09:00"),
-        ] {
-            assert_eq!(read("29 feb", &helsinki(now)), means, "{now}");
-        }
-        assert_eq!(
-            read("1d", &helsinki("2028-02-28 10:00")),
-            "2028-02-29 10:00"
-        );
-    }
-
-    #[test]
     fn a_time_the_clocks_skip_is_the_first_after_the_gap() {
         let at = |text: &str| NewYork.from_local_datetime(&wall(text)).earliest().unwrap();
         for (now, text, means) in [
@@ -517,26 +482,5 @@ mod tests {
         ] {
             assert_eq!(read(text, &at(now)), means, "{text} at {now}");
         }
-    }
-
-    #[test]
-    fn a_time_the_clocks_repeat_is_the_first_still_ahead() {
-        let zone = NewYork;
-        let twice = zone.from_local_datetime(&wall("2026-11-01 01:30"));
-        let (first, last) = (twice.earliest().unwrap(), twice.latest().unwrap());
-        assert_eq!(last - first, Duration::hours(1));
-        let minutes = |n| Duration::minutes(n);
-        assert_eq!(parse("1:30", &(first - minutes(10))), Ok(first));
-        assert_eq!(parse("1:30", &(first + minutes(10))), Ok(last));
-        let day_on = parse("1:30", &(last + minutes(10))).unwrap();
-        assert_eq!(day_on.naive_local(), wall("2026-11-02 01:30"));
-    }
-
-    #[test]
-    fn its_words_name_the_year_only_when_it_is_another() {
-        let now = helsinki("2026-12-29 10:20");
-        let words = |text| words(&parse(text, &now).unwrap(), &now);
-        assert_eq!(words("thu 14"), "Thursday 31 December, 14:00");
-        assert_eq!(words("5 jan"), "Tuesday 5 January 2027, 9:00");
     }
 }

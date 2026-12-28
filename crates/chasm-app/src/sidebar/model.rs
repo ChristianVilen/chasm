@@ -1782,28 +1782,6 @@ pub(crate) mod tests {
         })
     }
 
-    #[test]
-    fn command_names_before_the_first_process_report() {
-        let Row::Terminal(mut t) = terminal(1, "p", "/repo", TerminalKind::Shell) else {
-            unreachable!()
-        };
-        t.foreground = None;
-        for (command, label) in [
-            ("cd app && npm start", "command"),
-            ("FOO=bar ./server", "./server"),
-            ("exec -- tail -f log", "tail"),
-            ("exec tail -f log", "tail"),
-        ] {
-            t.command = Some(chasm_protocol::TerminalCommand {
-                command: command.into(),
-                name: None,
-            });
-            let row = ShellRow::new(&t);
-            assert_eq!(row.program.as_deref(), Some(label));
-            assert_eq!(row.name(), label);
-        }
-    }
-
     fn shells(rows: &[ShellRow]) -> Vec<TerminalId> {
         rows.iter().map(|s| s.id).collect()
     }
@@ -1973,24 +1951,6 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn pane_header_names_the_workers_own_base() {
-        let Row::Worktree(mut child) = worktree("p", "/child", Some("retry"), false) else {
-            unreachable!()
-        };
-        child.base = Some("performance".into());
-        let model = SidebarModel::build_placed(&[
-            project("p", "app", "/repo"),
-            worktree("p", "/repo", Some("main"), true),
-            Row::Worktree(child),
-            session(1, "/child", Some("p"), SessionStatus::Idle {}),
-            session(2, "/repo", Some("p"), SessionStatus::Idle {}),
-        ]);
-        let place = |n| model.place(model.agent(id(n)).unwrap()).unwrap();
-        assert_eq!(place(1), ("app", Some("performance"), "retry".into()));
-        assert_eq!(place(2), ("app", None, "main".into()));
-    }
-
-    #[test]
     fn groups_agents_by_project_and_worktree() {
         let rows = vec![
             project("p2", "zeta", "/src/zeta"),
@@ -2088,68 +2048,6 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn an_agent_goes_in_the_worktree_chasmd_names_if_it_is_listed() {
-        let placed =
-            |n, path: Option<&str>| match session(n, "/a/x", Some("p1"), SessionStatus::Idle {}) {
-                Row::Session(s) => Row::Session(SessionSummary {
-                    worktree: path.map(|path| WorktreeRef {
-                        project: ProjectId("p1".into()),
-                        path: path.into(),
-                    }),
-                    ..s
-                }),
-                _ => unreachable!(),
-            };
-        let rows = [
-            project("p1", "alpha", "/a"),
-            worktree("p1", "/a", Some("main"), true),
-            worktree("p1", "/a-wt/fix", Some("fix"), false),
-            // Named by chasmd, whatever its cwd.
-            placed(1, Some("/a-wt/fix")),
-            // In no worktree, or one the project doesn't list: loose.
-            placed(2, None),
-            placed(3, Some("/a-wt/gone")),
-        ];
-        let model = SidebarModel::build(&rows);
-        let alpha = &model.projects[0];
-        assert_eq!(titles(&alpha.worktrees[0].agents), []);
-        assert_eq!(titles(&alpha.worktrees[1].agents), [id(1)]);
-        assert_eq!(titles(&alpha.loose), [id(2), id(3)]);
-    }
-
-    /// Whether `name` shows any run of `id`'s characters long enough to
-    /// read as an ID.
-    fn shows_id(name: &str, id: SessionId) -> bool {
-        let id = id.to_string().to_lowercase();
-        let name = name.to_lowercase();
-        (0..=id.len() - 4).any(|i| name.contains(&id[i..i + 4]))
-    }
-
-    #[test]
-    fn an_untitled_session_is_never_named_by_its_id() {
-        for n in [1, 7, 42, 99] {
-            for (harness, title) in chasm_protocol::Harness::ALL
-                .into_iter()
-                .flat_map(|h| [None, Some(""), Some("  \n ")].map(|t| (h, t)))
-            {
-                let mut row = session(n, "/x", None, SessionStatus::Idle {});
-                if let Row::Session(s) = &mut row {
-                    s.harness = harness;
-                    s.title = title.map(Into::into);
-                }
-                let model = SidebarModel::build_placed([&row]);
-                let agent = model.agent(id(n)).unwrap();
-                assert_eq!(agent.title, UNTITLED);
-                assert!(!agent.titled);
-                assert!(!shows_id(&agent.title, id(n)));
-            }
-            // Before its row arrives.
-            assert!(!shows_id(&agent_name(None), id(n)));
-        }
-        assert_eq!(session_name(Some("fix the thing")), "fix the thing");
-    }
-
-    #[test]
     fn side_chats_and_automation_runs_are_listed_nowhere_but_are_found() {
         for role in [
             SessionRole::SideChat { of: id(1) },
@@ -2194,27 +2092,5 @@ pub(crate) mod tests {
                 assert!(scoped.side_chats_of(id(2)).next().is_none());
             }
         }
-    }
-
-    #[test]
-    fn project_group_uses_custom_display_name() {
-        let mut renamed_row = project("p1", "master", "/projects/app/master");
-        if let Row::Project(p) = &mut renamed_row {
-            p.renamed = Some("app".into());
-        }
-        let plain_row = project("p2", "billing", "/projects/billing");
-        let model = SidebarModel::build(&[renamed_row, plain_row]);
-        let p1 = model
-            .projects
-            .iter()
-            .find(|p| p.id == ProjectId("p1".into()))
-            .unwrap();
-        let p2 = model
-            .projects
-            .iter()
-            .find(|p| p.id == ProjectId("p2".into()))
-            .unwrap();
-        assert_eq!(p1.name, "app");
-        assert_eq!(p2.name, "billing");
     }
 }

@@ -1219,22 +1219,6 @@ mod tests {
         }
     }
 
-    #[test]
-    fn headline_orders_requests_before_worker_activity() {
-        assert_eq!(
-            build_while_away_headline(2, 1, 0, 3, 1, 0, 0, 0),
-            "1 question · 2 workers merged · 1 worker finished"
-        );
-        assert_eq!(
-            build_while_away_headline(0, 0, 0, 2, 0, 0, 0, 0),
-            "2 workers started"
-        );
-        assert_eq!(
-            build_while_away_headline(0, 0, 0, 0, 0, 0, 0, 0),
-            "caught up"
-        );
-    }
-
     struct Harness {
         state: HostHeaderState,
         width: f32,

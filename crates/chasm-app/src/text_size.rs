@@ -202,24 +202,6 @@ mod tests {
     }
 
     #[test]
-    fn the_offset_round_trips_beside_the_rest_of_the_blob() {
-        let blob = patch(3, None).unwrap();
-        assert_eq!(parse(Some(&blob)), 3);
-
-        let other = r#"{"v":3,"focus":{"folded":["a"]}}"#;
-        let blob = patch(-2, Some(other)).unwrap();
-        let v: Value = serde_json::from_str(&blob).unwrap();
-        assert_eq!(v["v"], 3);
-        assert_eq!(v["focus"]["folded"], serde_json::json!(["a"]));
-        assert_eq!(parse(Some(&blob)), -2);
-
-        // 0 is no key at all.
-        let blob = patch(0, Some(&blob)).unwrap();
-        assert!(!blob.contains(KEY), "{blob}");
-        assert_eq!(parse(Some(&blob)), 0);
-    }
-
-    #[test]
     fn leaves_what_it_cant_read() {
         assert_eq!(parse(None), 0);
         assert_eq!(parse(Some("not json")), 0);

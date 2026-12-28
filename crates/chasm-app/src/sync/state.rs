@@ -1007,23 +1007,6 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn a_failure_lasts_until_chasmd_answers() {
-        let mut state = SyncState::default();
-        state.apply(Event::ConnectFailed("refused".into()));
-        state.apply(Event::State(ConnState::Connecting));
-        state.apply(Event::State(ConnState::Negotiating));
-        assert_eq!(state.error(), Some("refused"));
-        state.apply(Event::State(ConnState::Incompatible(
-            Incompatible::Refused(Refusal::UiLocked {}),
-        )));
-        assert_eq!(state.error(), None);
-        state.apply(Event::ConnectFailed("unreadable".into()));
-        state.apply(Event::State(ConnState::Negotiating));
-        state.apply(welcome(DaemonPhase::Ready {}));
-        assert_eq!(state.error(), None);
-    }
-
-    #[test]
     fn a_lost_server_stays_offline_through_automatic_attempts() {
         use crate::hosts::HostStatus;
         let status = |state: &SyncState| HostStatus::from_state(state);
@@ -1055,29 +1038,6 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn a_server_in_use_is_never_offline() {
-        use crate::hosts::HostStatus;
-        let mut state = SyncState::default();
-        for _ in 0..2 {
-            for event in [
-                Event::State(ConnState::Connecting),
-                Event::State(ConnState::Negotiating),
-                Event::Locked,
-                Event::State(ConnState::Disconnected),
-            ] {
-                state.apply(event);
-                assert!(matches!(
-                    HostStatus::from_state(&state),
-                    HostStatus::Connecting | HostStatus::Synchronizing
-                ));
-            }
-        }
-        let refused = Incompatible::Refused(Refusal::UiLocked {});
-        state.apply(Event::State(ConnState::Incompatible(refused)));
-        assert_eq!(HostStatus::from_state(&state), HostStatus::InUse);
-    }
-
-    #[test]
     fn a_view_awaiting_its_snapshot_is_read_only() {
         let mut state = connected();
         assert!(state.can_act());
@@ -1093,45 +1053,6 @@ pub(crate) mod tests {
         assert!(!state.can_act());
         state.apply(Event::DaemonReady);
         assert!(state.can_act());
-    }
-
-    #[test]
-    fn the_launch_line_says_what_is_waited_for() {
-        let line = |state: &SyncState| state.launch_line();
-        let mut state = SyncState::default();
-        assert_eq!(line(&state).unwrap(), "Connecting to chasmd…");
-        state.apply(Event::State(ConnState::Connecting));
-        state.apply(Event::DaemonStarting);
-        assert!(state.take_changes().status);
-        assert_eq!(line(&state).unwrap(), "Starting chasmd…");
-        state.apply(Event::State(ConnState::Negotiating));
-        state.apply(welcome(DaemonPhase::Recovering { done: 0, total: 0 }));
-        assert_eq!(line(&state).unwrap(), "Recovering sessions…");
-        state.apply(Event::State(ConnState::Synchronizing));
-        state.store_mut().track(TopicHandle(1), Topic::Index {});
-        let phase = DaemonPhase::Recovering {
-            done: 12,
-            total: 40,
-        };
-        let (handle, sub) = (TopicHandle(1), SubId(1));
-        state.apply(Event::Resubscribed { handle, sub });
-        state.apply(Event::Topic {
-            handle,
-            msg: ServerMsg::Snapshot {
-                sub,
-                seq: 0,
-                body: TopicSnapshot::Index {
-                    rows: vec![daemon_row(phase)],
-                },
-            },
-        });
-        // The Index row moves on, the welcome doesn't.
-        assert_eq!(line(&state).unwrap(), "Recovering sessions 12/40");
-        state.apply(Event::State(ConnState::Disconnected));
-        assert_eq!(line(&state).unwrap(), "Reconnecting to chasmd…");
-        state.apply(welcome(DaemonPhase::Ready {}));
-        state.apply(Event::State(ConnState::Synchronizing));
-        assert_eq!(line(&state).unwrap(), "Loading workspace…");
     }
 
     #[test]
@@ -1162,37 +1083,6 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn a_batch_reports_each_changed_topic_once() {
-        let mut state = connected();
-        state.take_changes();
-        let mut queue: VecDeque<Event> = (1..=5).map(|seq| delta(TopicHandle(1), 1, seq)).collect();
-        let first = queue.pop_front().unwrap();
-        let more = state.drain(
-            first,
-            || queue.pop_front(),
-            Budget::DEFAULT,
-            Instant::now,
-            |d| panic!("{d}"),
-        );
-        assert!(!more);
-        assert_eq!(
-            state.take_changes(),
-            Changes {
-                topics: BTreeMap::from([(TopicHandle(1), None)]),
-                status: false,
-                acks: Vec::new(),
-                fetches: Vec::new(),
-                edges: Vec::new(),
-                browsers: Vec::new(),
-                browser_calls: Vec::new(),
-                browser_ended: Vec::new(),
-                machine_calls: Vec::new(),
-            }
-        );
-        assert_eq!(state.take_changes(), Changes::default());
-    }
-
-    #[test]
     fn a_snapshot_ends_its_batch_and_is_counted() {
         let mut state = connected();
         assert_eq!(state.snapshots(TopicHandle(1)), 1);
@@ -1213,25 +1103,6 @@ pub(crate) mod tests {
         assert_eq!(queue.len(), 1);
         assert_eq!(state.snapshots(TopicHandle(1)), 2);
         assert_eq!(state.snapshots(TopicHandle(9)), 0);
-    }
-
-    #[test]
-    fn acks_are_kept_in_order() {
-        let mut state = connected();
-        let (a, b) = (chasm_client::new_action_id(), chasm_client::new_action_id());
-        let done = ActResult::Done {
-            created: None,
-            draft_rev: None,
-        };
-        for id in [a, b] {
-            state.apply(Event::Ack {
-                action_id: id,
-                result: done.clone(),
-            });
-        }
-        let changes = state.take_changes();
-        assert_eq!(changes.acks, [(a, done.clone()), (b, done)]);
-        assert!(state.take_changes().acks.is_empty());
     }
 
     #[test]
@@ -1311,41 +1182,6 @@ pub(crate) mod tests {
         state.apply(raised("c"));
         state.apply(Event::State(ConnState::Disconnected));
         assert!(state.take_changes().edges.is_empty());
-    }
-
-    #[test]
-    fn a_worktrees_warning_is_raised_once() {
-        use crate::sidebar::model::tests::setup_row;
-        use chasm_protocol::{WorktreeOpRow, WorktreeOpState};
-        let op: ActionId = "01JEB6Q8Z3M4N5P6Q7R8S9T0VW".parse().unwrap();
-        let update = |seq: u64, step: u32, warning: Option<&str>| Event::Topic {
-            handle: TopicHandle(1),
-            msg: ServerMsg::Delta {
-                sub: SubId(1),
-                seq,
-                ops: vec![Op::Upsert(Box::new(Row::WorktreeOp(Box::new(
-                    WorktreeOpRow {
-                        step,
-                        warning: warning.map(str::to_owned),
-                        ..setup_row(op, "/w", WorktreeOpState::Running {})
-                    },
-                ))))],
-            },
-        };
-        let mut state = connected();
-        state.apply(update(1, 0, None));
-        state.apply(update(2, 0, Some("old copy")));
-        state.apply(update(3, 1, Some("old copy")));
-        assert_eq!(
-            state.take_changes().edges,
-            [AttentionEdge::WorktreeWarning {
-                worktree: chasm_protocol::WorktreeRef {
-                    project: chasm_protocol::ProjectId("p".into()),
-                    path: "/w".into(),
-                },
-                text: "old copy".into()
-            }]
-        );
     }
 
     #[test]

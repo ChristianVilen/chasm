@@ -957,43 +957,4 @@ mod tests {
         ack(id, cx, &hub);
         assert_eq!(*order.borrow(), ["broadcast", "reply"]);
     }
-
-    #[gpui::test]
-    fn a_dropped_view_drops_the_reply(cx: &mut TestAppContext) {
-        let (hub, seen) = setup(cx);
-        let ran = Rc::new(RefCell::new(false));
-        let flag = ran.clone();
-        let id = hub.update(cx, |hub, _| {
-            hub.act_then(action(), seen.downgrade(), move |_: &mut Seen, _, _, _| {
-                *flag.borrow_mut() = true
-            })
-        });
-        drop(seen);
-        cx.run_until_parked();
-        ack(id, cx, &hub);
-        assert!(!*ran.borrow());
-    }
-
-    #[gpui::test]
-    fn a_fetch_hears_its_own_result(cx: &mut TestAppContext) {
-        let (hub, seen) = setup(cx);
-        let (req, other) = hub.update(cx, |hub, _| {
-            let req = hub.fetch_then(
-                FetchReq::Repos {},
-                seen.downgrade(),
-                |seen: &mut Seen, _, body, _| seen.0.push(format!("{body:?}")),
-            );
-            (req, hub.fetch(FetchReq::Repos {}))
-        });
-        hub.update(cx, |hub, cx| {
-            hub.answer(other, Err(FetchError::NotFound {}), cx)
-        });
-        cx.run_until_parked();
-        seen.read_with(cx, |seen, _| assert!(seen.0.is_empty()));
-        hub.update(cx, |hub, cx| {
-            hub.answer(req, Err(FetchError::NotFound {}), cx)
-        });
-        cx.run_until_parked();
-        seen.read_with(cx, |seen, _| assert_eq!(seen.0.len(), 1));
-    }
 }

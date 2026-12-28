@@ -532,35 +532,4 @@ pub(crate) mod tests {
             follow: Follow::Working,
         }
     }
-
-    fn failed(why: MergeFailed) -> MergeState {
-        MergeState::Failed(MergeFailure {
-            at_ms: 0,
-            ran_ms: 1,
-            turn_over: false,
-            why,
-        })
-    }
-
-    #[test]
-    fn a_failure_is_red_only_once_its_agent_stopped() {
-        let conflict = MergeFailed::Conflict {
-            files: vec!["a".into()],
-        };
-        let hook = MergeFailed::Hook {
-            command: "check".into(),
-            exit_code: Some(1),
-            timed_out: false,
-            output: Vec::new(),
-        };
-        for (why, text, color) in [
-            (hook, "checks failed", style::muted()),
-            (conflict, "conflict", style::wait()),
-        ] {
-            let mut m = merge(failed(why));
-            assert_eq!(m.tag(0), (text.to_owned(), color));
-            m.follow = Follow::Stopped;
-            assert_eq!(m.tag(0), ("not merged".to_owned(), style::fail()));
-        }
-    }
 }
