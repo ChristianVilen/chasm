@@ -134,7 +134,9 @@ prices the usage page uses until chasmd has fetched newer ones.
 Then write the `## Unreleased` section of `CHANGELOG.md` from the commits
 since the last tag (`git log vX.Y.Z..HEAD`), reading their `Changelog:`
 trailers, and commit it. Feature commits don't touch the changelog (see
-`AGENTS.md`). Push it to a branch of its own,
+`AGENTS.md`). Entries are one bullet per change, on one source line, starting
+with `New:`, `UX:`, `Perf:`, `Fix:`, `Changed:` or `Breaking:`; the app and
+`chasm changelog` show them. Push the commit to a branch of its own,
 `git push origin HEAD:refs/heads/release-vX.Y.Z`, and follow CI with
 `scripts/release-checks start "$(git rev-parse HEAD)"` (see
 [Checks before tagging](#checks-before-tagging)). Fixes for failures in tests
