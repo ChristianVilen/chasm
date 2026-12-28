@@ -39,7 +39,8 @@ pub(super) const WORKERS_LESS: f32 = 11.;
 
 /// What an agent's row holds of its worktree.
 pub(super) struct Parts {
-    /// The chevron that folds its workers, after its title.
+    /// The chevron that folds its workers, after its title, and the badge
+    /// that counts them while folded.
     pub fold: Option<AnyElement>,
     /// Its second line.
     pub under: Div,
@@ -110,15 +111,21 @@ pub(super) fn row(card: &Card, l: &Line, a: &AgentLine, cx: &Ctx) -> Div {
     };
     let device = device_mark(group, worktree, cx).map(quiets);
 
-    let folded = workers.filter(|w| w.folded);
-    let fold = workers.map(|w| quiets(div().flex_none().child(fold(w, cx))).into_any_element());
+    // The badge goes with the chevron, so that the second line is the same
+    // whether the workers show or not.
+    let fold = workers.map(|w| {
+        let badge = w.folded.then(|| folded_badge(w, true, cx));
+        let fold = (div().flex_none().flex().items_center())
+            .child(fold(w, cx))
+            .children(badge);
+        quiets(fold).into_any_element()
+    });
     let under = {
         let badge = worktree_badge(group, worktree, cx);
         // The rows of a chasmd that isn't there say nothing of now.
         let now = op.is_none() && cx.props.lists_current && !cx.props.offline;
         let name = group.label.chars().count().min(stats::NAME_KEPT) as f32 * stats::CHAR;
-        let taken = if badge.is_some() { stats::BADGE } else { 0. }
-            + if folded.is_some() { BADGE_ROOM } else { 0. };
+        let taken = if badge.is_some() { stats::BADGE } else { 0. };
         let room = cx.props.width - UNDER_CHROME - name - taken;
         let behind = (now.then(|| upstream::tag(group, worktree, room, cx))).flatten();
         let room = room - behind.as_ref().map_or(0., |(_, takes)| *takes);
@@ -151,14 +158,6 @@ pub(super) fn row(card: &Card, l: &Line, a: &AgentLine, cx: &Ctx) -> Div {
                     Some(_) => tag.into_any_element(),
                     None => quiets(div().flex_none().flex().child(tag)).into_any_element(),
                 }
-            }))
-            // At the line's end and no taller than it.
-            .children(folded.map(|w| {
-                let badge = folded_badge(w, cx)
-                    .h(style::r(16.))
-                    .min_w(px(0.))
-                    .mr(px(0.));
-                quiets(div().flex_none().flex().ml_auto().child(badge))
             }))
     };
 

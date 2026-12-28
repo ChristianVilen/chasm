@@ -2512,7 +2512,7 @@ fn card_heading(card: &Card, cx: &Ctx) -> AnyElement {
         None => header,
     };
     let header = worktree_hover::hook(header, &cx.props.peek.worktree, worktree);
-    match header_badge.map(|w| folded_badge(w, cx)) {
+    match header_badge.map(|w| folded_badge(w, false, cx)) {
         Some(badge) => div()
             .flex()
             .items_center()

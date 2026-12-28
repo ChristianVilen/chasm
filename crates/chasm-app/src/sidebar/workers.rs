@@ -42,7 +42,7 @@ pub(super) fn lead_group(
 ) -> Div {
     // Level with the lead's line, not with the subagents under it.
     let lead = lead_line(l, w, worktree, cx).when(badge && w.folded, |d| {
-        d.child(folded_badge(w, cx).mt(style::r(3.)))
+        d.child(folded_badge(w, false, cx).mt(style::r(3.)))
     });
     line_stack().child(lead).children(body(w, 10., false, cx))
 }
@@ -130,11 +130,12 @@ fn disclosure(id: SharedString, open: bool, hides: bool, tip: &'static str) -> S
 }
 
 /// What a folded lead says of its workers, clear of its line's hover strip:
-/// beside its worktree's or its own line, or on a compact row's second. How many
-/// need the user, in the glyph and colour of the most pressing cause, and
-/// going to it; else how many work, behind their rows' ring, or how many
-/// there are, unfolding them.
-pub(super) fn folded_badge(w: &Workers, cx: &Ctx) -> Stateful<Div> {
+/// beside its worktree's or its own line, or after a compact row's chevron.
+/// How many need the user, in the glyph and colour of the most pressing
+/// cause, and going to it; else how many work, behind their rows' ring, or
+/// how many there are, unfolding them. A `short` one is the glyph and the
+/// number, and leaves the words to its tooltip.
+pub(super) fn folded_badge(w: &Workers, short: bool, cx: &Ctx) -> Stateful<Div> {
     let waiting = w.waiting();
     let working = w.working(|worktree| {
         (cx.props.ops.get(worktree))
@@ -146,16 +147,18 @@ pub(super) fn folded_badge(w: &Workers, cx: &Ctx) -> Stateful<Div> {
         .id(SharedString::from(format!("workers-badge-{}", w.lead)))
         .debug_selector(|| format!("workers-badge-{}", w.lead))
         .flex_none()
-        .mr(style::r(BADGE_MARGIN))
-        // One width whether it counts workers or those working, so that
-        // the name before it holds still.
-        .min_w(style::r(BADGE_ROOM - BADGE_MARGIN))
         .flex()
         .items_center()
         .justify_center()
         .gap(style::r(4.))
-        .h(style::r(20.))
-        .px(style::r(6.))
+        .map(|d| match short {
+            true => d.h(style::r(16.)).px(style::r(4.)),
+            // One width whether it counts workers or those working, so that
+            // the name before it holds still.
+            false => (d.h(style::r(20.)).px(style::r(6.)))
+                .mr(style::r(BADGE_MARGIN))
+                .min_w(style::r(BADGE_ROOM - BADGE_MARGIN)),
+        })
         .rounded(style::radius::R5)
         .ty(style::ty::CAPTION)
         .whitespace_nowrap()
@@ -164,26 +167,27 @@ pub(super) fn folded_badge(w: &Workers, cx: &Ctx) -> Stateful<Div> {
         .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation());
     let Some(first) = waiting.first() else {
         let lead = w.lead;
+        let all = crate::fmt::plural(w.rows.len(), "worker", "workers");
         let tip = match working {
+            0 if short => format!("{all}. Show workers").into(),
             0 => SharedString::from("Show workers"),
             _ => format!("{}. Show workers", working_of(working, w.rows.len())).into(),
         };
         let badge = match working {
-            0 => badge.child(SharedString::from(crate::fmt::plural(
-                w.rows.len(),
-                "worker",
-                "workers",
-            ))),
+            0 if short => badge.child(SharedString::from(w.rows.len().to_string())),
+            0 => badge.child(SharedString::from(all)),
             // Closer set, for two digits to fit beside the ring.
             _ => badge
-                .gap(style::r(3.))
-                .px(style::r(2.))
+                .when(!short, |d| d.gap(style::r(3.)).px(style::r(2.)))
                 .child(status_icon(
                     Icon::StatusRunning,
                     style::icon::I12,
                     style::working(),
                 ))
-                .child(SharedString::from(format!("{working} working"))),
+                .child(SharedString::from(match short {
+                    true => working.to_string(),
+                    false => format!("{working} working"),
+                })),
         };
         return badge
             .bg(style::alpha(style::text(), 0.055))
@@ -211,7 +215,10 @@ pub(super) fn folded_badge(w: &Workers, cx: &Ctx) -> Stateful<Div> {
         (false, _) => ("need you", "which needs you"),
     };
     let lead = w.lead;
-    let tip = format!("Go to {}, {why}", first.title);
+    let tip = match short && waiting.len() > 1 {
+        true => format!("{} {count}. Go to {}", waiting.len(), first.title),
+        false => format!("Go to {}, {why}", first.title),
+    };
     let tip = SharedString::from(match working {
         0 => tip,
         _ => format!("{tip}. {}", working_of(working, w.rows.len())),
@@ -230,7 +237,10 @@ pub(super) fn folded_badge(w: &Workers, cx: &Ctx) -> Stateful<Div> {
             on_event(SidebarEvent::Select(Selection::Agent(target)), window, cx)
         })
         .child(status_icon(glyph, style::icon::I12, color))
-        .child(SharedString::from(format!("{} {count}", waiting.len())))
+        .child(SharedString::from(match short {
+            true => waiting.len().to_string(),
+            false => format!("{} {count}", waiting.len()),
+        }))
 }
 
 /// How many of a lead's `all` workers work, for a tooltip.
