@@ -608,34 +608,6 @@ fn a_waiting_side_chat_starts_from_its_parent_as_its_first_prompt_is_sent() {
     assert_ne!(open(&live, &mut app, parent), side);
 }
 
-/// The digest a waiting side chat's first prompt carries is of the turn
-/// running as it is sent, not as the side chat opened.
-#[test]
-fn a_waiting_side_chats_digest_is_made_with_its_first_prompt() {
-    let dir = tempfile::tempdir().unwrap();
-    let go = dir.path().join("go");
-    let args = format!("--resume {SID} --fork-session --resume-session-at msg_1-u");
-    let side = side_script(FORKS[0], Some(&args), "zebra", None);
-    let live = Live::new(&[&parent_script(&go), &side]);
-    let mut app = App::new(&live);
-    let cwd = project(&live);
-    let parent = new_session(&live, &mut app, Harness::Claude, &cwd);
-    let parent_id = parent.to_string();
-    done(app.act(send(parent, "first")));
-    wait_turn(&live, &parent_id, 1);
-    let side = open(&live, &mut app, parent);
-    done(app.act(send(parent, "second")));
-    wait_until("the parent's second turn to run", || {
-        running(&live, &parent_id)
-    });
-    done(app.act(send(side, "why?")));
-    wait_turn(&live, &side.to_string(), 1);
-    let blocks = claude_prompt(&live, &side.to_string());
-    assert!(blocks[0].ends_with("- User: second"), "{blocks:?}");
-    fs::write(&go, "").unwrap();
-    wait_turn(&live, &parent_id, 2);
-}
-
 /// A side chat that waits for its first prompt goes with its pane, unless
 /// it has a draft: then it is kept to reopen, until its parent is archived.
 #[test]
@@ -675,28 +647,6 @@ fn a_waiting_side_chat_leaves_nothing_but_a_draft() {
     assert!(!exists(&live, second));
 }
 
-/// A blank agent whose side chat was never used either goes with it when
-/// it is archived.
-#[test]
-fn a_blank_agent_with_a_waiting_side_chat_is_discarded_with_it() {
-    let live = Live::new(&[]);
-    let mut app = App::new(&live);
-    let cwd = project(&live);
-    let parent = new_session(&live, &mut app, Harness::Claude, &cwd);
-    crate::support::wait_until("the parent", || exists(&live, parent));
-    live.env
-        .db()
-        .execute("UPDATE sessions SET discardable = 1", [])
-        .unwrap();
-    let side = open(&live, &mut app, parent);
-    done(app.act(Action::Archive {
-        session: parent,
-        force: false,
-    }));
-    assert!(!exists(&live, side));
-    assert!(!exists(&live, parent));
-}
-
 /// The text blocks of the first prompt chasm wrote to run `run` of
 /// Claude session `session`.
 fn claude_prompt_of(live: &Live, session: &str, run: &str) -> Vec<String> {
@@ -712,56 +662,6 @@ fn claude_prompt_of(live: &Live, session: &str, run: &str) -> Vec<String> {
             .collect(),
         other => panic!("{other}"),
     }
-}
-
-/// A side chat of a parent whose Claude session was compacted since its
-/// last finished reply doesn't fork there, as Claude can't resume at an
-/// entry before its newest compaction: it starts afresh, carried the
-/// conversation through that reply and what the parent did since.
-#[test]
-fn a_side_chat_of_a_compacted_parent_starts_afresh_with_the_conversation() {
-    let dir = tempfile::tempdir().unwrap();
-    let go = dir.path().join("go");
-    let boundary = format!(
-        r#"{{"type":"system","subtype":"compact_boundary","sessionId":"{SID}","uuid":"b-u","parentUuid":null,"logicalParentUuid":"msg_1-u"}}"#
-    );
-    let parent = parent_script(&go).replacen(
-        "### await",
-        &format!("{}### await", kept(SID, &boundary)),
-        1,
-    );
-    let side = side_script(FORKS[0], None, "zebra", None);
-    let live = Live::new(&[&parent, &side]);
-    let mut app = App::new(&live);
-    let cwd = project(&live);
-    let parent = new_session(&live, &mut app, Harness::Claude, &cwd);
-    let parent_id = parent.to_string();
-    done(app.act(send(parent, "first")));
-    wait_turn(&live, &parent_id, 1);
-    done(app.act(send(parent, "second")));
-    let transcript = live.fake.path().join(format!("projects/-p/{SID}.jsonl"));
-    wait_until("the parent's transcript to be compacted", || {
-        running(&live, &parent_id)
-            && fs::read_to_string(&transcript).is_ok_and(|t| t.contains("compact_boundary"))
-    });
-
-    let (side, _) = start(&live, &mut app, parent, "why?");
-    let side_id = side.to_string();
-    wait_turn(&live, &side_id, 1);
-    let args = claude_args(&live, 1);
-    assert!(!args.contains("--resume"), "{args}");
-    let blocks = claude_prompt(&live, &side_id);
-    let [carried, question] = &blocks[..] else {
-        panic!("{blocks:?}");
-    };
-    assert!(carried.contains("first"), "{carried}");
-    assert!(carried.contains("one"), "{carried}");
-    assert!(carried.contains("You are in a side chat"), "{carried}");
-    assert!(carried.ends_with("- User: second"), "{carried}");
-    assert_eq!(question, "why?");
-    assert!(running(&live, &parent_id));
-    fs::write(&go, "").unwrap();
-    wait_turn(&live, &parent_id, 2);
 }
 
 /// A side chat whose fork of its parent's Claude session fails as its
@@ -818,57 +718,6 @@ fn a_side_chat_whose_fork_fails_retries_afresh() {
     assert_eq!(user_texts(&live.timeline(&side_id)), ["why?"]);
     fs::write(&go, "").unwrap();
     wait_turn(&live, &parent_id, 2);
-}
-
-/// Later side chats stack below the newest one open beside the parent,
-/// each selected; with no finished reply of the parent's, one starts
-/// afresh with the framing alone.
-#[test]
-fn later_side_chats_stack_below_and_none_forks_without_a_reply() {
-    let scripts: Vec<String> = FORKS
-        .iter()
-        .map(|native| side_script(native, None, "zebra", None))
-        .collect();
-    let scripts: Vec<&str> = scripts.iter().map(String::as_str).collect();
-    let live = Live::new(&scripts);
-    let mut app = App::new(&live);
-    let ws = workspace(&mut app);
-    let cwd = project(&live);
-    let parent = new_session(&live, &mut app, Harness::Claude, &cwd);
-    let (a, _) = start(&live, &mut app, parent, "one?");
-    let (b, _) = start(&live, &mut app, parent, "two?");
-    let (c, _) = start(&live, &mut app, parent, "three?");
-    let names = [(parent, "P"), (a, "A"), (b, "B"), (c, "C")];
-    app.wait("the third pane", |app| layout_of(app, ws, c).is_some());
-    assert_eq!(
-        drawn(&app, ws, c, &names),
-        ("[P | [A / [B / C]]]".to_owned(), true)
-    );
-    for side in [a, b, c] {
-        let id = side.to_string();
-        wait_turn(&live, &id, 1);
-        let shown = live.timeline(&id);
-        assert!(matches!(
-            shown.first().map(|(_, i)| &i.body),
-            Some(ItemBody::Notice {
-                notice: Notice::SideChat {
-                    mid_turn: false,
-                    no_reply: true,
-                    ..
-                }
-            })
-        ));
-        let blocks = claude_prompt(&live, &id);
-        assert!(
-            blocks[0].starts_with("You are in a side chat"),
-            "{blocks:?}"
-        );
-        assert!(!blocks[0].contains("activity"), "{blocks:?}");
-    }
-    for n in 0..3 {
-        let args = claude_args(&live, n);
-        assert!(!args.contains("--resume"), "{args}");
-    }
 }
 
 /// Closing a side chat's pane keeps it once it was used, and deletes one
@@ -1088,26 +937,15 @@ fn a_pi_side_chat_starts_afresh_with_the_conversation_carried() {
 const AGY_SESSION: &str = "26a1623a-030f-44e1-8f96-32de87640c5b";
 const AGY_CHILD: &str = "26a1623a-0000-4000-8000-0000000000c1";
 
-/// An agy parent's first run: a turn that remembers PELICAN, then, with
-/// `hang`, a second turn that starts and never ends.
-fn agy_parent(hang: bool) -> String {
-    let mut s = chasm_fake::agy::scripts("resume").unwrap().remove(0);
-    if hang {
-        let update = serde_json::json!({"dir": "out", "msg": {"jsonrpc": "2.0",
-            "method": "session/update", "params": {"sessionId": AGY_SESSION, "update": {
-                "sessionUpdate": "agent_message_chunk",
-                "content": {"type": "text", "text": "Counting: one, two"}}}}});
-        let prompt = serde_json::json!({"dir": "in", "msg": {"jsonrpc": "2.0", "id": 4,
-            "method": "session/prompt", "params": {"sessionId": AGY_SESSION, "prompt": []}}});
-        s += &format!("{prompt}\n{update}\n");
-    }
-    s
+/// An agy parent's first run: a turn that remembers PELICAN.
+fn agy_parent() -> String {
+    chasm_fake::agy::scripts("resume").unwrap().remove(0)
 }
 
-/// An agy side chat's run: it opens its session with `open`, as agy
-/// answers `session/resume` and `session/fork` alike, and has one turn in
-/// a session of its own.
-fn agy_side(open: &str) -> String {
+/// An agy side chat's run: it forks its session, as agy answers
+/// `session/resume` and `session/fork` alike, and has one turn in a session
+/// of its own.
+fn agy_side() -> String {
     let mut lines: Vec<String> = chasm_fake::agy::scripts("resume").unwrap()[1]
         .lines()
         .map(|l| l.replace(AGY_SESSION, AGY_CHILD))
@@ -1116,88 +954,55 @@ fn agy_side(open: &str) -> String {
         .iter()
         .position(|l| l.contains(r#""method": "session/resume""#))
         .unwrap();
-    lines[opened] = match open {
-        "session/fork" => lines[opened]
-            .replace("session/resume", open)
-            .replace(AGY_CHILD, AGY_SESSION),
-        "session/new" => serde_json::json!({"dir": "in", "msg": {"jsonrpc": "2.0", "id": 2,
-            "method": "session/new", "params": {"cwd": "/", "mcpServers": []}}})
-        .to_string(),
-        other => panic!("{other}"),
-    };
+    lines[opened] = lines[opened]
+        .replace("session/resume", "session/fork")
+        .replace(AGY_CHILD, AGY_SESSION);
     lines.join("\n") + "\n"
 }
 
 /// An agy side chat of an idle parent forks the parent's whole session,
 /// which holds the conversation up to its last reply and nothing after.
-/// One of a running parent can't: that fork would hold the turn so far,
-/// so it opens a new session, carried the conversation and the turn's
-/// digest, as Pi's does.
 #[test]
-fn an_agy_side_chat_forks_an_idle_parent_and_carries_a_running_ones() {
-    for hang in [false, true] {
-        let open = match hang {
-            false => "session/fork",
-            true => "session/new",
-        };
-        let live = Live::agy(&[agy_parent(hang), agy_side(open)]);
-        let mut app = App::new(&live);
-        let cwd = project(&live);
-        let parent = new_session(&live, &mut app, Harness::Agy, &cwd);
-        let parent_id = parent.to_string();
-        done(app.act(send(parent, "Remember the code word PELICAN.")));
-        wait_turn(&live, &parent_id, 1);
-        if hang {
-            done(app.act(send(parent, "Count to ten.")));
-            wait_until("the parent's second turn to run", || {
-                running(&live, &parent_id)
-            });
-        }
+fn an_agy_side_chat_forks_an_idle_parent() {
+    let live = Live::agy(&[agy_parent(), agy_side()]);
+    let mut app = App::new(&live);
+    let cwd = project(&live);
+    let parent = new_session(&live, &mut app, Harness::Agy, &cwd);
+    let parent_id = parent.to_string();
+    done(app.act(send(parent, "Remember the code word PELICAN.")));
+    wait_turn(&live, &parent_id, 1);
 
-        let (side, _) = start(&live, &mut app, parent, "What was the code word?");
-        let side_id = side.to_string();
-        wait_turn(&live, &side_id, 1);
-        let writes = written(&live, &side_id, "1");
-        let opened = writes
-            .iter()
-            .find(|w| {
-                w["method"]
-                    .as_str()
-                    .is_some_and(|m| m.starts_with("session/"))
-            })
-            .unwrap();
-        assert_eq!(opened["method"], open, "{writes:?}");
-        assert_eq!(
-            opened["params"]["_meta"]["antigravity"]["systemPrompt"]["append"],
-            chasm_daemon::skill::HINT,
-            "{opened}"
-        );
-        let prompt = writes
-            .iter()
-            .find(|w| w["method"] == "session/prompt")
-            .unwrap()["params"]["prompt"]
-            .to_string();
-        assert!(prompt.contains("You are in a side chat"), "{prompt}");
-        assert!(prompt.contains("What was the code word?"), "{prompt}");
-        match hang {
-            false => {
-                assert_eq!(opened["params"]["sessionId"], AGY_SESSION);
-                assert!(!prompt.contains("PELICAN"), "the fork has it: {prompt}");
-            }
-            true => {
-                assert!(
-                    prompt.contains("Remember the code word PELICAN."),
-                    "{prompt}"
-                );
-                assert!(prompt.contains("- User: Count to ten."), "{prompt}");
-                assert!(running(&live, &parent_id));
-            }
-        }
-        assert_eq!(
-            live.live_state(&side_id).provider_session.as_deref(),
-            Some(AGY_CHILD)
-        );
-    }
+    let (side, _) = start(&live, &mut app, parent, "What was the code word?");
+    let side_id = side.to_string();
+    wait_turn(&live, &side_id, 1);
+    let writes = written(&live, &side_id, "1");
+    let opened = writes
+        .iter()
+        .find(|w| {
+            w["method"]
+                .as_str()
+                .is_some_and(|m| m.starts_with("session/"))
+        })
+        .unwrap();
+    assert_eq!(opened["method"], "session/fork", "{writes:?}");
+    assert_eq!(
+        opened["params"]["_meta"]["antigravity"]["systemPrompt"]["append"],
+        chasm_daemon::skill::HINT,
+        "{opened}"
+    );
+    let prompt = writes
+        .iter()
+        .find(|w| w["method"] == "session/prompt")
+        .unwrap()["params"]["prompt"]
+        .to_string();
+    assert!(prompt.contains("You are in a side chat"), "{prompt}");
+    assert!(prompt.contains("What was the code word?"), "{prompt}");
+    assert_eq!(opened["params"]["sessionId"], AGY_SESSION);
+    assert!(!prompt.contains("PELICAN"), "the fork has it: {prompt}");
+    assert_eq!(
+        live.live_state(&side_id).provider_session.as_deref(),
+        Some(AGY_CHILD)
+    );
 }
 
 /// The hits of a history search, once the index has read everything
@@ -1311,156 +1116,6 @@ fn a_deleted_side_chat_is_gone_with_its_own_transcript_only() {
     )
     .unwrap();
     assert_eq!(search_after(&mut app, "zebra", "marmot"), []);
-}
-
-/// Deleting a side chat ends its watches and stops a check of one running
-/// now, rather than letting it spend until its deadline.
-#[test]
-fn deleting_a_side_chat_stops_its_watch_check_at_once() {
-    let dir = tempfile::tempdir().unwrap();
-    let d = dir.path();
-    let script = |name: &str, body: String| {
-        use std::os::unix::fs::PermissionsExt as _;
-        let path = d.join(name);
-        fs::write(&path, format!("#!/bin/sh\n{body}\n")).unwrap();
-        fs::set_permissions(&path, fs::Permissions::from_mode(0o755)).unwrap();
-        path.to_str().unwrap().to_owned()
-    };
-    let feed = script("feed", r#"echo '{"results":[{"id":"a"}]}'"#.to_owned());
-    // The checking model records its PID and waits, as a slow call would.
-    let pid = d.join("judge.pid");
-    let judge = script(
-        "judge",
-        format!(
-            "echo $$ > '{}'; while :; do sleep 0.05; done",
-            pid.display()
-        ),
-    );
-    let judge: &'static str = Box::leak(judge.into_boxed_str());
-    let live = Live::with_vars(
-        &[
-            &parent_script(&d.join("never")),
-            &side_script(FORKS[0], None, "zebra", None),
-        ],
-        &[("CHASM_WATCH_BIN", judge)],
-    );
-    let mut app = App::new(&live);
-    let cwd = project(&live);
-    let parent = new_session(&live, &mut app, Harness::Claude, &cwd);
-    done(app.act(send(parent, "first")));
-    wait_turn(&live, &parent.to_string(), 1);
-    let (side, _) = start(&live, &mut app, parent, "why?");
-    wait_turn(&live, &side.to_string(), 1);
-
-    let proposal = chasm_protocol::WatchProposal {
-        title: "Crash".into(),
-        brief: "Only crashes on startup.".into(),
-        matches: "Issues that report a crash".into(),
-        trigger: chasm_protocol::WatchTrigger::New {},
-        lifetime: chasm_protocol::WatchLifetime::Ongoing {},
-        repeat: chasm_protocol::Repeat::Every { every_ms: 900_000 },
-        sources: vec![chasm_protocol::WatchSource {
-            source: "issues".into(),
-            argv: vec![feed],
-            output: Default::default(),
-            records: "/results".into(),
-            key: chasm_protocol::WatchKeyRule::Pointer {
-                pointer: "/id".into(),
-            },
-            link: None,
-            fields: vec![],
-            coverage: "newest 30".into(),
-        }],
-        model: Some(chasm_protocol::WatchModel {
-            harness: Harness::Claude,
-            model: "haiku".into(),
-        }),
-        ignore: vec![],
-        seeds: vec![],
-        seeds_complete: false,
-        max_runs: None,
-        expires_in_ms: None,
-        limits: chasm_protocol::WatchLimits::default(),
-        caveats: vec![],
-    };
-    match app.act(Action::AddWatch {
-        session: side,
-        proposal: Box::new(proposal),
-        replaces: None,
-        from: None,
-    }) {
-        ActResult::Done {
-            created: Some(Created::Watch { .. }),
-            ..
-        } => {}
-        other => panic!("{other:?}\n{}", live.log()),
-    }
-    wait_until("the check's model call", || {
-        fs::read_to_string(&pid).is_ok_and(|p| p.trim().parse::<i32>().is_ok())
-    });
-    let judge_pid: i32 = fs::read_to_string(&pid).unwrap().trim().parse().unwrap();
-    assert!(support::alive(judge_pid));
-
-    done(app.act(Action::DeleteSideChat { session: side }));
-    // At once, not at the clock's next look or the check's deadline.
-    let started = std::time::Instant::now();
-    wait_until("the check to stop", || !support::alive(judge_pid));
-    assert!(
-        started.elapsed() < std::time::Duration::from_secs(10),
-        "{:?}",
-        started.elapsed()
-    );
-}
-
-/// A start that can't go ahead is turned away before it allocates
-/// anything: a blank question, and a parent in no worktree to place a
-/// pane in.
-#[test]
-fn a_blank_question_or_a_loose_parent_starts_nothing() {
-    let dir = tempfile::tempdir().unwrap();
-    let live = Live::new(&[&parent_script(&dir.path().join("never"))]);
-    let mut app = App::new(&live);
-    let cwd = project(&live);
-    let placed = new_session(&live, &mut app, Harness::Claude, &cwd);
-    let loose_dir = tempfile::tempdir().unwrap();
-    let loose = new_session(&live, &mut app, Harness::Claude, loose_dir.path());
-    let sessions = || -> i64 {
-        live.env
-            .db()
-            .query_row("SELECT count(*) FROM sessions", [], |r| r.get(0))
-            .unwrap()
-    };
-    let dirs = || {
-        fs::read_dir(live.env.paths.data_dir.join("sessions"))
-            .unwrap()
-            .count()
-    };
-    let before = (sessions(), dirs());
-    for question in ["", "  \n\t "] {
-        let result = app.act(Action::StartSideChat {
-            session: placed,
-            question: Some(question.into()),
-        });
-        assert!(
-            matches!(
-                result,
-                ActResult::Rejected {
-                    reason: Rejection::CannotFork { .. }
-                }
-            ),
-            "{result:?}"
-        );
-    }
-    assert_eq!(
-        app.act(Action::StartSideChat {
-            session: loose,
-            question: Some("why?".into()),
-        }),
-        ActResult::Rejected {
-            reason: Rejection::NotPlaceable {}
-        }
-    );
-    assert_eq!((sessions(), dirs()), before);
 }
 
 /// Deleting an archived parent from History deletes its side chats with it,

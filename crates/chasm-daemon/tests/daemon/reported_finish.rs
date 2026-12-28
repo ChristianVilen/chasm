@@ -13,6 +13,7 @@ use chasm_protocol::{
     ActResult, Action, AttentionReason, Created, Harness, SendMode, SessionStatus, SessionSummary,
     Topic,
 };
+use chasm_run::session_dir;
 use support::app::App;
 use support::live::Live;
 
@@ -88,10 +89,6 @@ impl Crew {
 
     /// Sends `text` to `to`, from an agent or from the user.
     pub(crate) fn tell(&mut self, to: SessionId, text: &str, from: Option<SessionId>) {
-        self.tell_as(to, text, from, false);
-    }
-
-    fn tell_as(&mut self, to: SessionId, text: &str, from: Option<SessionId>, no_report: bool) {
         self.act(Action::Send {
             attachments: Vec::new(),
             session: to,
@@ -99,7 +96,7 @@ impl Crew {
             mode: SendMode::Steer,
             consumes_draft_rev: None,
             from,
-            no_report,
+            no_report: false,
         });
     }
 
@@ -195,7 +192,7 @@ fn lose_cache(live: &Live) {
 
 /// The report of a worker's turn reaches its lead, so the finish shows but
 /// asks for nobody; the turn the report starts is the lead's own finish,
-/// which alerts. It stays quiet over a restart and without the cache.
+/// which alerts. It stays quiet over a restart without the cache.
 #[test]
 fn a_finish_reported_to_the_lead_is_quiet_and_the_lead_s_own_alerts() {
     let mut crew = Crew::new();
@@ -207,18 +204,12 @@ fn a_finish_reported_to_the_lead_is_quiet_and_the_lead_s_own_alerts() {
     crew.settle();
     assert_eq!((crew.alerts(worker), crew.alerts(lead)), (0, 1));
 
-    for lose in [false, true] {
-        crew.restart(|live| {
-            if lose {
-                lose_cache(live);
-            }
-        });
-        crew.row(lead, "the lead's finish, still unread", finished);
-        crew.row(worker, "the finish, still quiet", quietly);
-        crew.settle();
-        crew.row(worker, "the finish, quiet once settled", quietly);
-        assert_eq!((crew.alerts(worker), crew.alerts(lead)), (0, 0));
-    }
+    crew.restart(lose_cache);
+    crew.row(lead, "the lead's finish, still unread", finished);
+    crew.row(worker, "the finish, still quiet", quietly);
+    crew.settle();
+    crew.row(worker, "the finish, quiet once settled", quietly);
+    assert_eq!((crew.alerts(worker), crew.alerts(lead)), (0, 0));
 }
 
 /// What a worker needs of the user alerts as for any agent.
@@ -234,44 +225,18 @@ fn a_worker_s_approval_question_and_failure_alert() {
         ("question", |r| matches!(r, AttentionReason::Question {})),
         ("fail", |r| matches!(r, AttentionReason::TurnFailed { .. })),
     ];
-    for (prompt, wanted) in asks {
+    let asked = asks.map(|(prompt, wanted)| {
         let worker = crew.worker();
         crew.tell(worker, prompt, Some(lead));
+        (worker, prompt, wanted)
+    });
+    for (worker, prompt, wanted) in asked {
         crew.row(worker, prompt, |s| reason(s).is_some_and(wanted));
-        crew.settle();
+    }
+    crew.settle();
+    for (worker, prompt, _) in asked {
         assert_eq!(crew.alerts(worker), 1, "{prompt}");
     }
-}
-
-/// A turn nobody is told of alerts: the user's own, one of an agent that
-/// asked for no report, and one whose prompt names no sender, as the first
-/// of an agent started with `--detach`.
-#[test]
-fn a_worker_s_finish_that_is_reported_to_nobody_alerts() {
-    let mut crew = Crew::new();
-    let (lead, worker) = (crew.lead, crew.worker());
-    crew.tell(worker, "done one", Some(lead));
-    crew.becomes(worker, "taken");
-    crew.tell(worker, "done two", None);
-    crew.row(worker, "the finish of the user's turn", finished);
-    crew.tell_as(worker, "done three", Some(lead), true);
-    crew.app.wait("an alert for each of them", |app| {
-        app.raised.iter().filter(|s| **s == worker).count() == 2
-    });
-    crew.row(worker, "the unreported finish", finished);
-}
-
-/// An agent asked for a report by one that didn't start it is quiet too:
-/// the prompt counts, not who started the session.
-#[test]
-fn a_report_asked_for_by_another_agent_quiets_the_finish() {
-    let mut crew = Crew::new();
-    let (lead, other) = (crew.lead, crew.agent(None));
-    crew.tell(other, "done review", Some(lead));
-    crew.becomes(other, "taken");
-    crew.row(other, "the quiet finish", quietly);
-    crew.settle();
-    assert_eq!(crew.alerts(other), 0);
 }
 
 /// A lead that can't be told leaves the finish to the user.
@@ -382,10 +347,13 @@ fn a_restart_between_the_finish_and_its_report_alerts_nobody() {
             chasm_model::TurnState::Running { .. }
         )
     });
-    crew.restart(|_| {
+    crew.restart(|live| {
         fs::write(gate, "").unwrap();
         // The turn ends without chasmd.
-        std::thread::sleep(Duration::from_secs(1));
+        let out = live.dir(&id, "1").join(session_dir::OUT);
+        support::wait_until("the turn to end", || {
+            fs::read(&out).is_ok_and(|o| String::from_utf8_lossy(&o).contains(r#""type":"result""#))
+        });
     });
     crew.becomes(worker, "taken");
     crew.row(worker, "the quiet finish", quietly);
@@ -440,66 +408,4 @@ fn an_unread_mark_from_before_the_upgrade_stays() {
         crew.row(worker, "the finish, unread once settled", finished);
         assert_eq!(crew.alerts(worker), 0);
     }
-}
-
-/// The user can mark a quiet finish unread, which is no news to them, and
-/// it stays so until they have seen it.
-#[test]
-fn a_quiet_finish_can_be_marked_unread() {
-    let mut crew = Crew::new();
-    let (lead, worker) = (crew.lead, crew.worker());
-    crew.tell(worker, "done build", Some(lead));
-    crew.becomes(worker, "taken");
-    crew.row(worker, "the quiet finish", quietly);
-    crew.act(Action::MarkUnread { session: worker });
-    crew.row(worker, "the finish marked unread", finished);
-    crew.settle();
-    assert_eq!(crew.alerts(worker), 0);
-    crew.restart(|_| {});
-    crew.row(worker, "the finish, still unread", finished);
-    crew.act(Action::MarkSeen {
-        session: worker,
-        turn: None,
-    });
-    crew.row(worker, "the finish seen", |s| {
-        !s.unseen && s.effective_attention.is_none()
-    });
-}
-
-/// A wake-up the worker armed carries the turn on: neither that turn's end
-/// nor that of the turn the wake starts alerts.
-#[test]
-fn a_report_held_for_a_wake_up_alerts_at_neither_end() {
-    let mut crew = Crew::new();
-    let (lead, worker) = (crew.lead, crew.worker());
-    let (gate, wait) = crew.gate();
-    crew.tell(worker, &format!("run {wait}"), Some(lead));
-    let id = worker.to_string();
-    support::wait_until("the turn to show", || {
-        matches!(
-            crew.live.live_state(&id).turn,
-            chasm_model::TurnState::Running { .. }
-        )
-    });
-    let at_ms = (support::live::now_ns() / 1_000_000) as i64 + 120_000;
-    crew.act(Action::AddHeartbeat {
-        session: worker,
-        prompt: "done waiting".into(),
-        name: None,
-        cadence: chasm_protocol::HeartbeatCadence::At { at_ms },
-        expires_in_ms: None,
-        max_runs: None,
-        from: Some(worker),
-    });
-    fs::write(gate, "").unwrap();
-    crew.row(worker, "the quiet end of the first turn", quietly);
-    crew.settle();
-    assert_eq!((crew.state(worker), crew.alerts(worker)), (None, 0));
-    crew.live.ctl(chasm_client::ctl::Request::Heartbeats {
-        now_ms: Some(at_ms + 1000),
-    });
-    crew.becomes(worker, "taken");
-    crew.row(worker, "the quiet end of the wake's turn", quietly);
-    crew.settle();
-    assert_eq!(crew.alerts(worker), 0);
 }

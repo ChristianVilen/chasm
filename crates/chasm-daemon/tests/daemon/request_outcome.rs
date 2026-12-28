@@ -71,7 +71,9 @@ fn a_report_on_a_request_names_it() {
 }
 
 /// The user's answer in the lead's chat is told from one in the worker's
-/// own and from an agent's, also after a restart.
+/// own and from an agent's, also after a restart. Of two answers the first
+/// wins and the other is told so, and the user's answer in the lead's chat
+/// is one of the user's, not an agent's.
 #[test]
 fn an_outcome_says_who_answered_and_where() {
     let mut crew = Crew::new();
@@ -96,7 +98,28 @@ fn an_outcome_says_who_answered_and_where() {
     });
     let (in_worker, second) = asking(&mut crew);
     crew.act(approve(in_worker, &second, None));
+    let late = crew.app.act(Action::Deny {
+        session: in_worker,
+        request: second.clone(),
+        message: None,
+        from: None,
+        chat: Some(lead),
+    });
+    assert_eq!(
+        late,
+        ActResult::Rejected {
+            reason: Rejection::AlreadyResolved {}
+        }
+    );
     let (by_agent, third) = asking(&mut crew);
+    // The user's answers, in the lead's chat too, are no agent's.
+    let agents: i64 = crew
+        .live
+        .env
+        .db()
+        .query_row("SELECT count(*) FROM agent_answers", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(agents, 0);
     crew.act(approve(by_agent, &third, Some(lead)));
 
     let check = |crew: &mut Crew| {
@@ -122,56 +145,4 @@ fn an_outcome_says_who_answered_and_where() {
         whole: false,
     });
     assert_eq!(unknown, Err(FetchError::NotFound {}));
-}
-
-/// Answered in the lead's chat and in the worker's own at once, one wins
-/// and the other is told so.
-#[test]
-fn of_two_answers_the_first_wins() {
-    let mut crew = Crew::new();
-    let lead = crew.lead;
-    let (worker, request) = asking(&mut crew);
-    crew.act(approve(worker, &request, None));
-    let late = crew.app.act(Action::Deny {
-        session: worker,
-        request: request.clone(),
-        message: None,
-        from: None,
-        chat: Some(lead),
-    });
-    assert_eq!(
-        late,
-        ActResult::Rejected {
-            reason: Rejection::AlreadyResolved {}
-        }
-    );
-    let outcome = answered(&mut crew, worker, &request);
-    assert!(matches!(
-        outcome.resolution,
-        Some(Resolution::Approved { .. })
-    ));
-    assert_eq!(outcome.by, None);
-}
-
-/// The user's answer in the lead's chat is one of the user's: the turn's
-/// later requests aren't reported, as after one in the worker's own.
-#[test]
-fn an_answer_in_the_lead_s_chat_is_the_user_s() {
-    let mut crew = Crew::new();
-    let lead = crew.lead;
-    let (worker, request) = asking(&mut crew);
-    crew.act(Action::Approve {
-        session: worker,
-        request,
-        mode: None,
-        from: None,
-        chat: Some(lead),
-    });
-    let agents: i64 = crew
-        .live
-        .env
-        .db()
-        .query_row("SELECT count(*) FROM agent_answers", [], |r| r.get(0))
-        .unwrap();
-    assert_eq!(agents, 0);
 }
