@@ -71,6 +71,7 @@ use crate::prefix::Cmd;
 use crate::shell::DeviceMark;
 use crate::style;
 use crate::style::Typed as _;
+use crate::switcher::{self, IndicatorState};
 use crate::times::AsOf;
 pub use crate::times::{ago, local_now, now_ms};
 use crate::titlebar;
@@ -257,8 +258,10 @@ pub enum SidebarEvent {
     StopRun(crate::workspace::RunKey),
     /// Turns focus mode on or off, as the palette's toggle-focus does.
     ToggleFocus,
-    /// The profile button: opens the switcher, or closes it.
+    /// The name of the profile shown: opens the switcher, or closes it.
     ToggleProfileSwitcher,
+    /// The dot of another profile, by its ID: shows that profile.
+    SwitchProfile(String),
     /// The top row's sidebar button: hides the sidebar.
     HideSidebar,
     /// Turns focus mode off.
@@ -1107,8 +1110,6 @@ pub struct TopRow<'a> {
     pub drag: &'a titlebar::Drag,
     /// Agents can be started.
     pub can_act: bool,
-    /// The profile button, with two profiles or more.
-    pub profile: Option<&'a crate::switcher::ButtonState>,
 }
 
 /// What a click in the sidebar does: [`SidebarEvent`]s go to it.
@@ -1278,8 +1279,9 @@ pub fn render_multi(
     archived: &model::Archived,
     focused: bool,
     top: &TopRow,
-    list: AnyElement,
+    page: impl IntoElement,
     undo: Option<AnyElement>,
+    profiles: Option<&IndicatorState>,
     on_event: OnEvent,
     width: f32,
     sort: SidebarSort,
@@ -1297,26 +1299,24 @@ pub fn render_multi(
         .border_color(style::border())
         .child(top_row(top, focused, rest, &on_event))
         .child(search_row::SearchRow::new(
-            attention,
-            width,
-            top.profile,
-            rest,
-            &on_event,
+            attention, width, profiles, rest, &on_event,
         ))
-        .child(list)
+        .child(page)
         .children(undo)
+        .children(profiles.map(|state| rest.control(switcher::indicator(state, &on_event))))
         .child(footer(archived, sort, rest, &on_event))
 }
 
-/// The sidebar around its scrolling `list` of [`item`]s: the top row
-/// and the search row over it, the undo toast and the History footer
+/// The sidebar around its scrolling `page`: the top row and the search
+/// row over it, the undo toast, the profiles and the History footer
 /// under it.
 #[allow(clippy::too_many_arguments)]
 pub fn render(
     focus: &FocusModel,
     top: &TopRow,
-    list: AnyElement,
+    page: impl IntoElement,
     undo: Option<AnyElement>,
+    profiles: Option<&IndicatorState>,
     on_event: OnEvent,
     width: f32,
     sort: SidebarSort,
@@ -1327,14 +1327,18 @@ pub fn render(
         &focus.archived,
         focus.focused,
         top,
-        list,
+        page,
         undo,
+        profiles,
         on_event,
         width,
         sort,
         rest,
     )
 }
+
+/// The footer's height.
+pub const FOOTER: f32 = 45.;
 
 /// The sidebar's foot: History, which browses past sessions,
 /// beside it the archived sessions to restore, while there are any, and
@@ -1396,6 +1400,7 @@ fn footer(archived: &model::Archived, sort: SidebarSort, rest: Rest, on_event: &
         );
     div()
         .flex_none()
+        .h(style::r(FOOTER))
         .p(style::r(8.))
         .flex()
         .gap(style::r(6.))
@@ -1610,8 +1615,8 @@ pub fn item(
 }
 
 /// The row at the window's top: the traffic lights, the button that hides
-/// the sidebar, room for the profile switcher, the focus toggle and the
-/// `+`. Its empty space moves the window.
+/// the sidebar, the focus toggle and the `+`. Its empty space moves the
+/// window.
 fn top_row(top: &TopRow, focused: bool, rest: Rest, on_event: &OnEvent) -> Div {
     div()
         .relative()
@@ -1627,27 +1632,14 @@ fn top_row(top: &TopRow, focused: bool, rest: Rest, on_event: &OnEvent) -> Div {
                 .min_w_0()
                 .h_full()
                 .pl(top.controls.inset())
-                .pr(style::r(8.))
                 .flex()
                 .items_center()
-                .gap(style::r(8.))
                 .child({
                     let on_event = on_event.clone();
                     rest.control(titlebar::sidebar_button(false, move |window, cx| {
                         on_event(SidebarEvent::HideSidebar, window, cx)
                     }))
-                })
-                .children(top.profile.map(|state| {
-                    let on_event = on_event.clone();
-                    // Its label truncates in a narrow sidebar.
-                    rest.wrap(
-                        div()
-                            .min_w_0()
-                            .child(crate::switcher::button(state, move |window, cx| {
-                                on_event(SidebarEvent::ToggleProfileSwitcher, window, cx)
-                            })),
-                    )
-                })),
+                }),
         )
         .child(rest.control(focus_button(focused, on_event)))
         .child(rest.control(open_project_button(top.can_act, on_event)))

@@ -40,11 +40,13 @@ impl SearchRow {
     pub fn new(
         attention: &focus::Summary,
         width: f32,
-        profile: Option<&crate::switcher::ButtonState>,
+        profile: Option<&crate::switcher::IndicatorState>,
         rest: Rest,
         on_event: &OnEvent,
     ) -> Self {
-        let profile = profile.map_or("", |p| p.label.as_str());
+        let profile = profile
+            .and_then(|p| p.entries.get(p.active))
+            .map_or("", |e| e.label.as_str());
         Self {
             id: ElementId::Name(format!("sidebar-search-row-{profile}").into()),
             counts: [attention.needs_you, attention.unread],

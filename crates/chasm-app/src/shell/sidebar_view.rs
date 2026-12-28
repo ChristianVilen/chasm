@@ -7,6 +7,8 @@
 //! [`SidebarInputs`] whenever the shell is notified, and the shell draws
 //! it uncached in a frame whose render changed those inputs.
 
+mod pages;
+
 use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
@@ -22,6 +24,7 @@ use gpui::{
     AnyElement, App, Context, Entity, EntityId, IntoElement, ListAlignment, ListState, Render,
     StyleRefinement, Subscription, Task, WeakEntity, Window, div, list, prelude::*, px, relative,
 };
+use pages::Pages;
 
 use super::Shell;
 use crate::actions::Actions;
@@ -88,8 +91,8 @@ pub(super) struct SidebarInputs {
     pub strays: crate::resources::Strays,
     /// What the agent whose hover card shows uses, while it runs.
     pub peek_memory: Option<String>,
-    /// The profile button, with two profiles or more.
-    pub profile: Option<crate::switcher::ButtonState>,
+    /// The profile indicator, with two profiles or more.
+    pub profile: Option<crate::switcher::IndicatorState>,
     /// Where the project being dragged would land, once seen over a
     /// row: `None` in it where it can't or would stay.
     pub drop: Option<Option<crate::sidebar::folds::DropAt>>,
@@ -385,16 +388,21 @@ fn eases() -> bool {
 /// Builds a [`Listed`] section snapshot from one [`Shell`]'s host-local
 /// state, or from its afterimage until that is in.
 pub(super) fn build_listed(key: ListKey, shell: &Shell, cx: &App) -> Listed {
+    let model = match shell.ghost() {
+        Some(ghost) => ghost.model.clone(),
+        None if shell.rows_wait() => Default::default(),
+        None => shell.model.clone(),
+    };
+    build_listed_of(model, key, shell, cx)
+}
+
+/// [`build_listed`], of the rows of `model`.
+fn build_listed_of(model: Rc<SidebarModel>, key: ListKey, shell: &Shell, cx: &App) -> Listed {
     let ghost = shell.ghost();
     let view = match (ghost, shell.hub.read(cx).view(&shell.workspace)) {
         (Some(ghost), _) => Some(ghost.view.clone()),
         (None, Some((View::Workspace(view), _))) => Some(view.clone()),
         _ => None,
-    };
-    let model = match ghost {
-        Some(ghost) => ghost.model.clone(),
-        None if shell.rows_wait() => Default::default(),
-        None => shell.model.clone(),
     };
     let sources = Sources {
         model,
@@ -469,6 +477,13 @@ pub(super) const DRAG_STEP: f32 = 14.;
 /// far as its rows are likely to reach before they are measured.
 pub(super) const ROW_HINT: f32 = 60.;
 
+/// A list for the sidebar's rows, whose hover cards go as it scrolls.
+fn rows_list(dismiss: Rc<dyn Fn(&mut App)>) -> ListState {
+    let list = ListState::new(0, ListAlignment::Top, px(OVERDRAW));
+    list.set_scroll_handler(move |_, _, cx| dismiss(cx));
+    list
+}
+
 pub(super) struct SidebarView {
     shell: WeakEntity<Shell>,
     scope: EntityId,
@@ -497,6 +512,7 @@ pub(super) struct SidebarView {
     /// The last press of the pointer was on a button that takes its row
     /// away.
     took_row: Rc<Cell<bool>>,
+    pages: Pages,
     _observe: [Subscription; 4],
 }
 
@@ -600,7 +616,6 @@ impl SidebarView {
         ];
         cx.on_release(|this: &mut Self, cx| forget_spin_scope(this.scope, cx))
             .detach();
-        let list = ListState::new(0, ListAlignment::Top, px(OVERDRAW));
         let hover = peek.downgrade();
         let still = sidebar::still::Still::default();
         // Its cards go as the list scrolls, which then stays there.
@@ -610,8 +625,7 @@ impl SidebarView {
             let _ = hover.update(cx, |peek, cx| peek.dismiss(false, cx));
             let _ = worktree.update(cx, |h, cx| h.dismiss(false, cx));
         });
-        let dismiss = dismiss_cards.clone();
-        list.set_scroll_handler(move |_, _, cx| dismiss(cx));
+        let list = rows_list(dismiss_cards.clone());
         Self {
             shell: shell.downgrade(),
             scope: cx.entity_id(),
@@ -628,6 +642,7 @@ impl SidebarView {
             wake: None,
             reveal: None,
             took_row: Rc::default(),
+            pages: Pages::default(),
             _observe: observe,
         }
     }
@@ -676,6 +691,16 @@ impl SidebarView {
     #[cfg(test)]
     pub fn moving(&self) -> bool {
         self.handover.is_some()
+    }
+
+    /// The list's vertical scroll range, scroll position, and rubber-band stretch.
+    #[cfg(test)]
+    pub fn scroll_metrics(&self) -> (f32, f32, f32) {
+        (
+            f32::from(self.list.max_offset_for_scrollbar().y),
+            -f32::from(self.list.scroll_px_offset_for_scrollbar().y),
+            self.bounce.borrow().offset(),
+        )
     }
 
     /// Whether `self.reveal` is already targeting `project`.
@@ -804,7 +829,7 @@ impl SidebarView {
     /// Finds what the sidebar lists for `key` again, and tells the list
     /// which of its rows changed: those kept keep their place under a
     /// still scroll, and are measured again.
-    fn relist(&mut self, key: ListKey, shell: &Shell, window: &Window, cx: &App) {
+    fn relist(&mut self, key: ListKey, shell: &Shell, ease: bool, window: &Window, cx: &App) {
         #[cfg(test)]
         tests::LISTINGS.with(|n| n.set(n.get() + 1));
         let now = build_listed(key, shell, cx).under_automations();
@@ -826,7 +851,7 @@ impl SidebarView {
                 let kept = l.keys == now.keys;
                 let same = kept && was == is && l.key.1 == now.key.1;
                 let refocus = l.key.1.focused != now.key.1.focused;
-                if !launch && (same || !eases() || !l.carries_on(&now)) {
+                if !launch && (same || !ease || !eases() || !l.carries_on(&now)) {
                     // What is still under way carries on, by the places
                     // of its rows.
                     return self.handover.clone().filter(|_| kept && !now.ghost);
@@ -872,7 +897,7 @@ impl SidebarView {
         // The row at the top stays there, unless the list is at its top
         // or focus mode came or went, which starts it at its top.
         let refocused = (self.listed.as_ref()).is_some_and(|l| l.key.1.focused != key.1.focused);
-        if eases() && !cx.reduce_motion() {
+        if ease && eases() && !cx.reduce_motion() {
             match refocused {
                 true => self.glide_to_focus(&now, window),
                 false => self.glide(&now, &far, window),
@@ -1089,6 +1114,14 @@ impl Shell {
             && !self.sidebar_hidden
         {
             sidebar.update(cx, |sidebar, cx| sidebar.reveal_awaited(line, cx));
+        }
+    }
+
+    /// Lets the sidebar's page come back from a swipe that switches nothing
+    /// after all.
+    pub(super) fn swipe_back(&self, cx: &mut Context<Self>) {
+        if let Some((sidebar, _)) = &self.sidebar {
+            sidebar.update(cx, |sidebar, cx| sidebar.page_back(cx));
         }
     }
 
@@ -1379,7 +1412,7 @@ impl Shell {
             server: self.server_ports(cx),
             strays: self.strays.clone(),
             peek_memory,
-            profile: self.profile_button(),
+            profile: self.profile_indicator(cx),
             drop: self.project_drop.clone(),
             worktree_drop: self.worktree_drop.clone(),
             tab_drop: self.tab_drop.clone(),
@@ -1452,6 +1485,7 @@ impl Render for SidebarView {
         let shell = shell.read(cx);
         let inputs = shell.sidebar_inputs(cx);
         let key = shell.list_key(cx);
+        let switched = self.follow_profile(shell, cx);
         if self.listed.as_ref().is_none_or(|l| l.key != key) {
             // A snoozed session coming into view shows its row under the
             // closed group's heading, at the list's end: scroll to it. One
@@ -1474,10 +1508,11 @@ impl Render for SidebarView {
                     waits: None,
                 });
             }
-            self.relist(key, shell, window, cx);
+            self.relist(key, shell, !switched, window, cx);
             // The row under the pointer may be another now.
             chasm_ui::fade::Hover::settle(window);
         }
+        let offset = self.move_page(shell, &inputs, window, cx);
         let Some(listed) = &self.listed else {
             return div().into_any_element();
         };
@@ -1486,8 +1521,10 @@ impl Render for SidebarView {
         if self.handover.is_some() {
             self.measured = None;
         }
-        self.motion
-            .shows_card(inputs.worktree.as_ref(), inputs.still || inputs.ghost);
+        self.motion.shows_card(
+            inputs.worktree.as_ref(),
+            inputs.still || inputs.ghost || switched,
+        );
         let returns = self.still.moves();
         if returns
             || self.motion.moves()
@@ -1635,6 +1672,9 @@ impl Render for SidebarView {
                 event => this.sidebar_event(event, cx),
             });
         });
+        let idle_stop = cx.try_global().copied().unwrap_or_default();
+        let beside = (self.pages.beside.as_ref())
+            .map(|beside| beside.render(offset, &hooks, now_ms, idle_stop));
         let rows = Rc::new(Rows {
             port_hint: Shell::port_hints(self.shell.clone()),
             listing: listed.listing.clone(),
@@ -1643,7 +1683,7 @@ impl Render for SidebarView {
             hooks,
             on_event: on_event.clone(),
             now_ms,
-            idle_stop: cx.try_global().copied().unwrap_or_default(),
+            idle_stop,
             inputs: inputs.clone(),
             reveal: self.reveal.as_ref().map(|r| r.line.clone()),
             handover: self.handover.clone(),
@@ -1739,14 +1779,39 @@ impl Render for SidebarView {
             controls: inputs.controls,
             drag: &shell.drag,
             can_act: inputs.can_act,
-            profile: inputs.profile.as_ref(),
         };
         let toast = Shell::undo_toast(&self.shell, inputs.actions.undo.as_ref(), cx);
+        let page = div()
+            .flex_1()
+            .min_h_0()
+            .flex()
+            .flex_col()
+            .child(list)
+            .child(
+                chasm_ui::scroll_edges::scroll_edges("shell-sidebar-view-edges", &self.list)
+                    .bounced(&self.bounce),
+            );
+        let pages = Self::swipe_area(
+            cx.entity().downgrade(),
+            div()
+                .relative()
+                .flex_1()
+                .min_h_0()
+                .overflow_hidden()
+                .child(pages::lay_out(
+                    page,
+                    self.pages.shown.as_deref(),
+                    0.,
+                    offset,
+                ))
+                .children(beside),
+        );
         let sidebar = sidebar::render(
             focus,
             &top,
-            list,
+            pages,
             toast,
+            inputs.profile.as_ref(),
             on_event,
             inputs.width,
             inputs.order.sort,
@@ -1763,11 +1828,7 @@ impl Render for SidebarView {
                     cx.stop_propagation();
                 }
             }
-        })
-        .child(
-            chasm_ui::scroll_edges::scroll_edges("shell-sidebar-view-edges", &self.list)
-                .bounced(&self.bounce),
-        );
+        });
         // After the list, so its rows are laid out where they are drawn.
         let sidebar = sidebar.when(self.reveal.is_some() && !awaiting, |sidebar| {
             let this = cx.entity().downgrade();
