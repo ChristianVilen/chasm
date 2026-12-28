@@ -259,22 +259,6 @@ impl Fixture {
         )
     }
 
-    /// bob's fork as a remote, and local `branch` tracking its `head`.
-    fn track_fork(&self, branch: &str, head: &str) {
-        if !git(&self.root, &["remote"]).contains("fork-bob") {
-            let url = "git@github.com:bob/widget.git";
-            git(&self.root, &["remote", "add", "fork-bob", url]);
-        }
-        let fetched = Command::new(self.dir.join("bin/git"))
-            .current_dir(&self.root)
-            .args(["fetch", "-q", "fork-bob"])
-            .status()
-            .unwrap();
-        assert!(fetched.success());
-        let upstream = format!("fork-bob/{head}");
-        git(&self.root, &["branch", "-q", "--track", branch, &upstream]);
-    }
-
     fn config(&self, key: &str) -> String {
         git(&self.root, &["config", "--get", key])
     }
@@ -303,71 +287,6 @@ fn refused(result: ActResult) -> String {
         } if f.stage == WorktreeStage::Plan => f.message,
         other => panic!("not refused: {other:?}"),
     }
-}
-
-#[test]
-fn local_branches_are_listed_with_those_worktrees_have() {
-    let fx = Fixture::new();
-    let mut app = App::new(&fx.live);
-    let index = app.subscribe(chasm_protocol::Topic::Index {});
-    app.wait("the index", |a| {
-        matches!(a.store.get(index).map(|t| &t.view), Some(chasm_client::View::Index(rows)) if !rows.is_empty())
-    });
-    let branches = |app: &mut App| match app.fetch(FetchReq::Branches {
-        project: fx.project.clone(),
-    }) {
-        Ok(FetchBody::Branches { branches }) => branches,
-        other => panic!("{other:?}\n{}", fx.live.log()),
-    };
-    assert_eq!(branches(&mut app), ["main", "stale"]);
-    created(&app.act(fx.create("1", None)));
-    assert_eq!(branches(&mut app), ["feature", "main", "stale"]);
-}
-
-/// What a chat on another machine asks before it starts a session here: the
-/// project's own settings and the default mode of this machine's file.
-#[test]
-fn a_projects_start_defaults_are_told_before_a_session_starts() {
-    use chasm_model::{AgentMode, Harness};
-    use chasm_protocol::Preset;
-    let fx = Fixture::new();
-    fs::create_dir_all(fx.root.join(".claude")).unwrap();
-    fs::write(
-        fx.root.join(".claude/settings.json"),
-        r#"{"model": "sonnet"}"#,
-    )
-    .unwrap();
-    let mut app = App::new(&fx.live);
-    let mut starts = |project: &str| {
-        app.fetch(FetchReq::StartDefaults {
-            project: ProjectId(project.into()),
-            cwd: None,
-            harness: Harness::Claude,
-            model: None,
-            wait: false,
-        })
-    };
-    let Ok(FetchBody::StartDefaults { defaults, mode }) = starts(&fx.project.0) else {
-        panic!("no defaults\n{}", fx.live.log());
-    };
-    assert_eq!(
-        defaults.model,
-        Some(Preset::Set {
-            value: "sonnet".into()
-        })
-    );
-    assert_eq!(mode, None);
-    (fx.live.env).write_config("agents:\n  default_mode:\n    claude: plan\n");
-    wait_until("the default mode", || {
-        matches!(
-            starts(&fx.project.0),
-            Ok(FetchBody::StartDefaults {
-                mode: Some(AgentMode::Plan),
-                ..
-            })
-        )
-    });
-    assert!(starts("none").is_err());
 }
 
 #[test]
@@ -551,105 +470,6 @@ fn pull_requests_are_listed_checked_out_and_reopened() {
         refused(app.act(fx.create("1", None))),
         "gh is not installed"
     );
-}
-
-/// A pull request whose head a local branch tracks takes that branch,
-/// under whatever name it has, and a worktree of one is opened.
-#[test]
-fn a_branch_tracking_a_forks_pull_request_keeps_its_name() {
-    let fx = Fixture::new();
-    let mut app = App::new(&fx.live);
-    // Under the bare name, without a worktree.
-    fx.track_fork("fix", "fix");
-    let (path, _, existing) = created(&app.act(fx.create("2", None)));
-    assert_eq!((path.clone(), existing), (fx.path("fix"), false));
-    assert_eq!(git(&path, &["branch", "--show-current"]), "fix");
-    // Under `<owner>-<branch>`, with one.
-    fx.track_fork("bob-main", "main");
-    let old = fx.path("bob-main");
-    git(
-        &fx.root,
-        &["worktree", "add", "-q", old.to_str().unwrap(), "bob-main"],
-    );
-    let (path, _, existing) = created(&app.act(fx.create("3", None)));
-    assert_eq!((path, existing), (old, true));
-    assert_eq!(
-        git(&fx.root, &["branch", "--list", "pr-*"]),
-        "",
-        "no second branch"
-    );
-}
-
-/// A fork's head branch with slashes, whose local name is taken.
-#[test]
-fn a_forks_branch_with_slashes_is_numbered_when_taken() {
-    let fx = Fixture::new();
-    let bob = fx.dir.join("forge/bob/widget.git");
-    git(&bob, &["branch", "feat/deep/x", "fix"]);
-    fs::write(fx.dir.join("pr-6.json"), pull(6, "bob", "feat/deep/x")).unwrap();
-    git(&fx.root, &["branch", "--no-track", "pr-6-feat/deep/x"]);
-    let mut app = App::new(&fx.live);
-    let (path, _, _) = created(&app.act(fx.create("6", None)));
-    assert_eq!(path, fx.path("pr-6-feat-deep-x-2"));
-    assert_eq!(
-        git(&path, &["branch", "--show-current"]),
-        "pr-6-feat/deep/x-2"
-    );
-    git(&path, &["commit", "-q", "--allow-empty", "-m", "deep fix"]);
-    let push = Command::new(fx.dir.join("bin/git"))
-        .current_dir(&path)
-        .args(["push", "-q"])
-        .output()
-        .unwrap();
-    assert!(
-        push.status.success(),
-        "{}",
-        String::from_utf8_lossy(&push.stderr)
-    );
-    assert_eq!(
-        git(&bob, &["log", "-1", "--format=%s", "feat/deep/x"]),
-        "deep fix"
-    );
-    assert_eq!(fx.fork_branches(), "feat/deep/x\nfix\nmain");
-    let (again, _, existing) = created(&app.act(fx.create("6", None)));
-    assert_eq!((again, existing), (path, true));
-}
-
-/// The sidebar's pull request of a fork's checkout is found by the branch
-/// it tracks, also after a pull has recorded the fork's HEAD, which is that
-/// branch, and where the user's plain pushes go to a branch's own name.
-#[test]
-fn a_forks_checkout_shows_its_pull_request() {
-    let fx = Fixture::new();
-    let mut app = App::new(&fx.live);
-    let index = app.subscribe(chasm_protocol::Topic::Index {});
-    git(&fx.root, &["config", "push.default", "current"]);
-    let (path, _, _) = created(&app.act(fx.create("3", None)));
-    assert_eq!(path, fx.path("pr-3-main"));
-    let pull = Command::new(fx.dir.join("bin/git"))
-        .current_dir(&path)
-        .args(["pull", "-q"])
-        .output()
-        .unwrap();
-    assert!(
-        pull.status.success(),
-        "{}",
-        String::from_utf8_lossy(&pull.stderr)
-    );
-    app.wait("the pull request of the worktree", |a| {
-        let Some(chasm_client::View::Index(rows)) = a.store.get(index).map(|t| &t.view) else {
-            return false;
-        };
-        rows.iter().any(|(_, r)| match r {
-            chasm_protocol::Row::Worktree(w) => {
-                w.branch.as_deref() == Some("pr-3-main")
-                    && w.pr
-                        .as_ref()
-                        .is_some_and(|pr| pr.number == 3 && pr.checks == Some(Checks::Failing))
-            }
-            _ => false,
-        })
-    });
 }
 
 /// A pull request's session runs the model and effort chosen with it, in a

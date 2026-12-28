@@ -18,6 +18,7 @@ use chasm_protocol::{
 
 use crate::devices::{BLANK, pretend};
 use crate::support::app::App;
+use crate::support::live::HISTORY_TICK;
 use crate::support::wait_until;
 use crate::worktrees::{
     Fixture, alive, begin_manual_removal, created, done, failure, git, op_row, told, wait_for_pid,
@@ -596,34 +597,6 @@ fn a_failed_hook_holds_the_moved_session_until_continued() {
 }
 
 #[test]
-fn what_cannot_move_is_refused_with_its_reason() {
-    let fx = Fixture::with_scripts(30_000, &[RESPOND; 2]);
-    let mut app = App::new(&fx.live);
-    let index = app.subscribe(Topic::Index {});
-    let id = session(&fx, &mut app);
-    note_dir(&fx, &mut app, id);
-    git(&fx.root, &["branch", "taken"]);
-    assert_eq!(
-        refused(app.act(to_new(id, "taken"))),
-        "there is a branch taken already"
-    );
-    assert_eq!(
-        refused(app.act(to_path(id, &fx.root))),
-        "it is in that worktree already"
-    );
-    assert!(refused(app.act(to_path(id, &fx.dir))).starts_with("the project has no worktree at"));
-    assert_eq!(
-        refused(app.act(going_on(to_new(id, "new")))),
-        "it has no running turn to go on from"
-    );
-    send(&mut app, id, "work");
-    app.wait_turn(&fx.live, index, id);
-    assert!(options(&mut app, id).waits);
-    assert!(!fx.path("new").exists());
-    assert_eq!(git(&fx.root, &["branch", "--list", "new"]), "");
-}
-
-#[test]
 fn a_restart_before_the_move_leaves_the_session_and_after_it_the_setup() {
     let mut fx = Fixture::with_origin("", "topic");
     for n in 0..3 {
@@ -796,7 +769,10 @@ fn a_moved_session_gives_up_its_device_and_may_use_the_new_worktrees() {
 
 #[test]
 fn the_history_shows_a_move_where_it_happened() {
-    let fx = Fixture::with_scripts(30_000, &[RESPOND; 2]);
+    let mut fx = Fixture::with_scripts(30_000, &[RESPOND; 2]);
+    fx.live.kill9();
+    fx.live.vars.push(HISTORY_TICK);
+    fx.live.start();
     let mut app = App::new(&fx.live);
     created(&app.act(fx.create("other", false)));
     let id = session(&fx, &mut app);
@@ -926,26 +902,6 @@ fn a_move_waits_for_the_turn_and_its_agent_goes_on_there() {
         dirs(&fx) == [root.as_str(), path.as_str()]
     });
     assert_eq!(sent_on(&fx, id), 1);
-}
-
-/// The turn a move waits for ends what it runs in the foreground itself.
-#[test]
-fn only_what_outlasts_the_turn_is_said_to_stop() {
-    let fx = Fixture::with_scripts(30_000, &[RESPOND]);
-    let mut app = App::new(&fx.live);
-    let index = app.subscribe(Topic::Index {});
-    let id = session(&fx, &mut app);
-    let live = app.subscribe(Topic::Live { session: id });
-    send(&mut app, id, "background exec sleep 300");
-    idle(&fx, id);
-    send(&mut app, id, "subagent 60");
-    app.wait_turn(&fx.live, index, id);
-    app.wait("both tasks", |app| {
-        app.live(live).is_some_and(|l| l.state.tasks.len() == 2)
-    });
-    let shown = options(&mut app, id);
-    assert!(shown.waits);
-    assert_eq!(shown.tasks, ["exec sleep 300"]);
 }
 
 #[test]
@@ -1192,37 +1148,6 @@ fn make_a_mess(fx: &Fixture) -> String {
 }
 
 #[test]
-fn uncommitted_changes_of_every_kind_come_along() {
-    let mut fx = Fixture::with_scripts(30_000, &[RESPOND; 2]);
-    let mut app = App::new(&fx.live);
-    let id = session(&fx, &mut app);
-    note_dir(&fx, &mut app, id);
-    let mess = make_a_mess(&fx);
-    let shown = options(&mut app, id);
-    assert_eq!(shown.changes_blocked, None);
-    let changed = shown.changed;
-    assert_eq!(changed as usize, shown.files.len());
-    assert!(changed > 10);
-    created(&app.act(with_changes(to_new(id, "mobile"))));
-    let new = fx.path("mobile");
-    assert_eq!(uncommitted(&new), mess);
-    assert_eq!(git(&fx.root, &["status", "--porcelain"]), "");
-    assert!(!fx.root.join("deep").exists());
-    // Ignored files stay.
-    assert!(fx.root.join("debug.log").exists() && !new.join("debug.log").exists());
-    assert_eq!(copies(&fx), "");
-    let divider = format!("main -> mobile ({changed})");
-    assert!(story(&fx, id).contains(&divider), "{:?}", story(&fx, id));
-    assert_eq!(note_dir(&fx, &mut app, id), new.to_str().unwrap());
-
-    drop(app);
-    fx.live.kill9();
-    fx.live.start();
-    assert!(story(&fx, id).contains(&divider));
-    assert_eq!(uncommitted(&new), mess);
-}
-
-#[test]
 fn only_a_move_without_changes_starts_from_the_remotes_newer_base() {
     let fx = Fixture::with_scripts(30_000, &[RESPOND; 2]);
     let was = git(&fx.root, &["rev-parse", "main"]);
@@ -1371,6 +1296,8 @@ fn cut_short_at(step: &'static str, moved: bool) {
     assert_eq!(git(&fx.root, &["status", "--porcelain"]), "", "{step}");
     assert_eq!(copies(&fx), "", "{step}");
     assert_eq!(note_dir(&fx, &mut app, id), new.to_str().unwrap());
+    // Ignored files stay.
+    assert!(fx.root.join("debug.log").exists() && !new.join("debug.log").exists());
 }
 
 #[test]

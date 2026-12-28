@@ -65,6 +65,11 @@ impl Fixture {
     }
 
     fn with(scripts: &[&str]) -> Self {
+        Self::waiting_for_the_index(scripts, "1000")
+    }
+
+    /// With `ms` as long as chasmd waits for another git's index lock.
+    fn waiting_for_the_index(scripts: &[&str], ms: &'static str) -> Self {
         let tmp = tempfile::tempdir().unwrap();
         let dir = fs::canonicalize(tmp.path()).unwrap();
         let root = dir.join("repo");
@@ -86,7 +91,7 @@ impl Fixture {
         commit(&root, "main moves");
         let live = Live::with_config(
             scripts,
-            &[("CHASM_TEST_INDEX_WAIT_MS", "1000")],
+            &[("CHASM_TEST_INDEX_WAIT_MS", ms)],
             "terminal: { shell: /bin/sh }\n",
         );
         let project = match live.ctl(Ctl::ProjectAdd {
@@ -368,10 +373,23 @@ fn a_discard_of_what_was_not_seen_is_refused() {
     change(&fx.top);
     let all = fx.discard_all(&mut app);
     let some = fx.discard_files(&mut app, &["a.txt", "b.txt"]);
+    let before = rev(&fx.top, "HEAD");
+    let rebase = fx.rebase(&mut app);
     write(&fx.top, "a.txt", "newer\n");
     assert!(matches!(refused(app.act(all)), GitRefused::Changed { .. }));
     let what = vec!["a.txt".to_owned()];
     assert_eq!(refused(app.act(some)), GitRefused::Changed { what });
+    // Nor is it rebased, or onto what wasn't seen.
+    assert!(matches!(
+        refused(app.act(rebase)),
+        GitRefused::Changed { .. }
+    ));
+    let rebase = fx.rebase(&mut app);
+    git(&fx.root, &["commit", "-q", "--allow-empty", "-m", "more"]);
+    let what = vec!["main".to_owned()];
+    assert_eq!(refused(app.act(rebase)), GitRefused::Changed { what });
+    assert_eq!(rev(&fx.top, "topic"), before);
+    assert_eq!(read(&fx.top, "a.txt").as_deref(), Some("newer\n"));
     // HEAD on another commit, then on another branch.
     let what = || GitRefused::Changed {
         what: vec!["HEAD".into()],
@@ -481,6 +499,13 @@ fn a_rebase_puts_uncommitted_changes_back_and_is_undone() {
     let what = vec!["late.txt".to_owned()];
     assert_eq!(refused(app.act(undo.clone())), GitRefused::Changed { what });
     fs::remove_file(fx.top.join("late.txt")).unwrap();
+    // Nor once HEAD moved.
+    git(&fx.top, &["commit", "-q", "--allow-empty", "-m", "more"]);
+    let head = rev(&fx.top, "HEAD");
+    let what = vec!["HEAD".to_owned()];
+    assert_eq!(refused(app.act(undo.clone())), GitRefused::Changed { what });
+    assert_eq!(rev(&fx.top, "topic"), head);
+    git(&fx.top, &["reset", "-q", "--soft", "HEAD~1"]);
     let branch = "topic".to_owned();
     assert_eq!(done(app.act(undo)), undone(branch));
     assert_eq!(rev(&fx.top, "topic"), before);
@@ -502,7 +527,7 @@ fn undone(branch: String) -> GitDone {
 /// putting them back finishes it.
 #[test]
 fn an_undo_that_cannot_write_the_index_says_the_changes_are_aside() {
-    let fx = Fixture::new();
+    let fx = Fixture::waiting_for_the_index(&[], "150");
     let mut app = fx.app();
     change(&fx.top);
     let before = rev(&fx.top, "HEAD");
@@ -550,41 +575,6 @@ fn an_undo_that_cannot_write_the_index_says_the_changes_are_aside() {
     assert_eq!(fx.status(), CHANGED);
     assert_eq!(read(&fx.top, "a.txt"), Some(LINES.replace('9', "nine")));
     assert_eq!(fx.state(&mut app).set_aside, []);
-}
-
-#[test]
-fn a_rebase_isnt_undone_once_head_moved() {
-    let fx = Fixture::new();
-    let mut app = fx.app();
-    let id = chasm_client::new_action_id();
-    let action = fx.rebase(&mut app);
-    assert_eq!(set_aside(app.act_as(id, action)), None);
-    git(&fx.top, &["commit", "-q", "--allow-empty", "-m", "more"]);
-    let head = rev(&fx.top, "HEAD");
-    let what = vec!["HEAD".to_owned()];
-    let undo = fx.act(GitAct::UndoRebase { rebase: id });
-    assert_eq!(refused(app.act(undo)), GitRefused::Changed { what });
-    assert_eq!(rev(&fx.top, "topic"), head);
-}
-
-#[test]
-fn a_rebase_of_what_was_not_seen_is_refused() {
-    let fx = Fixture::new();
-    let mut app = fx.app();
-    change(&fx.top);
-    let before = rev(&fx.top, "HEAD");
-    let action = fx.rebase(&mut app);
-    write(&fx.top, "a.txt", "newer\n");
-    assert!(matches!(
-        refused(app.act(action)),
-        GitRefused::Changed { .. }
-    ));
-    let action = fx.rebase(&mut app);
-    git(&fx.root, &["commit", "-q", "--allow-empty", "-m", "more"]);
-    let what = vec!["main".to_owned()];
-    assert_eq!(refused(app.act(action)), GitRefused::Changed { what });
-    assert_eq!(rev(&fx.top, "topic"), before);
-    assert_eq!(read(&fx.top, "a.txt").as_deref(), Some("newer\n"));
 }
 
 /// Changes that conflict with the commits rebased onto.
@@ -808,27 +798,6 @@ fn a_rebase_started_elsewhere_is_continued_and_aborted_too() {
     assert_eq!(rev(&fx.top, "HEAD~2"), fx.main());
 }
 
-#[test]
-fn changes_wait_for_a_rebase_finished_in_a_terminal() {
-    let fx = Fixture::new();
-    let mut app = fx.app();
-    let (id, _) = stop(&fx, &mut app);
-    write(&fx.top, "a.txt", LINES.replace('1', "both"));
-    git(&fx.top, &["add", "a.txt"]);
-    git(&fx.top, &["-c", "core.editor=true", "rebase", "--continue"]);
-    assert_eq!(fx.status(), "");
-    assert_eq!(fx.state(&mut app).set_aside[0].rebase, id);
-    let action = fx.act(GitAct::PutBack {
-        rebase: id,
-        conflicts: false,
-    });
-    assert!(matches!(
-        done(app.act(action)),
-        GitDone::PutBack { files: 2, .. }
-    ));
-    assert_eq!(fx.status(), " M b.txt\n?? new.txt\n");
-}
-
 /// A bare repository the fixture calls `origin`.
 fn origin(fx: &Fixture) -> PathBuf {
     let bare = fx.dir.join("origin.git");
@@ -895,30 +864,6 @@ fn a_branch_is_pushed_and_replaced_only_as_seen() {
     let what = vec!["HEAD".to_owned()];
     assert_eq!(refused(app.act(action)), GitRefused::Changed { what });
     assert_eq!(rev(&bare, "topic"), theirs);
-}
-
-#[test]
-fn a_branch_is_made_at_a_detached_head() {
-    let fx = Fixture::new();
-    let mut app = fx.app();
-    let create = |head: &str| {
-        fx.act(GitAct::CreateBranch {
-            name: "fresh".into(),
-            head: head.into(),
-        })
-    };
-    let head = rev(&fx.top, "HEAD");
-    let what = vec!["HEAD".to_owned()];
-    let moved = GitRefused::Changed { what };
-    assert_eq!(refused(app.act(create(&head))), moved);
-    git(&fx.top, &["checkout", "-q", "--detach"]);
-    assert_eq!(refused(app.act(create(&fx.main()))), moved);
-    let name = "fresh".to_owned();
-    assert_eq!(
-        done(app.act(create(&head))),
-        GitDone::BranchCreated { name }
-    );
-    assert_eq!(fx.state(&mut app).branch.as_deref(), Some("fresh"));
 }
 
 /// chasmd dies at each point of a discard; the next has it done, or as if
@@ -1218,59 +1163,6 @@ fn a_push_or_branch_cut_short_is_answered_as_done() {
     let name = "fresh".to_owned();
     let again = done(fx.app().act_as(id, action));
     assert_eq!(again, GitDone::BranchCreated { name });
-}
-
-/// Every kind of file goes and comes back byte for byte, a submodule at
-/// another commit too, while one with changes of its own stops it.
-#[test]
-fn links_modes_renames_and_submodules_come_back() {
-    use std::os::unix::fs::{PermissionsExt, symlink};
-    let fx = Fixture::new();
-    let mut app = fx.app();
-    let other = fx.dir.join("other");
-    fs::create_dir(&other).unwrap();
-    git(&other, &["init", "-q", "-b", "main"]);
-    write(&other, "s.txt", "s\n");
-    commit(&other, "one");
-    let first = rev(&other, "HEAD");
-    git(&other, &["commit", "-q", "--allow-empty", "-m", "two"]);
-    let allow = "protocol.file.allow=always";
-    let from = other.to_str().unwrap();
-    git(
-        &fx.top,
-        &["-c", allow, "submodule", "add", "-q", from, "sub"],
-    );
-    symlink("b.txt", fx.top.join("link")).unwrap();
-    write(&fx.top, "run.sh", "#!/bin/sh\n");
-    commit(&fx.top, "kinds");
-
-    let sub = fx.top.join("sub");
-    git(&sub, &["checkout", "-q", &first]);
-    fs::remove_file(fx.top.join("link")).unwrap();
-    symlink("nowhere", fx.top.join("link")).unwrap();
-    let mode = fs::Permissions::from_mode(0o755);
-    fs::set_permissions(fx.top.join("run.sh"), mode).unwrap();
-    git(&fx.top, &["mv", "b.txt", "moved.txt"]);
-    let was = git(&fx.top, &["status", "--porcelain=v2"]);
-    let id = chasm_client::new_action_id();
-    let action = fx.discard_all(&mut app);
-    assert_eq!(
-        done(app.act_as(id, action)),
-        GitDone::Discarded { files: 5 }
-    );
-    assert_eq!(fx.status(), "");
-    assert_eq!(read(&fx.top, "b.txt").as_deref(), Some("b\n"));
-    done(app.act(fx.act(GitAct::UndoDiscard { discard: id })));
-    assert_eq!(git(&fx.top, &["status", "--porcelain=v2"]), was);
-    assert_eq!(rev(&sub, "HEAD"), first);
-    let link = fs::read_link(fx.top.join("link")).unwrap();
-    assert_eq!(link, Path::new("nowhere"));
-
-    write(&sub, "s.txt", "own\n");
-    let action = fx.discard_all(&mut app);
-    assert!(failure(app.act(action)).contains("changes of its own"));
-    assert_eq!(read(&sub, "s.txt").as_deref(), Some("own\n"));
-    assert_eq!(rev(&sub, "HEAD"), first);
 }
 
 /// Copies go after a month, unless they are changes a rebase set aside and

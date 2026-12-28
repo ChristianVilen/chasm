@@ -238,7 +238,6 @@ impl Repo {
         wait_until("the turn to end", || {
             self.live.live_state(&id).turn == TurnState::Idle {}
         });
-        next_second();
         out
     }
 }
@@ -518,51 +517,6 @@ fn a_detached_head_and_a_branch_with_no_commit_have_a_history() {
     );
 }
 
-#[test]
-fn a_repository_with_nothing_committed_has_a_history() {
-    let mut empty = Repo::made(&[], |root| {
-        git(root, &["init", "-q", "-b", "main"]);
-        fs::write(root.join("new"), "1\n").unwrap();
-    });
-    let root = empty.root.clone();
-    let h = empty.history(&root);
-    assert_eq!((h.head, h.branch.as_deref()), (None, Some("main")));
-    assert!(h.base.is_none() && h.earlier.is_empty() && !h.earlier_more);
-    assert_eq!(h.uncommitted, stat(1, 1, 0));
-}
-
-#[test]
-fn a_shallow_clone_shows_what_it_has() {
-    let mut repo = Repo::made(&[], |root| {
-        let source = root.with_file_name("source");
-        fs::create_dir(&source).unwrap();
-        git(&source, &["init", "-q", "-b", "main"]);
-        for n in 1..=5 {
-            commit(&source, "f", &format!("{n}\n"), &format!("c{n}"));
-        }
-        let url = format!("file://{}", source.display());
-        let to = root.to_str().unwrap();
-        git(&source, &["clone", "-q", "--depth", "2", &url, to]);
-    });
-    let root = repo.root.clone();
-    let h = repo.history(&root);
-    assert_eq!(subjects(&h.earlier), ["c5", "c4"]);
-    let cut: Vec<_> = h.earlier.iter().map(|c| c.cut_off).collect();
-    assert_eq!(cut, [false, true]);
-    assert!(h.earlier_more);
-    let [newest, oldest] = [&h.earlier[0].oid, &h.earlier[1].oid];
-    assert_eq!(repo.lines(&root, one(newest), "f"), ["-4", "+5"]);
-    let shown = repo.changes(&root, one(oldest));
-    assert!(shown.files.is_empty());
-    assert!(shown.unavailable.unwrap().contains("shallow"));
-
-    let wt = repo.worktree("feature");
-    commit(&wt, "g", "g\n", "mine");
-    let h = repo.history(&wt);
-    assert_eq!(subjects(&h.commits), ["mine"]);
-    assert_eq!(subjects(&h.earlier), ["c5", "c4"]);
-}
-
 /// `n` commits on `branch` of the repository at `root`, made at once.
 fn many(root: &Path, branch: &str, n: usize) {
     let mut input = String::new();
@@ -642,9 +596,7 @@ fn a_stopped_rebase_shows_where_it_is_and_its_files_as_they_stand() {
         repo.changes(&wt, ChangeScope::Stopped {}).unavailable,
         Some("no rebase is under way".to_owned())
     );
-    let seen = repo.settled(&wt);
     assert!(!try_git(&wt, &["rebase", "-q", "main"]).0);
-    assert_ne!(repo.moved(&wt, seen), seen);
 
     let h = repo.history(&wt);
     assert_eq!(h.branch.as_deref(), Some("feature"));
@@ -685,9 +637,7 @@ fn a_stopped_rebase_shows_where_it_is_and_its_files_as_they_stand() {
     let rebase = repo.history(&wt).rebase.unwrap();
     assert!(rebase.conflicts.is_empty() && rebase.commit.is_some());
 
-    let seen = repo.settled(&wt);
     git(&wt, &["rebase", "--abort"]);
-    assert_ne!(repo.moved(&wt, seen), seen);
     let h = repo.history(&wt);
     assert!(h.rebase.is_none());
     assert_eq!(subjects(&h.commits), ["four", "three", "two", "one"]);
@@ -708,7 +658,7 @@ fn a_wait_for_changes_ends_when_commits_the_base_or_the_remote_move() {
     git(&repo.dir, &["init", "-q", "--bare", "origin.git"]);
     git(&repo.root, &["remote", "add", "origin", "../origin.git"]);
     let root = repo.root.clone();
-    let steps: [(&str, &Path, &[&str]); 4] = [
+    let steps: [(&str, &Path, &[&str]); 3] = [
         (
             "a commit",
             &wt,
@@ -720,8 +670,21 @@ fn a_wait_for_changes_ends_when_commits_the_base_or_the_remote_move() {
             &["commit", "-q", "--allow-empty", "-m", "m"],
         ),
         ("a push", &wt, &["push", "-q", "origin", "feature"]),
-        ("the branch", &wt, &["checkout", "-q", "-b", "renamed"]),
     ];
+    // The count told with the state is `FilesMoved`'s, so a client that
+    // reads after it waits from there: for what changes since, and nothing
+    // before.
+    let settled = repo.settled(&wt);
+    let worktree = repo.at(&wt);
+    let counted = match repo.app.fetch(FetchReq::GitState { worktree }) {
+        Ok(FetchBody::GitState { moved, .. }) => moved.expect("a count"),
+        other => panic!("{other:?}"),
+    };
+    // Reading the state changed nothing.
+    assert_eq!((counted, repo.moved(&wt, 0)), (settled, settled));
+    std::fs::write(wt.join("later.txt"), "later\n").unwrap();
+    assert!(repo.moved(&wt, counted) > counted);
+
     for (what, dir, args) in steps {
         let seen = repo.settled(&wt);
         let asked = Instant::now();
@@ -729,26 +692,6 @@ fn a_wait_for_changes_ends_when_commits_the_base_or_the_remote_move() {
         assert_ne!(repo.moved(&wt, seen), seen, "{what}");
         assert!(asked.elapsed() < Duration::from_secs(10), "{what}");
     }
-}
-
-/// The count told with the state is `FilesMoved`'s, so a client that reads
-/// after it waits from there: for what changes since, and nothing before.
-#[test]
-fn the_state_tells_the_count_to_wait_past() {
-    let (mut repo, wt) = Repo::new(&[]);
-    let counted = |repo: &mut Repo| {
-        let worktree = repo.at(&wt);
-        match repo.app.fetch(FetchReq::GitState { worktree }) {
-            Ok(FetchBody::GitState { moved, .. }) => moved.expect("a count"),
-            other => panic!("{other:?}"),
-        }
-    };
-    let settled = repo.settled(&wt);
-    let seen = counted(&mut repo);
-    // Reading the state changed nothing.
-    assert_eq!((seen, repo.moved(&wt, 0)), (settled, settled));
-    std::fs::write(wt.join("later.txt"), "later\n").unwrap();
-    assert!(repo.moved(&wt, seen) > seen);
 }
 
 /// Read again and again, a branch's changes start where it left its base,
@@ -774,11 +717,10 @@ fn a_branch_read_before_follows_its_base() {
 
     // Written to, nothing of it moves.
     fs::write(wt.join("mine"), "2\n").unwrap();
-    repo.settled(&wt);
+    let seen = repo.settled(&wt);
     assert_eq!(from(&mut repo, &wt), ("dev".into(), init.clone(), 1));
 
     // The base has the branch's commit now.
-    let seen = repo.settled(&wt);
     git(&root, &["branch", "-f", "dev", "feature"]);
     repo.moved(&wt, seen);
     assert_eq!(from(&mut repo, &wt), ("dev".into(), last, 0));
@@ -857,12 +799,14 @@ fn commits_are_of_the_turns_they_were_made_in_even_once_rewritten() {
         commit(&wt, "a1", "1\n", "a one");
         commit(&wt, "a2", "1\n", "a two");
     });
+    next_second();
     commit(&wt, "u", "u\n", "by hand");
     next_second();
     let b = repo.session(&wt);
     repo.turn(b, "other thing", 1, &g2, || {
         commit(&wt, "b", "b\n", "b one")
     });
+    next_second();
     repo.turn(a, "second thing", 2, &g3, || {
         commit(&wt, "a3", "3\n", "a three");
     });

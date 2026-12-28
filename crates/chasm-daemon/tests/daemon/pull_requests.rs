@@ -25,14 +25,14 @@ echo "$@" >> "$DIR/calls"
 cat "$DIR/answer"
 "#;
 
-/// chasmd's pull request schedule runs faster: a push is read after 0.3s
-/// rather than 5s, pending checks every 1.8s rather than 30s. Refs
+/// chasmd's pull request schedule runs faster: a push is read after 0.1s
+/// rather than 5s, pending checks every 0.6s rather than 30s. Refs
 /// are still probed only every 20s, longer than the tests wait.
-const PR_UNIT: (&str, &str) = ("CHASM_TEST_PR_UNIT_MS", "60");
+const PR_UNIT: (&str, &str) = ("CHASM_TEST_PR_UNIT_MS", "20");
 
 /// Longer than the scaled focus probe: refs not read for this long are
 /// read when a window becomes active.
-const PAST_FOCUS_PROBE: Duration = Duration::from_millis(400);
+const PAST_FOCUS_PROBE: Duration = Duration::from_millis(140);
 
 fn answer(dir: &Path, number: u64, state: &str, draft: bool, checks: &str) {
     let json = format!(
@@ -422,7 +422,7 @@ fn merged_removal(fail_hook: bool, busy: bool) {
         &[
             (GH_BIN_ENV, gh),
             PR_UNIT,
-            ("CHASM_TEST_MERGE_REMOVAL_UNIT_MS", "100"),
+            ("CHASM_TEST_MERGE_REMOVAL_UNIT_MS", "30"),
         ],
         "worktree:\n  remove_on_merge: [repo]\n",
     );
@@ -490,7 +490,7 @@ fn merged_removal(fail_hook: bool, busy: bool) {
     });
     // Past its grace and quiet windows, shown, it stays. Once is enough.
     if !fail_hook && !busy {
-        std::thread::sleep(Duration::from_millis(1500));
+        std::thread::sleep(Duration::from_millis(500));
         assert!(wt.exists(), "removed while shown");
     }
 

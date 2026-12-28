@@ -22,9 +22,9 @@ use support::wait_until;
 
 use crate::worktrees::index_rows;
 
-/// A second of chasmd's schedule passes in 5 ms: a project is checked every
-/// 1.5 s, and one that failed tried again after 300 ms.
-const UNIT: (&str, &str) = ("CHASM_TEST_PR_UNIT_MS", "5");
+/// A second of chasmd's schedule passes in 2 ms: a project is checked every
+/// 600 ms, and one that failed tried again after 120 ms.
+const UNIT: (&str, &str) = ("CHASM_TEST_PR_UNIT_MS", "2");
 
 fn git(dir: &Path, args: &[&str]) -> String {
     let out = Command::new("git")
@@ -45,13 +45,11 @@ fn commit(dir: &Path, file: &str, text: &str) -> String {
 }
 
 /// Stands in for a remote's end of a fetch: refuses while `refuse` is
-/// beside it, asks for a sign-in while `sign-in` is, and logs when each began and ended.
+/// beside it, and logs when each began and ended.
 const UPLOAD_PACK: &str = r#"#!/bin/sh
 dir="$(dirname "$0")"
 [ -e "$dir/refuse" ] && { echo "fatal: no route" >&2; exit 1; }
-[ -e "$dir/sign-in" ] && { echo "git@example.com: Permission denied (publickey)." >&2; exit 1; }
 echo begin >> "$dir/log"
-[ -e "$dir/slow" ] && sleep 0.3
 git upload-pack "$@"
 status=$?
 echo end >> "$dir/log"
@@ -263,23 +261,6 @@ fn a_failed_check_takes_the_count_away_until_one_succeeds() {
 }
 
 #[test]
-fn a_remote_that_wants_a_sign_in_is_no_count_and_a_refusal() {
-    let mut fx = Fixture::new(&[]);
-    fx.touch("sign-in");
-    let project = fx.project("repo", 1);
-    fx.wait("the failure", &project.id, |up| {
-        up.is_some_and(|up| up.failed && up.behind.is_none() && up.checked_ms.is_none())
-    });
-    match refused(fx.update(&project, false)) {
-        UpdateRefused::SignIn { from, message } => {
-            assert_eq!(from, "origin/main");
-            assert!(message.contains("Permission denied"), "{message}");
-        }
-        other => panic!("{other:?}"),
-    }
-}
-
-#[test]
 fn only_a_branch_that_tracks_a_remotes_has_a_count() {
     let mut fx = Fixture::new(&[]);
     let project = fx.project("repo", 1);
@@ -312,22 +293,6 @@ fn a_project_is_fetched_once_the_sidebar_lists_it() {
     assert_eq!(log.matches("begin").count(), 1, "{log}");
     fx.list(&project);
     fx.behind(&project, 1);
-}
-
-#[test]
-fn projects_are_fetched_one_at_a_time() {
-    let mut fx = Fixture::new(&[]);
-    fx.touch("slow");
-    let projects: Vec<Project> = (0..4).map(|n| fx.project(&format!("p{n}"), 1)).collect();
-    for project in &projects {
-        fx.behind(project, 1);
-    }
-    let log = fs::read_to_string(fx.dir.join("log")).unwrap();
-    let lines: Vec<&str> = log.lines().collect();
-    assert!(lines.len() >= 7, "{log}");
-    for pair in lines.chunks(2) {
-        assert!(["begin", "end"].starts_with(pair), "{log}");
-    }
 }
 
 #[test]

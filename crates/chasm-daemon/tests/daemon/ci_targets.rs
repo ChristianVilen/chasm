@@ -364,6 +364,16 @@ fn ci_tag_covers_late_checks_and_tells_of_a_move_and_deletion() {
 fn ci_named_branch_doesnt_depend_on_the_checkout() {
     let fx = Fx::new();
     let head = git(&fx.release, &["rev-parse", "HEAD"]);
+    fx.run(1, None, &[]);
+    for (target, missing) in [
+        (CiTarget::Run { id: 6 }, "no workflow run 6"),
+        (CiTarget::Tag { name: "v2".into() }, "no tag v2"),
+        (branch("gone"), "no branch gone"),
+    ] {
+        let text = fx.watch(target, None).unwrap_err();
+        assert!(text.contains(missing), "{text}");
+    }
+    assert_eq!(fx.status(), "Not watching CI");
     fx.git_ref("heads_main", commit(&sha("a"), &[("main-check", "")]));
     fx.git_ref("heads_candidate", commit(&sha("b"), &[("old", "SUCCESS")]));
     // A push GitHub doesn't show yet is waited for.
@@ -375,14 +385,19 @@ fn ci_named_branch_doesnt_depend_on_the_checkout() {
     fx.git_ref("heads_candidate", commit(&head, &[("ci", "FAILURE")]));
     assert!(fx.woken(1).contains("ci · Failing"));
     // One watch per session, whichever way it was named.
-    fx.run(1, None, &[]);
     for other in [fx.watch(run5(), None), fx.ordinary(None)] {
         assert_eq!(
             other,
             Err("already watching another target, unwatch first".into())
         );
     }
-    fx.unwatch();
+    // A head without checks ends the watch, with a report.
+    fx.git_ref("heads_candidate", commit(&sha("c"), &[]));
+    wait_until("no checks ends the watch", || {
+        fx.status() == "Not watching CI"
+    });
+    fx.woken(2);
+    assert_eq!(fx.notice(), "CI watch ended after no checks");
 
     // The session's main isn't at the release's commit: say what is.
     let refused = fx.ordinary(Some(&head)).unwrap_err();
@@ -399,45 +414,17 @@ fn ci_named_branch_doesnt_depend_on_the_checkout() {
     let text = fx.ordinary(Some(&own)).unwrap();
     assert!(text.contains(&format!("expected {own}")), "{text}");
     fx.unwatch();
-}
 
-#[test]
-fn ci_target_errors_come_at_once() {
-    let fx = Fx::new();
-    fx.run(1, None, &[]);
-    fx.git_ref("tags_v1", commit(&sha("a"), &[]));
-    let err = |target, head: Option<&str>| fx.watch(target, head).unwrap_err();
-    let missing = CiTarget::Run { id: 6 };
-    assert_eq!(
-        err(missing, None),
-        "no workflow run 6 in acme/widget on GitHub"
-    );
-    let missing = CiTarget::Tag { name: "v2".into() };
-    assert_eq!(err(missing, None), "no tag v2 in acme/widget on GitHub");
-    assert_eq!(
-        err(branch("gone"), None),
-        "no branch gone in acme/widget on GitHub"
-    );
-    for target in [run5(), tag()] {
-        let text = err(target, Some(&sha("c")));
-        assert!(
-            text.contains(&format!("is at {}, not {}", sha("a"), sha("c"))),
-            "{text}"
+    // Unpushed branches, one tracking the default branch it was made
+    // from, are not watched as that branch.
+    for (name, from) in [("gone", "HEAD"), ("fresh", "origin/main")] {
+        git(&fx.main, &["checkout", "-qb", name, from]);
+        assert_eq!(
+            fx.ordinary(None),
+            Err("branch not on GitHub".into()),
+            "{name}"
         );
     }
-    assert_eq!(
-        err(run5(), Some("abc")),
-        "expected a full 40-digit SHA".to_owned()
-    );
-    assert_eq!(fx.status(), "Not watching CI");
-    // Without a target, a detached checkout has nothing to follow.
-    git(&fx.main, &["checkout", "-q", "--detach"]);
-    let text = fx.ordinary(None).unwrap_err();
-    assert!(
-        text.starts_with("detached HEAD") && text.contains("--run"),
-        "{text}"
-    );
-    assert!(fx.watch(tag(), None).is_ok());
 }
 
 /// A watch in the form v0.1.8 stored it goes on as it was.

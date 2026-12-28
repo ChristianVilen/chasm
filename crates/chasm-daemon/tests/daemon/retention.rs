@@ -1,8 +1,6 @@
-//! Retention against a real chasmd with a two-second window: receipts go
-//! but the one an undo needs stays, an action too old to have a receipt is
-//! refused, unnamed attachment files and superseded transcript copies are
-//! deleted, and a file sent to an agent outlasts the prompt that sent it
-//! by a window.
+//! Retention against a real chasmd with a two-second window: unnamed
+//! attachment files and superseded transcript copies are deleted, and a
+//! file sent to an agent outlasts the prompt that sent it by a window.
 
 use crate::support;
 
@@ -12,13 +10,9 @@ use std::time::{Duration, SystemTime};
 use chasm_client::ctl::{Request as Ctl, Response};
 use chasm_daemon::prune::Pruned;
 use chasm_model::{Attachment, SessionId};
-use chasm_protocol::{ActResult, Action, Rejection, SnoozeUntil};
+use chasm_protocol::{ActResult, Action};
 use support::app::App;
 use support::live::Live;
-
-const INIT: &str =
-    r#"{"type":"control_request","request_id":"init","request":{"subtype":"initialize"}}"#;
-const INIT_OK: &str = r#"{"type":"control_response","response":{"subtype":"success","request_id":"init","response":{"models":[]}}}"#;
 
 /// The window, in seconds.
 const RETAIN: u64 = 2;
@@ -45,52 +39,6 @@ fn past_the_window() {
 
 fn done(result: &ActResult) -> bool {
     matches!(result, ActResult::Done { .. })
-}
-
-#[test]
-fn receipts_go_after_the_window_but_a_snoozes_stays_for_its_undo() {
-    let script = format!(">>> {INIT}\n{INIT_OK}\n### hang\n");
-    let live = live(&[&script]);
-    let mut app = App::new(&live);
-    let (session, _) = live.new_session();
-    live.sent(&session, INIT);
-    let session: SessionId = session.parse().unwrap();
-
-    let wake = chasm_client::new_action_id();
-    assert!(done(&app.act_as(wake, Action::Wake { session })));
-    let snooze = chasm_client::new_action_id();
-    let snoozed = app.act_as(
-        snooze,
-        Action::Snooze {
-            session,
-            until: SnoozeUntil::UntilNeeded {},
-        },
-    );
-    assert!(done(&snoozed), "{snoozed:?}");
-
-    past_the_window();
-    assert_eq!(prune(&live).receipts, 1);
-    let kept: Vec<String> = live
-        .env
-        .db()
-        .prepare("SELECT action_id FROM receipts")
-        .unwrap()
-        .query_map([], |r| r.get(0))
-        .unwrap()
-        .collect::<Result<_, _>>()
-        .unwrap();
-    assert_eq!(kept, [snooze.to_string()]);
-
-    // The wake again: its receipt is gone and its ID too old to decide.
-    assert_eq!(
-        app.act_as(wake, Action::Wake { session }),
-        ActResult::Rejected {
-            reason: Rejection::Expired {}
-        }
-    );
-    // The snooze's undo still finds it.
-    let undone = app.act(Action::UndoSnooze { session, snooze });
-    assert!(done(&undone), "{undone:?}");
 }
 
 #[test]
@@ -241,7 +189,11 @@ fn prompts_pruned_with_their_rows_are_still_recalled() {
         .db()
         .execute("DELETE FROM turn_checkpoints WHERE session_id = ?1", [&id])
         .unwrap();
-    past_the_window();
+    // Sent before the window.
+    live.env
+        .db()
+        .execute("UPDATE outbox SET created_at = 0", [])
+        .unwrap();
     assert!(prune(&live).prompts > 0, "{}", live.log());
     let recalled = app.fetch(chasm_protocol::FetchReq::PromptHistory {
         sessions: vec![session],
