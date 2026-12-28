@@ -276,7 +276,7 @@ impl AppBreakdown {
         [
             (
                 "Window buffers",
-                "frames drawn for the screen",
+                "frames, larger on larger displays",
                 self.windows,
             ),
             ("GPU textures", "glyphs, images, effects", self.gpu),

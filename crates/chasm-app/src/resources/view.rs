@@ -963,7 +963,7 @@ fn app_parts(b: Option<super::AppBreakdown>, cx: &App) -> Div {
                 caption()
                     .debug_selector(|| "app-freed".to_owned())
                     .child(swatch(Fill::Empty))
-                    .child("Freed, still counted")
+                    .child("Freed, kept for reuse")
                     .child(figure(b.freed, style::muted()))
             })),
     )
@@ -1005,7 +1005,7 @@ fn app_parts(b: Option<super::AppBreakdown>, cx: &App) -> Div {
             }),
     )
     .child(note(if b.freed > 0 {
-        "macOS takes freed memory back when it runs short. Sizes are approximate."
+        "Chasm uses freed memory again before asking for more. Sizes are approximate."
     } else {
         "Sizes are approximate."
     }))
