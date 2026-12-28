@@ -179,7 +179,17 @@ fn a_running_terminal_moves_from_its_tab_beside_the_callers_chat() {
         }
     };
     counts_past(0);
-    let tabs = rows(&g);
+    // The output can be read before chasmd has attached to the run, which
+    // shows as starting until then.
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+    let tabs = loop {
+        let tabs = rows(&g);
+        if tabs[1]["state"] == "running" {
+            break tabs;
+        }
+        assert!(std::time::Instant::now() < deadline, "{tabs:?}");
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    };
     assert_ne!(tabs[0]["window"], tabs[1]["window"]);
 
     let to_chat = ["pane", "move", terminal, "--side", "down", "--size", "30%"];
