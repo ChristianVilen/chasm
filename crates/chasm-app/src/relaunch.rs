@@ -697,11 +697,13 @@ mod tests {
             spawn(true).unwrap();
             return;
         }
-        let tmp = tempfile::tempdir().unwrap();
+        // Beside this binary, where a link will do: a copy takes hundreds
+        // of megabytes.
+        let tmp = tempfile::tempdir_in(exe.parent().unwrap()).unwrap();
         let dir = tmp.path().join("install");
         fs::create_dir(&dir).unwrap();
         let copy = dir.join("chasm-app");
-        fs::copy(exe, &copy).unwrap();
+        fs::hard_link(&exe, &copy).unwrap();
         let mut cmd = Command::new(&copy);
         cmd.env_clear()
             .env("CHASM_TEST_RELAUNCH_COPY", &copy)
@@ -710,7 +712,8 @@ mod tests {
         let output = cmd.env("CHASM_CHANNEL", "test-relaunch").output().unwrap();
         assert!(output.status.success(), "{output:?}");
         assert!(String::from_utf8_lossy(&output.stdout).contains("restarted"));
-        fs::copy(std::env::current_exe().unwrap(), &copy).unwrap();
+        fs::remove_file(&copy).unwrap();
+        fs::hard_link(&exe, &copy).unwrap();
         let output = cmd
             .env_remove("CHASM_CHANNEL")
             .env("CHASM_TEST_LATE", "1")

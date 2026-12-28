@@ -154,11 +154,14 @@ mod tests {
             return;
         }
 
-        let tmp = tempfile::tempdir_in("/tmp").unwrap();
+        // Beside this binary, where a link will do: a copy takes hundreds
+        // of megabytes.
+        let this = std::env::current_exe().unwrap();
+        let tmp = tempfile::tempdir_in(this.parent().unwrap()).unwrap();
         let home = tmp.path();
         let run = |exe: &Path, control: bool| {
             fs::create_dir_all(exe.parent().unwrap()).unwrap();
-            fs::copy(std::env::current_exe().unwrap(), exe).unwrap();
+            fs::hard_link(&this, exe).unwrap();
             let mut command = std::process::Command::new(exe);
             command
                 .env_clear()

@@ -121,6 +121,11 @@ command = ["python3", "-I", "scripts/test-release-checks"]
 name = "flaky-tests"
 command = ["scripts/script-test", "python3", "-I", "scripts/test-flaky-tests"]
 
+# scripts/nextest's temporary directories, with a stand-in for cargo.
+[[check]]
+name = "nextest-tmp"
+command = ["scripts/script-test", "python3", "-B", "scripts/test-nextest"]
+
 # Tests only the packages this checkout changes; see scripts/test-changed.
 [[check]]
 name = "test"
@@ -184,6 +189,7 @@ checks = [
   "local-check-route",
   "merge-gate",
   "flaky-tests",
+  "nextest-tmp",
   "cargo-machete",
 ]
 

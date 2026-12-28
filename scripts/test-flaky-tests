@@ -140,7 +140,7 @@ class Keep(Case):
         report.parent.mkdir(parents=True, exist_ok=True)
         report.write_text("an earlier run's")
 
-        def run(cmd):
+        def run(cmd, env=None):
             self.assertEqual(cmd, ["cargo", "nextest", "run", "-p", "x"])
             if leaves:
                 shutil.copy(FIXTURES / f"{leaves}.xml", report)

@@ -26,6 +26,10 @@ binaries that the selected packages' tests spawn: the fixtures of
 named by its content, which the run gets in the fixture's variable, so the
 tests never start a binary left over from an older build.
 
+Each run's tests have a temporary directory of their own, TMPDIR, removed
+when the run ends: tests that are killed leave theirs in it. A run that is
+killed itself leaves it to the next run on the machine.
+
 On GitHub Actions each run's JUnit report, which the `ci` profile writes, is
 kept for scripts/flaky-tests, which a later step of the job runs.
 """
@@ -40,13 +44,18 @@ import shutil
 import signal
 import subprocess
 import sys
+import tempfile
 import time
 import tomllib
+from contextlib import contextmanager
 from pathlib import Path
 
 POLL_SECONDS = 0.5
 ROOT = Path(__file__).resolve().parent.parent
 FIXTURE_SCRIPT = "scripts/build-test-fixture"
+# Tests bind sockets below it, whose paths have to stay short.
+TMP_ROOT = Path("/tmp")
+TMP_PREFIX = "chasm-test-"
 FEATURES_PACKAGE = "chasm-check-features"
 
 # The options of `nextest run` that choose what is built, which the build
@@ -292,8 +301,6 @@ def main() -> int:
     if status != 0:
         return status
     if slots <= 0:
-        if not on_actions():
-            os.execvp("cargo", ["cargo", "nextest", "run", *args])
         return run_tests(args)
 
     status = run(["cargo", "nextest", "run", "--no-run", *build_args(args)])
@@ -312,12 +319,70 @@ def on_actions() -> bool:
 
 def run_tests(args: list[str]) -> int:
     """Runs the tests and, on GitHub Actions, keeps their JUnit report."""
-    if not on_actions():
-        return run(["cargo", "nextest", "run", *args])
-    keep_report(before=True)
-    status = run(["cargo", "nextest", "run", *args])
-    keep_report()
+    if on_actions():
+        keep_report(before=True)
+    with own_tmp() as tmp:
+        status = run(["cargo", "nextest", "run", *args], env={**os.environ, "TMPDIR": tmp})
+    if on_actions():
+        keep_report()
     return status
+
+
+@contextmanager
+def own_tmp():
+    """A temporary directory for one run, which holds a lock on it for as long
+    as it lives. Removes those of runs that no longer do."""
+    for left in TMP_ROOT.glob(f"{TMP_PREFIX}*"):
+        fd = lock_dir(left, wait=False)
+        if fd is not None:
+            remove_tree(left)
+            os.close(fd)
+    while True:
+        path = Path(tempfile.mkdtemp(prefix=TMP_PREFIX, dir=TMP_ROOT))
+        fd = lock_dir(path, wait=True)
+        # Another run may have taken it for a dead one's before the lock.
+        if fd is not None and path.exists():
+            break
+        if fd is not None:
+            os.close(fd)
+    try:
+        yield str(path)
+    finally:
+        remove_tree(path)
+        os.close(fd)
+
+
+def lock_dir(path: Path, wait: bool) -> int | None:
+    """Locks this user's directory `path`; None if it can't be."""
+    try:
+        fd = os.open(path, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    except OSError:
+        return None
+    try:
+        if os.fstat(fd).st_uid == os.getuid():
+            fcntl.flock(fd, fcntl.LOCK_EX | (0 if wait else fcntl.LOCK_NB))
+            return fd
+    except BlockingIOError:
+        pass
+    os.close(fd)
+    return None
+
+
+def remove_tree(path: Path) -> None:
+    """Removes `path` as far as it can. What a process that outlived its test
+    still writes there is left to a later run."""
+    shutil.rmtree(path, ignore_errors=True)
+    if path.exists():
+        # Tests make directories that can't be read or written.
+        try:
+            path.chmod(0o700)
+            for dir, names, _ in os.walk(path):
+                for name in names:
+                    if not (inner := Path(dir, name)).is_symlink():
+                        inner.chmod(0o700)
+        except OSError:
+            pass
+        shutil.rmtree(path, ignore_errors=True)
 
 
 def keep_report(before: bool = False) -> None:
@@ -419,7 +484,7 @@ def holder(path: Path) -> str:
     return f"{Path(cwd).name} ({pid})" if pid else "?"
 
 
-def run(cmd: list[str], capture: bool = False):
+def run(cmd: list[str], capture: bool = False, env: dict[str, str] | None = None):
     """Runs `cmd` to its end; a signal's death as the shell reports it, and
     with `capture`, the status and `cmd`'s standard output.
 
@@ -430,7 +495,7 @@ def run(cmd: list[str], capture: bool = False):
     caught = (signal.SIGINT, signal.SIGTERM, signal.SIGHUP)
     previous = [signal.signal(signum, lambda *_: None) for signum in caught]
     try:
-        done = subprocess.run(cmd, stdout=subprocess.PIPE if capture else None, text=True)
+        done = subprocess.run(cmd, stdout=subprocess.PIPE if capture else None, text=True, env=env)
     finally:
         for signum, handler in zip(caught, previous):
             signal.signal(signum, handler)

@@ -1,0 +1,89 @@
+#!/usr/bin/env python3
+"""Tests that runs of scripts/nextest leave no temporary directories, with a
+stand-in for cargo."""
+
+import os
+import signal
+import subprocess
+import sys
+import tempfile
+import time
+from pathlib import Path
+from unittest.mock import patch
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import nextest
+
+# Leaves files as a killed test does, one where nothing can be written, then
+# does as it is told.
+CARGO = """#!/bin/sh
+mkdir -p "$TMPDIR/.tmpleft/shut" && echo x > "$TMPDIR/.tmpleft/shut/file"
+chmod 0 "$TMPDIR/.tmpleft/shut"
+echo "$TMPDIR" > "$OUT"
+[ "$1 $2 $3" = "nextest run fail" ] && exit 100
+[ "$1 $2 $3" = "nextest run wait" ] && exec sleep 30
+exit 0
+"""
+RUN = """
+import sys
+sys.path.insert(0, sys.argv[1])
+import nextest
+from pathlib import Path
+nextest.TMP_ROOT = Path(sys.argv[2])
+sys.exit(nextest.run_tests(sys.argv[3:]))
+"""
+
+
+def main() -> None:
+    with tempfile.TemporaryDirectory() as work:
+        root, tools, out = Path(work, "tmp"), Path(work, "bin"), Path(work, "out")
+        root.mkdir()
+        tools.mkdir()
+        (tools / "cargo").write_text(CARGO)
+        (tools / "cargo").chmod(0o755)
+        env = {**os.environ, "PATH": f"{tools}:{os.environ['PATH']}", "OUT": str(out)}
+        env.pop("GITHUB_ACTIONS", None)
+
+        def start(what: str) -> subprocess.Popen:
+            out.unlink(missing_ok=True)
+            here = str(Path(__file__).resolve().parent)
+            run = subprocess.Popen([sys.executable, "-B", "-c", RUN, here, str(root), what],
+                                   env=env, start_new_session=True)
+            end = time.monotonic() + 20
+            while not (out.exists() and out.read_text()):
+                assert time.monotonic() < end, "the run never started"
+                time.sleep(0.02)
+            return run
+
+        def left() -> list[Path]:
+            return list(root.iterdir())
+
+        for what, status in (("pass", 0), ("fail", 100)):
+            assert start(what).wait(20) == status
+            assert not left(), (what, left())
+        for signum in (signal.SIGINT, signal.SIGTERM):
+            run = start("wait")
+            assert len(left()) == 1
+            os.killpg(run.pid, signum)
+            assert run.wait(20) == 128 + signum
+            assert not left(), (signum, left())
+
+        # A killed run's goes with the next run, a live one's never.
+        killed = start("wait")
+        os.killpg(killed.pid, signal.SIGKILL)
+        killed.wait(20)
+        dead = Path(out.read_text().strip())
+        assert left() == [dead]
+        live = start("wait")
+        mine = Path(out.read_text().strip())
+        assert left() == [mine]
+        with patch.object(nextest, "TMP_ROOT", root), nextest.own_tmp() as other:
+            assert sorted(left()) == sorted([mine, Path(other)])
+        assert left() == [mine]
+        os.killpg(live.pid, signal.SIGTERM)
+        live.wait(20)
+        assert not left()
+
+
+if __name__ == "__main__":
+    main()
