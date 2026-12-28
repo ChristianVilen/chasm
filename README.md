@@ -15,18 +15,17 @@ It's built to replace tmux without breaking muscle memory. There are prefix-base
 
 ## What it does
 
-- Runs Claude Code, Codex, Antigravity, Pi, and OpenCode in the same native chat UI, with session rewind (including files), fork, `/side` chats, cross-harness handoff, and image markup.
-- Ships a GPU-accelerated terminal (`alacritty_terminal`) alongside agent chats in tabs, splits, and popups, with each worktree keeping its own layout.
-- Keyboard-first! tmux-style prefix keys, direct shortcuts, numbered sidebar jumps, and a command palette. No mouse required.
-- Stores session transcripts in SQLite (including sessions from external CLIs) and starts each harness on demand, so chats stay visible and searchable without keeping idle agent processes running in memory.
-- Keeps every agent and terminal running inside per-process shims under `chasmd`, so closing the window or restarting the daemon never interrupts active work.
-- Reads `.chasm.yaml` project settings and handles PR checkouts, serialized rebases, merges, cleanup, and 30-day worktree snapshots.
-- Shows your projects and worktrees in a sidebar, notifies you when an agent finishes or needs input, and includes a diff panel (branch, commit, turn and uncommitted diffs) with inline review comments (yours and a GitHub pull request's), discard, rebase, merge and push.
-- Opens localhost browser previews in a split beside your chat, where you can annotate regions directly for the agent or let the agent inspect and drive the page.
-- Gives each worktree its own iOS Simulator beside the chat (macOS), where agents build and try your app and you can step in.
-- Runs agents and terminals on Linux servers over SSH, where they keep working while your computer sleeps.
-- Isolates work and personal accounts into separate profiles, each with its own harness config directories, credentials, project roots, sidebar, and live usage meters.
-- Scriptable like tmux via the `chasm` CLI: automate worktrees, tabs, splits, terminals, and browser previews, and let agents start workers, message each other, and watch CI.
+- **One chat UI for five harnesses:** Claude Code, Codex, Antigravity, Pi, and OpenCode, with file-aware rewind, fork, `/side` chats, cross-harness handoff, and image markup.
+- **Built-in GPU terminal multiplexer:** tabs, nested splits, floating popups, and per-worktree layouts alongside your chats.
+- **Keyboard-first:** tmux-style prefix keys, direct shortcuts, window switcher, file/text search, and command palette.
+- **Persistent sessions, on-demand harnesses:** active agents and terminals survive closing the window, restarts, and updates; transcripts stay searchable while idle harnesses use no RAM.
+- **Worktrees and Git:** parallel branches, PR checkouts, `.chasm.yaml` hooks, GitHub issues/PRs in the sidebar, serialized rebases and merges, and 30-day snapshots.
+- **Diffs and PR review:** inspect branch, commit, or turn diffs beside your chat, send inline and GitHub PR review comments to an agent, and merge or push in place.
+- **Browser previews and iOS Simulators:** local or remote web previews with region annotations, plus per-worktree iOS Simulators (macOS) with view inspection and recorded replay.
+- **Multi-agent, automations, and watches:** dispatch worker agents with auto-reports, run scheduled automations in their own worktrees, and watch issues, pages, or CI in the background.
+- **Remote Linux servers over SSH:** keep agents and terminals working while your computer sleeps, sync changes back into local worktrees, and preview server ports.
+- **Profiles, usage, and custom status bar:** isolated work/personal accounts, live plan pace and cost breakdowns, custom status bar widgets, and 100+ themes.
+- **Scriptable like tmux:** automate worktrees, layouts, terminals, previews, devices, and agents via the `chasm` CLI.
 
 ## Install
 
