@@ -17,21 +17,25 @@ When an agent starts or uses a device, the pane opens beside the chat once if no
 
 ## Let the agent try it, and step in
 
-Agents use `chasm device` to build, install, launch, tap, type, scroll, take screenshots, and read logs and crashes (`chasm device --help` works in your terminal too). For example, ask: “Run the app on this worktree's device. Filter the list to huts open in winter, check that the count matches and leave the filter on for me.” When an agent finishes, it leaves the app open for you to try. The phone button under its reply replays how it left the app.
+Agents build, install and launch your app, use it by touch and keyboard, and read its logs and crashes. Ask in your own words:
 
-Click, drag, scroll, pinch (`Option`-drag), type, paste (`⌘V`), and copy text (`⌘C` / `⌘X`) directly on the screen. The toolbar and **⋯** menu hold hardware buttons (**Home**, **Side button**, volume), **Show or hide keyboard**, **Rotate**, **Add screenshot to chat**, and **Copy screenshot**.
+- “Run the app on this worktree's device. Filter the list to huts open in winter, check that the count matches and leave the filter on for me.”
+- “Check the settings screen in dark mode with the largest text, then with location denied.”
+- “Sign in through Safari, drag Birch to the top of the list, and attach a photo from `fixtures/` to it.”
 
-The **⋯** menu also sets the device up:
+They can drag sliders, rows and cards, double-tap and zoom, fill in a web sign-in, and pick from the photo picker or share sheet. They can also set the appearance, text size, location and permissions, add photos and videos, and find the data your app saved. When a build fails, they get the compiler's and linker's errors with their notes.
 
-- **Relaunch app** launches the app that Chasm launched last on the device again, with the same arguments, whatever is in front.
-- **Open link…** opens a URL, also one of your app's own scheme. The field is filled in from the clipboard if that holds a link, and otherwise with the last one you opened.
-- **Appearance** switches between light and dark, and changes the text size. **Clear location** and **Back to defaults** appear when a location is set or something differs from a new device.
+The notification permission can't be set ahead: the agent answers iOS's question when your app asks. Where part of a web page or system sheet can't be located by name, the agent has to tap by position from a screenshot.
 
-Drop photos and videos on the pane to add them to the device's Photos library.
+When an agent finishes, it leaves the app open for you to try. The phone button under its reply replays how it left the app. The commands agents use work in your terminal too: see `chasm device --help`.
 
-Relaunching and opening a link take control as a click does. Changing the appearance or adding photos leaves an agent at its work.
+Click, drag, scroll, pinch (`Option`-drag), type, paste (`⌘V`), and copy text (`⌘C` / `⌘X`) directly on the screen. Drop photos and videos on it to add them to the device's Photos library. The toolbar and **⋯** menu hold hardware buttons (**Home**, **Side button**, volume), **Show or hide keyboard**, **Rotate**, **Add screenshot to chat**, and **Copy screenshot**. The menu also has:
 
-A border around the frame and the strip below show who has control and what the agent is doing. Clicking the screen takes control and stops the agent's current action. Agents can still read the screen and logs while waiting; if one asks for control, choose **Hand over** or **Not now**. Click **Hand back** or press `⇧Esc` to return control (`⇧Esc` also focuses the chat; clicking the chat keeps control). Control returns 30 seconds after you hide the pane or switch away.
+- **Relaunch app**: starts the app last launched through Chasm again, with the same arguments.
+- **Open link…**: opens a web address or a link of your app's own scheme. A link on your clipboard is filled in.
+- **Appearance**: light or dark, and the text size. **Clear location** and **Back to defaults** appear when there is something to undo, also what an agent set.
+
+A border around the frame and the strip below show who has control and what the agent is doing. Clicking the screen, relaunching the app or opening a link takes control and stops the agent's current action; changing the appearance or adding photos doesn't. Agents can still read the screen and logs while waiting; if one asks for control, choose **Hand over** or **Not now**. Click **Hand back** or press `⇧Esc` to return control (`⇧Esc` also focuses the chat; clicking the chat keeps control). Control returns 30 seconds after you hide the pane or switch away.
 
 ## Inspect elements and send notes
 
@@ -52,9 +56,10 @@ Chasm records each run locally on your Mac: video, actions, errors, crashes, and
 Click the clock button (or run **Look back on device**) to open the timeline, or click **See what happened** after a crash.
 
 - Drag the track to scrub, and scroll or pinch to zoom. Press `Space` to play, `←` / `→` for frames, `⇧←` / `⇧→` for actions, and `Esc` or **Back to live** to return.
-- Toggle the log button for synced logs, which also show requests that couldn't connect; click any line to jump there.
+- Toggle the log button for synced logs; click any line to jump there. Requests that failed to connect are listed, such as “Connection refused: http://localhost:8080/items”. Requests that got an error status like 500 show up only if your app logs them.
 - Click **Add to message** to attach the frame, nearby actions, and logs to your draft, or **Show turn** / **Changes** to open the agent turn and diff.
-- Open the video button to replay past runs, delete one, or **Save this one to Downloads** as an MP4 (kept up to 20 runs or 14 days per device, 10 GB total).
+- Click the scissors button (**Clip**) to save a part as an MP4. It starts with the agent's turn at the playhead, or else the 10 seconds around it; drag the two handles to change that, then click **Save to Downloads**. **Show taps** draws in the touches and says below the picture what was done. **Skip waiting** shortens stretches where nothing moves and nothing is done. Both are on to begin with.
+- Open the video button to replay past runs, delete one, or **Save this one to Downloads** whole (kept up to 20 runs or 14 days per device, 10 GB total).
 
 ## Memory, lifecycle, and project settings
 
