@@ -4,6 +4,8 @@
 //!
 //! The copies are in a private temporary directory, each under its own
 //! name in a folder of its own, until Chasm quits or they are too many.
+//! The app holds a lock in that directory, so that a later one can tell and
+//! remove what one that crashed left ([`sweep`]).
 //! What reads local files then shows them; menus and titles name the file
 //! on the server ([`ServerFiles::origin`]).
 
@@ -29,6 +31,11 @@ use crate::remote_ports::Forwards;
 const RECHECK: Duration = Duration::from_secs(5);
 /// How many bytes of copies are kept.
 const KEPT_BYTES: u64 = 256 << 20;
+
+/// What the names of the directories with copies start with.
+const PREFIX: &str = "chasm-files-";
+/// The file in one that its app keeps locked.
+const LOCK: &str = "lock";
 
 /// How much of a file is wanted.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -110,10 +117,53 @@ pub enum Shown {
     Ready(PathBuf),
 }
 
+/// The directory with this app's copies, deleted with this.
+struct Copies {
+    /// Dropped first, as Windows deletes no open file.
+    _lock: File,
+    dir: TempDir,
+}
+
+impl Copies {
+    fn new_in(parent: &Path) -> std::io::Result<Self> {
+        let dir = tempfile::Builder::new().prefix(PREFIX).tempdir_in(parent)?;
+        // Another app takes one with an unlocked lock for a dead one's, so
+        // the lock gets its name once it is held.
+        let new = dir.path().join("lock.new");
+        let lock = File::create(&new)?;
+        lock.try_lock()?;
+        std::fs::rename(&new, dir.path().join(LOCK))?;
+        Ok(Self { _lock: lock, dir })
+    }
+}
+
+/// Removes the copies in `parent` that apps left which no longer run, as
+/// after a crash. One without a lock may be a running older app's.
+fn sweep(parent: &Path) {
+    let Ok(entries) = std::fs::read_dir(parent) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        if !(entry.file_name().to_str()).is_some_and(|name| name.starts_with(PREFIX)) {
+            continue;
+        }
+        let lock = File::options().write(true).open(entry.path().join(LOCK));
+        if lock.is_ok_and(|lock| lock.try_lock().is_ok()) {
+            let _ = std::fs::remove_dir_all(entry.path());
+        }
+    }
+}
+
+/// Removes what apps that no longer run left, in the background.
+pub fn init(cx: &App) {
+    cx.background_spawn(async { sweep(&std::env::temp_dir()) })
+        .detach();
+}
+
 /// The copies; it notifies when a preview arrives, changes or fails.
 #[derive(Default)]
 pub struct ServerFiles {
-    dir: Option<TempDir>,
+    dir: Option<Copies>,
     kept: Vec<Kept>,
     previews: HashMap<(HostId, String), Preview>,
 }
@@ -370,10 +420,10 @@ impl ServerFiles {
     /// its own it is in.
     fn place(&mut self, path: &str) -> Result<(TempDir, PathBuf), Failure> {
         if self.dir.is_none() {
-            let dir = tempfile::Builder::new().prefix("chasm-files-").tempdir();
-            self.dir = Some(dir.map_err(|e| unwritten(&e))?);
+            let copies = Copies::new_in(&std::env::temp_dir());
+            self.dir = Some(copies.map_err(|e| unwritten(&e))?);
         }
-        let dir = self.dir.as_ref().expect("just made").path();
+        let dir = self.dir.as_ref().expect("just made").dir.path();
         let folder = tempfile::tempdir_in(dir).map_err(|e| unwritten(&e))?;
         // Windows takes the others for separators, or for a drive's.
         let name = path.rsplit(['/', '\\', ':']).next();
@@ -612,6 +662,30 @@ mod tests {
         }
     }
 
+    #[test]
+    fn only_the_copies_of_apps_that_ended_are_swept() {
+        let parent = tempfile::tempdir().unwrap();
+        let running = Copies::new_in(parent.path()).unwrap();
+        let crashed = Copies::new_in(parent.path()).unwrap();
+        std::fs::write(crashed.dir.path().join("a.txt"), "a").unwrap();
+        let Copies { _lock, dir } = crashed;
+        let crashed = dir.keep();
+        drop(_lock);
+        // One of an older app, which may still run.
+        let older = parent.path().join("chasm-files-older");
+        std::fs::create_dir(&older).unwrap();
+        let other = parent.path().join("other");
+        std::fs::create_dir(&other).unwrap();
+        std::fs::write(other.join(LOCK), "").unwrap();
+
+        sweep(parent.path());
+        assert!(!crashed.exists());
+        assert!(running.dir.path().exists() && older.exists() && other.exists());
+        let path = running.dir.path().to_owned();
+        drop(running);
+        assert!(!path.exists());
+    }
+
     #[gpui::test]
     fn a_file_is_read_again_only_once_it_changed(cx: &mut TestAppContext) {
         let (it, cx) = fixture(cx);
@@ -637,6 +711,17 @@ mod tests {
         let start = it.fetch("/srv/app/a b.md", Want::Start(2), cx).unwrap();
         assert_eq!(std::fs::read(&start.path).unwrap(), b"tw");
         assert_eq!(start.facts.size, 3);
+    }
+
+    #[gpui::test]
+    fn no_copies_stay_once_the_app_quits(cx: &mut TestAppContext) {
+        let (it, cx) = fixture(cx);
+        it.server.serve("/srv/a", b"a", 1);
+        let copy = it.fetch("/srv/a", Want::Whole, cx).unwrap().path;
+        let dir = copy.parent().and_then(Path::parent).unwrap();
+        assert!(copy.exists() && dir.join(LOCK).exists());
+        cx.quit();
+        assert!(!dir.exists());
     }
 
     #[gpui::test]

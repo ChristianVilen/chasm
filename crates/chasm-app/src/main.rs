@@ -271,6 +271,7 @@ fn run_shell(links: Vec<String>) -> Result<()> {
         chat::attachments::init(paths.clone(), cx);
         let registry = hosts::HostRegistry::init(paths.clone(), cx);
         remote_launch::RemoteLaunchCoordinator::init(registry, cx);
+        server_files::init(cx);
         kept::init(&paths.data_dir, cx);
         updates::Updates::init(&paths.data_dir, cx);
         relaunch::Relaunch::init(relaunch::Setup::for_process(&paths.data_dir), cx);
