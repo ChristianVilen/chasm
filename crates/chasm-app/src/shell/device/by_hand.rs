@@ -19,7 +19,7 @@ use gpui::{
     Task, Window,
 };
 
-use super::inspect::ask;
+use super::inspect::{NoAnswer, ask};
 use super::phase::Phase;
 use super::{DeviceEvent, DevicePane};
 use crate::style;
@@ -200,6 +200,17 @@ impl Dropped {
         counted(self.photos.len(), self.videos.len())
     }
 
+    /// What to do where it isn't known which were added.
+    fn may_be_in(&self) -> String {
+        match self.photos.len() + self.videos.len() {
+            1 => "Look in Photos before you add it again: it may be there".to_owned(),
+            _ => format!(
+                "Look in Photos before you add them again: some of the {} may be there",
+                self.what()
+            ),
+        }
+    }
+
     /// What dropping them does.
     pub fn offers(&self) -> String {
         match self.is_empty() {
@@ -261,13 +272,14 @@ fn short_name(name: &str, most: usize) -> String {
 }
 
 /// What came of `dropped`, of which those named in `left` weren't added, and
-/// `why` if that is known. Those in `unread` couldn't be read, and aren't
-/// among them.
+/// `why` if that is known, or whether the device `closed`. Those in `unread`
+/// couldn't be read, and aren't among them.
 fn outcome(
     dropped: &Dropped,
     left: &[String],
     unread: &[String],
     why: Option<SharedString>,
+    closed: bool,
 ) -> Told {
     let mut left_by_name = left.to_vec();
     let mut came = |files: &[PathBuf]| {
@@ -309,7 +321,13 @@ fn outcome(
             all
         }
     };
-    let left = why.or_else(|| of_each(left, "couldn't be added", "couldn't be added"));
+    let left = why.or_else(|| {
+        let left = of_each(left, "couldn't be added", "couldn't be added")?;
+        Some(match closed {
+            true => format!("{left}: the device closed"),
+            false => left,
+        })
+    });
     let unread = of_each(unread, "couldn't be read", "couldn't be read");
     let others = of_each(
         &dropped.others,
@@ -324,6 +342,14 @@ fn outcome(
         says: all.join(". ").into(),
         shorter,
         failed,
+    }
+}
+
+/// Whether photos may have been added, and which isn't known.
+fn may_be_added(answer: &Answer) -> bool {
+    match answer {
+        Ok(report) => report.outcome == DeviceOutcome::Unsure && report.left_out.is_empty(),
+        Err(why) => matches!(why, NoAnswer::Lost(_)),
     }
 }
 
@@ -403,7 +429,7 @@ fn to_set(setting: DeviceSetting) -> DeviceVerb {
     }
 }
 
-type Answer = Result<Box<DeviceReport>, String>;
+type Answer = Result<Box<DeviceReport>, NoAnswer>;
 
 impl DevicePane {
     /// Has chasmd do each of `verbs` as the user's own doing, whatever becomes
@@ -817,7 +843,7 @@ impl DevicePane {
         self.by_hand.refused = Notice::default();
         let dropped = Dropped::of(files.paths());
         if dropped.is_empty() {
-            return self.say_by_hand(outcome(&dropped, &[], &[], None), cx);
+            return self.say_by_hand(outcome(&dropped, &[], &[], None, false), cx);
         }
         let id = self.begin_doing(format!("Adding {} to Photos…", dropped.what()), cx);
         // Those before it, and one of an agent's, may have to end first.
@@ -833,7 +859,9 @@ impl DevicePane {
                 Ok(dir) => dir,
                 Err(e) => {
                     return (
-                        Some(Err(format!("no room for the copies: {e}"))),
+                        Some(Err(NoAnswer::Refused(format!(
+                            "no room for the copies: {e}"
+                        )))),
                         Vec::new(),
                     );
                 }
@@ -843,6 +871,11 @@ impl DevicePane {
                 let verb = to_set(DeviceSetting::AddPhotos { files });
                 ask(&paths, worktree, true, verb, patience)
             });
+            if let Some(Err(NoAnswer::Lost(_))) = answer {
+                // What chasmd began goes on, and reads them. They are
+                // removed later ([`remove_old_copies`]).
+                let _ = dir.keep();
+            }
             (answer, unread)
         });
         cx.spawn(async move |this, cx| {
@@ -874,7 +907,17 @@ impl DevicePane {
             }
         }
         let what = format!("{} couldn't be added to Photos", dropped.what());
+        if (answer.as_ref()).is_some_and(may_be_added) {
+            let may_be = Some(dropped.may_be_in().into());
+            let none = Dropped::default();
+            let others = std::mem::take(&mut dropped.others);
+            let mut told = outcome(&Dropped { others, ..none }, &[], &unread, may_be, false);
+            (told.shorter).push("Look in Photos before adding again".into());
+            return told;
+        }
         let why = (answer.as_ref()).and_then(|answer| self.why_not(answer, &what));
+        let closed =
+            matches!(&answer, Some(Ok(report)) if report.outcome == DeviceOutcome::NoDevice);
         let mut left = match answer {
             Some(Ok(report)) => report.left_out,
             _ => Vec::new(),
@@ -883,7 +926,7 @@ impl DevicePane {
             let files = dropped.photos.iter().chain(&dropped.videos);
             left = files.map(|file| name(file)).collect();
         }
-        outcome(&dropped, &left, &unread, why)
+        outcome(&dropped, &left, &unread, why, closed)
     }
 }
 
@@ -927,7 +970,7 @@ mod tests {
     fn what_did_not_come_in_is_named() {
         let told = |names: &[&str], left: &[&str]| {
             let left: Vec<_> = left.iter().map(|l| (*l).to_owned()).collect();
-            let told = outcome(&dropped(names), &left, &[], None);
+            let told = outcome(&dropped(names), &left, &[], None, false);
             (told.says.to_string(), told.failed)
         };
         let added = "Added 2 photos to Photos".to_owned();

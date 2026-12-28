@@ -43,6 +43,8 @@ const LIMIT: Duration = Duration::from_secs(300);
 /// How long a look may be held up by what the device is set to.
 const READS: Duration = Duration::from_secs(5);
 const POLL: Duration = Duration::from_millis(50);
+/// How long iOS may take to renew a photo library, which a busy Mac draws out.
+const RENEWS: Duration = Duration::from_secs(180);
 
 pub(crate) struct Simctl {
     set: PathBuf,
@@ -123,12 +125,22 @@ impl Simctl {
     /// Whether a `simctl` waits for a copy of a simulator in the set, which
     /// an earlier chasmd may have started.
     fn is_asked_to_copy(&self) -> io::Result<bool> {
+        self.is_asked(&["clone"])
+    }
+
+    /// Whether a `simctl` for the set runs whose arguments begin with
+    /// `command`, whoever started it.
+    fn is_asked(&self, command: &[&str]) -> io::Result<bool> {
         let mut args = chasm_run::sample::ArgsReader::new()?;
         let all = chasm_run::sample::processes()?;
         Ok((all.iter())
             .filter(|p| !p.zombie && p.name == "simctl")
             .filter_map(|p| args.args(p.pid))
-            .any(|args| copies_in(&args, &self.set)))
+            .any(|args| asks(&args, &self.set, command)))
+    }
+
+    fn library(&self, udid: &str) -> PathBuf {
+        (self.device(udid)).join("data/Media/PhotoData/Photos.sqlite")
     }
 
     fn listed_apps(&self, udid: &str) -> Result<BTreeMap<String, App>, SimError> {
@@ -510,11 +522,12 @@ fn booted_by(args: &[String]) -> Option<String> {
     Some(data.parent()?.file_name()?.to_str()?.to_owned())
 }
 
-/// Whether a `simctl` started with `args` copies a simulator in `set`.
-fn copies_in(args: &[String], set: &Path) -> bool {
+/// Whether a `simctl` started with `args` is to do `command` in `set`.
+fn asks(args: &[String], set: &Path, command: &[&str]) -> bool {
     let after = args.iter().skip_while(|a| *a != "--set").skip(1);
     let mut after = after.map(String::as_str);
-    after.next().is_some_and(|s| Path::new(s) == set) && after.next() == Some("clone")
+    after.next().is_some_and(|s| Path::new(s) == set)
+        && command.iter().all(|word| after.next() == Some(word))
 }
 
 /// The booted simulators by their ID, with their `launchd_sim`.
@@ -810,6 +823,44 @@ impl Simulators for Simctl {
         Ok(())
     }
 
+    fn renew_photos(&self, udid: &str, watch: &dyn Watch) -> Result<(), SimError> {
+        let library = self.library(udid);
+        if awaits_scan(&library) {
+            return Ok(());
+        }
+        // Its own services don't touch the library, and a photo would stay.
+        self.run("open Photos", ["launch", udid, "com.apple.mobileslideshow"])?;
+        let end = Instant::now() + RENEWS;
+        let mut scanned_since = None;
+        while !awaits_scan(&library) {
+            // While it is renewed, it says so for a moment too.
+            let since = scanned(&library).map(|_| *scanned_since.get_or_insert_with(Instant::now));
+            if since.is_some_and(|since| since.elapsed() > Duration::from_secs(5)) {
+                break;
+            }
+            if watch.stopped() {
+                return Err(SimError::Stopped);
+            }
+            if Instant::now() >= end {
+                return Err(SimError::TimedOut("renew its photo library"));
+            }
+            std::thread::sleep(POLL);
+        }
+        Ok(())
+    }
+
+    fn settle_photos(&self, udid: &str) -> Result<(), SimError> {
+        let library = self.library(udid);
+        if !awaits_scan(&library) {
+            return Ok(());
+        }
+        let flags = OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NO_MUTEX;
+        let db = Connection::open_with_flags(library, flags).map_err(failed)?;
+        db.busy_timeout(Duration::from_secs(2)).map_err(failed)?;
+        let update = "UPDATE ZGLOBALKEYVALUE SET ZINTEGERVALUE = 1 WHERE ZKEY = ?1";
+        db.execute(update, [SCANNED]).map(drop).map_err(failed)
+    }
+
     fn containment(&self, udid: &str) -> Result<Containment, SimError> {
         let home = fs::canonicalize(self.device(udid)).map_err(failed)?;
         // The disk first: what is installed meanwhile is then listed.
@@ -1065,9 +1116,12 @@ impl Simulators for Simctl {
         })
     }
 
+    fn is_adding(&self, udid: &str) -> bool {
+        self.is_asked(&["addmedia", udid]).unwrap_or(false)
+    }
+
     fn photos(&self, udid: &str, names: &[String]) -> Option<Vec<u64>> {
-        let library = self.device(udid).join("data/Media/PhotoData/Photos.sqlite");
-        photos_named(&library, names)
+        photos_named(&self.library(udid), names)
     }
 
     fn quit(&self, udid: &str, bundle: &str) -> Result<(), SimError> {
@@ -1148,6 +1202,24 @@ impl Simulators for Simctl {
         });
         version.clone()
     }
+}
+
+/// Under what a photo library keeps whether iOS looked through its files: 1
+/// once it did, -1 while it is still to.
+const SCANNED: &str = "ImportedFileSystemAssets";
+
+/// What a library that iOS has renewed says under [`SCANNED`].
+fn scanned(library: &Path) -> Option<i64> {
+    let flags = OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX;
+    let db = Connection::open_with_flags(library, flags).ok()?;
+    let get = "SELECT ZINTEGERVALUE FROM ZGLOBALKEYVALUE WHERE ZKEY = ?1";
+    db.query_row(get, [SCANNED], |r| r.get(0)).ok()
+}
+
+/// Whether iOS has renewed the library and is still to look through its
+/// files.
+fn awaits_scan(library: &Path) -> bool {
+    scanned(library).is_some_and(|scanned| scanned < 1)
 }
 
 /// How many photos and videos that aren't deleted came from files of each of
@@ -1264,11 +1336,14 @@ mod tests {
     fn a_copy_that_goes_on_is_told_by_its_simctl() {
         let args = |line: &str| line.split(' ').map(str::to_owned).collect::<Vec<_>>();
         let set = Path::new("/x/Devices");
-        let is = |line| copies_in(&args(line), set);
+        let is = |line| asks(&args(line), set, &["clone"]);
         assert!(is("/bin/simctl --set /x/Devices clone A Chasm 01"));
         assert!(!is("/bin/simctl --set /x/Devices boot clone"));
         assert!(!is("/bin/simctl --set /y/Devices clone A B"));
         assert!(!is("/bin/simctl clone A B"));
+        let adds = |line| asks(&args(line), set, &["addmedia", "A"]);
+        assert!(adds("/bin/simctl --set /x/Devices addmedia A /a.png"));
+        assert!(!adds("/bin/simctl --set /x/Devices addmedia B A"));
     }
 
     #[test]
@@ -1543,6 +1618,49 @@ mod tests {
             std::thread::sleep(Duration::from_millis(50));
         }
         assert_eq!(runs(), [None, Some(ran[1])]);
+    }
+
+    /// Run it with the system's version in `CHASM_LIVE_IOS` and a photo in
+    /// `CHASM_LIVE_PHOTO`.
+    #[cfg(target_os = "macos")]
+    #[test]
+    #[ignore = "boots real simulators"]
+    fn live_a_library_made_ready_lists_each_photo_once() {
+        let dir = tempfile::tempdir_in("/private/var/tmp").unwrap();
+        let sims = Simctl::new(dir.path().join("set"));
+        let photo = PathBuf::from(std::env::var("CHASM_LIVE_PHOTO").expect("a photo"));
+        let on = live_booted(&sims);
+        let begun = Instant::now();
+        sims.renew_photos(&on.1, &Quiet).unwrap();
+        eprintln!("renewed in {:?}", begun.elapsed());
+        sims.shutdown(&on.1).unwrap();
+        sims.settle_photos(&on.1).unwrap();
+        // Some that come with the system. A system that looks through its
+        // files as it first boots has them twice by now.
+        let samples: Vec<_> = (1..6).map(|n| format!("IMG_000{n}.JPG")).collect();
+        let had = sims.photos(&on.1, &samples);
+        assert!(had.is_some());
+        let limit = Duration::from_secs(900);
+        let mut names = Vec::new();
+        for round in 0..2 {
+            sims.boot(&on.1, limit, &Quiet).unwrap();
+            for at in 0..3 {
+                let name = format!("photo{round}{at}.{}", ext(&photo));
+                fs::copy(&photo, dir.path().join(&name)).unwrap();
+                sims.add_photos(&on.1, &[dir.path().join(&name)]).unwrap();
+                names.push(name);
+                // iOS looks through the files some seconds later.
+                std::thread::sleep(Duration::from_secs(4));
+            }
+            sims.shutdown(&on.1).unwrap();
+        }
+        assert_eq!(sims.photos(&on.1, &samples), had);
+        assert_eq!(sims.photos(&on.1, &names), Some(vec![1; names.len()]));
+    }
+
+    #[cfg(target_os = "macos")]
+    fn ext(file: &Path) -> &str {
+        file.extension().and_then(|e| e.to_str()).unwrap()
     }
 
     /// Run it with the system's version in `CHASM_LIVE_IOS` and a photo in

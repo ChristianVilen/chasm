@@ -132,6 +132,15 @@ impl Shown {
         }
     }
 
+    pub(super) fn is_adding(&self) -> bool {
+        self.settings.is_putting()
+    }
+
+    /// The device is shut down though it may still take photos.
+    pub(super) fn cut_photos(&self) {
+        self.settings.cut.store(true, Ordering::SeqCst);
+    }
+
     /// Whether a command ended the app since then, or is at it.
     fn was_ended(&self, bundle: &str, since: Instant) -> bool {
         let ended = lock(&self.ended);

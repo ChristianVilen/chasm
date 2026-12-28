@@ -129,6 +129,28 @@ fn drop_crop(chosen: Option<Chosen>, cx: &mut App) {
     }
 }
 
+/// Why chasmd gave no report.
+#[derive(Debug)]
+pub(super) enum NoAnswer {
+    /// Nothing was done.
+    Refused(String),
+    /// It was asked and went away, so it may be done.
+    Lost(String),
+}
+
+impl std::fmt::Display for NoAnswer {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let (NoAnswer::Refused(why) | NoAnswer::Lost(why)) = self;
+        f.write_str(why)
+    }
+}
+
+impl From<NoAnswer> for String {
+    fn from(why: NoAnswer) -> Self {
+        why.to_string()
+    }
+}
+
 /// Has chasmd do `verb` for the user, on the device of `worktree`, as good as
 /// by hand ([`DeviceUse::by_hand`]) or as a command would.
 pub(super) fn ask(
@@ -137,7 +159,7 @@ pub(super) fn ask(
     by_hand: bool,
     verb: DeviceVerb,
     patience: Duration,
-) -> Result<Box<DeviceReport>, String> {
+) -> Result<Box<DeviceReport>, NoAnswer> {
     let ask = Request::Device(Box::new(DeviceUse {
         worktree: Some(worktree),
         from: None,
@@ -145,12 +167,12 @@ pub(super) fn ask(
         verb,
     }));
     let session = chasm_client::ctl::Session::connect(paths)
-        .and_then(|session| session.request_with_timeout(&ask, patience));
-    match session {
+        .map_err(|why| NoAnswer::Refused(format!("cannot reach chasmd: {why}")))?;
+    match session.request_with_timeout(&ask, patience) {
         Ok(Response::Device(report)) => Ok(report),
-        Ok(Response::Error(why)) => Err(why),
-        Ok(_) => Err("chasmd gave another answer.".to_owned()),
-        Err(why) => Err(format!("chasmd didn't answer: {why}")),
+        Ok(Response::Error(why)) => Err(NoAnswer::Refused(why)),
+        Ok(_) => Err(NoAnswer::Lost("chasmd gave another answer.".to_owned())),
+        Err(why) => Err(NoAnswer::Lost(format!("chasmd didn't answer: {why}"))),
     }
 }
 

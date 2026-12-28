@@ -10,7 +10,8 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
-use std::sync::Mutex;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Mutex, TryLockError};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -21,10 +22,10 @@ use chasm_protocol::{
     DeviceSettings,
 };
 
-use super::super::core::{Core, lock};
+use super::super::core::{Core, Live, Stage, lock};
 use super::super::runs::Run;
 use super::super::screen::Moves;
-use super::super::sim::SimError;
+use super::super::sim::{Power, Sim, SimError};
 use super::super::{check_bundle, store};
 use super::by_hand::in_words;
 use super::{
@@ -40,6 +41,9 @@ const ARRIVES: Duration = Duration::from_secs(15);
 const ARRIVES_LATE: Duration = Duration::from_secs(2);
 /// How long a look waits for what is being changed.
 const READS: Duration = Duration::from_secs(5);
+const REOPEN: &str = "Open it again with `chasm device open`, and add those that are missing";
+const REOPEN_TO_LOOK: &str = "Open it again with `chasm device open`, and see in the app's photo \
+                              picker whether they are there";
 const POLL: Duration = Duration::from_millis(50);
 
 /// Who changes a device's settings now. Apart from the turn at acting, so
@@ -50,7 +54,17 @@ pub(in super::super) struct Changing {
     turn: Mutex<()>,
     /// Held while photos are added, which can take long.
     adding: Mutex<()>,
+    /// Held while the device takes them. A close waits for it.
+    putting: Mutex<()>,
+    /// A close stopped waiting, so the device is shut down meanwhile.
+    pub(super) cut: AtomicBool,
     by_user: Mutex<ByUser>,
+}
+
+impl Changing {
+    pub(super) fn is_putting(&self) -> bool {
+        matches!(self.putting.try_lock(), Err(TryLockError::WouldBlock))
+    }
 }
 
 /// Which of them are as the user set them, and not an agent or somebody at
@@ -103,6 +117,13 @@ impl Core {
         let st = self.state();
         let is = |l: &super::super::core::Live| l.udid.as_deref() == Some(udid);
         (st.live.iter().find(|(_, l)| is(l))).map(|(id, _)| id.clone())
+    }
+
+    /// Whether the device whose simulator is `udid` is off or about to be.
+    fn is_closing(&self, udid: &str) -> bool {
+        let st = self.state();
+        let is = |l: &Live| l.udid.as_deref() == Some(udid) && matches!(l.stage, Stage::Ready);
+        !st.live.values().any(is)
     }
 
     /// How a device is set up, as last read.
@@ -193,6 +214,10 @@ impl Driver<'_> {
     /// command.
     pub(super) fn tell_change(&self, answer: &mut DeviceReport) {
         if *self.actor == Actor::User {
+            return;
+        }
+        if self.core.device_of(self.udid).is_none() {
+            // It is off, and how it is set up isn't known.
             return;
         }
         let now = self.core.settings_of(self.udid);
@@ -645,6 +670,15 @@ impl Driver<'_> {
         }
         let least: u64 = stems.values().map(|[p, v]| p.max(v)).sum();
         self.may_go_on()?;
+        let putting = lock(&self.run.shown.settings.putting);
+        if self.core.is_closing(self.udid) {
+            self.because("The device was closed");
+            return Err(Box::new(report(
+                DeviceOutcome::NoDevice,
+                "Nothing was added: the device is being closed.",
+                REOPEN,
+            )));
+        }
         let added = sims.add_photos(self.udid, &all);
         let end = Instant::now()
             + match added {
@@ -664,11 +698,13 @@ impl Driver<'_> {
             // Setting its library up for the first ones, the device can't have
             // it read.
             let all = (came.as_ref()).is_some_and(|c| c.iter().sum::<u64>() >= least);
-            if over || all || before.is_none() {
+            let cut = self.run.shown.settings.cut.load(Ordering::SeqCst);
+            if over || all || cut || before.is_none() {
                 break came;
             }
             thread::sleep(POLL);
         };
+        drop(putting);
         let some = |n: usize, what: &str| match n {
             0 => None,
             1 => Some(format!("1 {what}")),
@@ -687,7 +723,11 @@ impl Driver<'_> {
         };
         let missing = came.as_deref().map(missing).unwrap_or_default();
         let came = came.map(|came| came.iter().sum::<u64>());
-        if let Some(e) = &why {
+        let all_came = came.is_some_and(|came| came >= least);
+        let closed = !all_came && self.is_cut_off();
+        if closed {
+            self.because("The device was closed meanwhile");
+        } else if let Some(e) = &why {
             // The tool's own words have the paths of the files.
             let why = in_words(e);
             self.because(match why.is_empty() {
@@ -696,6 +736,21 @@ impl Driver<'_> {
             });
         }
         let mut answer = match (came, &why) {
+            _ if closed => {
+                let what = match came {
+                    None => format!("some of {what} may be in its library, which can't be read"),
+                    Some(0) => format!("none of {what} came into its library"),
+                    Some(came) => format!("of {what} {came} came into its library"),
+                };
+                let what = format!("The device was closed meanwhile: {what}.");
+                let what = format!("{what}{}", named(&missing));
+                match came {
+                    // Whoever dropped them isn't told that none came.
+                    None if self.by_hand => report(DeviceOutcome::Unsure, what, ""),
+                    None => report(DeviceOutcome::NoDevice, what, REOPEN_TO_LOOK),
+                    Some(_) => report(DeviceOutcome::NoDevice, what, REOPEN),
+                }
+            }
             (Some(0), Some(e)) => *self.not_set(e),
             (None, Some(e)) => {
                 let what = match self.by_hand {
@@ -739,12 +794,7 @@ impl Driver<'_> {
                         "The device reported an error. Of {what} the library has {came} more."
                     ),
                 };
-                let named: BTreeSet<_> = missing.iter().collect();
-                let named: Vec<_> = named.iter().map(|name| plain(name, STEP_TEXT)).collect();
-                let named = match &named[..] {
-                    [] => String::new(),
-                    named => format!(" Missing: {}.", plain(&named.join(", "), ERROR_TEXT)),
-                };
+                let named = named(&missing);
                 report(
                     DeviceOutcome::Unsure,
                     format!("{of}{named}{why}"),
@@ -754,6 +804,15 @@ impl Driver<'_> {
         };
         answer.left_out = missing;
         Ok(answer)
+    }
+
+    /// Whether the device was shut down while photos were added, by whoever's
+    /// doing.
+    fn is_cut_off(&self) -> bool {
+        // Its processes outlive the word to shut down by seconds.
+        let is_on = |sim: &Sim| sim.udid == self.udid && sim.power == Power::On;
+        self.run.shown.settings.cut.load(Ordering::SeqCst)
+            || (self.core.sims.list()).is_ok_and(|all| !all.iter().any(is_on))
     }
 
     fn quit(&self, bundle: &str) -> Early<DeviceReport> {
@@ -822,6 +881,16 @@ impl Driver<'_> {
             })
         };
         found().unwrap_or_else(|early| *early)
+    }
+}
+
+/// Names what is `missing`, each once.
+fn named(missing: &[String]) -> String {
+    let named: BTreeSet<_> = missing.iter().collect();
+    let named: Vec<_> = named.iter().map(|name| plain(name, STEP_TEXT)).collect();
+    match &named[..] {
+        [] => String::new(),
+        named => format!(" Missing: {}.", plain(&named.join(", "), ERROR_TEXT)),
     }
 }
 

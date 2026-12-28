@@ -109,6 +109,9 @@ struct World {
     /// told to end.
     #[serde(skip)]
     lingers: bool,
+    /// The simulators that an earlier chasmd's photos still go to.
+    #[serde(skip)]
+    adding: BTreeSet<String>,
     /// What was done to a simulator being copied.
     #[serde(skip)]
     broken: Vec<String>,
@@ -271,6 +274,16 @@ impl Fake {
 
     pub fn boot_elsewhere(&self, udids: &[&str]) {
         self.world().elsewhere = udids.iter().map(|u| u.to_string()).collect();
+    }
+
+    /// Photos of an earlier chasmd go to it, or no longer do.
+    #[cfg(test)]
+    pub fn keeps_adding(&self, udid: &str, still: bool) {
+        let mut w = self.world();
+        match still {
+            true => w.adding.insert(udid.to_owned()),
+            false => w.adding.remove(udid),
+        };
     }
 
     pub fn delete_outside(&self, udid: &str) {
@@ -665,6 +678,10 @@ impl Simulators for Fake {
             s.library_busy = true;
         })?;
         self.told(then)
+    }
+
+    fn is_adding(&self, udid: &str) -> bool {
+        self.world().adding.contains(udid)
     }
 
     fn photos(&self, udid: &str, names: &[String]) -> Option<Vec<u64>> {

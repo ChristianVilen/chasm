@@ -48,6 +48,7 @@ fn quick() -> Timings {
         known: ms(100),
         projects: ms(20),
         ends: ms(50),
+        adds: ms(500),
     }
 }
 
@@ -1745,6 +1746,61 @@ fn photos_the_device_complained_about_are_neither_done_nor_undone() {
     w.fake.fault("add-photos", Fault::Fail(failed()));
     let blind = w.sets(None, photos(&w, &["x.png"]));
     assert_eq!(blind.outcome, DeviceOutcome::Unsure, "{blind:?}");
+}
+
+#[test]
+fn a_device_is_shut_down_once_the_photos_on_their_way_are_in() {
+    let mut w = World::with(Some(1), |t| t.adds = HOUR);
+    let is_on = |w: &World, udid: &str| {
+        let sims = w.fake.sims();
+        sims.iter().any(|s| s.udid == udid && s.boot.is_some())
+    };
+    let udid = w.opened("a");
+    let go = held_back(&w, "add-photos");
+    let (first, second) = thread::scope(|s| {
+        let first = s.spawn(|| w.sets(None, photos(&w, &["one.png"])));
+        called(&w, "add-photos");
+        let second = s.spawn(|| w.sets(None, photos(&w, &["two.png"])));
+        thread::sleep(Duration::from_millis(100));
+        w.close("a");
+        thread::sleep(Duration::from_millis(100));
+        assert!(is_on(&w, &udid));
+        go.send(()).unwrap();
+        (first.join().unwrap(), second.join().unwrap())
+    });
+    assert_eq!(first.outcome, DeviceOutcome::Done, "{first:?}");
+    // One that waited for its turn isn't begun anymore.
+    assert_eq!(second.outcome, DeviceOutcome::NoDevice, "{second:?}");
+    w.wait_for("the shutdown", || !is_on(&w, &udid));
+
+    // Those of a chasmd that is gone go on without it.
+    w.opened("a");
+    w.fake.keeps_adding(&udid, true);
+    w.restart();
+    w.ready("a");
+    w.close("a");
+    thread::sleep(Duration::from_millis(100));
+    assert!(is_on(&w, &udid));
+    w.fake.keeps_adding(&udid, false);
+    w.wait_for("the shutdown", || !is_on(&w, &udid));
+}
+
+#[test]
+fn photos_cut_off_by_a_close_are_told_with_those_that_came() {
+    let w = World::new();
+    w.opened("a");
+    let failed = || SimError::Failed("Multiple errors were returned; see stderr".into());
+    w.fake.after("add-photos", move |f| {
+        f.lose_photo("b.png");
+        let on = f.sims().into_iter().find(|s| s.boot.is_some()).unwrap();
+        f.shut_down_outside(&on.udid);
+        Err(failed())
+    });
+    let half = w.sets(None, photos(&w, &["a.png", "b.png"]));
+    assert_eq!(half.outcome, DeviceOutcome::NoDevice, "{half:?}");
+    assert_eq!(half.left_out, ["b.png"]);
+    assert!(half.message.contains("closed"), "{half:?}");
+    assert!(!half.message.contains("stderr"), "{half:?}");
 }
 
 #[test]

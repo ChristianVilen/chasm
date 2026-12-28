@@ -80,6 +80,8 @@ pub(super) struct Timings {
     pub projects: Duration,
     /// How long iOS may take to end an app whose permission changed.
     pub ends: Duration,
+    /// How long a device that is closed may go on taking photos in.
+    pub adds: Duration,
 }
 
 impl Default for Timings {
@@ -105,6 +107,7 @@ impl Default for Timings {
             measure: secs(60),
             known: secs(30),
             projects: secs(15),
+            adds: secs(45),
         }
     }
 }

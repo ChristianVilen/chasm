@@ -169,6 +169,17 @@ pub(crate) trait Simulators: Send + Sync {
     fn remove_widgets(&self, _udid: &str) -> Result<(), SimError> {
         Ok(())
     }
+    /// Has a booted one renew its photo library, which iOS otherwise does
+    /// with the first photo.
+    fn renew_photos(&self, _udid: &str, _watch: &dyn Watch) -> Result<(), SimError> {
+        Ok(())
+    }
+    /// Keeps iOS from looking through the files of a renewed library, on one
+    /// that is shut down. It does so once, at any time after, and then lists
+    /// each photo that is there twice. Does nothing where that isn't to come.
+    fn settle_photos(&self, _udid: &str) -> Result<(), SimError> {
+        Ok(())
+    }
     fn containment(&self, udid: &str) -> Result<Containment, SimError>;
     /// Has one that is shut down run with the services of `profile` from
     /// its next boot.
@@ -232,6 +243,9 @@ pub(crate) trait Simulators: Send + Sync {
     /// Whether the app at `app` opens links of `scheme`.
     fn opens(&self, app: &Path, scheme: &str) -> bool;
     fn add_photos(&self, udid: &str, files: &[PathBuf]) -> Result<(), SimError>;
+    /// Whether photos are being added to it, asked for by this process or
+    /// not: what an earlier chasmd began goes on without it.
+    fn is_adding(&self, udid: &str) -> bool;
     /// How many photos and videos in the library came from files of each of
     /// these names, if it can be read. iOS adds some of its own after a first
     /// boot.
