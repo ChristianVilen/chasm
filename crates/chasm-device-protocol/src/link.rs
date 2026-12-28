@@ -3,6 +3,7 @@
 /// `link` without what may be a secret: user, password, query and fragment.
 /// It may have been cut, with `…` for the rest.
 pub fn shown_link(link: &str) -> String {
+    let link = link.trim();
     let end = link.find(['?', '#']).unwrap_or(link.len());
     let shown = &link[..end];
     let Some((scheme, rest)) = shown.split_once(':') else {
@@ -47,7 +48,7 @@ mod tests {
             ("myapp:x?token=1", "myapp:x"),
             ("https:/ada:pw@a.b/x", "https:/a.b/x"),
             (r"HTTPS:\\ada:p@w@a.b\x", r"HTTPS:\\a.b\x"),
-            ("https:ada:pw@a.b", "https:a.b"),
+            (" https:ada:pw@a.b", "https:a.b"),
             ("mailto:me@a.b?body=x", "mailto:me@a.b"),
             ("https://ada:hunt…", "https://…"),
             ("https://ada:h@nt…", "https://…"),
