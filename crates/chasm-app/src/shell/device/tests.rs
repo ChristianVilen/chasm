@@ -225,6 +225,8 @@ pub(super) fn wait(
     loop {
         cx.run_until_parked_with_frame();
         if ready(cx) {
+            // It may have come after the frame, which then doesn't show it.
+            cx.run_until_parked_with_frame();
             return;
         }
         assert!(Instant::now() < deadline, "no {what}");
