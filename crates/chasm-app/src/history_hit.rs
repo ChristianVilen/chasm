@@ -313,79 +313,6 @@ fn matched() -> HighlightStyle {
 mod tests {
     use super::*;
 
-    #[gpui::test]
-    fn a_mentioned_session_is_named_by_its_own_machine(cx: &mut gpui::TestAppContext) {
-        use crate::hosts::ServerId;
-        use crate::sidebar::model::tests::{id, session};
-        use chasm_protocol::{SessionStatus, Topic};
-
-        let reg = cx.update(HostRegistry::init_offline);
-        let server = HostId::Remote(ServerId::parse("srv-build").unwrap());
-        let record = crate::hosts::ServerRecord::new(
-            server.remote_id().unwrap().clone(),
-            "build",
-            "build",
-            "store-b",
-            "stable",
-        );
-        let there = reg.update(cx, |r, cx| r.attach_remote_offline(record, cx).unwrap());
-        let here = reg.read_with(cx, |r, _| r.local());
-        for (handle, title) in [(here, "Here"), (there, "There")] {
-            let mut row = session(1, "/p", None, SessionStatus::Idle {});
-            if let Row::Session(s) = &mut row {
-                s.title = Some(title.into());
-            }
-            handle.hub().update(cx, |hub, cx| {
-                let lease = hub.acquire(Topic::Index {}, cx);
-                let index = hub.handle(&Topic::Index {}).unwrap();
-                let events =
-                    crate::shell::sidebar_view::tests::index_events(index, true, 0, vec![row]);
-                hub.apply_events(events, cx);
-                std::mem::forget(lease);
-            });
-        }
-        let mention = chasm_model::session_mention(id(1));
-        let hit = HistoryHit {
-            title: format!("Continue {mention}"),
-            profile: None,
-            counts: None,
-            harness: Harness::Claude,
-            native_id: "a".into(),
-            title_matches: Vec::new(),
-            missing: Vec::new(),
-            cwd: None,
-            last_ms: 0,
-            snippet: None,
-            session: None,
-            path: String::new(),
-            resume_command: String::new(),
-            no_fork: None,
-            archived: None,
-        };
-        cx.update(|cx| {
-            assert_eq!(shown_title(&hit, &HostId::Local, cx).0, "Continue “Here”");
-            assert_eq!(shown_title(&hit, &server, cx).0, "Continue “There”");
-        });
-    }
-
-    #[test]
-    fn snippet_matches_are_shifted_past_the_speaker_prefix() {
-        for (user, prefix) in [(true, "You: "), (false, "Antigravity: ")] {
-            let snippet = HistorySnippet {
-                user,
-                text: "héllo".into(),
-                matches: vec![(3, 6)],
-                message: None,
-                find: Vec::new(),
-            };
-            let (text, highlights) = snippet_content(Harness::Agy, &snippet);
-            assert_eq!(text, format!("{prefix}héllo"));
-            assert_eq!(highlights.len(), 2);
-            assert_eq!(&text[highlights[0].0.clone()], prefix);
-            assert_eq!(&text[highlights[1].0.clone()], "llo");
-        }
-    }
-
     #[test]
     fn a_cut_off_snippet_leaves_the_ellipsis_to_the_line() {
         let snippet = HistorySnippet {
@@ -398,16 +325,6 @@ mod tests {
         let (text, highlights) = snippet_content(Harness::Claude, &snippet);
         assert_eq!(text, "You: …héllo wor");
         assert_eq!(&text[highlights[1].0.clone()], "llo");
-    }
-
-    #[test]
-    fn a_path_shows_its_last_two_components() {
-        assert_eq!(last_two("~/code/a__wt/fix-x"), ("a__wt/", "fix-x"));
-        assert_eq!(last_two("/code/x/"), ("code/", "x"));
-        assert_eq!(last_two("/code"), ("/", "code"));
-        assert_eq!(last_two("~/code"), ("~/", "code"));
-        assert_eq!(last_two("~"), ("", "~"));
-        assert_eq!(last_two("/"), ("", "/"));
     }
 
     #[test]

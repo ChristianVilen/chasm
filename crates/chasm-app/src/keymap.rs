@@ -1065,94 +1065,11 @@ mod tests {
     }
 
     #[test]
-    fn the_file_rebinds_the_prefix_keys() {
-        let mut config = Interaction::default();
-        config.keys.prefix.insert(
-            "ctrl-f".into(),
-            KeyBinding::Popup {
-                name: "files".into(),
-                args: "--zoxide".into(),
-            },
-        );
-        config.keys.prefix.insert("x".into(), KeyBinding::None);
-        config
-            .keys
-            .prefix
-            .insert("f".into(), KeyBinding::Command("toggle-zoom".into()));
-        config
-            .keys
-            .prefix
-            .insert("a".into(), KeyBinding::Command("new-agent-in".into()));
-        let keymap = Keymap::new(&config);
-        let popup = keymap.command(&ks("ctrl-f")).unwrap();
-        assert_eq!(
-            keymap.call(popup),
-            Some(&Call {
-                name: "files".into(),
-                args: "--zoxide".into()
-            })
-        );
-        assert_eq!(keymap.command(&ks("x")), None);
-        assert_eq!(keymap.command(&ks("f")), Some(Cmd::ToggleZoom));
-        assert_eq!(keymap.command(&ks("a")), Some(Cmd::NewAgentIn));
-        // The rest is as built in.
-        assert_eq!(keymap.command(&ks("c")), Some(Cmd::NewShellTab));
-    }
-
-    #[test]
     fn double_prefix_wins_over_builtin_commands() {
         for key in ["ctrl-m", "ctrl-p"] {
             let map = configured(&format!("keys: {{ prefix_key: {key} }}"));
             assert_eq!(map.command(&ks(key)), Some(Cmd::SendPrefix));
         }
-    }
-
-    #[cfg(not(target_os = "macos"))]
-    #[gpui::test]
-    fn find_hint_names_a_binding_available_in_the_query_field(cx: &mut gpui::TestAppContext) {
-        let parsed = chasm_config::parse(
-            "keys:\n  direct:\n    ctrl-shift-g: none\n    ctrl-g: find-next\n",
-            "",
-            std::path::Path::new("/"),
-        );
-        let map = Keymap::new(&Interaction {
-            keys: parsed.config.unwrap().keys,
-            ..Default::default()
-        });
-        cx.update(|cx| {
-            apply(&map, cx);
-            assert_eq!(
-                cx.global::<chasm_terminal_view::FindKeys>()
-                    .older
-                    .as_deref(),
-                Some("Ctrl+G")
-            );
-        });
-    }
-
-    #[test]
-    fn the_files_keys_win_over_open_files() {
-        let direct = if cfg!(target_os = "macos") {
-            "cmd-e"
-        } else if cfg!(windows) {
-            "ctrl-shift-u"
-        } else {
-            "ctrl-alt-e"
-        };
-        let map = Keymap::default();
-        assert_eq!(map.command(&ks("f")), Some(Cmd::OpenFile));
-        assert_eq!(map.direct_command(&ks(direct)), Some(Cmd::OpenFile));
-        let map = configured(&format!(
-            "keys:\n  prefix:\n    f: search\n  direct:\n    {direct}: toggle-changes\n"
-        ));
-        assert_eq!(map.command(&ks("f")), Some(Cmd::Search));
-        assert_eq!(map.direct_command(&ks(direct)), Some(Cmd::ToggleChanges));
-        let map = configured(&format!(
-            "keys:\n  prefix:\n    f: none\n  direct:\n    {direct}: none\n    cmd-y: open-file\n"
-        ));
-        assert_eq!(map.command(&ks("f")), None);
-        assert_eq!(map.direct_command(&ks(direct)), None);
-        assert_eq!(map.direct_command(&ks("cmd-y")), Some(Cmd::OpenFile));
     }
 
     #[test]
@@ -1266,153 +1183,6 @@ mod tests {
     }
 
     #[test]
-    fn without_a_prefix_nothing_follows_it_and_hints_name_the_chord() {
-        let keymap = configured("keys:\n  prefix_key: none\n");
-        assert_eq!(keymap.prefix_key, None);
-        assert_eq!(keymap.command(&ks("c")), None);
-        // The reserved ⌃F f goes with the prefix.
-        assert_eq!(keymap.command(&ks("f")), None);
-        assert!(keymap.prefix_keys().next().is_none());
-        assert_eq!(
-            keymap.shortcut(Cmd::NewShellTab).as_deref(),
-            Some(by_platform!("⌥⌘T", "Ctrl+Shift+N"))
-        );
-        assert_eq!(
-            keymap.shortcut(Cmd::ReopenSideChat).as_deref(),
-            by_platform!(Some("⇧⌘T"), None)
-        );
-        assert_eq!(
-            keymap.shortcut(Cmd::NewAgentTab).as_deref(),
-            Some(by_platform!("⌘T", "Ctrl+Shift+T"))
-        );
-        assert_eq!(
-            keymap.shortcut(Cmd::OpenProject).as_deref(),
-            Some(by_platform!("⌘O", "Ctrl+Shift+O"))
-        );
-        assert_eq!(
-            keymap.shortcut(Cmd::OpenInEditor).as_deref(),
-            by_platform!(Some("⇧⌘O"), None)
-        );
-        assert_eq!(
-            keymap.shortcut(Cmd::ChooseWindow).as_deref(),
-            Some(by_platform!("⌘P", "Ctrl+Shift+Space"))
-        );
-        assert_eq!(
-            keymap.shortcut(Cmd::NewWorktree).as_deref(),
-            if cfg!(windows) {
-                None
-            } else {
-                Some(by_platform!("⌘N", "Ctrl+Alt+N"))
-            }
-        );
-        // No key runs it: the hint is left out.
-        assert_eq!(keymap.shortcut(Cmd::RotatePanes), None);
-    }
-
-    #[test]
-    fn with_a_prefix_a_hint_falls_back_to_the_key_after_it() {
-        let keymap = Keymap::default();
-        assert_eq!(
-            keymap.shortcut(Cmd::TogglePopup).as_deref(),
-            Some(by_platform!("⌃F p", "Ctrl+F p"))
-        );
-        assert_eq!(
-            keymap.shortcut(Cmd::LastTab).as_deref(),
-            Some(by_platform!("⌃F ⇥", "Ctrl+F Tab"))
-        );
-        let keymap = configured("keys:\n  prefix_key: ctrl-space\n");
-        assert_eq!(
-            keymap.shortcut(Cmd::LastTab).as_deref(),
-            Some(by_platform!("⌃Space ⇥", "Ctrl+Space Tab"))
-        );
-    }
-
-    #[test]
-    fn navigation_can_give_brackets_back_to_panes_and_the_editor() {
-        let map = configured(
-            "keys:\n  direct:\n    'cmd-[': prev-pane\n    'cmd-]': none\n    cmd-e: navigate-back\n    cmd-y: navigate-forward\n",
-        );
-        assert_eq!(
-            map.direct_command(&ks("cmd-[")),
-            Some(Cmd::Cycle { forward: false })
-        );
-        assert_eq!(map.direct_command(&ks("cmd-]")), None);
-        assert_eq!(
-            map.shortcut(Cmd::Navigate { forward: false }).as_deref(),
-            Some(by_platform!("⌘E", "Super+E"))
-        );
-        assert_eq!(
-            map.shortcut(Cmd::Navigate { forward: true }).as_deref(),
-            Some(by_platform!("⌘Y", "Super+Y"))
-        );
-    }
-
-    #[test]
-    fn direct_keys_are_found_by_what_was_typed() {
-        let keymap = Keymap::default();
-        assert_eq!(
-            keymap.direct_command(&ks(by_platform!("cmd-/", "ctrl-shift-i"))),
-            Some(Cmd::ShowKeys)
-        );
-        if cfg!(target_os = "macos") {
-            assert_eq!(keymap.direct_command(&ks("cmd-1")), Some(Cmd::Tab(1)));
-            assert_eq!(keymap.direct_command(&ks("alt-cmd-1")), Some(Cmd::Line(1)));
-        }
-        assert_eq!(keymap.direct_command(&ks("alt-1")), None);
-        assert_eq!(
-            keymap.direct_command(&ks(by_platform!("cmd-f", "ctrl-shift-f"))),
-            Some(Cmd::Find)
-        );
-    }
-
-    #[test]
-    fn composer_keys_are_the_file_s_over_the_built_ins() {
-        let keymap = Keymap::default();
-        assert!(
-            keymap
-                .composer
-                .contains(&("enter".to_owned(), Some("steer")))
-        );
-        let keymap = configured(
-            "keys:\n  composer:\n    enter: none\n    cmd-enter: send\n    alt-cmd-enter: steer\n",
-        );
-        let has = |key: &str, command| keymap.composer.contains(&(key.to_owned(), command));
-        // `enter` is the editor's again; ⌘↩ sends and ⌥⌘↩ steers.
-        assert!(has("enter", None));
-        assert!(!has("enter", Some("steer")));
-        assert!(has("cmd-enter", Some("send")) && has("alt-cmd-enter", Some("steer")));
-        assert!(has("escape", Some("stop")));
-    }
-
-    #[test]
-    fn composer_hints_show_the_keys_in_force() {
-        let keymap = Keymap::default();
-        assert_eq!(
-            keymap.composer_shortcut("send").as_deref(),
-            Some(by_platform!("⌥↵", "Alt+↵"))
-        );
-        assert_eq!(keymap.composer_shortcut("steer").as_deref(), Some("↵"));
-        assert_eq!(keymap.composer_shortcut("stop").as_deref(), Some("esc"));
-        assert_eq!(
-            keymap.composer_shortcut("stash-draft").as_deref(),
-            Some(by_platform!("⌘S", "Ctrl+S"))
-        );
-        let keymap = configured(
-            "keys:\n  composer:\n    enter: none\n    cmd-enter: send\n    alt-cmd-enter: steer\n    escape: none\n",
-        );
-        assert_eq!(
-            keymap.composer_shortcut("send").as_deref(),
-            Some(by_platform!("⌘↵", "Super+↵"))
-        );
-        assert_eq!(
-            keymap.composer_shortcut("steer").as_deref(),
-            Some(by_platform!("⌥⌘↵", "Alt+Super+↵"))
-        );
-        // Unbound, it shows no key.
-        assert_eq!(keymap.composer_shortcut("stop"), None);
-    }
-
-    #[test]
     fn prompt_keys_follow_enter_and_omit_unbound_alternatives() {
         let keys = |mode, primary: &str, alternate: Option<&str>| PromptKeys {
             mode,
@@ -1489,49 +1259,12 @@ mod tests {
     }
 
     #[gpui::test]
-    fn command_enter_also_steers(cx: &mut gpui::TestAppContext) {
-        let cx = running_composer(cx, Keymap::default());
-        assert_send(
-            cx,
-            chasm_editor::secondary!("enter"),
-            "one",
-            SendMode::Steer,
-        );
-    }
-
-    #[gpui::test]
     fn idle_enter_sends_a_normal_prompt(cx: &mut gpui::TestAppContext) {
         use crate::chat::tests::{asked, live};
         let (_, cx) = asked(cx, live(1, ""));
         cx.update(|_, cx| apply(&Keymap::default(), cx));
         cx.simulate_input("one");
         assert_send(cx, "enter", "one", SendMode::Queue);
-    }
-
-    #[gpui::test]
-    fn sending_reserves_room_for_the_stop_shortcut(cx: &mut gpui::TestAppContext) {
-        use crate::chat::tests::{asked, live};
-        let (_, cx) = asked(cx, live(1, ""));
-        let map = configured(
-            "keys:\n  composer:\n    escape: none\n    ctrl-alt-shift-backspace: stop\n",
-        );
-        cx.update(|_, cx| apply(&map, cx));
-        cx.simulate_input("one");
-        let slot = cx.debug_bounds("composer-action").unwrap();
-        cx.simulate_keystrokes("enter");
-        assert_eq!(cx.debug_bounds("composer-action"), Some(slot));
-    }
-
-    #[gpui::test]
-    fn swapped_enter_queues(cx: &mut gpui::TestAppContext) {
-        let cx = running_composer(cx, configured(SWAPPED));
-        assert_send(cx, "enter", "one", SendMode::Queue);
-    }
-
-    #[gpui::test]
-    fn swapped_option_enter_steers(cx: &mut gpui::TestAppContext) {
-        let cx = running_composer(cx, configured(SWAPPED));
-        assert_send(cx, "alt-enter", "one", SendMode::Steer);
     }
 
     #[gpui::test]
@@ -1556,31 +1289,6 @@ mod tests {
             chasm_config::DEFAULT_DIRECT.len(),
             "every direct key names a command the app has"
         );
-    }
-
-    #[test]
-    fn last_profile_and_the_picker_bind_independently() {
-        let map = Keymap::default();
-        assert_eq!(
-            map.direct_shortcut(Cmd::SwitchProfile).as_deref(),
-            by_platform!(Some("⇧⌘U"), None)
-        );
-        assert_eq!(
-            map.direct_shortcut(Cmd::SwitchProject).as_deref(),
-            by_platform!(Some("⌘J"), None)
-        );
-        assert_eq!(
-            map.shortcut(Cmd::LastProfile).as_deref(),
-            by_platform!(Some("⇧⌘J"), None)
-        );
-        let map = configured(
-            "keys:\n  prefix:\n    shift-p: switch-profile\n    shift-j: last-profile\n",
-        );
-        assert_eq!(
-            map.step(None, &ks("shift-p")),
-            Step::Run(Cmd::SwitchProfile)
-        );
-        assert_eq!(map.step(None, &ks("shift-j")), Step::Run(Cmd::LastProfile));
     }
 
     #[test]

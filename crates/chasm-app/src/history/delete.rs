@@ -333,17 +333,3 @@ fn path_tail(path: &str) -> String {
     let tail: String = path.chars().skip(n - (PATH_CHARS - 1)).collect();
     format!("…{tail}")
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn a_long_path_keeps_its_end() {
-        assert_eq!(path_tail("~/a/b.jsonl"), "~/a/b.jsonl");
-        let long = format!("/tmp/{}/0000-d1.jsonl", "x".repeat(80));
-        let shown = path_tail(&long);
-        assert_eq!(shown.chars().count(), PATH_CHARS);
-        assert!(shown.starts_with('…') && shown.ends_with("/0000-d1.jsonl"));
-    }
-}

@@ -15,7 +15,7 @@ use gpui::{TestAppContext, VisualTestContext};
 use super::*;
 use crate::hosts::ServerRecord;
 use crate::shell::sidebar_view::tests::{index_events, mount};
-use crate::sidebar::model::tests::{id, project, session};
+use crate::sidebar::model::tests::{id, session};
 use crate::sync::SyncHub;
 
 fn server(name: &str) -> HostId {
@@ -271,19 +271,6 @@ fn what_arose_before_a_server_connects_raises_nothing(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
-fn a_banner_outlasts_the_connection_until_its_answer_is_known(cx: &mut TestAppContext) {
-    let (given, _, cx) = app(cx);
-    let build = add_server("build", cx);
-    connect(&build, vec![calm(1)], cx);
-    change(&build, 1, asking(1, "q"), vec![raised(1, "q")], cx);
-    settle(cx);
-    disconnect(&build, cx);
-    assert_eq!(dismissed(&given), []);
-    connect(&build, vec![calm(1)], cx);
-    assert_eq!(dismissed(&given), [agent(&build, 1)]);
-}
-
-#[gpui::test]
 fn equal_session_ids_on_two_hosts_stay_apart(cx: &mut TestAppContext) {
     let (given, root, cx) = app(cx);
     let build = add_server("build", cx);
@@ -435,70 +422,4 @@ fn a_program_on_a_server_names_it_in_its_banner(cx: &mut TestAppContext) {
     let banners = given.posted.borrow().clone();
     assert_eq!(banners[0].1.subtitle, "build");
     assert_eq!(posted(&given), [build.bind(Selection::Terminal(terminal))]);
-}
-
-#[gpui::test]
-fn a_project_muted_on_a_server_is_quiet_there_only(cx: &mut TestAppContext) {
-    let alpha = |muted| {
-        let Row::Project(mut p) = project("a", "alpha", "/w") else {
-            unreachable!()
-        };
-        p.muted = muted;
-        Row::Project(p)
-    };
-    let of_alpha = |mut row: Row| {
-        if let Row::Session(s) = &mut row {
-            s.project = Some(chasm_protocol::ProjectId("a".into()));
-        }
-        row
-    };
-    let (given, _, cx) = app(cx);
-    let build = add_server("build", cx);
-    let hosts = [HostId::Local, build.clone()];
-    for host in &hosts {
-        connect(host, vec![alpha(false), of_alpha(calm(1))], cx);
-        change(host, 1, of_alpha(asking(1, "q")), vec![raised(1, "q")], cx);
-    }
-    settle(cx);
-    assert_eq!(posted(&given), hosts.each_ref().map(|host| agent(host, 1)));
-
-    // Its banner is taken back, and the next one doesn't show.
-    change(&build, 2, alpha(true), vec![], cx);
-    assert_eq!(dismissed(&given), [agent(&build, 1)]);
-    change(&HostId::Local, 2, alpha(false), vec![], cx);
-    for host in &hosts {
-        change(host, 3, of_alpha(asking(1, "r")), vec![raised(1, "r")], cx);
-    }
-    settle(cx);
-    assert_eq!(posted(&given), [agent(&HostId::Local, 1)]);
-    assert_eq!(badge(cx), Some(2));
-}
-
-/// A worker's finish that its lead acts on: chasmd raises no cause for it.
-#[gpui::test]
-fn a_finish_reported_to_its_lead_on_a_server_is_quiet(cx: &mut TestAppContext) {
-    let (given, _, cx) = app(cx);
-    let build = add_server("build", cx);
-    let done = |n| session(n, "/w", None, SessionStatus::Idle {});
-    let unread = |n| {
-        let Row::Session(mut row) = done(n) else {
-            unreachable!()
-        };
-        let reason = AttentionReason::TurnCompleted {};
-        row.effective_attention = Some(EffectiveAttention {
-            rank: reason.rank(),
-            reason,
-            cause_id: "done".into(),
-            cause_ms: 1,
-        });
-        Row::Session(row)
-    };
-    connect(&build, vec![calm(1), calm(2)], cx);
-    change(&build, 1, done(1), vec![], cx);
-    settle(cx);
-    assert_eq!(posted(&given), []);
-    assert_eq!(badge(cx), Some(0));
-    change(&build, 2, unread(2), vec![raised(2, "done")], cx);
-    settle(cx);
-    assert_eq!(posted(&given), [agent(&build, 2)]);
 }

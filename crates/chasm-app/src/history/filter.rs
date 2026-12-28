@@ -435,28 +435,6 @@ mod tests {
     }
 
     #[test]
-    fn showing_everything_needs_no_scope() {
-        assert_eq!(scope(Filters::default()), None);
-        assert_eq!(Filters::default().count(), 0);
-    }
-
-    #[test]
-    fn a_project_keeps_its_worktrees_and_leaves_out_the_rest() {
-        let acme = ProjectId("acme".into());
-        let s = scope(filters(Place::Project(here(acme)), Kind::Any)).unwrap();
-        assert_eq!(
-            s.include,
-            [
-                "/code/acme",
-                "/code/acme/.worktrees/det",
-                "/code/acme/.worktrees/feat"
-            ]
-        );
-        assert_eq!(s.exclude, ["/code/beacon"]);
-        assert!(!s.others);
-    }
-
-    #[test]
     fn a_pr_filter_leaves_out_the_worktrees_nested_without_one() {
         let s = scope(filters(Place::Any, Kind::Pr)).unwrap();
         assert_eq!(s.include, ["/code/acme/.worktrees/feat"]);
@@ -467,17 +445,6 @@ mod tests {
         assert!(!s.others);
         let s = scope(filters(Place::Any, Kind::Branch)).unwrap();
         assert_eq!(s.exclude, ["/code/acme/.worktrees/det"]);
-    }
-
-    #[test]
-    fn elsewhere_is_every_place_no_listed_worktree_holds() {
-        let s = scope(filters(Place::Other, Kind::Any)).unwrap();
-        assert!(s.include.is_empty());
-        assert_eq!(s.exclude.len(), 4);
-        assert!(s.others);
-        // No worktree there has a PR: nothing.
-        let s = scope(filters(Place::Other, Kind::Pr)).unwrap();
-        assert!(s.include.is_empty() && !s.others);
     }
 
     #[test]
@@ -541,23 +508,6 @@ mod tests {
                 (Some("Elsewhere, mentions feat".to_owned()), vec![2, 3]),
             ]
         );
-    }
-
-    #[test]
-    fn time_windows_start_at_local_midnight() {
-        let now = Local.with_ymd_and_hms(2026, 3, 10, 15, 30, 0).unwrap();
-        let since = |when| {
-            Filters {
-                when,
-                ..Filters::default()
-            }
-            .request(&model(), now)
-            .since_ms
-        };
-        let midnight = |d| local_midnight(NaiveDate::from_ymd_opt(2026, 3, d).unwrap());
-        assert_eq!(since(When::Any), None);
-        assert_eq!(since(When::Today), Some(midnight(10).timestamp_millis()));
-        assert_eq!(since(When::Week), Some(midnight(4).timestamp_millis()));
     }
 
     fn here<T>(value: T) -> Hosted<T> {

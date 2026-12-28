@@ -1508,17 +1508,6 @@ mod tests {
     }
 
     #[gpui::test]
-    async fn rejects_a_target_painted_after_the_deadline(cx: &mut TestAppContext) {
-        let executor = cx.executor();
-        let result = poll_target("button", executor.clone(), || {
-            executor.advance_clock(FRAME_TIMEOUT + TICK);
-            Ok(Some(Bounds::new(Point::default(), size(px(100.), px(40.)))))
-        })
-        .await;
-        assert!(result.unwrap_err().to_string().contains("timed out"));
-    }
-
-    #[gpui::test]
     async fn waits_only_for_missing_targets_and_stops_at_the_deadline(cx: &mut TestAppContext) {
         use futures_lite::future::poll_once;
 

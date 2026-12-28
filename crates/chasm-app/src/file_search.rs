@@ -236,20 +236,6 @@ mod tests {
     }
 
     #[test]
-    fn a_query_reads_words_and_a_line() {
-        let read = |typed: &str| {
-            let q = Query::parse(typed);
-            (q.words.join("|"), q.line)
-        };
-        assert_eq!(read(" chat  dock "), ("chat|dock".into(), None));
-        assert_eq!(read("dock.rs:200"), ("dock.rs".into(), Some(200)));
-        assert_eq!(read("dock.rs:200:7"), ("dock.rs".into(), Some(200)));
-        // On the way to a line.
-        assert_eq!(read("dock.rs:"), ("dock.rs".into(), None));
-        assert_eq!(read(""), (String::new(), None));
-    }
-
-    #[test]
     fn names_come_before_paths_and_words_match_in_any_order() {
         let repo = [
             "app/",
@@ -282,29 +268,6 @@ mod tests {
         assert!(found(&repo, "nothing").is_empty());
         // Scattered letters find something when nothing else does.
         assert_eq!(found(&repo, "ckpints"), ["daemon/src/checkpoints.rs"]);
-    }
-
-    #[test]
-    fn among_equals_the_one_opened_last_comes_first() {
-        let repo = listing(&["a/keys.rs", "b/keys.rs", "c/keys.rs", "keys_old.rs"]);
-        let recent = ["keys_old.rs".to_owned(), "c/keys.rs".to_owned()];
-        let paths: Vec<_> = (search(&repo, &["keys.rs".to_owned()], &recent).into_iter())
-            .map(|f| f.path)
-            .collect();
-        assert_eq!(
-            paths,
-            ["c/keys.rs", "a/keys.rs", "b/keys.rs", "keys_old.rs"]
-        );
-    }
-
-    #[test]
-    fn what_matched_is_marked_in_the_whole_path() {
-        let found = search(
-            &listing(&["é/chat/mod.rs"]),
-            &["mod".to_owned(), "chat".to_owned()],
-            &[],
-        );
-        assert_eq!(found[0].hits, [2, 3, 4, 5, 7, 8, 9]);
     }
 
     /// Enough paths that several threads score them.

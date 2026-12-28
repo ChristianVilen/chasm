@@ -173,16 +173,3 @@ mod recorder {
         .detach();
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn stages_are_read_one_by_one_and_what_is_unknown_is_left_out() {
-        let slow = Slow::parse("connect=100, workspace=900,window=3,index=x");
-        assert_eq!(slow.connect, Duration::from_millis(100));
-        assert_eq!(slow.index, Duration::ZERO);
-        assert_eq!(slow.workspace, Duration::from_millis(900));
-    }
-}

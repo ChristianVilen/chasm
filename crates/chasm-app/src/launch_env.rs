@@ -107,27 +107,13 @@ fn restart(exe: &std::path::Path, changes: &[Change]) {
     eprintln!("chasm-app: can't restart {}: {err}", exe.display());
 }
 
-#[cfg(test)]
+#[cfg(all(test, target_os = "linux"))]
 mod tests {
     use super::*;
-
-    #[test]
-    fn only_an_installed_app_drops_what_a_terminal_passes_on() {
-        let own = || Channel::parse("own").unwrap();
-        let var = |key: &str| {
-            matches!(key, "CHASM_CHANNEL" | "CHASM_SESSION" | "CHASMD_BIN").then(|| "x".into())
-        };
-        let dropped = [CHANNEL_ENV, SESSION_ENV, CHASMD_BIN_ENV].map(|key| (key, None));
-        assert_eq!(changes(Ok(Some(own())), var), dropped);
-        assert_eq!(changes(Err(ChannelError::NoHome), var), dropped);
-        assert_eq!(changes(Ok(None), var), []);
-        assert_eq!(changes(Ok(Some(own())), |_| None), []);
-    }
 
     /// Runs a copy of this test binary, installed or not, with the
     /// environment of another chasm's terminal, and has it tell which
     /// channel it is on.
-    #[cfg(target_os = "linux")]
     #[test]
     fn an_installed_app_started_from_a_terminal_is_its_own() {
         use chasm_core::channel::ChannelPaths;

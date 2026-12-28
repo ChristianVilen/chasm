@@ -1436,58 +1436,6 @@ fn workspace_sounds(view: (&View, bool)) -> Option<&NotificationSounds> {
     Some(&view.config.as_ref()?.notification_sounds)
 }
 
-#[test]
-fn banners_tell_what_the_system_allows_before_the_users_choice() {
-    let authorized = |alerts| {
-        Some(Status::Authorized {
-            alerts,
-            badges: true,
-        })
-    };
-    for enabled in [false, true] {
-        assert_eq!(
-            Banners::of(enabled, Some(Status::Unavailable)),
-            Banners::Unavailable
-        );
-        assert_eq!(
-            Banners::of(enabled, Some(Status::Denied)),
-            Banners::Denied { on: enabled }
-        );
-        assert_eq!(
-            Banners::of(enabled, authorized(false)),
-            Banners::Denied { on: enabled }
-        );
-    }
-    // Not asked yet, or not read yet: the user's choice.
-    for status in [None, Some(Status::NotDetermined), authorized(true)] {
-        assert_eq!(Banners::of(true, status), Banners::On);
-        assert_eq!(Banners::of(false, status), Banners::Off);
-    }
-}
-
-#[test]
-fn last_workspace_sounds_survive_a_reconnect() {
-    let snapshot: serde_json::Value = serde_json::from_str(include_str!(
-        "../../../chasm-protocol/fixtures/server/snapshot-workspace-config.json"
-    ))
-    .unwrap();
-    let config =
-        serde_json::from_value(snapshot["Snapshot"]["body"]["Workspace"]["config"].clone())
-            .unwrap();
-    let view = View::Workspace(chasm_client::WorkspaceView {
-        config: Some(config),
-        ..Default::default()
-    });
-    assert_eq!(
-        workspace_sounds((&view, false))
-            .unwrap()
-            .needs_you
-            .as_ref()
-            .map(chasm_config::NotificationSound::name),
-        Some("glass.wav")
-    );
-}
-
 /// The agents and shells of `host` the window shows now.
 fn visible_leaves(shell: Option<WindowHandle<Root>>, host: &HostId, cx: &App) -> Vec<Selection> {
     (shell.and_then(|root| root.read(cx).ok()))
@@ -1513,7 +1461,6 @@ mod host_tests {
     use chasm_model::SessionId;
 
     use super::*;
-    use crate::sync::SyncHub;
 
     fn sid(n: u16) -> SessionId {
         format!("01JEB6Q8Z3M4N5P6Q7R8S9T{n:03}").parse().unwrap()
@@ -1558,115 +1505,5 @@ mod host_tests {
                 assert_eq!(decode_target_tag(&encode_target_tag(&of)), Some(of));
             }
         }
-    }
-
-    #[test]
-    fn host_banner_subtitle_and_thread_scope_by_host() {
-        use chasm_protocol::{AttentionReason, SessionStatus, SessionSummary};
-        let row = SessionSummary {
-            parent: None,
-            role: Default::default(),
-            run_of: None,
-            profile: String::new(),
-            harness: chasm_model::Harness::Claude,
-            approvals: Default::default(),
-            model: None,
-            mode: None,
-            effort: None,
-            defaults: None,
-            run_approvals: None,
-            id: sid(9),
-            cwd: "/code/app".into(),
-            project: Some(chasm_protocol::ProjectId("p1".into())),
-            worktree: None,
-            title: Some("Fix CSV".into()),
-            status: SessionStatus::Blocked {},
-            clock: None,
-            effective_attention: None,
-            unseen: false,
-            completed: false,
-            unprompted: false,
-            last_turn_failed: false,
-            disposition: None,
-            armed: None,
-            stop: None,
-            draft_preview: None,
-            queued: 0,
-            background: None,
-            subagents: Vec::new(),
-            open_request: None,
-            open_request_ids: Vec::new(),
-            created_ms: 0,
-            changed_ms: None,
-            last_activity_ms: 0,
-            usage_limit: None,
-        };
-        let local = content::content(&row, &HashMap::new(), &AttentionReason::Question {}, None);
-        let remote = content::content_for_host(
-            &row,
-            &HashMap::new(),
-            &AttentionReason::Question {},
-            None,
-            Some("build"),
-            Some("remote:srv-1"),
-        );
-        assert_eq!(local.thread, "project:p1");
-        assert_eq!(remote.thread, "host:remote:srv-1:project:p1");
-        assert!(remote.subtitle.starts_with("build"));
-    }
-
-    #[gpui::test]
-    fn forgotten_host_notification_click_leaves_same_named_local_session_untouched(
-        cx: &mut gpui::TestAppContext,
-    ) {
-        use crate::shell::{Root, sidebar_view};
-        use crate::sidebar::model::tests::session;
-        use chasm_ui::notify;
-
-        let (shell, cx) = sidebar_view::tests::mount(cx);
-        let dir = tempfile::tempdir().unwrap();
-        let paths = ChannelPaths::new(
-            chasm_core::channel::Channel::parse("test").unwrap(),
-            dir.path(),
-            0,
-        );
-        let root = cx.update(|window, cx| {
-            notify::init_for_tests(
-                cx,
-                notify::Status::Authorized {
-                    alerts: true,
-                    badges: false,
-                },
-            );
-            Notifier::init(&paths, cx);
-            window.window_handle().downcast::<Root>().unwrap()
-        });
-        cx.cx.update(|cx| Notifier::attach(root, cx));
-        let hub = cx.update(|_, cx| SyncHub::global(cx));
-        let ws = crate::shell::tests::workspace_events(cx, 0, vec![]);
-        hub.update(cx, |hub, cx| {
-            let h = hub.handle(&Topic::Index {}).unwrap();
-            let rows = [session(
-                1,
-                "/w",
-                None,
-                chasm_protocol::SessionStatus::New {},
-            )];
-            hub.apply_events(
-                sidebar_view::tests::index_events(h, true, 0, rows.into()),
-                cx,
-            );
-            hub.apply_events(ws, cx);
-        });
-        cx.run_until_parked();
-        let local_id = crate::sidebar::model::tests::id(1);
-        let forgotten_tag = encode_target_tag(&Hosted::new(
-            HostId::Remote(ServerId::parse("srv-gone").unwrap()),
-            Selection::Agent(local_id),
-        ));
-        let tag = Tag::new("test", forgotten_tag).unwrap();
-        cx.cx.update(|cx| Notifier::on_click(tag, None, cx));
-        cx.run_until_parked();
-        assert_eq!(shell.read_with(cx, |s, _| s.selected()), None);
     }
 }

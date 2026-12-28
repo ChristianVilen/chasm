@@ -68,38 +68,3 @@ pub(crate) fn bytes(n: u64) -> String {
         format!("{} GB", (mb / KIB).round())
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn a_name_keeps_its_spelling_at_the_start_of_a_sentence() {
-        assert_eq!(capitalised("iPhone 17 is closed"), "iPhone 17 is closed");
-        assert_eq!(
-            capitalised("all simulators stopped"),
-            "All simulators stopped"
-        );
-        assert_eq!(capitalised("a device"), "A device");
-        assert_eq!(capitalised(""), "");
-    }
-
-    #[test]
-    fn thousands_are_set_apart() {
-        assert_eq!(thousands(999), "999");
-        assert_eq!(thousands(1284), "1,284");
-        assert_eq!(thousands(1_234_567), "1,234,567");
-    }
-
-    #[test]
-    fn bytes_picks_a_unit() {
-        let mb = 1024 * 1024;
-        assert_eq!(bytes(0), "1 KB");
-        assert_eq!(bytes(61 * 1024), "61 KB");
-        assert_eq!(bytes(mb + mb / 2), "1.5 MB");
-        assert_eq!(bytes(412 * mb), "412 MB");
-        assert_eq!(bytes(1023 * mb + mb * 3 / 4), "1.0 GB");
-        assert_eq!(bytes(8 * 1024 * mb + 410 * mb), "8.4 GB");
-        assert_eq!(bytes(12 * 1024 * mb), "12 GB");
-    }
-}

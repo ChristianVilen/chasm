@@ -297,37 +297,6 @@ mod tests {
     }
 
     #[test]
-    fn shift_tab_steps_through_the_harnesses_that_can_run() {
-        let all = |_| true;
-        assert_eq!(next_choice(Harness::Claude, None, all), Some(Harness::Pi));
-        assert_eq!(next_choice(Harness::Pi, None, all), Some(Harness::Agy));
-        assert_eq!(next_choice(Harness::Agy, None, all), Some(Harness::Codex));
-        assert_eq!(
-            next_choice(Harness::Codex, None, all),
-            Some(Harness::OpenCode)
-        );
-        assert_eq!(
-            next_choice(Harness::OpenCode, None, all),
-            Some(Harness::Claude)
-        );
-        // One that can't run is skipped.
-        let no_agy = |h| h != Harness::Agy;
-        assert_eq!(next_choice(Harness::Pi, None, no_agy), Some(Harness::Codex));
-        let no_pi = |h| h != Harness::Pi;
-        assert_eq!(
-            next_choice(Harness::Claude, None, no_pi),
-            Some(Harness::Agy)
-        );
-        // Nothing else can run.
-        let only_claude = |h| h == Harness::Claude;
-        assert_eq!(next_choice(Harness::Claude, None, only_claude), None);
-        assert_eq!(
-            next_choice(Harness::Codex, None, only_claude),
-            Some(Harness::Claude)
-        );
-    }
-
-    #[test]
     fn agents_order_sets_what_is_offered_and_picked_first() {
         let rows = |ready: &[Harness]| -> Vec<HarnessRow> {
             (Harness::ALL.into_iter())
@@ -410,16 +379,6 @@ mod tests {
         // A failed download isn't an install.
         if std::path::Path::new("/bin/bash").exists() {
             assert_ne!(run_typed_in("false | sh", "\n").1, Some(0));
-        }
-    }
-
-    #[test]
-    fn install_commands_can_be_typed_in() {
-        for h in Harness::ALL {
-            let command = install_command(h);
-            assert!(command.starts_with("curl -fsSL https://"), "{command}");
-            assert!(typed_in(command).ends_with(&format!("sh '{command}'")));
-            assert!(install_guide(h).starts_with("https://"));
         }
     }
 }

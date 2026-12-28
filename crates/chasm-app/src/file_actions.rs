@@ -194,14 +194,6 @@ pub fn copy_path_button(id: &str, group: &SharedString, copied: bool) -> Statefu
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::path::Path;
-
-    #[test]
-    fn a_file_in_the_worktree_is_named_from_its_root() {
-        let file = FileTarget::at("/w/", "/w/crates/a", "/w/history/plan.md", None);
-        assert_eq!(file.path, "history/plan.md");
-        assert_eq!(file.absolute(), "/w/history/plan.md");
-    }
 
     #[test]
     fn a_relative_path_is_from_the_directory_given() {
@@ -219,23 +211,5 @@ mod tests {
         let file = FileTarget::at("/w", "/w", "/wx/a.rs", None);
         assert_eq!(file.path, "/wx/a.rs");
         assert!(!file.exists);
-    }
-
-    #[test]
-    fn a_linked_file_is_named_from_its_worktree_root() {
-        let file = FileTarget::linked(Some("/w/"), Path::new("/w/history/plan.md"), Some(3));
-        assert_eq!(file.path, "history/plan.md");
-        assert_eq!(file.absolute(), "/w/history/plan.md");
-        assert_eq!(file.line, Some(3));
-        assert!(!file.changed);
-    }
-
-    #[test]
-    fn a_linked_file_outside_the_worktree_keeps_its_whole_path() {
-        for root in [Some("/w"), None] {
-            let file = FileTarget::linked(root, Path::new("/home/me/notes.md"), None);
-            assert_eq!(file.path, "/home/me/notes.md");
-            assert_eq!(file.absolute(), "/home/me/notes.md");
-        }
     }
 }

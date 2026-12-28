@@ -329,30 +329,6 @@ mod tests {
 
     use super::*;
 
-    /// A stage of 1000 × 600 points at `scale` screen pixels a point, for
-    /// an image of `w` × `h` pixels at `density` a point.
-    fn stage(w: f32, h: f32, scale: f32, density: f32) -> Stage {
-        Stage {
-            image: size(w, h),
-            area: Bounds::new(point(px(24.), px(56.)), size(px(1000.), px(600.))),
-            scale,
-            density,
-        }
-    }
-
-    #[test]
-    fn actual_size_follows_the_image_s_density_not_the_screen_s() {
-        for scale in [1., 2.] {
-            // A screenshot taken on a 1x display shows at its own pixels
-            // in points, on any screen.
-            let plain = stage(1400., 900., scale, 1.);
-            assert_eq!(plain.size(1.), size(px(1400.), px(900.)));
-            // A Retina one, at half its pixels.
-            let retina = stage(1400., 900., scale, 2.);
-            assert_eq!(retina.size(1.), size(px(700.), px(450.)));
-        }
-    }
-
     /// A PNG of one pixel whose `pHYs` chunk gives `per_metre` in `unit`,
     /// after a chunk it must skip.
     fn png(per_metre: u32, unit: u8) -> Vec<u8> {

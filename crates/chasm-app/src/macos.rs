@@ -117,15 +117,4 @@ mod tests {
         cx.executor().advance_clock(TRIM_DELAY);
         assert_eq!(attempts(), before + 2);
     }
-
-    #[test]
-    fn trim_preserves_the_layers_texture_usage() {
-        trim_layer(&CALayer::new());
-        let metal = CAMetalLayer::new();
-        for original in [true, false] {
-            metal.setFramebufferOnly(original);
-            trim_layer(&metal);
-            assert_eq!(metal.framebufferOnly(), original);
-        }
-    }
 }

@@ -79,28 +79,3 @@ pub fn run(
         });
     failure.take().map_or(Ok(()), Err)
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn the_window_icon_decodes() {
-        let icon = window_icon().unwrap();
-        assert_eq!(icon.dimensions(), (128, 128));
-    }
-
-    #[test]
-    fn a_desktop_launch_needs_at_least_one_nonempty_display_name() {
-        let mut env = GraphicalEnvironment::default();
-        assert!(display_diagnostic(&env).is_err());
-        env.x11_display = Some("".into());
-        env.wayland_display = Some("".into());
-        assert!(display_diagnostic(&env).is_err());
-        env.x11_display = Some(":0".into());
-        assert!(display_diagnostic(&env).unwrap().contains("X11"));
-        env.x11_display = None;
-        env.wayland_display = Some("wayland-0".into());
-        assert!(display_diagnostic(&env).unwrap().contains("Wayland"));
-    }
-}

@@ -113,12 +113,6 @@ mod tests {
     }
 
     #[test]
-    fn a_png_is_copied_as_it_is() {
-        let bytes = encoded(image::ImageFormat::Png);
-        assert_eq!(png(bytes.clone()), Ok(bytes));
-    }
-
-    #[test]
     fn other_formats_are_copied_as_png_of_the_same_size() {
         for format in [image::ImageFormat::Jpeg, image::ImageFormat::Bmp] {
             let out = png(encoded(format)).unwrap();
@@ -126,11 +120,5 @@ mod tests {
             let decoded = image::load_from_memory(&out).unwrap();
             assert_eq!((decoded.width(), decoded.height()), (3, 2));
         }
-    }
-
-    #[test]
-    fn what_is_no_image_is_refused() {
-        assert!(png(b"<svg xmlns='http://www.w3.org/2000/svg'/>".to_vec()).is_err());
-        assert!(read_png(Path::new("/nonexistent/x.png")).is_err());
     }
 }

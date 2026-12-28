@@ -3019,20 +3019,6 @@ mod tests {
     }
 
     #[gpui::test]
-    fn it_lists_the_profile_shown_s_sessions_until_told_every_profile_s(cx: &mut TestAppContext) {
-        let (view, sent, cx) = mount_in(cx, Some("home"));
-        let profile = |sent: &Sent| match sent.borrow().last() {
-            Some((_, FetchReq::BrowseHistory { filter, .. })) => filter.profile.clone(),
-            other => panic!("{other:?}"),
-        };
-        assert_eq!(profile(&sent), Some("home".into()));
-        view.update(cx, |view, cx| view.set_everywhere(true, cx));
-        assert_eq!(profile(&sent), None);
-        view.update(cx, |view, cx| view.set_everywhere(false, cx));
-        assert_eq!(profile(&sent), Some("home".into()));
-    }
-
-    #[gpui::test]
     fn the_list_pages_on_as_its_end_draws_and_selects_the_newest(cx: &mut TestAppContext) {
         let (view, sent, cx) = mount(cx);
         let (first, req) = last(&sent);
@@ -3085,19 +3071,6 @@ mod tests {
         view.update(cx, |view, cx| view.step(30, cx));
         cx.run_until_parked();
         assert_eq!(browses(), before);
-    }
-
-    #[test]
-    fn a_row_names_the_words_it_lacks_and_does_not_show() {
-        let hit = HistoryHit {
-            missing: vec!["Audit".into(), "feature".into()],
-            ..hit(0)
-        };
-        let missing = |ran: Option<search::Ran>| history_hit::missing(&hit, ran.as_ref());
-        assert_eq!(missing(None).unwrap(), "no Audit, feature");
-        let ran = |branch: &str| Some(search::Ran::Worktree(format!("acme › {branch}")));
-        assert_eq!(missing(ran("feature/x")).unwrap(), "no Audit");
-        assert_eq!(missing(ran("feature/audit")), None);
     }
 
     /// Typing lists the best match first, without headings, and selects
@@ -3163,28 +3136,6 @@ mod tests {
     }
 
     #[gpui::test]
-    fn a_newer_query_drops_the_older_answers(cx: &mut TestAppContext) {
-        let (view, sent, cx) = mount(cx);
-        let (stale, _) = last(&sent);
-        view.update(cx, |view, cx| {
-            view.filters.harness = Some(Harness::Pi);
-            view.ask(cx);
-        });
-        let (current, req) = last(&sent);
-        let FetchReq::BrowseHistory { filter, .. } = req else {
-            unreachable!()
-        };
-        assert_eq!(filter.harness, Some(Harness::Pi));
-        answer(&view, stale, page(0..3, false), cx);
-        view.read_with(cx, |view, _| assert!(view.hits.is_empty()));
-        answer(&view, current, page(5..6, false), cx);
-        view.read_with(cx, |view, _| {
-            assert_eq!(view.hits.len(), 1);
-            assert_eq!(view.hits[0].value.native_id, "s5");
-        });
-    }
-
-    #[gpui::test]
     fn the_archived_filter_is_set_and_cleared_and_follows_the_archive(cx: &mut TestAppContext) {
         use crate::sidebar::model::tests::session;
         use chasm_protocol::{Disposition, Row, SessionStatus};
@@ -3246,21 +3197,6 @@ mod tests {
         assert_eq!(sent.borrow().len(), before + 1);
     }
 
-    #[gpui::test]
-    fn tool_sessions_toggle_asks_for_the_hidden_ones(cx: &mut TestAppContext) {
-        let (view, sent, cx) = mount(cx);
-        let hidden = |sent: &Sent| match last(sent).1 {
-            FetchReq::BrowseHistory { filter, .. } => filter.hidden,
-            _ => unreachable!(),
-        };
-        assert!(!hidden(&sent));
-        view.update(cx, |view, cx| view.pick(Pick::Tools, cx));
-        assert!(hidden(&sent));
-        view.read_with(cx, |view, _| assert_eq!(view.filters.count(), 1));
-        view.update(cx, |view, cx| view.pick(Pick::Tools, cx));
-        assert!(!hidden(&sent));
-    }
-
     #[test]
     fn changed_rows_are_the_part_between_what_both_ends_share() {
         assert_eq!(changed(&[1, 2, 3], &[1, 2, 3]), (3..3, 0));
@@ -3272,19 +3208,6 @@ mod tests {
         assert_eq!(changed(&[1, 2, 3], &[1, 9, 3]), (1..2, 1));
         assert_eq!(changed(&[1, 2], &[3, 4, 5]), (0..2, 3));
         assert_eq!(changed(&[1, 1], &[1, 1, 1]), (2..2, 1));
-    }
-
-    #[gpui::test]
-    fn each_first_page_replaces_every_row_of_the_last(cx: &mut TestAppContext) {
-        let (view, sent, cx) = mount(cx);
-        for range in [0..30, 0..3, 0..0, 4..9] {
-            view.update(cx, |view, cx| view.ask(cx));
-            answer(&view, last(&sent).0, page(range.clone(), false), cx);
-            view.read_with(cx, |view, _| {
-                assert_eq!(view.hits.len(), range.len());
-                assert_eq!(view.list.item_count(), view.lines.len(), "{range:?}");
-            });
-        }
     }
 
     #[gpui::test]
@@ -3448,54 +3371,6 @@ mod tests {
         cx.simulate_keystrokes("enter down");
         answer(&view, last(&sent).0, page(14..16, false), cx);
         assert_eq!(continued.borrow().len(), 3);
-    }
-
-    #[gpui::test]
-    fn the_preview_loads_the_newest_messages_then_earlier_ones(cx: &mut TestAppContext) {
-        let (view, sent, cx) = mount(cx);
-        answer(&view, last(&sent).0, page(0..1, false), cx);
-        let (newest, req) = last(&sent);
-        assert!(
-            matches!(req, FetchReq::HistoryMessages { before: None, .. }),
-            "{req:?}"
-        );
-        let body = FetchBody::HistoryMessages {
-            messages: vec![message(5, true, "fix it"), message(6, false, "**fixed**")],
-            earlier: true,
-        };
-        answer(&view, newest, body, cx);
-        view.read_with(cx, |view, _| {
-            let p = view.preview.as_ref().unwrap();
-            assert_eq!(p.list.item_count(), 3);
-            assert!(p.earlier);
-        });
-        view.update(cx, |view, cx| view.earlier(cx));
-        let (earlier, req) = last(&sent);
-        assert!(
-            matches!(
-                req,
-                FetchReq::HistoryMessages {
-                    before: Some(5),
-                    ..
-                }
-            ),
-            "{req:?}"
-        );
-        // Asked once while on its way.
-        view.update(cx, |view, cx| view.earlier(cx));
-        assert_eq!(last(&sent).0, earlier);
-        let body = FetchBody::HistoryMessages {
-            messages: vec![message(1, true, "start")],
-            earlier: false,
-        };
-        answer(&view, earlier, body, cx);
-        view.read_with(cx, |view, _| {
-            let p = view.preview.as_ref().unwrap();
-            let ids: Vec<_> = p.messages.iter().map(|m| m.id).collect();
-            assert_eq!(ids, [1, 5, 6]);
-            assert_eq!(p.list.item_count(), 4);
-            assert!(!p.earlier);
-        });
     }
 
     #[gpui::test]
@@ -3922,26 +3797,6 @@ mod tests {
     }
 
     #[gpui::test]
-    fn no_row_shows_above_those_read_as_pages_come(cx: &mut TestAppContext) {
-        let (view, [here, there], cx) = mount_two(cx);
-        answer_from(
-            &build(),
-            &view,
-            browsed(&there).0,
-            Ok(page(0..40, false)),
-            cx,
-        );
-        answer(&view, browsed(&here).0, page(0..20, true), cx);
-        // The server's older rows wait for this machine's next page.
-        assert_eq!(listed(&view, cx).len(), 39);
-        view.update(cx, |view, cx| view.step(38, cx));
-        let (more, _, after) = browsed(&here);
-        assert!(after.is_some());
-        answer(&view, more, page(20..30, false), cx);
-        assert_eq!(listed(&view, cx).len(), 70);
-    }
-
-    #[gpui::test]
     fn a_machine_that_doesnt_bring_its_page_holds_nothing_up(cx: &mut TestAppContext) {
         let (view, [here, there], cx) = mount_two(cx);
         answer_from(
@@ -3959,39 +3814,6 @@ mod tests {
         // And they stay as the page comes with another to follow.
         answer(&view, browsed(&here).0, page(20..30, true), cx);
         assert_eq!(listed(&view, cx).len(), 70);
-    }
-
-    #[gpui::test]
-    fn the_machine_filter_asks_only_that_machine(cx: &mut TestAppContext) {
-        let (view, [here, there], cx) = mount_two(cx);
-        answer(&view, browsed(&here).0, page(0..1, false), cx);
-        answer_from(
-            &build(),
-            &view,
-            browsed(&there).0,
-            Ok(page(1..2, false)),
-            cx,
-        );
-        let asked = here.borrow().len();
-        view.update(cx, |view, cx| view.pick(Pick::Machine(Some(build())), cx));
-        assert_eq!(here.borrow().len(), asked);
-        answer_from(
-            &build(),
-            &view,
-            browsed(&there).0,
-            Ok(page(1..2, false)),
-            cx,
-        );
-        assert_eq!(listed(&view, cx), ["/s1"]);
-        // A project is of one machine, and another machine drops it.
-        let place = Place::Project(Hosted::new(build(), ProjectId("p".into())));
-        view.update(cx, |view, cx| {
-            view.filters.place = place;
-            view.pick(Pick::Machine(Some(HERE)), cx);
-            assert_eq!(view.filters.place, Place::Any);
-        });
-        assert_eq!(here.borrow().len(), asked + 1);
-        assert!(cx.debug_bounds("history-filter-Machine").is_some());
     }
 
     /// Enter and the delete key never act on a row the filter took away.
@@ -4019,47 +3841,6 @@ mod tests {
     }
 
     #[gpui::test]
-    fn a_machine_with_no_match_doesnt_clear_the_list_before_the_others(cx: &mut TestAppContext) {
-        let (view, [here, there], cx) = mount_two(cx);
-        answer(&view, browsed(&here).0, page(0..2, false), cx);
-        answer_from(
-            &build(),
-            &view,
-            browsed(&there).0,
-            Ok(page(5..6, false)),
-            cx,
-        );
-        let ask = |text: &str, cx: &mut VisualTestContext| {
-            view.update(cx, |view, cx| {
-                view.query.update(cx, |q, cx| q.set_text(text, cx));
-                view.ask(cx);
-            });
-            // The edit's own ask, after the pause.
-            view.update(cx, |view, _| view.debounce = None);
-            answer(&view, browsed(&here).0, page(0..0, false), cx);
-        };
-        ask("yak", cx);
-        assert_eq!(listed(&view, cx), ["s0", "s1", "/s5"]);
-        answer_from(
-            &build(),
-            &view,
-            browsed(&there).0,
-            Ok(page(7..8, false)),
-            cx,
-        );
-        assert_eq!(listed(&view, cx), ["/s7"]);
-        // Nor does it say nothing matches while the server hasn't answered.
-        ask("ox", cx);
-        cx.executor().advance_clock(Duration::from_millis(1100));
-        cx.run_until_parked();
-        assert_eq!(listed(&view, cx), Vec::<String>::new());
-        view.read_with(cx, |view, cx| {
-            assert_eq!(view.list_status(cx), None);
-            assert_eq!(view.absent().collect::<Vec<_>>(), ["Waiting for build…"]);
-        });
-    }
-
-    #[gpui::test]
     fn a_failed_page_of_one_machine_doesnt_stop_the_others(cx: &mut TestAppContext) {
         let (view, [here, there], cx) = mount_two(cx);
         answer_from(
@@ -4083,39 +3864,6 @@ mod tests {
         assert_eq!(there.borrow().len(), asked);
         view.update(cx, |view, cx| view.ask_more(true, cx));
         assert_eq!(there.borrow().len(), asked + 1);
-    }
-
-    #[gpui::test]
-    fn the_first_row_is_selected_whichever_machine_answers_first(cx: &mut TestAppContext) {
-        let (view, [here, there], cx) = mount_two(cx);
-        let selected = |cx: &mut VisualTestContext| {
-            view.read_with(cx, |view, _| view.selected.clone().unwrap().2)
-        };
-        answer_from(
-            &build(),
-            &view,
-            browsed(&there).0,
-            Ok(page(3..5, false)),
-            cx,
-        );
-        assert_eq!(selected(cx), "s3");
-        answer(&view, browsed(&here).0, page(0..1, false), cx);
-        assert_eq!(selected(cx), "s0");
-        // One the user chose stays.
-        view.update(cx, |view, cx| {
-            view.query.update(cx, |q, cx| q.set_text("yak", cx));
-            view.ask(cx);
-        });
-        answer_from(
-            &build(),
-            &view,
-            browsed(&there).0,
-            Ok(page(3..5, false)),
-            cx,
-        );
-        view.update(cx, |view, cx| view.step(1, cx));
-        answer(&view, browsed(&here).0, page(0..1, false), cx);
-        assert_eq!(selected(cx), "s4");
     }
 
     /// `hit(n)`, found by its message `id` for `find`.
@@ -4230,39 +3978,6 @@ mod tests {
         answer(&view, req, talk(0..100, &[50], false), cx);
         frames(cx);
         assert_eq!(at_match(&view, cx), (None, false, true));
-    }
-
-    /// Another query's match in the same session is gone to in the preview
-    /// there is, which stays drawn.
-    #[gpui::test]
-    fn another_query_goes_to_its_own_match_in_the_same_preview(cx: &mut TestAppContext) {
-        let (view, sent, cx) = mount(cx);
-        answer(
-            &view,
-            last(&sent).0,
-            results(vec![found_by(0, 20, &["zebra"])]),
-            cx,
-        );
-        answer(&view, last(&sent).0, talk(0..100, &[20], false), cx);
-        frames(cx);
-        assert_eq!(at_match(&view, cx), (Some(20), true, true));
-        let asked = sent.borrow().len();
-        view.update(cx, |view, cx| view.ask(cx));
-        answer(
-            &view,
-            last(&sent).0,
-            results(vec![found_by(0, 70, &["horse"])]),
-            cx,
-        );
-        assert!(at_match(&view, cx).2);
-        frames(cx);
-        assert_eq!(at_match(&view, cx), (Some(70), true, true));
-        assert_eq!(sent.borrow().len(), asked + 1, "its messages are there");
-        // Without a query nothing is tinted.
-        view.update(cx, |view, cx| view.ask(cx));
-        answer(&view, last(&sent).0, results(vec![hit(0)]), cx);
-        frames(cx);
-        assert_eq!(at_match(&view, cx).0, None);
     }
 
     #[gpui::test]

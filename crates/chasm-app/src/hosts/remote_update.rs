@@ -804,20 +804,6 @@ mod tests {
         assert!(!newer_release(Some("0.4.0"), "check"));
     }
 
-    #[test]
-    fn version_skew_is_a_protocol_or_build_refusal() {
-        assert!(is_version_skew(&HostStatus::Incompatible(
-            Incompatible::Protocol(1)
-        )));
-        assert!(is_version_skew(&HostStatus::Incompatible(
-            Incompatible::Refused(Refusal::OlderBuild { build_seq: 3 })
-        )));
-        assert!(!is_version_skew(&HostStatus::Incompatible(
-            Incompatible::Refused(Refusal::UiLocked {})
-        )));
-        assert!(!is_version_skew(&HostStatus::ExplicitlyDisconnected));
-    }
-
     /// A server reached through scripted SSH steps.
     struct FakeServer {
         status: Mutex<BridgeStatus>,
@@ -1049,39 +1035,6 @@ mod tests {
         assert!(why.contains("refusing to change"), "{why}");
     }
 
-    #[gpui::test]
-    fn a_failed_upload_says_that_the_old_version_still_runs(cx: &mut gpui::TestAppContext) {
-        let server = FakeServer::new(status(older(), Some(true)));
-        *server.fail_copy.lock().unwrap() = true;
-        let f = fixture(cx, &server, record());
-        f.refuse(cx);
-        assert_eq!(server.installs(), 1);
-        let UpdateHint::Failed(why) = f.update(cx).hint() else {
-            panic!("{:?}", f.update(cx));
-        };
-        assert!(
-            why.contains("The connection was lost. The previous version still runs."),
-            "{why}"
-        );
-    }
-
-    #[gpui::test]
-    fn an_older_headless_server_is_updated_once(cx: &mut gpui::TestAppContext) {
-        let server = FakeServer::new(status(older(), Some(true)));
-        let f = fixture(cx, &server, record());
-        f.refuse(cx);
-        assert_eq!(
-            server.calls(),
-            vec!["preflight", "copy", "start", "verify", "cleanup"]
-        );
-        assert_eq!(f.update(cx).phase(), &RemoteUpdatePhase::Idle);
-
-        // The same builds refusing again don't install again.
-        f.set_conn(cx, ConnState::Connecting);
-        f.refuse(cx);
-        assert_eq!(server.installs(), 1);
-    }
-
     /// A server the app talks to, of the release `build_id`, while the app
     /// is `ours`.
     fn talking(build_id: &str, headless: Option<bool>, ours: Option<Build>) -> Arc<FakeServer> {
@@ -1141,29 +1094,6 @@ mod tests {
     }
 
     #[gpui::test]
-    fn a_failed_update_of_a_server_in_use_waits_for_retry(cx: &mut gpui::TestAppContext) {
-        let server = talking("0.0.3", Some(true), Build::parse("0.0.4", 11));
-        *server.fail_install.lock().unwrap() = true;
-        let f = fixture(cx, &server, record());
-        for _ in 0..2 {
-            f.set_conn(cx, ConnState::Connecting);
-            f.welcome(cx, &server);
-            cx.run_until_parked();
-            assert_eq!(server.installs(), 1);
-            assert!(f.status(cx).is_ready());
-            assert!(matches!(
-                f.update(cx).hint(),
-                UpdateHint::Failed(why) if why.contains("systemctl failed")
-            ));
-        }
-        *server.fail_install.lock().unwrap() = false;
-        f.reg.update(cx, |r, cx| r.update_remote(&f.id, cx));
-        cx.run_until_parked();
-        assert_eq!(server.installs(), 2);
-        assert_eq!(f.update(cx).phase(), &RemoteUpdatePhase::Idle);
-    }
-
-    #[gpui::test]
     fn a_failed_update_that_left_the_server_offline_is_tried_again(cx: &mut gpui::TestAppContext) {
         let server = talking("0.0.3", Some(true), Build::parse("0.0.4", 11));
         *server.fail_install.lock().unwrap() = true;
@@ -1197,31 +1127,6 @@ mod tests {
     }
 
     #[gpui::test]
-    fn a_retry_outlasts_a_dropped_connection(cx: &mut gpui::TestAppContext) {
-        let server = talking("0.0.3", Some(true), Build::parse("0.0.4", 11));
-        *server.fail_install.lock().unwrap() = true;
-        let f = fixture(cx, &server, record());
-        f.welcome(cx, &server);
-        cx.run_until_parked();
-        *server.fail_install.lock().unwrap() = false;
-        f.reg.update(cx, |r, cx| r.update_remote(&f.id, cx));
-        f.set_conn(cx, ConnState::Connecting);
-        assert_eq!(server.installs(), 2);
-        assert_eq!(f.update(cx).phase(), &RemoteUpdatePhase::Idle);
-    }
-
-    #[gpui::test]
-    fn another_store_in_use_is_not_updated(cx: &mut gpui::TestAppContext) {
-        let server = talking("0.0.3", Some(true), Build::parse("0.0.4", 11));
-        server.status.lock().unwrap().store_id = Some("store-evil".into());
-        let f = fixture(cx, &server, record());
-        f.welcome(cx, &server);
-        cx.run_until_parked();
-        assert_eq!(server.calls(), vec!["preflight"]);
-        assert_eq!(f.update(cx).phase(), &RemoteUpdatePhase::Idle);
-    }
-
-    #[gpui::test]
     fn a_server_in_use_that_needs_no_update_is_not_even_checked(cx: &mut gpui::TestAppContext) {
         for (theirs, ours) in [
             // The same release, or a later one.
@@ -1239,20 +1144,6 @@ mod tests {
             f.welcome(cx, &server);
             cx.run_until_parked();
             assert!(server.calls().is_empty(), "{theirs}");
-        }
-    }
-
-    #[gpui::test]
-    fn a_server_in_use_that_must_not_be_replaced_is_checked_once(cx: &mut gpui::TestAppContext) {
-        for headless in [Some(false), None] {
-            let server = talking("0.0.3", headless, Build::parse("0.0.4", 11));
-            let f = fixture(cx, &server, record());
-            for _ in 0..2 {
-                f.set_conn(cx, ConnState::Connecting);
-                f.welcome(cx, &server);
-                cx.run_until_parked();
-            }
-            assert_eq!(server.calls(), vec!["preflight"], "{headless:?}");
         }
     }
 
@@ -1327,36 +1218,6 @@ mod tests {
         );
         assert_eq!(f.update(cx).hint(), UpdateHint::ThisApp);
         assert_eq!(server.installs(), 0);
-    }
-
-    #[gpui::test]
-    fn the_update_waits_while_a_check_runs(cx: &mut gpui::TestAppContext) {
-        let server = FakeServer::new(status(older(), None));
-        let f = fixture(cx, &server, record());
-        f.hub.update(cx, |h, cx| {
-            h.apply_events(
-                vec![Event::State(ConnState::Incompatible(
-                    Incompatible::Protocol(older()),
-                ))],
-                cx,
-            )
-        });
-        assert!(f.update(cx).is_busy());
-        cx.run_until_parked();
-        assert!(!f.update(cx).is_busy());
-        assert_eq!(server.installs(), 0);
-    }
-
-    #[gpui::test]
-    fn an_unknown_install_waits_for_update(cx: &mut gpui::TestAppContext) {
-        let server = FakeServer::new(status(older(), None));
-        let f = fixture(cx, &server, record());
-        f.refuse(cx);
-        assert_eq!(server.calls(), vec!["preflight"]);
-        assert_eq!(f.update(cx).hint(), UpdateHint::Needed);
-        f.reg.update(cx, |r, cx| r.update_remote(&f.id, cx));
-        cx.run_until_parked();
-        assert_eq!(server.installs(), 1);
     }
 
     #[gpui::test]

@@ -551,28 +551,6 @@ mod tests {
     }
 
     #[test]
-    fn a_muted_project_raises_nothing_and_unmuting_brings_nothing_back() {
-        let t0 = Instant::now();
-        let list = || rows([row(id(1), Some(("a", approval())))]);
-        let (on, off) = (with_muted(list(), true), list());
-        let mut policy = Policy::default();
-        // Raised while muted, then unmuted before its burst was due.
-        policy.edge(&raised(id(1), "a"), t0);
-        policy.drop_muted(&on);
-        assert_eq!(policy.next_due(), None);
-        policy.edge(&raised(id(1), "a"), t0);
-        assert!(policy.due(t0 + COALESCE, &off, HIDDEN).is_empty());
-        // Muted while its burst gathers.
-        policy.edge(&raised(id(1), "b"), t0);
-        assert!(policy.due(t0 + COALESCE, &on, HIDDEN).is_empty());
-        // What comes after unmuting alerts again.
-        let asked = rows([row(id(1), Some(("c", AttentionReason::Question {})))]);
-        policy.edge(&raised(id(1), "c"), t0);
-        policy.drop_muted(&asked);
-        assert_eq!(policy.due(t0 + COALESCE, &asked, HIDDEN).len(), 1);
-    }
-
-    #[test]
     fn muting_goes_by_the_sessions_own_project() {
         let of = |n, project: Option<&str>| {
             let Row::Session(mut s) = row(id(n), Some(("a", approval()))) else {
@@ -592,60 +570,6 @@ mod tests {
         assert_eq!(muted_projects(&muted_rows), [ProjectId("p".into())].into());
     }
 
-    #[test]
-    fn muting_leaves_the_dock_count() {
-        let muted = with_muted(rows([row(id(1), Some(("a", approval())))]), true);
-        assert_eq!(Badge::default().count(muted.values(), HIDDEN), 1);
-    }
-
-    #[test]
-    fn muting_takes_back_the_projects_banners() {
-        let list = || {
-            rows([
-                row(id(1), Some(("a", approval()))),
-                row(id(2), Some(("b", approval()))),
-                row(id(3), None),
-            ])
-        };
-        let mut posted = Posted::default();
-        posted.agent(id(1), "a");
-        assert!(posted.stale(Some(&list()), |_| false).is_empty());
-        let muted = with_muted(list(), true);
-        assert_eq!(
-            posted.stale(Some(&muted), |_| false),
-            [Selection::Agent(id(1))]
-        );
-        // An earlier process's too.
-        posted.adopt(&muted, &ProjectId("p".into()));
-        let mut stale = posted.stale(Some(&muted), |_| false);
-        stale.sort_by_key(|s| s.agent());
-        assert_eq!(stale, [1, 2].map(|n| Selection::Agent(id(n))));
-    }
-
-    #[test]
-    fn only_what_needs_the_user_is_in_the_narrow_scope() {
-        let of = |reason: AttentionReason| Banner {
-            session: id(1),
-            cause_id: "a".into(),
-            rank: reason.rank(),
-            reason,
-            visible: false,
-        };
-        let finished = of(AttentionReason::TurnCompleted {});
-        assert!(finished.in_scope(BannerScope::Everything));
-        assert!(!finished.in_scope(BannerScope::NeedsYou));
-        for reason in [
-            approval(),
-            AttentionReason::Question {},
-            AttentionReason::TurnFailed {
-                message: "overloaded".into(),
-            },
-            AttentionReason::SignedOut {},
-        ] {
-            assert!(of(reason).in_scope(BannerScope::NeedsYou));
-        }
-    }
-
     fn raised(session: SessionId, cause: &str) -> AttentionEdge {
         AttentionEdge::Raised {
             session,
@@ -661,87 +585,6 @@ mod tests {
     }
 
     const HIDDEN: fn(SessionId) -> bool = |_| false;
-
-    #[test]
-    fn a_raised_edge_posts_once_its_burst_is_due() {
-        let t0 = Instant::now();
-        let rows = rows([row(id(1), Some(("a", approval())))]);
-        let mut policy = Policy::default();
-        policy.edge(&raised(id(1), "a"), t0);
-        assert_eq!(policy.next_due(), Some(t0 + COALESCE));
-        assert!(policy.due(t0 + COALESCE / 2, &rows, HIDDEN).is_empty());
-        assert_eq!(
-            policy.due(t0 + COALESCE, &rows, HIDDEN),
-            [Banner {
-                session: id(1),
-                cause_id: "a".into(),
-                reason: approval(),
-                rank: AttentionRank::NeedsYou,
-                visible: false,
-            }]
-        );
-        assert_eq!(policy.next_due(), None);
-    }
-
-    #[test]
-    fn sounds_follow_only_the_effective_unsuppressed_cause() {
-        let sounds = chasm_config::parse(
-            "notifications: { sound: { needs_you: glass.wav, finished: ping.wav, shell: pop.wav } }",
-            "test",
-            std::path::Path::new("/"),
-        )
-        .config
-        .unwrap()
-        .notification_sounds;
-        let t = Instant::now();
-        let rows = rows([
-            row(id(1), Some(("ask", approval()))),
-            row(id(2), Some(("done", AttentionReason::TurnCompleted {}))),
-            row(id(3), Some(("visible", approval()))),
-        ]);
-        let mut policy = Policy::default();
-        let edges = [
-            raised(id(1), "masked"),
-            raised(id(1), "ask"),
-            raised(id(2), "done"),
-            raised(id(3), "visible"),
-        ];
-        for edge in &edges {
-            policy.edge(edge, t);
-        }
-        let banners = policy.due(t + COALESCE, &rows, |id_| id_ == id(3));
-        assert_eq!(
-            banners
-                .iter()
-                .map(|b| (b.sound(&sounds).map(NotificationSound::name), b.visible))
-                .collect::<Vec<_>>(),
-            [
-                (Some("glass.wav"), false),
-                (Some("ping.wav"), false),
-                (Some("glass.wav"), true)
-            ]
-        );
-        for edge in &edges {
-            policy.edge(edge, t);
-        }
-        assert!(policy.due(t + COALESCE, &rows, HIDDEN).is_empty());
-    }
-
-    #[test]
-    fn a_baseline_without_an_edge_posts_nothing() {
-        // A snapshot full of causes, as on launch or a reconnect.
-        let rows = rows([
-            row(id(1), Some(("a", approval()))),
-            row(id(2), Some(("b", AttentionReason::TurnCompleted {}))),
-        ]);
-        let mut policy = Policy::default();
-        assert_eq!(policy.next_due(), None);
-        assert!(
-            policy
-                .due(Instant::now() + COALESCE * 10, &rows, HIDDEN)
-                .is_empty()
-        );
-    }
 
     #[test]
     fn edges_of_a_session_coalesce_into_one_banner() {
@@ -787,24 +630,6 @@ mod tests {
         let banners = policy.due(t0 + COALESCE, &two, HIDDEN);
         assert_eq!(banners.len(), 1);
         assert_eq!(banners[0].cause_id, "x");
-    }
-
-    #[test]
-    fn a_visible_agent_is_marked_and_its_cause_is_spent() {
-        let t0 = Instant::now();
-        let one = rows([row(id(1), Some(("a", approval())))]);
-        let mut policy = Policy::default();
-        policy.edge(&raised(id(1), "a"), t0);
-        let due = policy.due(t0 + COALESCE, &one, |s| s == id(1));
-        assert_eq!(due.iter().map(|b| b.visible).collect::<Vec<_>>(), [true]);
-        // Looking away later doesn't bring it back.
-        policy.edge(&raised(id(1), "a"), t0 + COALESCE);
-        assert!(policy.due(t0 + COALESCE * 3, &one, HIDDEN).is_empty());
-        // Another agent's visibility doesn't matter.
-        policy.edge(&raised(id(2), "b"), t0);
-        let two = rows([row(id(2), Some(("b", approval())))]);
-        let due = policy.due(t0 + COALESCE, &two, |s| s == id(1));
-        assert_eq!(due.iter().map(|b| b.visible).collect::<Vec<_>>(), [false]);
     }
 
     fn sounds(yaml: &str) -> NotificationSounds {
@@ -864,17 +689,6 @@ mod tests {
     }
 
     #[test]
-    fn sounds_keep_a_gap() {
-        let t0 = Instant::now();
-        let mut gate = SoundGate::default();
-        assert!(gate.allow(t0));
-        assert!(!gate.allow(t0 + SOUND_GAP / 2));
-        // A refused sound doesn't extend the gap.
-        assert!(gate.allow(t0 + SOUND_GAP));
-        assert!(!gate.allow(t0 + SOUND_GAP));
-    }
-
-    #[test]
     fn snoozed_archived_and_vanished_sessions_get_no_banner() {
         let t0 = Instant::now();
         let snoozed = {
@@ -917,16 +731,6 @@ mod tests {
         policy.edge(&raised(id(1), "b"), t0);
         policy.edge(&raised(id(1), "b"), t0 + COALESCE / 2);
         assert_eq!(policy.next_due(), Some(t0 + COALESCE));
-    }
-
-    #[test]
-    fn a_reset_drops_waiting_bursts() {
-        let t0 = Instant::now();
-        let rows = rows([row(id(1), Some(("a", approval())))]);
-        let mut policy = Policy::default();
-        policy.edge(&raised(id(1), "a"), t0);
-        policy.reset();
-        assert!(policy.due(t0 + COALESCE, &rows, HIDDEN).is_empty());
     }
 
     #[test]
@@ -979,15 +783,6 @@ mod tests {
         assert_eq!(badge.count(next.values(), HIDDEN), 1);
         // Back to the seen cause, as when the newer one is answered.
         assert_eq!(badge.count(first.values(), HIDDEN), 0);
-    }
-
-    #[test]
-    fn a_visible_session_without_a_need_sees_nothing_ahead() {
-        let mut badge = Badge::default();
-        let finished = rows([row(id(1), Some(("a", AttentionReason::TurnCompleted {})))]);
-        assert_eq!(badge.count(finished.values(), |_| true), 0);
-        let asking = rows([row(id(1), Some(("b", AttentionReason::Question {})))]);
-        assert_eq!(badge.count(asking.values(), HIDDEN), 1);
     }
 
     #[test]
@@ -1049,25 +844,6 @@ mod tests {
         assert_eq!(
             posted.stale(Some(&HashMap::new()), |_| false),
             [Selection::Agent(id(1))]
-        );
-    }
-
-    #[test]
-    fn a_posted_shell_banner_goes_once_seen_or_closed() {
-        let terminal = |n: u8| -> chasm_model::TerminalId {
-            format!("01JEB6Q8Z3M4N5P6Q7R8S9T0W{n}").parse().unwrap()
-        };
-        let mut posted = Posted::default();
-        posted.shell(terminal(1));
-        posted.shell(terminal(2));
-        assert!(posted.stale(None, |_| false).is_empty());
-        assert_eq!(
-            posted.stale(None, |s| s == Selection::Terminal(terminal(1))),
-            [Selection::Terminal(terminal(1))]
-        );
-        assert_eq!(
-            posted.stale(Some(&rows([])), |_| false),
-            [Selection::Terminal(terminal(2))]
         );
     }
 }

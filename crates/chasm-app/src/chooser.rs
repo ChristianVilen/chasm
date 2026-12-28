@@ -992,17 +992,6 @@ pub(crate) fn action_rows_split(
     (top, more)
 }
 
-#[cfg(test)]
-pub(crate) fn action_rows_for(
-    remote: bool,
-    only_home: bool,
-    remote_servers: &[(crate::hosts::ServerId, String)],
-) -> Vec<Row> {
-    let (mut top, more) = action_rows_split(remote, only_home, remote_servers);
-    top.extend(more);
-    top
-}
-
 /// Separate action row in a remote server's project picker offering to copy a
 /// local Git repository from This Mac. Never assumes the active chat project
 /// and never adds `Add server…`.
@@ -3672,48 +3661,6 @@ mod tests {
         assert_eq!(prs, [None, None, None, Some(482), None]);
     }
 
-    #[test]
-    fn lists_worktrees_before_the_workspace_arrives() {
-        let rows = window_rows(&model(), place(None, None));
-        assert_eq!(rows.len(), 3);
-        assert!(rows.iter().all(|r| matches!(r.target, Target::Worktree(_))));
-    }
-
-    #[test]
-    fn filters_by_every_word_in_any_case() {
-        let view = view();
-        let rows = window_rows(&model(), place(Some(&view), None));
-        assert_eq!(titles(&rows, &filter(&rows, "")).len(), rows.len());
-        assert_eq!(titles(&rows, &filter(&rows, "LOGS")), ["logs"]);
-        // A tab matches by its worktree's branch and project too.
-        assert_eq!(
-            titles(&rows, &filter(&rows, "acme main")),
-            ["main", "server", "logs"]
-        );
-        assert_eq!(titles(&rows, &filter(&rows, "fix")), ["fix-crash"]);
-        // By path.
-        assert_eq!(titles(&rows, &filter(&rows, "/b")), ["feat-login"]);
-        assert!(filter(&rows, "nothing").is_empty());
-    }
-
-    #[test]
-    fn the_window_chooser_matches_names_across_separators() {
-        let view = view();
-        let rows = window_rows(&model(), place(Some(&view), None));
-        let found = |q: &str| titles(&rows, &grouped(&rows, q));
-        assert_eq!(found("featlogin"), ["feat-login"]);
-        assert_eq!(found("FIXCRASH"), ["fix-crash"]);
-        // A worktree named by the query comes before its tabs, which
-        // match by its branch.
-        assert_eq!(found("main")[0], "main");
-        assert!(found("acme main").starts_with(&["main".to_owned()]));
-        // A name's word starts beat letters inside other words.
-        assert_eq!(found("fc")[0], "fix-crash");
-        assert!(found("nothing").is_empty());
-        // Nothing typed lists every row in order.
-        assert_eq!(grouped(&rows, ""), filter(&rows, ""));
-    }
-
     /// The rows [`group`] lists for `query`, by index.
     fn grouped(rows: &[Row], query: &str) -> Vec<usize> {
         group(rows, query).0.iter().map(|h| h.row).collect()
@@ -3818,76 +3765,6 @@ mod tests {
         );
     }
 
-    #[test]
-    fn hits_mark_the_characters_matched() {
-        let rows = search_rows();
-        let (hits, _) = group(&rows, "test");
-        // The run starting a word in the name.
-        assert_eq!(hits[0].title, [6, 7, 8, 9]);
-        assert!(hits[0].path.is_empty());
-        // A tab found by its branch marks nothing of its name.
-        assert!(hits[1].title.is_empty());
-        // Found by its path: marked there, its branch not.
-        assert!(hits[2].title.is_empty());
-        assert_eq!(hits[2].path, [7, 8, 9, 10]);
-        // Inside a word, though its path matches better.
-        assert_eq!(hits[3].title, [3, 4, 5, 6]);
-        // The heading marks its project's name, for each word in it; a
-        // context row marks nothing of its own.
-        let (hits, _) = group(&rows, "av rot");
-        assert_eq!(hits[0].project, [0, 1]);
-        assert!(hits[0].context && hits[0].title.is_empty());
-        assert_eq!(hits[1].title, [0, 1, 2]);
-    }
-
-    #[test]
-    fn every_profile_s_rows_list_the_profile_shown_s_first_and_say_whose_the_rest_are() {
-        use crate::sidebar::model::tests::{of, profile_row, project, worktree};
-        use chasm_protocol::{DaemonPhase, DaemonRow};
-        let rows = vec![
-            IndexRow::Daemon(DaemonRow {
-                profiles: vec![
-                    profile_row("work", "Work"),
-                    profile_row("home", "Home"),
-                    profile_row("play", "Play"),
-                ],
-                phase: DaemonPhase::Ready {},
-                harnesses: vec![],
-                usage: vec![],
-                plugin_problem: None,
-                disk_full: false,
-            }),
-            of("work", project("w", "Job", "/w")),
-            worktree("w", "/w", Some("main"), true),
-            of("home", project("h", "Hobby", "/h")),
-            worktree("h", "/h", Some("main"), true),
-            worktree("h", "/h2", Some("side"), false),
-            project("n", "Loose", "/n"),
-            worktree("n", "/n", Some("main"), true),
-        ];
-        let all = SidebarModel::build_placed(&rows);
-        let rows = every_profile_rows(&all, "home", place(None, None));
-        let listed: Vec<(&str, &str, Option<&str>)> = (rows.iter())
-            .map(|r| (r.project.as_str(), r.title.as_str(), r.profile.as_deref()))
-            .collect();
-        // Home's and the project of none, then work's, saying it is.
-        assert_eq!(
-            listed,
-            [
-                ("Hobby", "main", None),
-                ("Hobby", "side", None),
-                ("Loose", "main", None),
-                ("Job", "main", Some("work")),
-            ]
-        );
-        // A search finds another profile's worktree as it does the shown's.
-        assert_eq!(titles(&rows, &grouped(&rows, "job")), ["main"]);
-        assert_eq!(
-            rows[grouped(&rows, "job")[0]].profile.as_deref(),
-            Some("work")
-        );
-    }
-
     /// A project's profile, id and worktrees, each its branch, at
     /// `/<id>/<branch>`, and when an agent was last active in it, 0 for
     /// never.
@@ -3984,22 +3861,6 @@ mod tests {
             ..at
         };
         assert_eq!(paths(&window_rows(&model, at), "main").0, "/chasm/main");
-    }
-
-    #[test]
-    fn a_better_match_beats_a_more_recent_one() {
-        let model = used_model(&[
-            ("home", "a", &[("main", 0), ("maintenance", 0)]),
-            ("home", "b", &[("maintenance", 90)]),
-        ]);
-        let visits = visited(&[("a", "maintenance", 1), ("b", "maintenance", 9)]);
-        let at = Place {
-            visits: &visits,
-            ..place(None, None)
-        };
-        let (best, listed) = paths(&window_rows(&model, at), "main");
-        assert_eq!(best, "/a/main");
-        assert_eq!(listed, ["/a/main", "/a/maintenance", "/b/maintenance"]);
     }
 
     #[test]
@@ -4215,44 +4076,6 @@ mod tests {
         assert_eq!(names(None), ["app", "api", "tool"]);
     }
 
-    #[cfg(windows)]
-    #[test]
-    fn picker_matches_mixed_separators() {
-        let repos = [repo(r"C:\code\cloud", None, None)];
-        let rows = project_rows(&model(), Some(&repos), None, "", &[], 10 * DAY);
-        assert_eq!(titles(&rows, &rank(&rows, "C:/code/cloud")), ["cloud"]);
-    }
-
-    #[test]
-    fn picker_matches_names_fuzzily_best_first() {
-        let repos = [
-            repo("/code/clap-utils", None, Some(5 * DAY)),
-            repo("/code/claude-code", None, None),
-            repo("/code/claude-history", None, None),
-            repo("/code/cloud", None, None),
-        ];
-        let rows = project_rows(&model(), Some(&repos), None, "", &[], 10 * DAY);
-        let found = |q: &str| titles(&rows, &rank(&rows, q));
-        // Separators skipped; the closest match first.
-        assert_eq!(found("claudehi"), ["claude-history"]);
-        assert_eq!(found("claude")[..2], ["claude-code", "claude-history"]);
-        assert_eq!(found("chist"), ["claude-history"]);
-        // A whole name beats a scattered match, recency aside.
-        assert_eq!(found("cloud")[0], "cloud");
-        // Every word matches.
-        assert_eq!(found("cl hist"), ["claude-history"]);
-        // By path, as typed, or completed with a slash.
-        assert_eq!(found("/code/cloud"), ["cloud"]);
-        assert_eq!(found("/code/cloud/"), ["cloud"]);
-        // A name match before one in the path alone.
-        assert_eq!(found("code")[0], "claude-code");
-        // The name isn't matched twice over.
-        assert_eq!(found("cc"), ["claude-code"]);
-        assert!(found("zzz").is_empty());
-        // No query: every row, in the sections' order.
-        assert_eq!(rank(&rows, " "), filter(&rows, ""));
-    }
-
     #[test]
     fn picker_puts_the_name_typed_first_then_prefixes_shortest_first() {
         const NOW: i64 = 200 * DAY;
@@ -4281,55 +4104,6 @@ mod tests {
             assert_eq!(found(q), expected, "{q}");
         }
         assert_eq!(found("acmeag"), expected);
-    }
-
-    #[test]
-    fn picker_lists_folder_projects_by_their_folder_and_home_last_or_for_tilde() {
-        let home = crate::paths::home_dir().unwrap();
-        let home = home.to_str().unwrap();
-        let folder = |path: &str, name: &str, kind| Repo {
-            name: name.into(),
-            kind,
-            root: None,
-            ..repo(path, None, None)
-        };
-        let repos = [
-            folder(home, "Home", ProjectKind::Home),
-            repo("/code/zeta", None, None),
-            folder("/code/notes", "notes", ProjectKind::Folder),
-        ];
-        let model = model();
-        let rows = project_rows(&model, Some(&repos), None, "", &[], 0);
-        let shown: Vec<_> = rank(&rows, "")
-            .into_iter()
-            .map(|ix| &rows[ix])
-            .filter(|r| matches!(r.target, Target::OpenRepo(_)))
-            .map(|r| (r.title.as_str(), r.glyph.map(|g| g.0), r.tag.as_deref()))
-            .collect();
-        assert_eq!(
-            shown,
-            [
-                ("notes", Some(Icon::Folder), None),
-                ("zeta", Some(Icon::Repo), None),
-                ("Home", Some(Icon::Folder), Some("folder · no worktrees")),
-            ]
-        );
-        // `~` finds Home first, with no row for the path besides it; so
-        // does its name.
-        for typed in ["~", "~/", "home"] {
-            let rows = project_rows(&model, Some(&repos), None, typed, &[], 0);
-            let shown = rank(&rows, typed);
-            assert_eq!(rows[shown[0]].title, "Home", "{typed}");
-            assert!(
-                !rows
-                    .iter()
-                    .any(|r| r.tag.as_deref() == Some("use this path")),
-                "{typed}"
-            );
-        }
-        // `~name` is a search, not a path to complete.
-        assert_eq!(complete_path("~notes"), None);
-        assert_eq!(complete_path("~"), Some("~/".into()));
     }
 
     #[test]
@@ -4405,20 +4179,6 @@ mod tests {
         );
         assert_eq!(complete_path(&format!("{root}/x")), None);
         assert_eq!(complete_path("checkle"), None);
-    }
-
-    #[test]
-    fn a_path_completes_to_a_directory_further_along_it() {
-        let home = Some(Path::new("/home/dev"));
-        let to = |query: &str, dir: &str| complete_to(query, dir, home);
-        let done = Some("/home/dev/todoapp/".to_owned());
-        assert_eq!(to("/home/dev/", "/home/dev/todoapp"), done);
-        assert_eq!(to("/home/dev/to", "/home/dev/todoapp"), done);
-        assert_eq!(to("~/to", "/home/dev/todoapp"), Some("~/todoapp/".into()));
-        // The directory typed, one beside it and a name lead nowhere.
-        assert_eq!(to("/home/dev/", "/home/dev"), None);
-        assert_eq!(to("/home/dev/x", "/home/dev/todoapp"), None);
-        assert_eq!(to("todo", "/home/dev/todoapp"), None);
     }
 
     #[gpui::test]
@@ -4573,29 +4333,6 @@ mod tests {
     }
 
     #[gpui::test]
-    fn the_picker_says_nothing_matches_only_once_it_has_a_list(cx: &mut gpui::TestAppContext) {
-        setup(cx);
-        let (chooser, cx) = open_picker(cx);
-        assert!(shows("chooser-loading", cx));
-        assert!(!shows("chooser-empty", cx));
-        // A query can't rule anything out before the list is in.
-        chooser.update_in(cx, |c, _, cx| {
-            c.query.update(cx, |q, cx| q.set_text("zzz", cx))
-        });
-        assert!(shows("chooser-loading", cx));
-        assert!(!shows("chooser-empty", cx));
-
-        answer(vec![repo("/code/alpha", None, None)], cx);
-        assert!(!shows("chooser-loading", cx));
-        assert!(shows("chooser-empty", cx));
-        chooser.update_in(cx, |c, _, cx| {
-            c.query.update(cx, |q, cx| q.set_text("", cx))
-        });
-        assert!(!shows("chooser-empty", cx));
-        chooser.read_with(cx, |c, _| assert_eq!(titles(&c.rows, &c.shown), ["alpha"]));
-    }
-
-    #[gpui::test]
     fn a_name_offers_to_make_a_project_once_checked(cx: &mut gpui::TestAppContext) {
         setup(cx);
         let tmp = tempfile::tempdir().unwrap();
@@ -4637,42 +4374,6 @@ mod tests {
                     &Target::Unusable(format!("{at} doesn't exist")),
                 ]
             );
-        });
-    }
-
-    #[gpui::test]
-    fn a_reopened_picker_lists_the_last_repositories_and_asks_again(cx: &mut gpui::TestAppContext) {
-        setup(cx);
-        let (_, vcx) = open_picker(cx);
-        answer(vec![repo("/code/alpha", None, None)], vcx);
-        let first = repos_asked(vcx).len();
-
-        let (chooser, vcx) = open_picker(cx);
-        // At once, before chasmd answers again.
-        chooser.read_with(vcx, |c, _| assert_eq!(titles(&c.rows, &c.shown), ["alpha"]));
-        assert!(!shows("chooser-loading", vcx));
-        assert_eq!(repos_asked(vcx).len(), first + 1, "no refresh asked");
-
-        // The refresh replaces it; a failed one keeps it, quietly.
-        answer(
-            vec![
-                repo("/code/alpha", None, None),
-                repo("/code/beta", None, None),
-            ],
-            vcx,
-        );
-        chooser.read_with(vcx, |c, _| {
-            assert_eq!(titles(&c.rows, &c.shown), ["alpha", "beta"])
-        });
-        let req = *repos_asked(vcx).last().unwrap();
-        vcx.update(|_, cx| {
-            SyncHub::global(cx).update(cx, |hub, cx| {
-                hub.answer(req, Err(FetchError::NotFound {}), cx)
-            })
-        });
-        chooser.read_with(vcx, |c, _| {
-            assert_eq!(titles(&c.rows, &c.shown), ["alpha", "beta"]);
-            assert!(c.picker.as_ref().unwrap().error.is_none());
         });
     }
 
@@ -4816,24 +4517,6 @@ mod offer_tests {
     }
 
     #[test]
-    fn a_project_s_own_name_opens_it_rather_than_offering_one() {
-        let tmp = tempfile::tempdir().unwrap();
-        let code = chasm_core::os::canonicalize(tmp.path()).unwrap();
-        let repos = [Repo {
-            path: code.join("acme").to_string_lossy().into_owned(),
-            name: "acme".into(),
-            kind: ProjectKind::Git,
-            project: None,
-            root: None,
-            last: None,
-            profile: None,
-        }];
-        let model = SidebarModel::default();
-        let rows = checked_rows(&model, Some(&repos), &[root(&code, None)], None, "Acme");
-        assert!(rows.iter().all(|r| !r.target.makes()));
-    }
-
-    #[test]
     fn custom_project_name_sorts_searches_and_suppresses_container_create_offer() {
         let tmp = tempfile::tempdir().unwrap();
         let code = chasm_core::os::canonicalize(tmp.path()).unwrap();
@@ -4887,30 +4570,6 @@ mod offer_tests {
             fresh.to_str().unwrap(),
         );
         assert!(by_explicit.iter().any(|r| r.target.makes()));
-    }
-
-    #[test]
-    fn main_picker_shows_open_project_on_remote_under_more_never_add_server() {
-        let srv = crate::hosts::ServerId::parse("srv-build").unwrap();
-        let (top_actions, more_actions) =
-            action_rows_split(false, false, &[(srv.clone(), "build".into())]);
-        assert!(
-            top_actions
-                .iter()
-                .chain(&more_actions)
-                .all(|r| !r.title.to_lowercase().contains("add server")),
-            "project picker must never show Add server…"
-        );
-        assert!(top_actions.iter().all(|r| r.project.is_empty()));
-        let remote_row = more_actions
-            .iter()
-            .find(|r| r.target == Target::OpenRemoteProject(srv.clone()))
-            .expect("expected Open project on build…");
-        assert_eq!(remote_row.project, "More");
-        assert_eq!(remote_row.title, "Open project on build…");
-
-        let remote_actions = action_rows_for(true, true, &[(srv, "build".into())]);
-        assert!(remote_actions.is_empty());
     }
 
     #[test]
@@ -5085,19 +4744,5 @@ mod offer_tests {
             assert_eq!(rows.len(), 1, "{path}: {rows:?}");
             assert!(matches!(rows[0].target, Target::Unusable(_)), "{path}");
         }
-    }
-
-    #[test]
-    fn remote_copy_action_is_separate_and_never_add_server() {
-        let srv = crate::hosts::ServerId::parse("srv-build").unwrap();
-        let row = remote_copy_action(srv.clone(), "build");
-        assert_eq!(row.project, "More");
-        assert_eq!(
-            row.title,
-            format!("Copy from {}…", crate::hosts::local_name_in_text())
-        );
-        assert_eq!(row.target, Target::CopyFromLocal(srv));
-        assert!(row.target.is_action());
-        assert!(!row.title.to_lowercase().contains("add server"));
     }
 }

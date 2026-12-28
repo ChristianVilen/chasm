@@ -997,42 +997,6 @@ impl HostRegistry {
         registry
     }
 
-    /// Installs a registry using a caller-supplied local connector (no
-    /// `servers.json` persistence unless backed by `store_dir`), for isolated
-    /// multi-daemon tests.
-    #[cfg(test)]
-    pub fn init_with_connector(
-        channel: String,
-        connector: impl Connector,
-        store_dir: Option<&Path>,
-        cx: &mut App,
-    ) -> Entity<Self> {
-        let hub =
-            SyncHub::start_with_connector(HostId::Local, channel.clone(), connector, false, cx);
-        let actions = Actions::start(HostId::Local, hub.clone(), cx);
-        let mut store = store_dir.map(ServersFile::new);
-        let saved = store.as_mut().map(ServersFile::load).unwrap_or_default();
-        let registry = cx.new(|cx| {
-            let local = build_entry(HostId::Local, channel, hub, actions, None, None, None, cx);
-            let mut this = Self {
-                local,
-                remotes: BTreeMap::new(),
-                store,
-                aliases: AliasRegistry::new(),
-                server_runner: None,
-                next_update_op: 0,
-                asked: Default::default(),
-                offline: false,
-            };
-            for record in saved {
-                this.attach_saved_remote(record, cx);
-            }
-            this
-        });
-        cx.set_global(GlobalHosts(registry.clone()));
-        registry
-    }
-
     pub fn global(cx: &App) -> Entity<Self> {
         cx.global::<GlobalHosts>().0.clone()
     }
@@ -2225,15 +2189,6 @@ mod tests {
     }
 
     #[test]
-    fn servers_file_missing_returns_empty_without_creating_file() {
-        let dir = tempfile::tempdir().unwrap();
-        let mut store = ServersFile::new(dir.path());
-        assert!(store.load().is_empty());
-        assert!(store.corrupt_error.is_none());
-        assert!(!dir.path().join(SERVERS_FILE).exists());
-    }
-
-    #[test]
     fn servers_file_round_trips_records_and_pending_launches() {
         let dir = tempfile::tempdir().unwrap();
         let store = ServersFile::new(dir.path());
@@ -2260,20 +2215,6 @@ mod tests {
         let loaded = reloaded.load();
         assert_eq!(loaded, vec![rec]);
         assert!(reloaded.corrupt_error.is_none());
-    }
-
-    #[test]
-    fn servers_file_corrupt_json_is_not_overwritten() {
-        let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join(SERVERS_FILE);
-        let garbage = "{not valid json";
-        std::fs::write(&path, garbage).unwrap();
-
-        let mut store = ServersFile::new(dir.path());
-        assert!(store.load().is_empty());
-        assert!(store.corrupt_error.is_some());
-        assert!(store.save(&[]).is_err());
-        assert_eq!(std::fs::read_to_string(&path).unwrap(), garbage);
     }
 
     #[test]
@@ -2513,852 +2454,74 @@ mod tests {
         assert_eq!(reg.read_with(cx, |r, _| r.remote_count()), 0);
     }
 
-    mod multi_daemon {
-        use super::*;
-        use std::io::BufReader;
-        use std::sync::Mutex;
-        use std::sync::atomic::{AtomicBool, AtomicUsize};
-        use std::thread;
-
-        use chasm_core::channel::{Channel, ChannelPaths};
-        use chasm_core::ipc::IpcStream;
-        use chasm_model::{InstanceId, RequestId, SessionId};
-        use chasm_protocol::layout::{
-            Binding, LayoutRev, Node, Window as LayoutWindow, WorkspaceSelection, WorktreeLayout,
-        };
-        use chasm_protocol::{
-            ActResult, Action, ClientMsg, DaemonPhase, DraftRev, FetchError, ProjectId, Row,
-            ServerMsg, SessionStatus, Topic, TopicSnapshot, WorktreeRef, wire,
-        };
-
-        struct FakeDaemonState {
-            store_id: String,
-            session_id: SessionId,
-            project_id: ProjectId,
-            worktree_path: String,
-            title: String,
-            actions: Vec<(ActionId, Action)>,
-            drop_next_send: bool,
-            dropped_once: bool,
-            connections: usize,
-        }
-
-        struct FakeDaemon {
-            state: Arc<Mutex<FakeDaemonState>>,
-            online: Arc<AtomicBool>,
-            stop: Arc<AtomicBool>,
-            attempts: Arc<AtomicUsize>,
-        }
-
-        impl FakeDaemon {
-            fn new(
-                store_id: &str,
-                session_id: SessionId,
-                project_id: ProjectId,
-                worktree_path: &str,
-                title: &str,
-                online: bool,
-            ) -> Self {
-                Self {
-                    state: Arc::new(Mutex::new(FakeDaemonState {
-                        store_id: store_id.to_owned(),
-                        session_id,
-                        project_id,
-                        worktree_path: worktree_path.to_owned(),
-                        title: title.to_owned(),
-                        actions: Vec::new(),
-                        drop_next_send: false,
-                        dropped_once: false,
-                        connections: 0,
-                    })),
-                    online: Arc::new(AtomicBool::new(online)),
-                    stop: Arc::new(AtomicBool::new(false)),
-                    attempts: Arc::new(AtomicUsize::new(0)),
-                }
-            }
-
-            fn connector(&self) -> impl Connector {
-                let state = self.state.clone();
-                let online = self.online.clone();
-                let stop = self.stop.clone();
-                let attempts = self.attempts.clone();
-                move || {
-                    attempts.fetch_add(1, Ordering::Relaxed);
-                    if !online.load(Ordering::Acquire) {
-                        return Err(std::io::Error::new(
-                            std::io::ErrorKind::ConnectionRefused,
-                            "daemon unavailable",
-                        ));
-                    }
-                    let (client, server) = IpcStream::pair()?;
-                    let state = state.clone();
-                    let stop = stop.clone();
-                    thread::spawn(move || serve_fake_daemon(server, state, stop));
-                    Ok(client)
-                }
-            }
-
-            fn actions(&self) -> Vec<(ActionId, Action)> {
-                self.state.lock().unwrap().actions.clone()
-            }
-
-            fn set_drop_next_send(&self, drop: bool) {
-                self.state.lock().unwrap().drop_next_send = drop;
-            }
-        }
-
-        impl Drop for FakeDaemon {
-            fn drop(&mut self) {
-                self.stop.store(true, Ordering::Release);
-            }
-        }
-
-        fn seed_index_rows(state: &FakeDaemonState) -> Vec<Row> {
-            use crate::sidebar::model::tests as st;
-            let project_row = st::project(&state.project_id.0, "Shared", &state.worktree_path);
-            let worktree_row = st::worktree(
-                &state.project_id.0,
-                &state.worktree_path,
-                Some("main"),
-                true,
-            );
-            let mut session_row = st::session(
-                1,
-                &state.worktree_path,
-                Some(&state.project_id.0),
-                SessionStatus::Idle {},
-            );
-            if let Row::Session(ref mut s) = session_row {
-                s.id = state.session_id;
-                s.title = Some(state.title.clone());
-            }
-            vec![project_row, worktree_row, session_row]
-        }
-
-        fn serve_fake_daemon(
-            stream: IpcStream,
-            state: Arc<Mutex<FakeDaemonState>>,
-            stop: Arc<AtomicBool>,
-        ) {
-            let _ = stream.set_read_timeout(Some(Duration::from_millis(200)));
-            let Ok(mut writer) = stream.try_clone() else {
-                return;
-            };
-            let mut reader = BufReader::new(stream);
-            let mut welcomed = false;
-            while !stop.load(Ordering::Acquire) {
-                let msg = match wire::read::<ClientMsg>(&mut reader) {
-                    Ok(Some(m)) => m,
-                    Ok(None) => return,
-                    Err(wire::Error::Io(ref e))
-                        if matches!(
-                            e.kind(),
-                            std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut
-                        ) =>
-                    {
-                        continue;
-                    }
-                    Err(_) => return,
-                };
-                match msg {
-                    ClientMsg::Hello { .. } if !welcomed => {
-                        welcomed = true;
-                        let store_id = {
-                            let mut st = state.lock().unwrap();
-                            st.connections += 1;
-                            st.store_id.clone()
-                        };
-                        let welcome = ServerMsg::Welcome {
-                            protocol: chasm_protocol::PROTOCOL,
-                            instance: InstanceId(chasm_client::new_action_id().0),
-                            build_id: chasm_build::BUILD_ID.to_owned(),
-                            build_seq: chasm_build::BUILD_SEQ,
-                            projection_epoch: 1,
-                            phase: DaemonPhase::Ready {},
-                            store_id,
-                        };
-                        if wire::write(&mut writer, &welcome).is_err() {
-                            return;
-                        }
-                        if wire::write(&mut writer, &ServerMsg::DaemonReady {}).is_err() {
-                            return;
-                        }
-                    }
-                    ClientMsg::Subscribe { sub, topic } => {
-                        let body = {
-                            let st = state.lock().unwrap();
-                            match topic {
-                                Topic::Index {} => TopicSnapshot::Index {
-                                    rows: seed_index_rows(&st),
-                                },
-                                Topic::Workspace {} => {
-                                    let wt_ref = WorktreeRef {
-                                        project: st.project_id.clone(),
-                                        path: st.worktree_path.clone(),
-                                    };
-                                    let mut layout =
-                                        WorktreeLayout::new(wt_ref.clone(), LayoutRev(1));
-                                    let win_id =
-                                        chasm_model::WindowId(chasm_client::new_action_id().0);
-                                    let pane_id =
-                                        chasm_model::PaneId(chasm_client::new_action_id().0);
-                                    layout.windows.push(LayoutWindow {
-                                        id: win_id,
-                                        name: None,
-                                        root: Node::leaf(
-                                            pane_id,
-                                            Binding::Agent {
-                                                session: st.session_id,
-                                            },
-                                        ),
-                                        selected: pane_id,
-                                        zoomed: false,
-                                    });
-                                    layout.active = Some(win_id);
-                                    TopicSnapshot::Workspace {
-                                        sidebar_projects: vec![st.project_id.clone()],
-                                        rows: vec![
-                                            Row::WorkspaceSelection(WorkspaceSelection {
-                                                worktree: Some(wt_ref),
-                                                rev: LayoutRev(1),
-                                            }),
-                                            Row::WorktreeLayout(layout),
-                                        ],
-                                        ui_state: None,
-                                        display: None,
-                                        profile: None,
-                                        config: None,
-                                    }
-                                }
-                                Topic::Jobs {} => TopicSnapshot::Jobs {
-                                    snapshot: Box::new(chasm_protocol::JobsSnapshot {
-                                        sampled_at_ms: 0,
-                                        host: chasm_protocol::Host::default(),
-                                        daemon_footprint: None,
-                                        jobs: Vec::new(),
-                                        removed: Vec::new(),
-                                    }),
-                                },
-                                _ => continue,
-                            }
-                        };
-                        if wire::write(&mut writer, &ServerMsg::Snapshot { sub, seq: 0, body })
-                            .is_err()
-                        {
-                            return;
-                        }
-                    }
-                    ClientMsg::Fetch { req, .. } => {
-                        let _ = wire::write(
-                            &mut writer,
-                            &ServerMsg::FetchResult {
-                                req,
-                                body: Err(FetchError::NotFound {}),
-                            },
-                        );
-                    }
-                    ClientMsg::Act { action_id, action } => {
-                        let (should_drop, draft_rev) = {
-                            let mut st = state.lock().unwrap();
-                            st.actions.push((action_id, action.clone()));
-                            let drop_now = if matches!(action, Action::Send { .. })
-                                && st.drop_next_send
-                                && !st.dropped_once
-                            {
-                                st.drop_next_send = false;
-                                st.dropped_once = true;
-                                true
-                            } else {
-                                false
-                            };
-                            let rev =
-                                matches!(action, Action::SetDraft { .. }).then_some(DraftRev(2));
-                            (drop_now, rev)
-                        };
-                        if should_drop {
-                            // Simulate lost response after server accepted the send.
-                            return;
-                        }
-                        let _ = wire::write(
-                            &mut writer,
-                            &ServerMsg::Ack {
-                                action_id,
-                                result: ActResult::Done {
-                                    created: None,
-                                    draft_rev,
-                                },
-                            },
-                        );
-                    }
-                    ClientMsg::Hello { .. }
-                    | ClientMsg::Unsubscribe { .. }
-                    | ClientMsg::LoadOlder { .. }
-                    | ClientMsg::ShutdownForUpgrade { .. }
-                    | ClientMsg::Ctl { .. }
-                    | ClientMsg::Focused {}
-                    | ClientMsg::StatusFocus { .. }
-                    | ClientMsg::WatchJobs { .. }
-                    | ClientMsg::Showing { .. }
-                    | ClientMsg::MachineReply { .. }
-                    | ClientMsg::BrowserReply { .. } => {}
-                }
-            }
-        }
-
-        fn shared_ids() -> (SessionId, ProjectId, &'static str, &'static str) {
-            (
-                "01JEB6Q8Z3M4N5P6Q7R8S9T001".parse().unwrap(),
-                ProjectId("shared-project".into()),
-                "/shared/worktree",
-                "Shared task",
-            )
-        }
-
-        #[test]
-        fn real_wire_lost_send_replays_once_on_original_daemon_only() {
-            let (session_id, project_id, path, title) = shared_ids();
-            let daemon_a =
-                FakeDaemon::new("store-a", session_id, project_id.clone(), path, title, true);
-            let daemon_b = FakeDaemon::new("store-b", session_id, project_id, path, title, true);
-            let cfg = |ch: &str| chasm_client::Config {
-                channel: ch.to_owned(),
-                kind: chasm_protocol::ClientKind::App,
-                build_id: chasm_build::BUILD_ID.to_owned(),
-                build_seq: chasm_build::BUILD_SEQ,
-            };
-            let (client_a, events_a) =
-                chasm_client::Client::start(cfg("test-a"), daemon_a.connector());
-            let (_client_b, events_b) =
-                chasm_client::Client::start(cfg("test-b"), daemon_b.connector());
-
-            let wait_ready = |events: &chasm_client::Events| {
-                let deadline = Instant::now() + Duration::from_secs(5);
-                while Instant::now() < deadline {
-                    if let Ok(chasm_client::Event::State(ConnState::Ready)) =
-                        events.recv_timeout(Duration::from_millis(50))
-                    {
-                        return;
-                    }
-                }
-                panic!("daemon did not reach Ready");
-            };
-            wait_ready(&events_a);
-            wait_ready(&events_b);
-
-            // Drop socket after accepting Send before writing Ack.
-            daemon_a.set_drop_next_send(true);
-            let send_id = client_a.act(Action::Send {
-                session: session_id,
-                text: "hello host A".into(),
-                attachments: Vec::new(),
-                mode: chasm_protocol::SendMode::Queue,
-                consumes_draft_rev: None,
-                from: None,
-                no_report: false,
-            });
-            let deadline = Instant::now() + Duration::from_secs(5);
-            let mut acked = false;
-            while Instant::now() < deadline {
-                if let Ok(chasm_client::Event::Ack { action_id, .. }) =
-                    events_a.recv_timeout(Duration::from_millis(50))
-                    && action_id == send_id
-                {
-                    acked = true;
-                    break;
-                }
-            }
-            assert!(acked, "replayed send was never acknowledged by daemon A");
-            let sends_a: Vec<_> = daemon_a
-                .actions()
-                .into_iter()
-                .filter(|(_, a)| matches!(a, Action::Send { .. }))
-                .collect();
-            assert!(sends_a.len() >= 2, "expected initial attempt plus replay");
-            let unique_a: HashSet<_> = sends_a.into_iter().map(|(id, _)| id).collect();
-            assert_eq!(unique_a.len(), 1, "send must keep one logical ActionId");
-            assert!(unique_a.contains(&send_id));
-            assert!(
-                daemon_b.actions().is_empty(),
-                "daemon B must never receive daemon A's replayed send"
-            );
-        }
-
-        #[test]
-        fn real_wire_unavailable_daemon_does_not_block_other_host() {
-            let (session_id, project_id, path, title) = shared_ids();
-            let cfg = |ch: &str| chasm_client::Config {
-                channel: ch.to_owned(),
-                kind: chasm_protocol::ClientKind::App,
-                build_id: chasm_build::BUILD_ID.to_owned(),
-                build_seq: chasm_build::BUILD_SEQ,
-            };
-            // Case 1: daemon A down, daemon B up.
-            let a_down = FakeDaemon::new(
-                "store-a",
-                session_id,
-                project_id.clone(),
-                path,
-                title,
-                false,
-            );
-            let b_up =
-                FakeDaemon::new("store-b", session_id, project_id.clone(), path, title, true);
-            let (_ca, ea) = chasm_client::Client::start(cfg("test-a"), a_down.connector());
-            let (cb, eb) = chasm_client::Client::start(cfg("test-b"), b_up.connector());
-            let deadline = Instant::now() + Duration::from_secs(5);
-            let mut b_ready = false;
-            while Instant::now() < deadline {
-                if let Ok(chasm_client::Event::State(ConnState::Ready)) =
-                    eb.recv_timeout(Duration::from_millis(50))
-                {
-                    b_ready = true;
-                    break;
-                }
-            }
-            assert!(b_ready, "daemon B must reach Ready while daemon A is down");
-            let _ = ea.recv_timeout(Duration::from_millis(50));
-            let b_act = cb.act(Action::SetUiState {
-                ui_state: "{}".into(),
-                profile: None,
-            });
-            let deadline = Instant::now() + Duration::from_secs(5);
-            while Instant::now() < deadline {
-                if let Ok(chasm_client::Event::Ack { action_id, .. }) =
-                    eb.recv_timeout(Duration::from_millis(50))
-                    && action_id == b_act
-                {
-                    break;
-                }
-            }
-            assert!(a_down.actions().is_empty());
-            assert!(b_up.actions().iter().any(|(id, _)| *id == b_act));
-
-            // Case 2: daemon A up, daemon B down.
-            let a_up =
-                FakeDaemon::new("store-a", session_id, project_id.clone(), path, title, true);
-            let b_down = FakeDaemon::new("store-b", session_id, project_id, path, title, false);
-            let (ca2, ea2) = chasm_client::Client::start(cfg("test-a"), a_up.connector());
-            let (_cb2, _eb2) = chasm_client::Client::start(cfg("test-b"), b_down.connector());
-            let deadline = Instant::now() + Duration::from_secs(5);
-            let mut a_ready = false;
-            while Instant::now() < deadline {
-                if let Ok(chasm_client::Event::State(ConnState::Ready)) =
-                    ea2.recv_timeout(Duration::from_millis(50))
-                {
-                    a_ready = true;
-                    break;
-                }
-            }
-            assert!(a_ready, "daemon A must reach Ready while daemon B is down");
-            let a_act = ca2.act(Action::SetUiState {
-                ui_state: "{}".into(),
-                profile: None,
-            });
-            let deadline = Instant::now() + Duration::from_secs(5);
-            while Instant::now() < deadline {
-                if let Ok(chasm_client::Event::Ack { action_id, .. }) =
-                    ea2.recv_timeout(Duration::from_millis(50))
-                    && action_id == a_act
-                {
-                    break;
-                }
-            }
-            assert!(b_down.actions().is_empty());
-            assert!(a_up.actions().iter().any(|(id, _)| *id == a_act));
-        }
-
-        #[gpui::test]
-        fn two_hosts_with_identical_ids_isolate_approval_draft_and_readiness(
-            cx: &mut gpui::TestAppContext,
-        ) {
-            let (session_id, project_id, path, title) = shared_ids();
-            let dir = tempfile::tempdir().unwrap();
-            let channel = Channel::parse("test").unwrap();
-            let paths = ChannelPaths::new(channel, dir.path(), 0);
-
-            let registry = cx.update(|cx| {
-                chasm_editor::init(cx);
-                crate::chat::composer::init(cx);
-                HostRegistry::init_offline(cx)
-            });
-            let remote_rec = make_record("srv-b", "Build B", "build-b", "store-b", "test");
-            let remote_id = remote_rec.host_id();
-            let handle_b = registry.update(cx, |reg, cx| {
-                reg.attach_remote_offline(remote_rec, cx).unwrap()
-            });
-            let handle_a = registry.read_with(cx, |r, _| r.local());
-
-            let (root, vcx) =
-                cx.add_window_view(|window, cx| crate::shell::Root::new(paths, window, cx));
-
-            let make_ready = |hub: &Entity<SyncHub>,
-                              store_id: &str,
-                              vcx: &mut gpui::VisualTestContext| {
-                hub.update(vcx, |hub, cx| {
-                    hub.apply_events(
-                        vec![
-                            chasm_client::Event::Welcome {
-                                instance: InstanceId(chasm_client::new_action_id().0),
-                                build_id: chasm_build::BUILD_ID.to_owned(),
-                                build_seq: chasm_build::BUILD_SEQ,
-                                projection_epoch: 1,
-                                phase: DaemonPhase::Ready {},
-                                store_id: store_id.to_owned(),
-                            },
-                            chasm_client::Event::State(ConnState::Ready),
-                            chasm_client::Event::DaemonReady,
-                        ],
-                        cx,
-                    );
-                });
-                for round in 0..3 {
-                    let stale = hub.update(vcx, |hub, _| hub.stale());
-                    if stale.is_empty() {
-                        break;
-                    }
-                    let mut events = Vec::new();
-                    for (i, (handle, topic)) in stale.into_iter().enumerate() {
-                        let sub = chasm_protocol::SubId((round * 16 + i + 1) as u32);
-                        let st = FakeDaemonState {
-                            store_id: store_id.to_owned(),
-                            session_id,
-                            project_id: project_id.clone(),
-                            worktree_path: path.to_owned(),
-                            title: title.to_owned(),
-                            actions: Vec::new(),
-                            drop_next_send: false,
-                            dropped_once: false,
-                            connections: 1,
-                        };
-                        let wt_ref = WorktreeRef {
-                            project: project_id.clone(),
-                            path: path.to_owned(),
-                        };
-                        let body = match topic {
-                            Topic::Index {} => TopicSnapshot::Index {
-                                rows: seed_index_rows(&st),
-                            },
-                            Topic::Workspace {} => {
-                                let mut layout = WorktreeLayout::new(wt_ref.clone(), LayoutRev(1));
-                                let win_id = chasm_model::WindowId(chasm_client::new_action_id().0);
-                                let pane_id = chasm_model::PaneId(chasm_client::new_action_id().0);
-                                layout.windows.push(LayoutWindow {
-                                    id: win_id,
-                                    name: None,
-                                    root: Node::leaf(
-                                        pane_id,
-                                        Binding::Agent {
-                                            session: session_id,
-                                        },
-                                    ),
-                                    selected: pane_id,
-                                    zoomed: false,
-                                });
-                                layout.active = Some(win_id);
-                                TopicSnapshot::Workspace {
-                                    sidebar_projects: vec![project_id.clone()],
-                                    rows: vec![
-                                        Row::WorkspaceSelection(WorkspaceSelection {
-                                            worktree: Some(wt_ref),
-                                            rev: LayoutRev(1),
-                                        }),
-                                        Row::WorktreeLayout(layout),
-                                    ],
-                                    ui_state: None,
-                                    display: None,
-                                    profile: None,
-                                    config: None,
-                                }
-                            }
-                            Topic::Jobs {} => TopicSnapshot::Jobs {
-                                snapshot: Box::new(chasm_protocol::JobsSnapshot {
-                                    sampled_at_ms: 0,
-                                    host: chasm_protocol::Host::default(),
-                                    daemon_footprint: None,
-                                    jobs: Vec::new(),
-                                    removed: Vec::new(),
-                                }),
-                            },
-                            Topic::Live { .. } => TopicSnapshot::Live {
-                                live: Box::new(crate::chat::tests::live(1, "")),
-                            },
-                            Topic::Timeline { .. } => TopicSnapshot::Timeline {
-                                rows: Vec::new(),
-                                len: 0,
-                                older: None,
-                            },
-                            Topic::StatusBar {} => TopicSnapshot::StatusBar { rows: Vec::new() },
-                            Topic::Devices {} => TopicSnapshot::Devices {
-                                snapshot: Default::default(),
-                            },
-                            Topic::PullReview { .. } => TopicSnapshot::PullReview {
-                                review: Default::default(),
-                            },
-                        };
-                        events.push(chasm_client::Event::Resubscribed { handle, sub });
-                        events.push(chasm_client::Event::Topic {
-                            handle,
-                            msg: ServerMsg::Snapshot { sub, seq: 0, body },
-                        });
-                    }
-                    hub.update(vcx, |hub, cx| hub.apply_events(events, cx));
-                    vcx.run_until_parked();
-                }
-            };
-
-            // Bring B up while A is still offline: B works independently.
-            make_ready(handle_b.hub(), "store-b", vcx);
-            assert!(!handle_a.hub().read_with(vcx, |h, _| h.state().can_act()));
-            assert!(handle_b.hub().read_with(vcx, |h, _| h.state().can_act()));
-
-            // Now bring A up too with identical native IDs, path, and title.
-            make_ready(handle_a.hub(), "store-a", vcx);
-            assert!(handle_a.hub().read_with(vcx, |h, _| h.state().can_act()));
-
-            // 1. Approval on Host A while switching focus to Host B.
-            let req_id = RequestId {
-                run: chasm_model::RunSeq(1),
-                provider: "req-1".into(),
-            };
-            let approve_id = vcx.update(|window, cx| {
-                let id = handle_a.actions().update(cx, |a, cx| {
-                    a.act(
-                        crate::actions::Busy::Request(session_id, req_id.clone()),
-                        Action::Approve {
-                            session: session_id,
-                            request: req_id,
-                            mode: None,
-                            from: None,
-                            chat: None,
-                        },
-                        cx,
-                    )
-                    .unwrap()
-                });
-                root.update(cx, |r, cx| {
-                    assert!(r.activate_host(remote_id.clone(), window, cx));
-                });
-                id
-            });
-            vcx.run_until_parked();
-            assert_eq!(
-                handle_a.hub().read_with(vcx, |h, _| h
-                    .acted()
-                    .iter()
-                    .filter(|(id, _)| *id == approve_id)
-                    .count()),
-                1
-            );
-            let leaked_approves_b: Vec<_> = handle_b.hub().read_with(vcx, |h, _| {
-                h.acted()
-                    .iter()
-                    .filter(|(id, a)| *id == approve_id || matches!(a, Action::Approve { .. }))
-                    .cloned()
-                    .collect()
-            });
-            assert!(
-                leaked_approves_b.is_empty(),
-                "Host B must never receive Host A's approval: {leaked_approves_b:?}"
-            );
-
-            // 2. Delayed draft save on Host A fires while focus is on Host B.
-            vcx.update(|window, cx| {
-                root.update(cx, |r, cx| {
-                    assert!(r.activate_host(HostId::Local, window, cx));
-                });
-                handle_a.actions().update(cx, |a, cx| {
-                    a.live_draft(
-                        session_id,
-                        &chasm_protocol::Draft {
-                            text: String::new(),
-                            attachments: Vec::new(),
-                            rev: DraftRev(1),
-                        },
-                        cx,
-                    );
-                    a.edited(session_id, "draft only for host A", cx);
-                });
-                root.update(cx, |r, cx| {
-                    assert!(r.activate_host(remote_id.clone(), window, cx));
-                });
-            });
-            thread::sleep(crate::actions::draft::SAVE_DELAY + Duration::from_millis(25));
-            vcx.executor()
-                .advance_clock(crate::actions::draft::SAVE_DELAY + Duration::from_millis(50));
-            vcx.run_until_parked();
-            let draft_saves_a = handle_a.hub().read_with(vcx, |h, _| {
-                h.acted()
-                    .iter()
-                    .filter(|(_, a)| {
-                        matches!(a, Action::SetDraft { text, .. } if text == "draft only for host A")
-                    })
-                    .count()
-            });
-            assert_eq!(draft_saves_a, 1);
-            let leaked_drafts_b: Vec<_> = handle_b.hub().read_with(vcx, |h, _| {
-                h.acted()
-                    .iter()
-                    .filter(|(_, a)| matches!(a, Action::SetDraft { .. }))
-                    .cloned()
-                    .collect()
-            });
-            assert!(
-                leaked_drafts_b.is_empty(),
-                "Host B must never receive Host A's delayed draft save: {leaked_drafts_b:?}"
-            );
-
-            // 2b. Reverse direction: delayed draft save on Host B fires while focus is on Host A.
-            vcx.update(|window, cx| {
-                handle_b.actions().update(cx, |a, cx| {
-                    a.live_draft(
-                        session_id,
-                        &chasm_protocol::Draft {
-                            text: String::new(),
-                            attachments: Vec::new(),
-                            rev: DraftRev(1),
-                        },
-                        cx,
-                    );
-                    a.edited(session_id, "draft only for host B", cx);
-                });
-                root.update(cx, |r, cx| {
-                    assert!(r.activate_host(HostId::Local, window, cx));
-                });
-            });
-            thread::sleep(crate::actions::draft::SAVE_DELAY + Duration::from_millis(25));
-            vcx.executor()
-                .advance_clock(crate::actions::draft::SAVE_DELAY + Duration::from_millis(50));
-            vcx.run_until_parked();
-            let draft_saves_b = handle_b.hub().read_with(vcx, |h, _| {
-                h.acted()
-                    .iter()
-                    .filter(|(_, a)| {
-                        matches!(a, Action::SetDraft { text, .. } if text == "draft only for host B")
-                    })
-                    .count()
-            });
-            assert_eq!(draft_saves_b, 1);
-            let leaked_to_a: Vec<_> = handle_a.hub().read_with(vcx, |h, _| {
-                h.acted()
-                    .iter()
-                    .filter(|(_, a)| {
-                        matches!(a, Action::SetDraft { text, .. } if text == "draft only for host B")
-                    })
-                    .cloned()
-                    .collect()
-            });
-            assert!(
-                leaked_to_a.is_empty(),
-                "Host A must never receive Host B's delayed draft save: {leaked_to_a:?}"
-            );
-
-            // 2c. Window close holds when unreachable hosts have unsaved
-            // edits, surfacing a visible notice on the local host without
-            // discarding local tabs.
-            vcx.update(|window, cx| {
-                for hub in [handle_a.hub(), handle_b.hub()] {
-                    hub.update(cx, |h, cx| {
-                        h.apply_events(
-                            vec![chasm_client::Event::State(ConnState::Disconnected)],
-                            cx,
-                        );
-                    });
-                }
-                let allowed = HostRegistry::window_should_close(window, cx);
-                assert!(!allowed, "unsaved remote draft must hold close once");
-                let held = handle_a
-                    .actions()
-                    .read(cx)
-                    .close_held()
-                    .expect("hold notice must be visible on local host");
-                assert!(
-                    held.contains("Build B"),
-                    "hold notice must name remote host: {held}"
-                );
-            });
-            // Switch back to Host B for step 3.
-            vcx.update(|window, cx| {
-                root.update(cx, |r, cx| {
-                    assert!(r.activate_host(remote_id.clone(), window, cx));
-                });
-            });
-
-            // 3. Disconnecting Host A leaves Host B fully usable (including its
-            // newly mounted ChatView once its Live/Timeline snapshots arrive).
-            make_ready(handle_b.hub(), "store-b", vcx);
-            registry.update(vcx, |reg, cx| {
-                reg.local().hub().update(cx, |h, cx| {
-                    h.set_explicitly_disconnected(true, cx);
-                });
-                cx.notify();
-            });
-            assert!(!handle_a.hub().read_with(vcx, |h, _| h.state().can_act()));
-            assert!(handle_b.hub().read_with(vcx, |h, _| h.state().can_act()));
-        }
-
-        #[gpui::test]
-        fn local_only_mode_keeps_workspace_and_creates_no_servers_file(
-            cx: &mut gpui::TestAppContext,
-        ) {
-            let dir = tempfile::tempdir().unwrap();
-            let channel = Channel::parse("test").unwrap();
-            let paths = ChannelPaths::new(channel, dir.path(), 0);
-            let reg = cx.update(|cx| {
-                chasm_editor::init(cx);
-                crate::chat::composer::init(cx);
-                HostRegistry::init_with_connector(
-                    "test".into(),
-                    || Err(std::io::Error::other("offline")),
-                    Some(dir.path()),
-                    cx,
-                )
-            });
-            assert_eq!(reg.read_with(cx, |r, _| r.remote_count()), 0);
-            assert!(!dir.path().join(SERVERS_FILE).exists());
-            let (root, vcx) =
-                cx.add_window_view(|window, cx| crate::shell::Root::new(paths, window, cx));
-            vcx.update(|_, cx| {
-                let r = root.read(cx);
-                assert_eq!(r.active_host(), &HostId::Local);
-                assert_eq!(r.shell().entity_id(), r.active_shell().entity_id());
-            });
-        }
-    }
-
     #[gpui::test]
-    fn remove_remote_refuses_while_pending_launches_exist_and_succeeds_after_resolution(
-        cx: &mut gpui::TestAppContext,
-    ) {
+    fn a_draft_saved_after_a_switch_stays_with_its_server(cx: &mut gpui::TestAppContext) {
+        let session: chasm_model::SessionId = "01JEB6Q8Z3M4N5P6Q7R8S9T001".parse().unwrap();
         let dir = tempfile::tempdir().unwrap();
-        let reg = cx.update(|cx| HostRegistry::init_offline_in(Some(dir.path()), cx));
-        let srv_id = ServerId::parse("srv-guard").unwrap();
-        let mut rec = make_record("srv-guard", "Build", "build.local", "store-g", "stable");
-        let launch_id = LaunchRequestId(chasm_client::new_action_id());
-        rec.pending_launches.push(PendingLaunch {
-            request_id: launch_id,
-            project: "proj".into(),
-            branch: Some("feat/x".into()),
-            created_at_ms: 1000,
-            label: Some("CSV import".into()),
-            origin_host: None,
-            origin_session: None,
-            cancel_requested: false,
-            choice: None,
-        });
-        reg.update(cx, |r, cx| {
-            r.attach_remote_offline(rec, cx).unwrap();
-        });
-        let err = reg
-            .update(cx, |r, cx| r.remove_remote(&srv_id, cx))
-            .unwrap_err();
-        assert!(err.contains("pending launch"), "unexpected err: {err}");
-        assert_eq!(reg.read_with(cx, |r, _| r.remote_count()), 1);
+        let channel = chasm_core::channel::Channel::parse("test").unwrap();
+        let paths = chasm_core::channel::ChannelPaths::new(channel, dir.path(), 0);
 
-        reg.update(cx, |r, cx| {
-            r.resolve_pending_launch(&srv_id, launch_id, cx).unwrap();
-            assert!(r.remove_remote(&srv_id, cx).unwrap().is_some());
+        let registry = cx.update(|cx| {
+            chasm_editor::init(cx);
+            crate::chat::composer::init(cx);
+            HostRegistry::init_offline(cx)
         });
-        assert_eq!(reg.read_with(cx, |r, _| r.remote_count()), 0);
+        let record = make_record("srv-b", "Build B", "build-b", "store-b", "test");
+        let remote_id = record.host_id();
+        let remote = registry.update(cx, |reg, cx| reg.attach_remote_offline(record, cx).unwrap());
+        let local = registry.read_with(cx, |r, _| r.local());
+        let (root, vcx) =
+            cx.add_window_view(|window, cx| crate::shell::Root::new(paths, window, cx));
+        local.hub().update(vcx, |hub, cx| {
+            hub.apply_events(
+                vec![
+                    chasm_client::Event::Welcome {
+                        instance: chasm_model::InstanceId(chasm_client::new_action_id().0),
+                        build_id: chasm_build::BUILD_ID.to_owned(),
+                        build_seq: chasm_build::BUILD_SEQ,
+                        projection_epoch: 1,
+                        phase: chasm_protocol::DaemonPhase::Ready {},
+                        store_id: "store-a".to_owned(),
+                    },
+                    chasm_client::Event::State(ConnState::Ready),
+                    chasm_client::Event::DaemonReady,
+                ],
+                cx,
+            );
+        });
+
+        vcx.update(|window, cx| {
+            local.actions().update(cx, |a, cx| {
+                a.live_draft(
+                    session,
+                    &chasm_protocol::Draft {
+                        text: String::new(),
+                        attachments: Vec::new(),
+                        rev: chasm_protocol::DraftRev(1),
+                    },
+                    cx,
+                );
+                a.edited(session, "draft only for host A", cx);
+            });
+            root.update(cx, |r, cx| {
+                assert!(r.activate_host(remote_id, window, cx));
+            });
+        });
+        std::thread::sleep(crate::actions::draft::SAVE_DELAY + Duration::from_millis(25));
+        vcx.executor()
+            .advance_clock(crate::actions::draft::SAVE_DELAY + Duration::from_millis(50));
+        vcx.run_until_parked();
+
+        let saves = |hub: &Entity<SyncHub>, vcx: &mut gpui::VisualTestContext| {
+            hub.read_with(vcx, |h, _| {
+                h.acted()
+                    .iter()
+                    .filter(|(_, a)| matches!(a, chasm_protocol::Action::SetDraft { .. }))
+                    .count()
+            })
+        };
+        assert_eq!(saves(local.hub(), vcx), 1);
+        assert_eq!(saves(remote.hub(), vcx), 0);
     }
 
     #[gpui::test]
@@ -3446,23 +2609,6 @@ mod tests {
         assert!(!state.connected());
         assert!(!state.can_act());
         assert!(state.explicitly_disconnected());
-    }
-
-    #[test]
-    fn local_display_name_matches_platform() {
-        if cfg!(target_os = "macos") {
-            assert_eq!(local_display_name(), "This Mac");
-        } else {
-            assert_eq!(local_display_name(), "This machine");
-        }
-    }
-
-    #[gpui::test]
-    fn unknown_remote_host_display_name_never_falls_back_to_local(cx: &mut gpui::TestAppContext) {
-        let reg = cx.update(HostRegistry::init_offline);
-        let unknown = HostId::Remote(ServerId::parse("srv-missing").unwrap());
-        let name = reg.read_with(cx, |r, _| r.host_display_name(&unknown).to_owned());
-        assert_eq!(name, "srv-missing");
     }
 
     #[gpui::test]

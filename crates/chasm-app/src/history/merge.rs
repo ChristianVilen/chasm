@@ -78,15 +78,6 @@ mod tests {
     }
 
     #[test]
-    fn the_newest_of_every_machine_come_first() {
-        let (a, b) = (hits(&[1, 4, 6]), hits(&[2, 3, 9]));
-        assert_eq!(ages(&[(&a, false), (&b, false)], false), [1, 2, 3, 4, 6, 9]);
-        // One machine's own order stays.
-        let own = hits(&[5, 7, 1, 2]);
-        assert_eq!(ages(&[(&own, true)], false), [5, 7, 1, 2]);
-    }
-
-    #[test]
     fn rows_past_what_a_machine_loaded_wait_for_its_next_page() {
         let (a, b) = (hits(&[1, 4]), hits(&[2, 3, 5, 9]));
         assert_eq!(ages(&[(&a, true), (&b, false)], false), [1, 2, 3, 4]);

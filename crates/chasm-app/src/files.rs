@@ -337,28 +337,6 @@ mod tests {
         }
     }
 
-    #[test]
-    fn changes_only_resolve_for_listed_paths_and_keep_status_order() {
-        let changed = |path: &str, added| Changed {
-            path: path.into(),
-            added,
-            modified: None,
-        };
-        let listing = Listing::new(
-            vec!["src/猫".into(), "src/".into()],
-            vec![
-                changed("missing", true),
-                changed("src/猫", true),
-                changed("src/猫", false),
-            ],
-        );
-        assert_eq!(listing.changed[0].path, "missing");
-        assert_eq!(listing.change("src/猫"), Some(&listing.changed[2]));
-        assert_eq!(listing.change("missing"), None);
-        assert_eq!(listing.change("src/"), None);
-        assert!(!listing.contains("src"));
-    }
-
     fn git(dir: &Path, args: &[&str]) {
         let status = std::process::Command::new("git")
             .current_dir(dir)

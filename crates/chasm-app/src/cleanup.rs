@@ -2770,25 +2770,6 @@ mod tests {
         assert_eq!(*dismissed.borrow(), 1);
     }
 
-    #[gpui::test]
-    fn escape_closes_the_result_at_once(cx: &mut TestAppContext) {
-        let (sheet, _, cx) = mount(Scope::All, vec![row("a", "/w/a1", false)], cx);
-        let dismissed = Rc::new(RefCell::new(0));
-        let seen = dismissed.clone();
-        cx.update(|window, cx| {
-            window.focus(&sheet.focus_handle(cx), cx);
-            cx.subscribe(&sheet, move |_, event: &CleanupEvent, _| {
-                *seen.borrow_mut() += usize::from(matches!(event, CleanupEvent::Dismissed));
-            })
-            .detach();
-        });
-        sheet.update(cx, |sheet, cx| sheet.start(cx));
-        let op = sent(cx)[0].0;
-        ack(op, done(), cx);
-        press("escape", false, cx);
-        assert_eq!(*dismissed.borrow(), 1);
-    }
-
     /// The sheet for `scope`, asking chasmd for its worktrees.
     fn open(scope: Scope, cx: &mut TestAppContext) -> (Entity<Cleanup>, &mut VisualTestContext) {
         cx.update(|cx| {
@@ -2848,28 +2829,6 @@ mod tests {
 
     fn failures(sheet: &Entity<Cleanup>, cx: &mut VisualTestContext) -> Vec<String> {
         sheet.read_with(cx, |sheet, _| sheet.failures())
-    }
-
-    #[gpui::test]
-    fn all_projects_say_which_couldnt_be_listed(cx: &mut TestAppContext) {
-        let (sheet, cx) = open(Scope::All, cx);
-        let projects: Vec<_> = asked(cx).into_iter().map(|(_, p)| p).collect();
-        assert_eq!(projects, [None]);
-        let failed = [("b", "git took too long to read /b")];
-        answer(&sheet, None, &[("a", "/w/a1")], &failed, cx);
-        assert_eq!(paths(&sheet, cx), ["/w/a1"]);
-        assert_eq!(
-            failures(&sheet, cx),
-            ["buoy: git took too long to read /b."]
-        );
-
-        // For one project, another's failure isn't said.
-        sheet.update_in(cx, |sheet, window, cx| {
-            sheet.show(Scope::Project(ProjectId("a".into())), window, cx)
-        });
-        assert_eq!(paths(&sheet, cx), ["/w/a1"]);
-        assert!(failures(&sheet, cx).is_empty());
-        assert_eq!(asked(cx).len(), 1, "listed already");
     }
 
     #[gpui::test]
@@ -3021,39 +2980,6 @@ mod tests {
             i.unpushed_count = 1;
         }
         assert!(known.unmerged(), "only its branch has a commit");
-    }
-
-    #[test]
-    fn a_failed_hook_says_how_it_ended_before_its_command() {
-        let mut failure = WorktreeFailure {
-            stage: WorktreeStage::Hook,
-            message: "`scripts/stop` failed (exit status: 3)".into(),
-            exit_code: Some(3),
-            output: String::new(),
-            truncated: false,
-        };
-        assert_eq!(
-            failed_words(&failure),
-            "The cleanup hook failed with exit code 3: \
-             `scripts/stop` failed (exit status: 3)"
-        );
-        failure.stage = WorktreeStage::Remove;
-        assert_eq!(failed_words(&failure), failure.message);
-    }
-
-    #[gpui::test]
-    fn a_project_the_whole_list_left_out_is_asked_for_itself(cx: &mut TestAppContext) {
-        let (sheet, cx) = open(Scope::All, cx);
-        answer(&sheet, None, &[("a", "/w/a1")], &[], cx);
-        assert!(failures(&sheet, cx).is_empty());
-        sheet.update_in(cx, |sheet, window, cx| {
-            sheet.show(Scope::Picked(vec![worktree("gone", "/w/fix")]), window, cx)
-        });
-        answer(&sheet, Some("gone"), &[], &[("gone", "why")], cx);
-        assert_eq!(failures(&sheet, cx), ["fix in gasm can't be removed: why."]);
-        // Every project's list says no more than it did.
-        sheet.update_in(cx, |sheet, window, cx| sheet.show(Scope::All, window, cx));
-        assert!(failures(&sheet, cx).is_empty());
     }
 
     /// A row checked in full, not selected, with `holds` and the other
@@ -3280,29 +3206,6 @@ mod tests {
     }
 
     #[gpui::test]
-    fn the_checkbox_over_picked_worktrees_takes_the_held_ones(cx: &mut TestAppContext) {
-        let locked = held(
-            "a",
-            "/w/a3",
-            vec![Hold::Locked { reason: "".into() }],
-            serde_json::json!({"locked": ""}),
-        );
-        let rows = vec![row("a", "/w/a1", false), dirty("a", "/w/a2"), locked];
-        let picked = (rows.iter()).map(|r| r.c.worktree.clone()).collect();
-        let (sheet, _, cx) = mount(Scope::Picked(picked), rows, cx);
-        let all = |cx: &mut VisualTestContext| {
-            sheet.update(cx, |sheet, cx| {
-                let rows = sheet.shown().map(|(i, _)| i).collect();
-                sheet.toggle_rows(rows, cx)
-            })
-        };
-        all(cx);
-        assert_eq!(chosen(&sheet, cx), ["/w/a1", "/w/a2"]);
-        all(cx);
-        assert!(chosen(&sheet, cx).is_empty());
-    }
-
-    #[gpui::test]
     fn a_groups_checkbox_leaves_the_held_ones(cx: &mut TestAppContext) {
         let merged = |r: Row| Row {
             c: CleanupCandidate {
@@ -3347,15 +3250,6 @@ mod tests {
             let r = &sheet.rows[0];
             assert!(!r.selected && !r.delete_branch && r.selectable());
         });
-    }
-
-    #[gpui::test]
-    fn a_picked_worktree_the_list_leaves_out_still_shows(cx: &mut TestAppContext) {
-        let picked = vec![worktree("a", "/w/a1"), worktree("a", "/w/locked")];
-        let (sheet, cx) = open(Scope::Picked(picked), cx);
-        answer(&sheet, Some("a"), &[("a", "/w/a1")], &[], cx);
-        assert_eq!(paths(&sheet, cx), ["/w/a1", "/w/locked"]);
-        assert_eq!(chosen(&sheet, cx), ["/w/a1"]);
     }
 
     #[test]

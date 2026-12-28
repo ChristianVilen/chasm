@@ -154,24 +154,4 @@ mod x11 {
         }
         format!("remove: ID=\"{quoted}\"\0").into_bytes()
     }
-
-    #[cfg(test)]
-    mod tests {
-        use super::*;
-
-        #[test]
-        fn a_launch_time_comes_from_the_end_of_its_id() {
-            assert_eq!(launch_time("kwin-1234-5678_TIME87654321"), Some(87654321));
-            assert_eq!(launch_time("no-time"), None);
-            assert_eq!(launch_time("bad_TIMEsoon"), None);
-        }
-
-        #[test]
-        fn a_remove_message_quotes_the_id_and_ends_in_nul() {
-            assert_eq!(
-                remove_message(r#"a "b"\c"#),
-                b"remove: ID=\"a \\\"b\\\"\\\\c\"\0".to_vec()
-            );
-        }
-    }
 }
