@@ -44,13 +44,14 @@ pub fn raise_limit() -> std::io::Result<Raised> {
 /// Raises the limit with [`raise_limit`] and logs the outcome to stderr as
 /// `name`.
 pub fn raise_limit_logged(name: &str) {
-    match raise_limit() {
-        Ok(Raised { was, now }) if was == now => {
-            eprintln!("{name}: open file limit {now}");
-        }
-        Ok(Raised { was, now }) => eprintln!("{name}: open file limit {now} (was {was})"),
-        Err(e) => eprintln!("{name}: cannot raise the open file limit: {e}"),
-    }
+    use std::io::Write as _;
+    let line = match raise_limit() {
+        Ok(Raised { was, now }) if was == now => format!("open file limit {now}"),
+        Ok(Raised { was, now }) => format!("open file limit {now} (was {was})"),
+        Err(e) => format!("cannot raise the open file limit: {e}"),
+    };
+    // A log that can't be written, as on a full disk, loses the line.
+    let _ = writeln!(std::io::stderr(), "{name}: {line}");
 }
 
 #[cfg(target_os = "macos")]
