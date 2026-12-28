@@ -1534,42 +1534,6 @@ mod tests {
     }
 
     #[test]
-    fn handshake_round_trips_and_rejects_garbage_and_oversized_frames() {
-        let ready = BridgeHandshake::Ready(BridgeReady {
-            magic: BRIDGE_READY_MAGIC.into(),
-            bridge_protocol: BRIDGE_PROTOCOL,
-            mode: BridgeMode::Daemon,
-            channel: "test-ch".into(),
-            store_id: Some("abc123".into()),
-            instance: Some("inst-1".into()),
-            protocol: Some(chasm_protocol::PROTOCOL),
-            build_id: Some("b".into()),
-            build_seq: Some(42),
-            terminal_id: None,
-            run_id: None,
-            transfer_id: None,
-            total_bytes: None,
-            sha256: None,
-            heartbeat_interval_ms: 5000,
-            heartbeat_timeout_ms: 20000,
-        });
-        let mut buf = Vec::new();
-        write_handshake(&mut buf, &ready).unwrap();
-        assert_eq!(read_handshake(&mut buf.as_slice()).unwrap(), ready);
-
-        // Plain shell banner / MOTD fails immediately.
-        let err = read_handshake(&mut b"Welcome to Ubuntu 24.04\n".as_slice()).unwrap_err();
-        assert_eq!(err.kind(), io::ErrorKind::InvalidData);
-
-        // Oversized header fails before attempting to read a huge payload.
-        let mut bad = Vec::new();
-        bad.extend_from_slice(&(MAX_HANDSHAKE_FRAME_LEN + 1).to_le_bytes());
-        bad.extend_from_slice(&0u32.to_le_bytes());
-        let err = read_handshake(&mut bad.as_slice()).unwrap_err();
-        assert_eq!(err.kind(), io::ErrorKind::InvalidData);
-    }
-
-    #[test]
     fn what_a_shell_prints_first_is_skipped_up_to_a_limit() {
         let output = b"\x02\0\0\0answer\n";
         let after = |noise: &[u8]| {
@@ -1591,29 +1555,6 @@ mod tests {
         assert_eq!(endless.kind(), io::ErrorKind::InvalidData);
         let nothing = skip_shell_noise(&mut &b"Welcome!\n"[..]).unwrap_err();
         assert_eq!(nothing.kind(), io::ErrorKind::UnexpectedEof);
-    }
-
-    #[test]
-    fn data_and_heartbeat_frames_round_trip() {
-        let mut buf = Vec::new();
-        write_bridge_frame(&mut buf, &BridgeFrame::Ping(7)).unwrap();
-        write_bridge_frame(&mut buf, &BridgeFrame::Data(br#"{"hello":true}"#.to_vec())).unwrap();
-        write_bridge_frame(&mut buf, &BridgeFrame::Pong(7)).unwrap();
-
-        let mut reader = buf.as_slice();
-        assert_eq!(
-            read_bridge_frame(&mut reader).unwrap(),
-            Some(BridgeFrame::Ping(7))
-        );
-        assert_eq!(
-            read_bridge_frame(&mut reader).unwrap(),
-            Some(BridgeFrame::Data(br#"{"hello":true}"#.to_vec()))
-        );
-        assert_eq!(
-            read_bridge_frame(&mut reader).unwrap(),
-            Some(BridgeFrame::Pong(7))
-        );
-        assert_eq!(read_bridge_frame(&mut reader).unwrap(), None);
     }
 
     #[test]

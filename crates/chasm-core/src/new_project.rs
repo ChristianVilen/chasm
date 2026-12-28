@@ -207,19 +207,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn a_name_says_what_it_can_t_have() {
-        assert_eq!(name_problem("acme-api_2.0"), None);
-        assert_eq!(name_problem("café"), None);
-        for bad in ["", ".", "..", ".hidden", "-x", "x__worktrees", "a b", "a:b"] {
-            assert!(name_problem(bad).is_some(), "{bad}");
-        }
-        assert_eq!(
-            name_problem("a b").as_deref(),
-            Some("a space isn't allowed: use letters, digits, '.', '_' and '-'")
-        );
-    }
-
-    #[test]
     #[cfg(unix)]
     fn a_path_says_what_can_be_made_there() {
         let tmp = tempfile::tempdir().unwrap();

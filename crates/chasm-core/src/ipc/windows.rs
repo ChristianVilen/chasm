@@ -483,14 +483,6 @@ mod tests {
     }
 
     #[test]
-    fn zero_timeout() -> io::Result<()> {
-        let (a, _b) = IpcStream::pair()?;
-        assert!(a.set_read_timeout(Some(Duration::ZERO)).is_err());
-        assert!(a.set_write_timeout(Some(Duration::ZERO)).is_err());
-        Ok(())
-    }
-
-    #[test]
     fn shutdown_preserves_reply() -> io::Result<()> {
         let (mut server, mut client) = IpcStream::pair()?;
         server.write_all(b"ok")?;

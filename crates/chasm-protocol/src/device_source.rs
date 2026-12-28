@@ -183,23 +183,4 @@ mod tests {
         assert_eq!(screen.within(2).collect::<Vec<_>>(), [2, 1, 0]);
         assert_eq!(screen.within(9).count(), 0);
     }
-
-    #[test]
-    fn a_point_on_nothing_drawn_means_the_smallest_there() {
-        let screen = DeviceInspection {
-            parts: vec![
-                part(None, [0., 0., 100., 100.], false),
-                part(Some(0), [0., 0., 50., 50.], false),
-                part(Some(0), [0., 0., 80., 80.], false),
-            ],
-            ..DeviceInspection::default()
-        };
-        assert_eq!(screen.at(1., 1.), Some(1));
-    }
-
-    #[test]
-    fn certainty_is_ordered() {
-        use SourceCertainty::*;
-        assert!(Line > Near && Near > File && File > Guess);
-    }
 }

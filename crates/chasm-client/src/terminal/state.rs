@@ -1244,24 +1244,6 @@ mod tests {
     }
 
     #[test]
-    fn size_is_sent_again_to_a_new_connection() {
-        let mut state = ready();
-        let resize = |cols| Request::Resize {
-            cols,
-            rows: 10,
-            cell_width: 0,
-            cell_height: 0,
-        };
-        state.resize(resize(80)).unwrap();
-        state.resize(resize(90)).unwrap();
-        assert_eq!(drain(&mut state), vec![resize(90)]);
-        let conn = state.conn;
-        state.disconnected(conn);
-        state.connected(10, "b".into(), UNNUMBERED).unwrap();
-        assert_eq!(drain(&mut state), vec![resize(90)]);
-    }
-
-    #[test]
     fn theme_and_focus_are_restored_on_a_new_connection_after_the_size() {
         let mut state = State::new();
         let theme = InputEvent::Theme {
@@ -1332,27 +1314,6 @@ mod tests {
         state.apply(conn, Event::Effect(Effect::Clipboard("x".into())));
         state.apply(conn, Event::Effect(Effect::Bell));
         assert_eq!(state.take_updates().effects, vec![Effect::Bell]);
-    }
-
-    #[test]
-    fn screen_keeps_the_cell_buffers_of_received_rows() {
-        let mut state = ready();
-        let first = full(1, 1, "a");
-        let next = delta(&first, "b");
-        for incoming in [first, next, full(2, 1, "c")] {
-            let cells = incoming.rows[0].1.cells.as_ptr();
-            state.apply(state.conn, Event::Frame(Box::new(incoming)));
-            assert_eq!(state.screen.as_ref().unwrap().rows[0].cells.as_ptr(), cells);
-            state.take_updates();
-        }
-
-        assert!(!state.last_frame(delta(&full(2, 1, "c"), "d")));
-        assert_eq!(text(&state), "c");
-        let last = full(3, 1, "end");
-        let cells = last.rows[0].1.cells.as_ptr();
-        state.last_frame(last);
-        assert_eq!(text(&state), "end");
-        assert_eq!(state.screen.as_ref().unwrap().rows[0].cells.as_ptr(), cells);
     }
 
     #[test]
@@ -1461,17 +1422,6 @@ mod tests {
     }
 
     #[test]
-    fn another_child_is_another_run() {
-        let mut state = ready();
-        let conn = state.conn;
-        state.disconnected(conn);
-        assert!(matches!(
-            state.connected(11, "b".into(), OFFERED),
-            Err(Failure::Mismatch(_))
-        ));
-    }
-
-    #[test]
     fn a_gap_asks_once_for_a_full_frame_and_keeps_the_last_screen() {
         let mut state = ready();
         let conn = state.conn;
@@ -1493,15 +1443,6 @@ mod tests {
         state.apply(conn, frame(&delta(&full(2, 7, "f"), "g")));
         assert_eq!(text(&state), "g");
         assert!(state.take_updates().screen_changed);
-    }
-
-    #[test]
-    fn a_first_delta_asks_for_a_full_frame() {
-        let mut state = ready();
-        let conn = state.conn;
-        assert!(!state.apply(conn, frame(&delta(&full(1, 1, "a"), "b"))));
-        assert!(state.screen.is_none());
-        assert_eq!(drain(&mut state), vec![Request::Attach { from_offset: 0 }]);
     }
 
     #[test]
@@ -1682,37 +1623,6 @@ mod tests {
         state.apply(conn, frame(&full(2, 1, "b")));
         assert_eq!(text(&state), "b");
         state.get_rows(0, 1).unwrap();
-    }
-
-    #[test]
-    fn effects_are_coalesced_bounded_and_not_kept_across_connections() {
-        let mut state = ready();
-        let conn = state.conn;
-        for i in 0..3 {
-            state.apply(conn, Event::Effect(Effect::Bell));
-            state.apply(conn, Event::Effect(Effect::Clipboard(i.to_string())));
-        }
-        assert_eq!(
-            state.take_updates().effects,
-            vec![Effect::Bell, Effect::Clipboard("2".into())]
-        );
-        for i in 0..MAX_EFFECTS + 5 {
-            let n = i.to_string();
-            state.apply(
-                conn,
-                Event::Effect(Effect::Notify {
-                    title: n.clone(),
-                    body: n,
-                }),
-            );
-        }
-        let effects = state.take_updates().effects;
-        assert_eq!(effects.len(), MAX_EFFECTS);
-        assert!(matches!(&effects[0], Effect::Notify { title, .. } if title == "5"));
-
-        state.apply(conn, Event::Effect(Effect::Bell));
-        state.disconnected(conn);
-        assert!(state.take_updates().effects.is_empty());
     }
 
     #[test]

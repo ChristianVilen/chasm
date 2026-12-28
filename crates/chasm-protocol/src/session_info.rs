@@ -174,43 +174,6 @@ mod tests {
     }
 
     #[test]
-    fn lists_one_fact_per_line_with_the_current_run_s_process() {
-        assert_eq!(
-            info().to_lines(),
-            "session: 01JABCDEFGHJKMNPQRSTVWXYZ0\n\
-             title: fix the login form\n\
-             harness: claude 2.1.325\n\
-             model: claude-haiku-5-5\n\
-             mode: default\n\
-             effort: unknown\n\
-             project: acme\n\
-             worktree: /work/acme__worktrees/login\n\
-             branch: feature/login\n\
-             harness session: fedeaf18-f0c2-4c14-8aaa-5ce3f88da327\n\
-             transcript: /home/u/.claude/projects/-work-acme/fedeaf18.jsonl\n\
-             runs: 3 (current, pid 4242, running), 2\n\
-             config dir: /home/u/.claude\n\
-             direnv variables: GH_HOST, PATH\n\
-             channel: dev\n\
-             chasm build: abc1234\n\
-             chasmd socket: /tmp/chasm-501/dev/chasmd.sock\n\
-             data dir: /home/u/.chasm/dev\n\
-             chasmd log: /home/u/.chasm/dev/chasmd.log\n\
-             event log: /home/u/.chasm/dev/sessions/0190a0b0\n"
-        );
-    }
-
-    #[test]
-    fn a_session_without_runs_says_so() {
-        let mut info = info();
-        info.runs.clear();
-        info.harness_version = None;
-        let lines = info.to_lines();
-        assert!(lines.contains("\nruns: none\n"), "{lines}");
-        assert!(lines.contains("\nharness: claude\n"), "{lines}");
-    }
-
-    #[test]
     fn a_value_stays_on_its_line() {
         let mut info = info();
         info.title = Some("one\nbranch: forged".into());

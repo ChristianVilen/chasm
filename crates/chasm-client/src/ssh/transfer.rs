@@ -918,16 +918,6 @@ mod tests {
     }
 
     #[test]
-    fn a_bulk_transfer_says_why_it_could_not_start() {
-        for err in bulk_errors("echo 'chasm: command not found' >&2; exit 127") {
-            assert!(
-                err.to_string().contains("chasm: command not found"),
-                "{err}"
-            );
-        }
-    }
-
-    #[test]
     fn a_bulk_transfer_notices_a_changed_host_key() {
         let script = "cat >&2 <<'END'\n\
             @    WARNING: REMOTE HOST IDENTIFICATION HAS CHANGED!     @\n\

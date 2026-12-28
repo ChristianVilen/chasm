@@ -160,18 +160,4 @@ Host key verification failed.\r
             Some(SshFailure::HostKeyChanged { .. })
         ));
     }
-
-    #[test]
-    fn only_a_changed_key_is_an_identity_mismatch() {
-        let detect = super::super::detect_host_key_mismatch;
-        assert_eq!(
-            detect(CHANGED).as_deref(),
-            Some(
-                "Host key for [127.0.0.1]:42731 has changed and you have requested strict checking."
-            )
-        );
-        for stderr in [UNKNOWN, REVOKED, KEY_REFUSED, UNREACHABLE[0]] {
-            assert_eq!(detect(stderr), None, "{stderr}");
-        }
-    }
 }

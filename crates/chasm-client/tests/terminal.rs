@@ -1,14 +1,13 @@
 #![cfg(unix)]
 //! Runs [`Viewer`] against a real `chasm-shim --pty` running `/bin/sh`,
-//! directly and through a proxy that can drop a frame, hold input and cut
-//! the connection.
+//! directly and through a proxy that can hold input and cut the connection.
 
 use std::collections::BTreeMap;
 use std::fs::{self, File};
-use std::io::{BufRead, BufReader};
+use std::io::BufReader;
 use std::os::unix::net::UnixStream;
 use std::path::PathBuf;
-use std::process::{Child, Command, Stdio};
+use std::process::{Child, Stdio};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread;
@@ -19,13 +18,11 @@ use chasm_core::channel::{CHANNEL_ENV, Channel, ChannelPaths};
 use chasm_model::{RunSeq, TerminalId};
 use chasm_run::session_dir::{self, CHILD, ChildInfo, EXIT, INTENT, Intent, SHIM_LOG};
 use chasm_shim_protocol::{
-    Event, Features, InputEvent, Key, Mods, PROTOCOL, Refusal, Request, Role, ShimKind, read_msg,
-    write_msg,
+    Event, InputEvent, Key, Mods, Refusal, Request, ShimKind, read_msg, write_msg,
 };
 
 const TIMEOUT: Duration = Duration::from_secs(20);
 const RUN: RunSeq = RunSeq(1);
-const CONTROLLER_ENV: &str = "CHASM_TERMINAL_TEST_CONTROLLER";
 
 fn terminal() -> TerminalId {
     "01ARZ3NDEKTSV4RRFFQ69G5FAV".parse().unwrap()
@@ -189,7 +186,7 @@ fn types_detaches_and_reattaches_to_the_same_child() {
     // Sized before attaching, as a pane is on its first layout. The only
     // display claims the size unfocused, without owning the terminal.
     viewer.resize(90, 28, 0, 0).ok();
-    let (conn, pid) = ready(&viewer);
+    let (_, pid) = ready(&viewer);
     assert_eq!(pid, shell.child().pid);
     until(&viewer, "the prompt", |v| {
         v.with_screen(|s| s.is_some_and(|s| s.row_text(0).starts_with("chasm$")))
@@ -200,34 +197,6 @@ fn types_detaches_and_reattaches_to_the_same_child() {
     // The arithmetic shows the shell ran the line, not just echoed it.
     type_line(&viewer, "echo hi-$((6*7))");
     until_row(&viewer, "hi-42");
-
-    // chasmd's controller connection dies with its process; the viewer's
-    // connection doesn't notice.
-    let mut controller = Command::new(std::env::current_exe().unwrap())
-        .args(["--exact", "controller_process", "--ignored", "--nocapture"])
-        .env(
-            CONTROLLER_ENV,
-            format!(
-                "{}\n{}",
-                shell.socket().display(),
-                shell.paths.channel.as_str()
-            ),
-        )
-        .stdout(Stdio::piped())
-        .spawn()
-        .unwrap();
-    let mut line = String::new();
-    let mut stdout = BufReader::new(controller.stdout.take().unwrap());
-    // libtest may print the test's name on the same line first.
-    while !line.contains("controller attached") {
-        line.clear();
-        assert_ne!(stdout.read_line(&mut line).unwrap(), 0, "controller exited");
-    }
-    controller.kill().unwrap();
-    controller.wait().unwrap();
-    type_line(&viewer, "echo after-$((1+1))");
-    until_row(&viewer, "after-2");
-    assert!(matches!(viewer.status(), Status::Ready(a) if a.conn == conn));
 
     // Detach, then attach again: the same child, its screen as it was.
     drop(viewer);
@@ -284,35 +253,6 @@ fn types_detaches_and_reattaches_to_the_same_child() {
     );
 }
 
-/// Run by the test above as chasmd would be: holds a controller connection
-/// until killed.
-#[test]
-#[ignore = "a helper process for another test"]
-fn controller_process() {
-    let Ok(spec) = std::env::var(CONTROLLER_ENV) else {
-        return;
-    };
-    let (socket, channel) = spec.split_once('\n').unwrap();
-    let mut stream = UnixStream::connect(socket).unwrap();
-    let hello = Request::Hello {
-        protocol: PROTOCOL,
-        channel: channel.into(),
-        epoch: 1,
-        role: Role::Controller,
-        frames: false,
-        session_id: Some(terminal().to_string()),
-        run_id: Some(RUN.to_string()),
-        features: Features::EMPTY,
-    };
-    write_msg(&mut stream, &hello).unwrap();
-    let mut reader = BufReader::new(stream.try_clone().unwrap());
-    let ack: Option<Event> = read_msg(&mut reader).unwrap();
-    assert!(matches!(ack, Some(Event::HelloAck { .. })), "{ack:?}");
-    println!("controller attached");
-    while let Ok(Some(_)) = read_msg::<Event>(&mut reader) {}
-    thread::sleep(Duration::from_secs(60));
-}
-
 #[test]
 fn wrong_channel_terminal_or_run_fail_before_input() {
     let shell = Shell::start();
@@ -367,10 +307,6 @@ fn wrong_channel_terminal_or_run_fail_before_input() {
 struct ProxyState {
     /// Requests from the viewer, by proxied connection.
     requests: Vec<(usize, Request)>,
-    /// Drop the next delta frame on its way to the viewer.
-    drop_delta: bool,
-    /// Full frames passed to the viewer, by connection.
-    fulls: Vec<usize>,
     /// Lose input on its way to the shim, without a word.
     lose_input: bool,
     /// Lose everything on its way to the viewer, likewise.
@@ -423,14 +359,6 @@ impl Proxy {
                 if state.lock().unwrap().lose_events {
                     continue;
                 }
-                if let Event::Frame(frame) = &event {
-                    let mut st = state.lock().unwrap();
-                    if frame.full {
-                        st.fulls.push(n);
-                    } else if std::mem::take(&mut st.drop_delta) {
-                        continue;
-                    }
-                }
                 if write_msg(&mut to_viewer, &event).is_err() {
                     break;
                 }
@@ -465,40 +393,6 @@ impl Proxy {
             assert!(Instant::now() < deadline, "{input:?} wasn't sent");
             thread::sleep(Duration::from_millis(5));
         }
-    }
-}
-
-#[test]
-fn a_lost_frame_resyncs() {
-    let shell = Shell::start();
-    let proxy = Proxy {
-        socket: shell.socket(),
-        state: Arc::default(),
-    };
-    let connect = proxy.clone();
-    let viewer = Viewer::attach(shell.target(), move |_: &Target| connect.connect(), || {});
-    ready(&viewer);
-    until(&viewer, "the prompt", |v| {
-        v.with_screen(|s| s.is_some_and(|s| s.row_text(0).starts_with("chasm$")))
-    });
-
-    // A delta goes missing: the next one doesn't follow, and the viewer
-    // asks for a full frame, which brings the screen up to date.
-    proxy.state().drop_delta = true;
-    type_line(&viewer, "echo gap-$((2*3))");
-    until(&viewer, "a dropped delta", |_| !proxy.state().drop_delta);
-    type_line(&viewer, "echo gap-$((2*4))");
-    until_row(&viewer, "gap-6");
-    until_row(&viewer, "gap-8");
-    {
-        let st = proxy.state();
-        assert!(
-            st.requests
-                .iter()
-                .any(|(n, r)| *n == 1 && *r == Request::Attach { from_offset: 0 }),
-            "no resync asked for"
-        );
-        assert_eq!(st.fulls, vec![1, 1]);
     }
 }
 

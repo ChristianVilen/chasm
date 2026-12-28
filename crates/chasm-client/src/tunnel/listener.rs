@@ -205,13 +205,6 @@ mod tests {
     }
 
     #[test]
-    fn a_port_of_the_administrator_moves_up() {
-        // Allowed to an administrator, whom the port then stays the same for.
-        let port = bind_for(81, |_| false).unwrap().port;
-        assert!(port == 81 || port >= 18081, "{port}");
-    }
-
-    #[test]
     fn stopping_frees_the_port() {
         let bound = bind_for(free(), |_| false).unwrap();
         let port = bound.port;

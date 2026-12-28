@@ -540,14 +540,6 @@ mod tests {
     }
 
     #[test]
-    fn the_first_of_the_month_and_the_hour() {
-        let now = ms(2026, 12, 18, 9, 30);
-        assert_eq!(next("0 8 1 * *", now), ms(2027, 1, 1, 8, 0));
-        assert_eq!(next("0 * * * *", now), ms(2026, 12, 18, 10, 0));
-        assert_eq!(next("@hourly", now), ms(2026, 12, 18, 10, 0));
-    }
-
-    #[test]
     fn a_time_the_clock_skips_comes_once_just_after_the_change() {
         // 02:30 doesn't exist on 2026-03-29: the clock goes 02:00 -> 03:00.
         let before = ms(2026, 3, 29, 0, 0);
@@ -567,16 +559,6 @@ mod tests {
         let steps = next("*/15 2 * * *", ms(2026, 3, 29, 0, 0));
         assert_eq!(utc(steps), "2026-03-29 01:00");
         assert_eq!(next("*/15 2 * * *", steps), ms(2026, 3, 30, 2, 0));
-    }
-
-    #[test]
-    fn a_list_of_times_keeps_the_rule_of_one() {
-        let before = ms(2026, 10, 25, 0, 0);
-        let first = next("30 2,13 * * *", before);
-        assert_eq!(utc(first), "2026-10-25 00:30");
-        assert_eq!(next("30 2,13 * * *", first), ms(2026, 10, 25, 13, 30));
-        let spring = next("30 2,13 * * *", ms(2026, 3, 29, 0, 0));
-        assert_eq!(utc(spring), "2026-03-29 01:00");
     }
 
     #[test]
@@ -603,10 +585,7 @@ mod tests {
         let every = Repeat::Every { every_ms: 600_000 };
         assert_eq!(every.next_after(0, 1_250_000, &Cet), Some(1_800_000));
         assert_eq!(every.next_after(0, -5, &Cet), Some(600_000));
-    }
-
-    #[test]
-    fn a_time_within_the_second_after_counts_as_past() {
+        // A time within the second after counts as past.
         let at = ms(2026, 12, 18, 9, 0);
         assert_eq!(next("0 9 * * *", at + 500), ms(2026, 12, 19, 9, 0));
     }

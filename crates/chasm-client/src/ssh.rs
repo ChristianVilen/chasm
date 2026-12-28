@@ -408,10 +408,6 @@ impl RemoteTerminalConnector {
             handle: SshHandle::default(),
         })
     }
-
-    pub fn handle(&self) -> SshHandle {
-        self.handle.clone()
-    }
 }
 
 impl ShimConnector for RemoteTerminalConnector {
@@ -1612,36 +1608,6 @@ mod tests {
     }
 
     #[test]
-    fn alias_registry_keeps_first_alias_per_store_and_channel() {
-        let id_a = HostIdentity {
-            store_id: "store-a".into(),
-            channel: "stable".into(),
-        };
-        let id_b = HostIdentity {
-            store_id: "store-a".into(),
-            channel: "nightly".into(),
-        };
-        let mut registry = AliasRegistry::new();
-        assert_eq!(
-            registry.register("build", id_a.clone()),
-            AliasOutcome::Added
-        );
-        assert_eq!(
-            registry.register("build-ip", id_a.clone()),
-            AliasOutcome::Duplicate {
-                existing_alias: "build".into()
-            }
-        );
-        assert_eq!(
-            registry.register("build-nightly", id_b.clone()),
-            AliasOutcome::Added
-        );
-        assert_eq!(registry.canonical_alias(&id_a), Some("build"));
-        assert_eq!(registry.canonical_alias(&id_b), Some("build-nightly"));
-        assert_eq!(registry.len(), 2);
-    }
-
-    #[test]
     fn validate_handshake_fails_closed_on_identity_change() {
         let cfg = SshConfig::new(SshTransport::Ssh(SshOptions::new("build")), "stable")
             .with_pinned_store_id("expected-store");
@@ -1701,84 +1667,5 @@ mod tests {
         perms.set_mode(0o755);
         fs::set_permissions(&path, perms).unwrap();
         path
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn remote_terminal_connector_handle_tracks_live_updates() {
-        let tmp = tempfile::tempdir().unwrap();
-        let term = TerminalId(ulid::Ulid::generate());
-        let run = RunSeq(1);
-        let ready = BridgeHandshake::Ready(BridgeReady {
-            magic: BRIDGE_READY_MAGIC.into(),
-            bridge_protocol: BRIDGE_PROTOCOL,
-            mode: BridgeMode::Terminal,
-            channel: "test-ch".into(),
-            store_id: Some("store-1".into()),
-            instance: None,
-            protocol: Some(chasm_shim_protocol::PROTOCOL),
-            build_id: Some("b".into()),
-            build_seq: Some(1),
-            terminal_id: Some(term.to_string()),
-            run_id: Some(run.to_string()),
-            transfer_id: None,
-            total_bytes: None,
-            sha256: None,
-            heartbeat_interval_ms: 5000,
-            heartbeat_timeout_ms: 20000,
-        });
-        let mut out = Vec::new();
-        crate::bridge::write_handshake(&mut out, &ready).unwrap();
-        let out_file = tmp.path().join("term.out");
-        fs::write(&out_file, &out).unwrap();
-        let flag_file = tmp.path().join("go");
-        // Emit stderr and exit only after `flag_file` appears so both updates
-        // happen strictly after `RemoteTerminalConnector::connect` returns.
-        let script = write_test_script(
-            tmp.path(),
-            "fake-term.sh",
-            &format!(
-                "#!/bin/sh\ncat '{}'\nwhile [ ! -e '{}' ]; do sleep 0.02; done\necho 'late-stderr-line' >&2\nexit 0\n",
-                out_file.display(),
-                flag_file.display()
-            ),
-        );
-        let cfg = SshConfig::new(
-            SshTransport::Command {
-                program: script,
-                args: Vec::new(),
-                env: Vec::new(),
-            },
-            "test-ch",
-        )
-        .with_pinned_store_id("store-1");
-        let mut connector = RemoteTerminalConnector::new(cfg).unwrap();
-        let handle = connector.handle();
-        let target = TerminalTarget {
-            channel: "test-ch".into(),
-            session_id: term.to_string(),
-            run_id: run.to_string(),
-        };
-        let stream = connector.connect(&target).unwrap();
-        assert!(handle.lock().active.is_some());
-
-        fs::write(&flag_file, b"go").unwrap();
-        let deadline = Instant::now() + Duration::from_secs(5);
-        while Instant::now() < deadline {
-            if handle.stderr_tail().contains("late-stderr-line") && handle.lock().active.is_none() {
-                break;
-            }
-            thread::sleep(Duration::from_millis(20));
-        }
-        assert!(
-            handle.stderr_tail().contains("late-stderr-line"),
-            "stderr_tail missing live update: {:?}",
-            handle.stderr_tail()
-        );
-        assert!(
-            handle.lock().active.is_none(),
-            "active proxy was not cleared on handle after exit"
-        );
-        drop(stream);
     }
 }

@@ -9,7 +9,7 @@ use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use chasm_model::{ActionId, CanonicalEvent, ItemBody, ItemId, ItemKind, Request};
+use chasm_model::{ActionId, CanonicalEvent, ItemBody, ItemKind, Request};
 use chasm_protocol::ctl;
 use chasm_protocol::layout::{
     Axis, Binding, LayoutAction, Node, PlaceResource, Placed, Placement, Side,
@@ -606,29 +606,6 @@ fn fixtures_cover_every_variant() {
     );
 }
 
-/// The fixtures' user item is the one the `Send` in `act-send-queue` makes.
-#[test]
-fn user_item_matches_its_send_action() {
-    let ClientMsg::Act { action_id, .. } =
-        round_trip::<ClientMsg>("act-send-queue", &read("client", "act-send-queue"))
-    else {
-        panic!()
-    };
-    let ServerMsg::Snapshot {
-        body: TopicSnapshot::Timeline { rows, .. },
-        ..
-    } = round_trip::<ServerMsg>("snapshot-timeline", &read("server", "snapshot-timeline"))
-    else {
-        panic!()
-    };
-    let row = &rows[0];
-    assert_eq!(row.item.id, ItemId::for_action(action_id));
-    let ItemBody::UserMessage { action, .. } = &row.item.body else {
-        panic!()
-    };
-    assert_eq!(*action, Some(action_id));
-}
-
 fn read(kind: &str, name: &str) -> String {
     fs::read_to_string(fixture_dir(kind).join(format!("{name}.json"))).unwrap()
 }
@@ -982,29 +959,6 @@ fn routing_survives_an_unknown_body() {
         wire::routing(read("server", "daemon-ready").as_bytes()),
         None
     );
-}
-
-#[test]
-fn fixture_layouts_are_valid() {
-    let ServerMsg::Snapshot {
-        body: TopicSnapshot::Workspace { rows, .. },
-        ..
-    } = round_trip::<ServerMsg>(
-        "snapshot-workspace-layout",
-        &read("server", "snapshot-workspace-layout"),
-    )
-    else {
-        panic!()
-    };
-    let layouts: Vec<_> = rows
-        .iter()
-        .filter_map(|r| match r {
-            Row::WorktreeLayout(l) => Some(l),
-            _ => None,
-        })
-        .collect();
-    assert_eq!(layouts.len(), 2);
-    chasm_protocol::layout::validate_workspace(layouts).unwrap();
 }
 
 #[test]

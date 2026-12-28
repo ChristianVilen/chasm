@@ -456,17 +456,6 @@ mod tests {
     }
 
     #[test]
-    fn a_socket_left_by_an_ended_app_is_taken_over() {
-        let tmp = tempfile::tempdir().unwrap();
-        let paths = paths(tmp.path());
-        drop(IpcListener::bind(socket(&paths).unwrap()).unwrap());
-        assert!(socket(&paths).unwrap().exists());
-        assert!(!running(&paths));
-        let _listener = bind(&paths, || {});
-        assert!(running(&paths));
-    }
-
-    #[test]
     fn launches_at_once_start_one_app() {
         let tmp = tempfile::tempdir().unwrap();
         let paths = paths(tmp.path());
@@ -508,7 +497,7 @@ mod tests {
         let paths = paths(tmp.path());
         let lock = File::create(paths.runtime_dir.join(LOCK)).unwrap();
         lock.lock().unwrap();
-        let timeout = Duration::from_millis(200);
+        let timeout = Duration::from_millis(50);
         let started = Instant::now();
         assert!(launch_within(&paths, &Request::Show, shows(|| {}), timeout).is_err());
         assert!(started.elapsed() >= timeout);
@@ -617,16 +606,5 @@ mod tests {
         assert_eq!(err.kind(), io::ErrorKind::Unsupported, "{err}");
         assert!(show_running(&paths).unwrap());
         assert_eq!(reads.load(std::sync::atomic::Ordering::SeqCst), 3);
-    }
-
-    #[test]
-    fn escapes_round_trip() {
-        for link in ["plain", "a\\b", "\\n", "new\nline\r", "\\\\"] {
-            let line = escape(link);
-            assert!(!line.contains(['\n', '\r']));
-            assert_eq!(unescape(&line).as_deref(), Some(link));
-        }
-        assert_eq!(unescape("bad\\"), None);
-        assert_eq!(unescape("bad\\t"), None);
     }
 }

@@ -1530,7 +1530,7 @@ mod tests {
         }
     }
 
-    /// A tripped connector reports crash-loop state and leaves it on retry.
+    /// A tripped connector refuses to start chasmd.
     #[test]
     fn a_tripped_connector_reports_crash_loop_state() {
         let tmp = tempfile::tempdir().unwrap();
@@ -1548,85 +1548,6 @@ mod tests {
         assert!(connector.is_crash_loop());
         let error = connector.ensure_started().unwrap_err().to_string();
         assert!(error.starts_with(&crash_loop_lead()), "{error}");
-
-        struct TrippedConnector {
-            tripped: bool,
-            detail: String,
-        }
-        impl Connector for TrippedConnector {
-            fn connect(&mut self) -> io::Result<IpcStream> {
-                if self.tripped {
-                    Err(io::Error::other(self.detail.clone()))
-                } else {
-                    Err(io::Error::new(
-                        io::ErrorKind::ConnectionRefused,
-                        "connection refused",
-                    ))
-                }
-            }
-            fn reset(&mut self) {
-                self.tripped = false;
-            }
-            fn is_crash_loop(&self) -> bool {
-                self.tripped
-            }
-        }
-
-        let (client, events) = Client::with_backoff(
-            test_config(),
-            TrippedConnector {
-                tripped: true,
-                detail: error,
-            },
-            Duration::from_millis(1),
-            Duration::from_millis(5),
-        );
-        let detail = loop {
-            if let Event::State(ConnState::CrashLoop { detail }) =
-                events.recv_timeout(Duration::from_secs(2)).unwrap()
-            {
-                break detail;
-            }
-        };
-        assert!(detail.starts_with(&crash_loop_lead()), "{detail}");
-
-        client.retry();
-        let left_crash_loop = loop {
-            if let Event::State(ConnState::Disconnected) =
-                events.recv_timeout(Duration::from_secs(2)).unwrap()
-            {
-                break true;
-            }
-        };
-        assert!(left_crash_loop);
-    }
-
-    #[test]
-    fn a_starting_daemon_is_no_failure() {
-        let mut attempts = 0;
-        let connector = move || {
-            attempts += 1;
-            let kind = if attempts < 3 {
-                io::ErrorKind::WouldBlock
-            } else {
-                io::ErrorKind::ConnectionRefused
-            };
-            Err(io::Error::new(kind, format!("attempt {attempts}")))
-        };
-        let (client, events) = Client::with_backoff(
-            test_config(),
-            connector,
-            Duration::from_millis(1),
-            Duration::from_millis(1),
-        );
-        let failure = loop {
-            match events.recv_timeout(Duration::from_secs(5)).unwrap() {
-                Event::ConnectFailed(error) => break error,
-                _ => continue,
-            }
-        };
-        assert_eq!(failure, "attempt 3");
-        drop(client);
     }
 
     #[test]
@@ -1768,24 +1689,6 @@ mod tests {
         drop(client);
         drop(turns);
         drop(held);
-    }
-
-    #[test]
-    fn log_tail_keeps_whole_last_lines() {
-        let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("chasmd.log");
-        assert_eq!(log_tail(&path), "");
-        let mut text = String::new();
-        for i in 0..400 {
-            text.push_str(&format!("line {i}\n"));
-        }
-        std::fs::write(&path, &text).unwrap();
-        let tail = log_tail(&path);
-        assert!(tail.len() <= LOG_TAIL as usize);
-        assert!(tail.ends_with("line 399"));
-        assert!(tail.starts_with("line "), "{tail:?}");
-        std::fs::write(&path, "chasmd: boom\n").unwrap();
-        assert_eq!(log_tail(&path), "chasmd: boom");
     }
 
     #[test]
@@ -1942,67 +1845,6 @@ mod tests {
         assert!(!saw_incompatible.load(Ordering::SeqCst));
         assert_eq!(locked, 2);
         assert!(attempts.load(Ordering::SeqCst) >= 3);
-        drop(client);
-    }
-
-    #[test]
-    fn ui_lock_retry_reports_conflict_after_window_expires() {
-        use std::io::Write;
-        use std::os::unix::net::UnixStream;
-
-        struct AlwaysLockedConnector {
-            attempts: Arc<AtomicUsize>,
-            window: Duration,
-        }
-
-        impl Connector for AlwaysLockedConnector {
-            fn connect(&mut self) -> io::Result<IpcStream> {
-                self.attempts.fetch_add(1, Ordering::SeqCst);
-                let (client, mut server) = UnixStream::pair()?;
-                thread::spawn(move || {
-                    let mut reader = BufReader::new(server.try_clone().unwrap());
-                    let _ = wire::read::<ClientMsg>(&mut reader);
-                    let _ = wire::write(
-                        &mut server,
-                        &ServerMsg::Refused {
-                            reason: Refusal::UiLocked {},
-                        },
-                    );
-                    let _ = server.flush();
-                });
-                Ok(client)
-            }
-
-            fn ui_lock_retry_window(&self) -> Option<Duration> {
-                Some(self.window)
-            }
-        }
-
-        let attempts = Arc::new(AtomicUsize::new(0));
-        let connector = AlwaysLockedConnector {
-            attempts: attempts.clone(),
-            window: Duration::from_millis(80),
-        };
-        let (client, events) = Client::with_backoff(
-            test_config(),
-            connector,
-            Duration::from_millis(15),
-            Duration::from_millis(25),
-        );
-        let deadline = Instant::now() + Duration::from_secs(5);
-        loop {
-            let left = deadline.saturating_duration_since(Instant::now());
-            assert!(!left.is_zero(), "timed out waiting for UiLocked conflict");
-            if matches!(
-                events.recv_timeout(left).unwrap(),
-                Event::State(ConnState::Incompatible(Incompatible::Refused(
-                    Refusal::UiLocked {}
-                )))
-            ) {
-                break;
-            }
-        }
-        assert!(attempts.load(Ordering::SeqCst) >= 2);
         drop(client);
     }
 

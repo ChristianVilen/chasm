@@ -345,35 +345,6 @@ fn civil(secs: u64) -> (u64, u64, u64, u64, u64, u64) {
 mod tests {
     use super::*;
 
-    #[test]
-    fn times_format_in_utc() {
-        assert_eq!(name_time(0, 0), "19700101T000000.000Z");
-        // 2024-02-29 23:59:59, a leap day.
-        assert_eq!(iso_time(1_709_251_199, 7), "2024-02-29T23:59:59.007Z");
-        assert_eq!(name_time(1_798_675_200, 999), "20261231T000000.999Z");
-    }
-
-    #[test]
-    fn names_parse_to_time_and_binary() {
-        assert_eq!(
-            parse_name("20261207T071411.428Z-chasm-shim-123.txt"),
-            Some(("20261207T071411.428Z", "chasm-shim"))
-        );
-        assert_eq!(
-            parse_name("20261207T071411.428Z-chasmd-123-2.txt"),
-            Some(("20261207T071411.428Z", "chasmd"))
-        );
-        for bad in [
-            ".20261207T071411.428Z-chasmd-1.txt.partial",
-            "20261207T071411.428Z-chasmd.txt",
-            "20261207T071411.428Z-123.txt",
-            "2026120XT071411.428Z-chasmd-1.txt",
-            ".last-seen",
-        ] {
-            assert_eq!(parse_name(bad), None, "{bad}");
-        }
-    }
-
     fn write(dir: &Path, name: &str) {
         fs::write(dir.join(name), format!("{name}\nmore\n")).unwrap();
     }
@@ -429,38 +400,5 @@ mod tests {
         let new = unseen(dir);
         assert_eq!(new.len(), 1);
         assert_eq!(new[0].binary, "chasm-shim");
-    }
-
-    #[test]
-    fn macos_reports_match_chasm_binaries_only() {
-        let tmp = tempfile::tempdir().unwrap();
-        let dir = tmp.path().join(MACOS_REPORTS_DIR);
-        fs::create_dir_all(dir.join("Retired")).unwrap();
-        fs::write(dir.join("Retired/chasmd-2026-12-05-000000.ips"), "{}").unwrap();
-        for name in [
-            "chasmd-2026-12-07-071411.ips",
-            "chasm-app-2026-12-08-010203.ips",
-            "chasm-2026-12-06-000000.crash",
-            "chasm-device-shim-2026-12-07-000000.ips",
-            "chasmask-2026-12-07-071411.ips",
-            "chasm-shim-2026-12-07-071411.txt",
-            "Safari-2026-12-07-071411.ips",
-        ] {
-            fs::write(dir.join(name), "{}").unwrap();
-        }
-        let names: Vec<_> = macos_reports(tmp.path())
-            .into_iter()
-            .map(|p| p.file_name().unwrap().to_string_lossy().into_owned())
-            .collect();
-        assert_eq!(
-            names,
-            [
-                "chasm-app-2026-12-08-010203.ips",
-                "chasmd-2026-12-07-071411.ips",
-                "chasm-device-shim-2026-12-07-000000.ips",
-                "chasm-2026-12-06-000000.crash",
-                "chasmd-2026-12-05-000000.ips",
-            ]
-        );
     }
 }

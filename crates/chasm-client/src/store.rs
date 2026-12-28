@@ -882,7 +882,8 @@ fn add_page(
 #[cfg(test)]
 mod tests {
     use chasm_model::{Item, ItemStatus, ScopeId, SessionId};
-    use chasm_protocol::ItemRev;
+    use chasm_protocol::layout::{Binding, Node, Window};
+    use chasm_protocol::{ItemRev, PaneId, TerminalId, WindowId};
 
     use super::*;
 
@@ -1234,6 +1235,61 @@ mod tests {
         store
             .apply(topic(ServerMsg::Delta { sub: SUB, seq, ops }))
             .map_err(|d| d.kind)
+    }
+
+    /// A worktree's layout with a terminal in each of `terminals` windows.
+    fn layout(path: &str, rev: u64, terminals: &[u128]) -> Row {
+        let windows: Vec<Window> = terminals
+            .iter()
+            .map(|&n| Window {
+                id: WindowId(ulid::Ulid(100 + n)),
+                name: None,
+                root: Node::leaf(
+                    PaneId(ulid::Ulid(200 + n)),
+                    Binding::Terminal {
+                        terminal: TerminalId(ulid::Ulid(n)),
+                    },
+                ),
+                selected: PaneId(ulid::Ulid(200 + n)),
+                zoomed: false,
+            })
+            .collect();
+        Row::WorktreeLayout(WorktreeLayout {
+            worktree: worktree(path),
+            rev: LayoutRev(rev),
+            active: windows.first().map(|w| w.id),
+            windows,
+            previous: None,
+        })
+    }
+
+    fn worktree(path: &str) -> WorktreeRef {
+        WorktreeRef {
+            project: ProjectId("p".into()),
+            path: path.into(),
+        }
+    }
+
+    #[test]
+    fn a_terminal_moves_between_worktrees_in_one_delta_and_is_never_in_two() {
+        let (mut store, applied) = workspace(vec![layout("/a", 1, &[1]), layout("/b", 1, &[2])]);
+        applied.unwrap();
+        let upsert = |row| Op::Upsert(Box::new(row));
+        // Terminal 2 is in both until the second op.
+        let moved = vec![
+            upsert(layout("/a", 2, &[1, 2])),
+            Op::Remove(Key::WorktreeLayout {
+                worktree: worktree("/b"),
+            }),
+        ];
+        workspace_delta(&mut store, 1, moved).unwrap();
+        let before = store.get(H).unwrap().view.clone();
+        let twice = vec![upsert(selection(1)), upsert(layout("/b", 2, &[2]))];
+        assert!(matches!(
+            workspace_delta(&mut store, 2, twice),
+            Err(DesyncKind::LayoutInvalid(_))
+        ));
+        assert_eq!(store.get(H).unwrap().view, before);
     }
 
     #[test]

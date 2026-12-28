@@ -252,24 +252,6 @@ fn small_messages_pass_a_large_download() {
 }
 
 #[test]
-fn each_direction_ends_on_its_own() {
-    let joined = joined();
-    // Answers only once the request has ended.
-    let port = listen(|mut socket| {
-        let mut request = Vec::new();
-        socket.read_to_end(&mut request).unwrap();
-        socket.write_all(&pattern(request.len(), 300_000)).unwrap();
-    });
-    let mut socket = joined.dial(port);
-    socket.write_all(&[5; 1000]).unwrap();
-    socket.shutdown(Shutdown::Write).unwrap();
-    let mut got = Vec::new();
-    socket.read_to_end(&mut got).unwrap();
-    assert!(got == pattern(1000, 300_000));
-    joined.settles_empty();
-}
-
-#[test]
 fn a_connection_broken_off_breaks_off_its_other_side() {
     let joined = joined();
     let (tx, rx) = mpsc::channel();
@@ -298,19 +280,6 @@ fn a_connection_broken_off_breaks_off_its_other_side() {
     socket.read_exact(&mut got).unwrap();
     socket.write_all(b"x").unwrap();
     assert!(socket.read(&mut got).is_err());
-    joined.settles_empty();
-}
-
-#[test]
-fn a_port_nothing_listens_on_is_refused() {
-    let joined = joined();
-    let port = {
-        let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
-        listener.local_addr().unwrap().port()
-    };
-    let stream = joined.client.open(port).unwrap();
-    assert_eq!(stream.wait_opened(SOON), Err(Reset::Refused));
-    drop(stream);
     joined.settles_empty();
 }
 

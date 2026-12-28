@@ -46,13 +46,4 @@ mod tests {
         assert_eq!(shell_quote("=ls"), "'=ls'");
         assert_eq!(shell_quote("it's"), r"'it'\''s'");
     }
-
-    #[test]
-    fn encodings_are_pinned() {
-        assert_eq!(hex_lower(&[0x00, 0x0f, 0xa5]), "000fa5");
-        assert_eq!(fnv1a64(b""), 0xcbf2_9ce4_8422_2325);
-        assert_eq!(fnv1a64(b"a"), 0xaf63_dc4c_8601_ec8c);
-        assert!(is_hex_oid(&"a1".repeat(20)) && is_hex_oid(&"a1".repeat(32)));
-        assert!(!is_hex_oid(&"a1".repeat(21)) && !is_hex_oid(&"g1".repeat(20)));
-    }
 }

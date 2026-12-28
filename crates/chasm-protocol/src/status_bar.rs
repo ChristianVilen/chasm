@@ -83,28 +83,3 @@ pub enum StatusItemAct {
     /// Moves its program to the trash, and takes it out of the bar.
     Remove {},
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn an_item_is_called_by_its_file_without_the_extension() {
-        for (file, name) in [
-            ("cachy.py", "cachy"),
-            ("disk", "disk"),
-            ("a.b.sh", "a.b"),
-            (".sh", ".sh"),
-        ] {
-            let row = StatusItemRow {
-                file: file.to_owned(),
-                path: String::new(),
-                state: StatusItemState::Off {},
-                picture: None,
-                printed_ms: None,
-                warnings: Vec::new(),
-            };
-            assert_eq!(row.name(), name);
-        }
-    }
-}

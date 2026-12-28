@@ -253,38 +253,17 @@ mod tests {
             json!({"type":"number","minimum":10,"maximum":5}),
             json!({"type":"string","minLength":6,"maxLength":5}),
             json!({"type":"array","minItems":2,"items":{"enum":["x"]}}),
+            json!({"type":"string","format":"uuid"}),
         ] {
             assert!(fields(&json!({"type":"object","properties":{"a":field}})).is_none());
         }
-    }
-
-    #[test]
-    fn impossible_choices_are_not_offered() {
-        let impossible = [
+        for field in [
             json!({"type":"array","minItems":2,"items":{"enum":["x","x"]}}),
             json!({"type":"string","enum":["ok"],"minLength":5}),
-        ];
-        assert_eq!(
-            impossible.map(|field| fields(
-                &json!({"type":"object","properties":{"a":field},"required":["a"]})
-            )
-            .is_none()),
-            [true, true]
-        );
-    }
-
-    #[test]
-    fn integer_bounds_do_not_round() {
-        let form=fields(&json!({"type":"object","properties":{"n":{"type":"integer","maximum":9007199254740992_u64}}})).unwrap();
-        assert!(!form[0].valid(&json!(9007199254740993_u64)));
-    }
-
-    #[test]
-    fn unsupported_formats_do_not_offer_an_unsubmittable_form() {
-        assert!(
-            fields(&json!({"type":"object","properties":{"x":{"type":"string","format":"uuid"}}}))
-                .is_none()
-        );
+        ] {
+            let form = json!({"type":"object","properties":{"a":field},"required":["a"]});
+            assert!(fields(&form).is_none(), "{form}");
+        }
     }
 
     #[test]

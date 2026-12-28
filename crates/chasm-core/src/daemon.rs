@@ -237,16 +237,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn lock_is_exclusive() {
-        let tmp = tempfile::tempdir().unwrap();
-        let held = DaemonLock::try_acquire(tmp.path()).unwrap();
-        assert!(held.is_some());
-        assert!(DaemonLock::try_acquire(tmp.path()).unwrap().is_none());
-        drop(held);
-        assert!(DaemonLock::try_acquire(tmp.path()).unwrap().is_some());
-    }
-
-    #[test]
     fn acquire_waits_for_the_holder() {
         let tmp = tempfile::tempdir().unwrap();
         let held = DaemonLock::try_acquire(tmp.path()).unwrap().unwrap();

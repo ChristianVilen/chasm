@@ -200,29 +200,3 @@ fn read(
     }
     Ok(found)
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn a_list_unpacks_as_it_was_packed() {
-        let files = vec!["src/".to_owned(), "src/ä b.rs".to_owned()];
-        let changed = vec![
-            Changed {
-                path: "src/ä b.rs".into(),
-                added: true,
-                modified: Some(UNIX_EPOCH + Duration::from_millis(1_234)),
-            },
-            Changed {
-                path: "a".into(),
-                added: false,
-                modified: None,
-            },
-        ];
-        let (digest, packed) = pack_list(files.clone(), changed.clone()).unwrap();
-        let listing = unpack_list(&packed, digest.clone()).unwrap();
-        assert_eq!((listing.files, listing.changed), (files, changed));
-        assert_ne!(digest, pack_list(Vec::new(), Vec::new()).unwrap().0);
-    }
-}

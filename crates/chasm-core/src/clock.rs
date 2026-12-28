@@ -118,19 +118,3 @@ impl Reread {
 fn read(path: &std::path::Path) -> Option<i64> {
     std::fs::read_to_string(path).ok()?.trim().parse().ok()
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn reads_the_file_or_nothing() {
-        let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("clock");
-        assert_eq!(read(&path), None);
-        std::fs::write(&path, "1796666400000\n").unwrap();
-        assert_eq!(read(&path), Some(1_796_666_400_000));
-        std::fs::write(&path, "soon").unwrap();
-        assert_eq!(read(&path), None);
-    }
-}

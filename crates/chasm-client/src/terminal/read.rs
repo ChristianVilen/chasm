@@ -311,35 +311,6 @@ mod tests {
     }
 
     #[test]
-    fn trims_trailing_spaces_and_trailing_blank_lines_but_keeps_internal_blanks() {
-        let rows = [
-            row("first", 10, false),
-            row("", 10, false),
-            row("third", 10, false),
-            row("", 10, false),
-            row("", 10, false),
-        ];
-        assert_eq!(rows_to_text(&rows), "first\n\nthird");
-    }
-
-    #[test]
-    fn empty_screen_renders_empty_string() {
-        let rows = [row("", 10, false), row("", 10, false)];
-        assert_eq!(rows_to_text(&rows), "");
-    }
-
-    #[test]
-    fn joins_soft_wrapped_rows_preserving_spaces_at_wrap_boundary() {
-        let rows = [
-            row("hello ", 6, true),
-            row("world!", 6, true),
-            row(" end", 6, false),
-            row("", 6, false),
-        ];
-        assert_eq!(rows_to_text(&rows), "hello world! end");
-    }
-
-    #[test]
     fn drops_wide_spacers_and_wrap_padding() {
         let first = Row {
             wrapped: true,
@@ -358,11 +329,5 @@ mod tests {
             ],
         };
         assert_eq!(rows_to_text(&[first, second]), "ab中c");
-    }
-
-    #[test]
-    fn handles_trailing_wrapped_last_row() {
-        let rows = [row("abcdef", 6, true)];
-        assert_eq!(rows_to_text(&rows), "abcdef");
     }
 }

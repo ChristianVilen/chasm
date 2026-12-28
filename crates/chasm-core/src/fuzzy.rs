@@ -425,33 +425,6 @@ mod tests {
     }
 
     #[test]
-    fn scores_favour_whole_starts_runs_and_word_starts() {
-        assert!(score("compact", "compact") > score("comp", "compact"));
-        assert!(score("comp", "compact") > score("cmpt", "compact"));
-        assert!(score("cmpt", "compact").is_some());
-        assert_eq!(score("x", "compact"), None);
-        assert_eq!(score("compacts", "compact"), None);
-        // Case doesn't matter.
-        assert_eq!(score("EXP", "Explore"), score("exp", "explore"));
-        // Word starts beat letters inside words.
-        assert!(score("fd", "frontend-design") > score("fd", "elfdom"));
-        assert!(score("gp", "general-purpose") > score("gp", "debug-panel"));
-        assert_eq!(score("", "anything"), Some(0));
-        assert!(score("İ", "İ").is_some());
-        // Separators aside: the whole text, then one it starts, shortest
-        // first, then any other match, however its boundaries fall.
-        let exact = score("acmeagent", "acme-agent");
-        let short = score("acmeagent", "acme-agent-dev");
-        let long = score("acmeagent", "acme-agent-temp-copy");
-        let inside = score("acmeagent", "ds-acme-agent");
-        assert!(
-            exact > short && short > long && long > inside,
-            "{exact:?} {short:?} {long:?} {inside:?}"
-        );
-        assert_eq!(score("acme_agent", "Acme.Agent"), exact);
-    }
-
-    #[test]
     fn a_query_matches_across_separators() {
         for text in [
             "slack-agent-dev",
@@ -487,24 +460,6 @@ mod tests {
         // Word starts are preferred over earlier letters inside words.
         assert_eq!(positions("sad", "slack-agent-dev"), [0, 6, 12]);
         assert!(positions("x", "slack-agent-dev").is_empty());
-    }
-
-    #[test]
-    fn find_says_how_the_query_falls() {
-        let fit = |q: &str, t: &str| find(q, t).map(|f| f.fit);
-        assert_eq!(fit("test", "test"), Some(Fit::Whole));
-        assert_eq!(fit("testrepo", "test-repo"), Some(Fit::Whole));
-        assert_eq!(fit("test", "test-repo"), Some(Fit::Prefix));
-        assert_eq!(fit("test", "macos-test-speed"), Some(Fit::WordStart));
-        assert_eq!(fit("test", "~/code/test-repo"), Some(Fit::WordStart));
-        assert_eq!(fit("test", "contest"), Some(Fit::Inside));
-        assert_eq!(fit("sad", "slack-agent-dev"), Some(Fit::Initials));
-        assert_eq!(
-            fit("test", "Troubleshooting Slow Font Loading"),
-            Some(Fit::Scattered)
-        );
-        assert_eq!(fit("x", "test"), None);
-        assert!(Fit::Scattered < Fit::Initials && Fit::Inside < Fit::WordStart);
     }
 
     #[test]

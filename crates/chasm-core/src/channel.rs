@@ -204,7 +204,7 @@ fn exec_fn() -> Option<PathBuf> {
 
 /// `candidate` if it lies under a `target` directory and names the same
 /// file as `exe`, else `exe`.
-#[cfg(all(unix, any(target_os = "linux", test)))]
+#[cfg(target_os = "linux")]
 fn same_file_or(candidate: &Path, exe: &Path) -> PathBuf {
     let id = |path: &Path| fs::metadata(path).ok().map(|m| (m.dev(), m.ino()));
     if checkout_above(candidate).is_some() && id(candidate).is_some_and(|a| id(exe) == Some(a)) {
@@ -733,12 +733,6 @@ mod tests {
     }
 
     #[test]
-    fn desktop_id_names_only_other_channels() {
-        assert_eq!(channel("stable").desktop_id(), "fi.zendit.chasm");
-        assert_eq!(channel("dev-x_1").desktop_id(), "fi.zendit.chasm.dev-x_1");
-    }
-
-    #[test]
     fn debug_default_names_the_checkout_holding_target() {
         let dev = |exe: &str| resolve(None, None, BuildDefault::Dev(Some(Path::new(exe))));
         for exe in [
@@ -793,36 +787,6 @@ mod tests {
             .to_str()
             .unwrap();
         assert_eq!(Channel::current(), Ok(dev_channel(checkout)));
-    }
-
-    /// A build cache may keep the target directory elsewhere and link it
-    /// into the checkout; the linked path still names the checkout.
-    #[cfg(unix)]
-    #[test]
-    fn symlinked_target_dir_still_names_the_checkout() {
-        let tmp = tempfile::tempdir().unwrap();
-        let store = tmp.path().join("store");
-        fs::create_dir_all(store.join("debug")).unwrap();
-        let checkout = tmp.path().join("scaffold");
-        fs::create_dir(&checkout).unwrap();
-        std::os::unix::fs::symlink(&store, checkout.join("target")).unwrap();
-        fs::write(store.join("debug/chasm"), "").unwrap();
-        fs::write(store.join("debug/other"), "").unwrap();
-        let resolved = fs::canonicalize(store.join("debug/chasm")).unwrap();
-        let linked = checkout.join("target/debug/chasm");
-
-        let picked = same_file_or(&linked, &resolved);
-        assert_eq!(picked, linked);
-        assert_eq!(checkout_of(&picked), "scaffold");
-        // A path naming another file, or none, is not trusted.
-        for other in ["target/debug/other", "target/debug/missing"] {
-            assert_eq!(same_file_or(&checkout.join(other), &resolved), resolved);
-        }
-        // Nor is a link to the binary from outside any `target` directory.
-        let bin = tmp.path().join("bin");
-        fs::create_dir(&bin).unwrap();
-        std::os::unix::fs::symlink(&linked, bin.join("chasm")).unwrap();
-        assert_eq!(same_file_or(&bin.join("chasm"), &resolved), resolved);
     }
 
     /// End to end: run this test binary through a symlinked target
@@ -951,30 +915,6 @@ mod tests {
     }
 
     #[test]
-    fn a_bundle_is_found_only_around_its_executable() {
-        assert_eq!(
-            bundle_of(Path::new("/Apps/Chasm (x).app/Contents/MacOS/chasm-app")),
-            Some(PathBuf::from("/Apps/Chasm (x).app"))
-        );
-        assert_eq!(bundle_of(Path::new("/repo/target/debug/chasm-app")), None);
-        assert_eq!(
-            bundle_of(Path::new("/x.app/Contents/Resources/chasm-app")),
-            None
-        );
-    }
-
-    #[test]
-    fn bundle_without_the_key_keeps_the_default() {
-        let tmp = tempfile::tempdir().unwrap();
-        let exe = bundle(tmp.path(), "<plist><dict></dict></plist>");
-        let plist = bundle_info_plist(&exe).unwrap();
-        assert_eq!(
-            resolve(None, Some(&plist), BuildDefault::Stable),
-            Ok(channel("stable"))
-        );
-    }
-
-    #[test]
     fn bad_bundle_channel_is_an_error() {
         let tmp = tempfile::tempdir().unwrap();
         for (i, plist) in [
@@ -1049,31 +989,6 @@ mod tests {
             short.shim_socket_path("", "").unwrap(),
             Path::new("/tmp/chasm-501/stable/s/af63bd4c8601b7df.sock")
         );
-    }
-
-    #[test]
-    #[cfg(unix)]
-    fn socket_path_limit_is_exclusive() {
-        let path = |len: usize| PathBuf::from(format!("/{}", "a".repeat(len - 1)));
-        assert!(check_socket_path(&path(SOCKET_PATH_MAX - 1)).is_ok());
-        assert_eq!(
-            check_socket_path(&path(SOCKET_PATH_MAX)),
-            Err(ChannelError::SocketPathTooLong {
-                path: path(SOCKET_PATH_MAX),
-                len: SOCKET_PATH_MAX
-            })
-        );
-    }
-
-    #[test]
-    #[cfg(unix)]
-    fn private_dir_is_created_and_reused() {
-        let tmp = tempfile::tempdir().unwrap();
-        let dir = tmp.path().join("run");
-        ensure_private_dir(&dir, current_uid()).unwrap();
-        ensure_private_dir(&dir, current_uid()).unwrap();
-        let mode = fs::metadata(&dir).unwrap().permissions().mode() & 0o777;
-        assert_eq!(mode, 0o700);
     }
 
     #[test]

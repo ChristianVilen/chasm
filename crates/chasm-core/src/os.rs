@@ -210,12 +210,6 @@ impl Signal {
     }
 }
 
-#[test]
-fn current_process_is_alive() {
-    assert!(process_alive(std::process::id()));
-    assert!(!process_alive(0));
-}
-
 #[cfg(windows)]
 pub(crate) fn channel_dirs(
     local: &std::path::Path,

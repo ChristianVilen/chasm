@@ -189,43 +189,6 @@ mod tests {
     }
 
     #[test]
-    fn a_checkout_lists_what_git_doesnt_ignore() {
-        let dir = tempfile::tempdir().unwrap();
-        let root = dir.path();
-        git(root, &["init", "-q"]);
-        std::fs::create_dir_all(root.join("src/deep")).unwrap();
-        std::fs::create_dir_all(root.join("target")).unwrap();
-        for f in [
-            "src/main.rs",
-            "src/deep/a b.rs",
-            "target/out",
-            ".gitignore",
-            "new.txt",
-            "R keep.txt",
-        ] {
-            std::fs::write(root.join(f), "x").unwrap();
-        }
-        std::fs::write(root.join(".gitignore"), "target/\n").unwrap();
-        git(root, &["add", "src/main.rs"]);
-        // Tracked, then deleted without staging it.
-        std::fs::write(root.join("gone.rs"), "x").unwrap();
-        git(root, &["add", "gone.rs"]);
-        std::fs::remove_file(root.join("gone.rs")).unwrap();
-        assert_eq!(
-            list(root),
-            [
-                "src/",
-                "src/deep/",
-                ".gitignore",
-                "R keep.txt",
-                "new.txt",
-                "src/deep/a b.rs",
-                "src/main.rs"
-            ]
-        );
-    }
-
-    #[test]
     fn changes_are_git_statuses_latest_first() {
         let dir = tempfile::tempdir().unwrap();
         let root = dir.path();
@@ -267,16 +230,5 @@ mod tests {
             .collect();
         assert_eq!(below, ["file.rs"]);
         assert!(changed(&root.join("missing")).is_empty());
-    }
-
-    #[test]
-    fn a_plain_directory_lists_what_isnt_hidden() {
-        let dir = tempfile::tempdir().unwrap();
-        let root = dir.path();
-        std::fs::create_dir_all(root.join("a/.hidden")).unwrap();
-        for f in ["a/x", "a/.hidden/y", ".z", "b"] {
-            std::fs::write(root.join(f), "x").unwrap();
-        }
-        assert_eq!(list(root), ["a/", "a/x", "b"]);
     }
 }

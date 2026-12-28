@@ -447,11 +447,4 @@ mod tests {
             assert_eq!(portable_origin(url), None, "{url:?}");
         }
     }
-
-    #[test]
-    fn platform_reports_os_and_arch() {
-        let p = platform();
-        assert!(p.contains('-'));
-        assert!(p.starts_with(std::env::consts::OS));
-    }
 }

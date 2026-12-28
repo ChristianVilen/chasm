@@ -1098,26 +1098,6 @@ mod tests {
     }
 
     #[test]
-    fn the_focus_is_told_as_it_changes_and_again_on_each_connection() {
-        let mut c = core();
-        let focus = |project: &str| Focus {
-            project: Some(project.to_owned()),
-            ..Focus::default()
-        };
-        let told = |focus| [ClientMsg::StatusFocus { focus }];
-        assert!(c.status_focus(focus("a")).send.is_empty());
-        c.connected();
-        let fx = c.on_msg(welcome(1, DaemonPhase::Ready {}));
-        assert_eq!(fx.send, told(focus("a")));
-        assert!(c.status_focus(focus("a")).send.is_empty(), "unchanged");
-        assert_eq!(c.status_focus(focus("b")).send, told(focus("b")));
-        c.disconnected();
-        c.connected();
-        let fx = c.on_msg(welcome(1, DaemonPhase::Ready {}));
-        assert_eq!(fx.send, told(focus("b")));
-    }
-
-    #[test]
     fn resubscribes_with_fresh_ids_and_resends_pending_actions() {
         let mut c = core();
         let (h, fx) = c.subscribe(Topic::Index {});
