@@ -129,6 +129,7 @@ fn tool_cards_draw_the_paragraphs_find_searches(cx: &mut TestAppContext) {
         input,
         result,
         ended_ms: None,
+        waited_ms: 0,
         live_tail: None,
     };
     let bash = |command: &str| serde_json::json!({"command": command});
