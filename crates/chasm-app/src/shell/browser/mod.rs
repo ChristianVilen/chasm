@@ -349,18 +349,26 @@ impl Shell {
         self.unmaximise_beside(cx);
         let replacing_changes = self.shown_changes().is_some();
         self.close_changes(cx);
-        if let Some(browser) = self.browsers.get(&id) {
+        let worktree = self.browser_worktree(id);
+        if let Some(browser) = self.browsers.get(&id).cloned() {
             self.focus_selected = browser.update(cx, |b, cx| {
+                b.worktree = worktree;
                 b.collapsed = !replacing_changes && !b.collapsed;
                 if !b.collapsed {
-                    b.focus(window, cx)
+                    b.open_or_focus(window, cx);
                 }
                 b.collapsed
             });
         } else {
             let browser = self.create_browser(id, window, cx);
-            browser.update(cx, |b, cx| b.focus(window, cx));
+            browser.update(cx, |b, cx| {
+                b.worktree = worktree;
+                b.open_or_focus(window, cx);
+            });
             self.focus_selected = false;
+        }
+        if !self.focus_selected {
+            self.browser_owner = Some(id);
         }
         cx.notify();
     }
@@ -466,12 +474,33 @@ impl Shell {
     }
 
     /// The chat whose browser `toggle-browser` opens or hides: the one
-    /// shown beside the chat, else the selected agent's.
+    /// shown beside the chat, else the selected agent's, else the chat
+    /// sharing the tab with a selected terminal.
     fn browser_toggle_target(&self, cx: &App) -> Option<SessionId> {
         if cfg!(windows) {
             return None;
         }
-        (self.browser_shown_for(cx)).or(self.chat_in_view().filter(|_| !self.page_open()))
+        self.browser_shown_for(cx).or_else(|| {
+            if self.page_open() {
+                return None;
+            }
+            self.chat_in_view().or_else(|| self.tab_chat_for_terminal())
+        })
+    }
+
+    /// A chat sharing the current tab with a selected terminal, preferring
+    /// the last browser owner in the tab.
+    fn tab_chat_for_terminal(&self) -> Option<SessionId> {
+        if !matches!(self.selected(), Some(Selection::Terminal(_))) || self.loose.is_some() {
+            return None;
+        }
+        let tab = self.tab.as_ref()?;
+        let agents: Vec<SessionId> = (tab.visible().iter())
+            .filter_map(|(_, b)| Selection::from(b).agent())
+            .collect();
+        self.browser_owner
+            .filter(|o| agents.contains(o))
+            .or_else(|| agents.first().copied())
     }
 
     /// Why `toggle-browser` can't run now: it needs an agent's chat.
@@ -1414,12 +1443,55 @@ impl Browser {
     }
 
     fn focus(&self, window: &mut Window, cx: &mut App) {
-        let handle = match self.mode {
-            Mode::Address => self.address.focus_handle(cx),
-            Mode::Frozen { crop: Some(_), .. } => self.editor.focus_handle(cx),
-            _ => self.focus.clone(),
-        };
-        window.focus(&handle, cx);
+        match self.mode {
+            Mode::Address => window.focus(&self.address.focus_handle(cx), cx),
+            Mode::Live => self.host.focus_when_shown(&self.focus, window, cx),
+            Mode::Frozen { crop: Some(_), .. } => window.focus(&self.editor.focus_handle(cx), cx),
+            Mode::Capturing | Mode::Frozen { crop: None, .. } => window.focus(&self.focus, cx),
+        }
+    }
+
+    /// The previewable servers listening in the chat's worktree or started
+    /// by its agent, as the start page lists them.
+    pub(super) fn own_servers<'a>(
+        &self,
+        jobs: &'a chasm_protocol::JobsSnapshot,
+    ) -> Vec<(crate::resources::LinePort, &'a chasm_protocol::Job, String)> {
+        let mut seen = HashSet::new();
+        let mut out = Vec::new();
+        for (p, job) in crate::resources::Ports::every(jobs) {
+            if !self.is_own(job) {
+                continue;
+            }
+            let Some(url) = p.preview_url() else { continue };
+            if !seen.insert(p.scope_key()) {
+                continue;
+            }
+            out.push((p, job, url));
+        }
+        out
+    }
+
+    /// Opens the sole server running in the chat's worktree when the pane
+    /// has no page of its own, else gives focus to what is already here.
+    fn open_or_focus(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if matches!(self.mode, Mode::Address)
+            && self.page.is_none()
+            && self.pending.is_none()
+            && !self.address_edited(cx)
+            && let Some(url) = self.sole_server_url(cx)
+            && self.navigate(&url, cx)
+        {
+            self.focus(window, cx);
+            return;
+        }
+        self.focus(window, cx);
+    }
+
+    fn sole_server_url(&self, cx: &App) -> Option<String> {
+        let jobs = crate::resources::Latest::get_for(self.owner_host.id(), cx)?;
+        let mut servers = self.own_servers(&jobs);
+        (servers.len() == 1).then(|| servers.pop().unwrap().2)
     }
 
     /// Takes the keyboard, unless the page or a field here has it.

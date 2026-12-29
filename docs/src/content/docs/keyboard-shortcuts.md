@@ -95,6 +95,7 @@ The first 9 visible rows in the sidebar display a small `1`–`9` badge so you c
 | Show / hide sidebar | `⌃S` | `⌃⌘S` | `Ctrl+Shift+X` |
 | Show / hide changes (diff) panel | `d` | `⌘B` | `Ctrl+Shift+B` |
 | Maximise changes panel | `⌃E` | `⇧⌘B` | - |
+| Show / hide local browser preview | - | `⇧⌘L` | *(bind `toggle-browser` in config)* |
 | Maximise browser preview | *(bind `maximise-browser` in config)* | - | - |
 | Clear the project's browser data | *(bind `clear-browser-data` in config)* | - | - |
 | Show / hide device | *(bind `toggle-device` in config)* | - | - |

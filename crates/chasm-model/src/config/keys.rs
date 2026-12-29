@@ -687,6 +687,7 @@ pub const DEFAULT_DIRECT: &[(&str, &str)] = &[
     ("cmd-p", "choose-window"),
     ("cmd-b", "toggle-changes"),
     ("shift-cmd-b", "maximise-changes"),
+    ("shift-cmd-l", "toggle-browser"),
     ("ctrl-cmd-s", "toggle-sidebar"),
     (ANNOTATE_PAGE, "annotate-page"),
     ("shift-cmd-a", "next-attention"),

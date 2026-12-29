@@ -503,14 +503,20 @@ mod in_the_shell {
             Row::WorktreeLayout(layout),
             Row::WorkspaceSelection(WorkspaceSelection {
                 rev: LayoutRev(1),
-                worktree: Some(worktree),
+                worktree: Some(worktree.clone()),
             }),
         ];
         let hub = cx.update(|_, cx| SyncHub::global(cx));
         let index = hub.read_with(cx, |hub, _| hub.handle(&Topic::Index {}).unwrap());
         let workspace = workspace_events(cx, 0, layout);
+        let mut index_rows = rows(1, 0);
+        for row in &mut index_rows {
+            if let Row::Session(s) = row {
+                s.worktree = Some(worktree.clone());
+            }
+        }
         hub.update(cx, |hub, cx| {
-            hub.apply_events(index_events(index, true, 0, rows(1, 0)), cx);
+            hub.apply_events(index_events(index, true, 0, index_rows), cx);
             hub.apply_events(workspace, cx);
         });
         cx.run_until_parked_with_frame();
@@ -1406,5 +1412,177 @@ mod in_the_shell {
         );
         assert!(!maximised(&shell, cx));
         assert_eq!(live_toasts(cx).len(), before);
+    }
+
+    fn web_job(pid: i32, path: &str, ports: &[u16]) -> chasm_protocol::Job {
+        let mut job = crate::fixtures::job(
+            chasm_protocol::JobOwner::Stray {},
+            chasm_protocol::JobRole::Command {},
+            pid,
+            1,
+        );
+        job.worktree = Some(WorktreeRef {
+            project: ProjectId("p".into()),
+            path: path.into(),
+        });
+        job.ports = (ports.iter())
+            .map(|&port| chasm_protocol::Port {
+                port,
+                web: Some(true),
+                named_url: None,
+            })
+            .collect();
+        job
+    }
+
+    fn set_jobs(jobs: Vec<chasm_protocol::Job>, cx: &mut VisualTestContext) {
+        cx.update(|_, cx| {
+            let host = crate::hosts::HostId::Local;
+            let latest = crate::resources::Latest {
+                jobs: Some(std::rc::Rc::new(crate::fixtures::jobs_snapshot(jobs, None))),
+                ..crate::resources::Latest::for_host(&host, cx)
+                    .cloned()
+                    .unwrap_or_default()
+            };
+            crate::resources::Latest::set_for_host(&host, latest, cx);
+        });
+    }
+
+    /// Opening a browser with no page opens the sole web server in the
+    /// chat's worktree with the keyboard in the page; with none or several,
+    /// the start page opens with the address focused. Reopening an empty
+    /// start page after a server starts opens it too, while an existing
+    /// page stays put.
+    #[gpui::test]
+    fn opening_browser_loads_the_sole_server_in_the_worktree(cx: &mut TestAppContext) {
+        let (shell, mut window_cx) = mount(cx);
+        let cx = &mut window_cx;
+        cx.update(|_, cx| crate::shell::init(cx));
+        let worktree = WorktreeRef {
+            project: ProjectId("p".into()),
+            path: "/w/0".into(),
+        };
+        let mut layout = WorktreeLayout::new(worktree.clone(), LayoutRev(1));
+        layout.windows.push(chasm_protocol::layout::Window {
+            id: id(50),
+            name: None,
+            root: Node::Split {
+                divider: id(99),
+                axis: chasm_protocol::layout::Axis::LeftRight,
+                ratio: chasm_protocol::layout::Ratio::HALF,
+                first: Box::new(Node::leaf(id(1), Binding::Agent { session: id(0) })),
+                second: Box::new(Node::leaf(id(2), Binding::Terminal { terminal: id(10) })),
+            },
+            selected: id(1),
+            zoomed: false,
+        });
+        layout.active = Some(id(50));
+        let layout = vec![
+            Row::WorktreeLayout(layout),
+            Row::WorkspaceSelection(WorkspaceSelection {
+                rev: LayoutRev(1),
+                worktree: Some(worktree.clone()),
+            }),
+        ];
+        let hub = cx.update(|_, cx| SyncHub::global(cx));
+        let index = hub.read_with(cx, |hub, _| hub.handle(&Topic::Index {}).unwrap());
+        let workspace = workspace_events(cx, 0, layout);
+        let mut index_rows = rows(1, 0);
+        for row in &mut index_rows {
+            if let Row::Session(s) = row {
+                s.worktree = Some(worktree.clone());
+            }
+        }
+        hub.update(cx, |hub, cx| {
+            hub.apply_events(index_events(index, true, 0, index_rows), cx);
+            hub.apply_events(workspace, cx);
+        });
+        cx.run_until_parked_with_frame();
+        serve_chats(cx);
+        let agent: SessionId = id(0);
+
+        // No server: start page with the address field focused.
+        run(&shell, prefix::Cmd::ToggleBrowser, cx);
+        let browser = shell.read_with(cx, |s, _| s.browsers[&agent].clone());
+        browser.read_with(cx, |b, _| {
+            assert!(matches!(b.mode, Mode::Address));
+            assert_eq!(b.page, None);
+        });
+        assert!(cx.update(|w, cx| browser.read(cx).address.focus_handle(cx).is_focused(w)));
+
+        // Hiding, then starting a sole server in this worktree (plus one
+        // in another worktree): reopening opens this worktree's server
+        // with the keyboard in the page.
+        run(&shell, prefix::Cmd::ToggleBrowser, cx);
+        assert!(!shell.read_with(cx, |s, cx| s.browser_open(agent, cx)));
+        set_jobs(
+            vec![
+                web_job(100, "/w/0", &[4387]),
+                web_job(101, "/w/other", &[8000]),
+            ],
+            cx,
+        );
+        run(&shell, prefix::Cmd::ToggleBrowser, cx);
+        assert!(shell.read_with(cx, |s, cx| s.browser_open(agent, cx)));
+        browser.read_with(cx, |b, _| {
+            assert!(matches!(b.mode, Mode::Live));
+            assert_eq!(b.page.as_deref(), Some("localhost:4387"));
+        });
+        assert!(has_keys(&shell, cx));
+        assert!(!cx.update(|w, cx| browser.read(cx).address.focus_handle(cx).is_focused(w)));
+
+        // Hiding and reopening keeps the existing page even when another
+        // server starts in the worktree.
+        run(&shell, prefix::Cmd::ToggleBrowser, cx);
+        assert!(!shell.read_with(cx, |s, cx| s.browser_open(agent, cx)));
+        set_jobs(
+            vec![web_job(100, "/w/0", &[4387]), web_job(102, "/w/0", &[5173])],
+            cx,
+        );
+        run(&shell, prefix::Cmd::ToggleBrowser, cx);
+        browser.read_with(cx, |b, _| {
+            assert!(matches!(b.mode, Mode::Live));
+            assert_eq!(b.page.as_deref(), Some("localhost:4387"));
+        });
+
+        // Closing the browser and opening again with two servers keeps the
+        // start page with the address field focused.
+        shell.update(cx, |s, cx| s.close_shown_browser(cx));
+        settle(cx);
+        assert!(shell.read_with(cx, |s, _| s.browsers.is_empty()));
+        run(&shell, prefix::Cmd::ToggleBrowser, cx);
+        let browser = shell.read_with(cx, |s, _| s.browsers[&agent].clone());
+        browser.read_with(cx, |b, _| {
+            assert!(matches!(b.mode, Mode::Address));
+            assert_eq!(b.page, None);
+        });
+        assert!(cx.update(|w, cx| browser.read(cx).address.focus_handle(cx).is_focused(w)));
+
+        // Closing, selecting the terminal beside the chat, and toggling
+        // with one server opens and hides the chat's browser from there.
+        shell.update(cx, |s, cx| s.close_shown_browser(cx));
+        settle(cx);
+        set_jobs(vec![web_job(100, "/w/0", &[4387])], cx);
+        shell.update(cx, |s, cx| {
+            if let Some(place) = &mut s.place {
+                place.pane = id(2);
+                place.shows = Selection::Terminal(id(10));
+            }
+            s.browser_owner = None;
+            cx.notify();
+        });
+        settle(cx);
+        run(&shell, prefix::Cmd::ToggleBrowser, cx);
+        assert_eq!(
+            shell.read_with(cx, |s, cx| s.browser_shown_for(cx)),
+            Some(agent)
+        );
+        shell.read_with(cx, |s, cx| {
+            let b = s.browsers[&agent].read(cx);
+            assert!(matches!(b.mode, Mode::Live));
+            assert_eq!(b.page.as_deref(), Some("localhost:4387"));
+        });
+        run(&shell, prefix::Cmd::ToggleBrowser, cx);
+        assert_eq!(shell.read_with(cx, |s, cx| s.browser_shown_for(cx)), None);
     }
 }

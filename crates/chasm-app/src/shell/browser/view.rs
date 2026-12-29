@@ -572,16 +572,8 @@ impl Browser {
         let Some(jobs) = crate::resources::Latest::get_for(self.owner_host.id(), cx) else {
             return Vec::new();
         };
-        let mut seen = HashSet::new();
         let mut rows = Vec::new();
-        for (p, job) in crate::resources::Ports::every(&jobs) {
-            if !self.is_own(job) {
-                continue;
-            }
-            let Some(url) = p.preview_url() else { continue };
-            if !seen.insert(p.scope_key()) {
-                continue;
-            }
+        for (p, job, url) in self.own_servers(&jobs) {
             let id = SharedString::from(format!(
                 "browser-port-{}-{}-{}",
                 p.listener.port, job.pid, job.start_us

@@ -801,3 +801,18 @@ fn a_port_that_didn_t_open_is_told_once_the_page_has_the_others(cx: &mut TestApp
     assert_eq!(f.said(cx), "Nothing listens on port 8001 on build-box.");
     assert_eq!(f.offered(cx), [8001]);
 }
+
+#[gpui::test]
+fn opening_an_empty_server_browser_loads_its_sole_worktree_server(cx: &mut TestAppContext) {
+    let (f, mut cx) = fixture(0, cx);
+    let cx = &mut cx;
+    f.listen(
+        vec![job(10, "/shop", &[4387]), job(11, "/other", &[8000])],
+        cx,
+    );
+    f.pane.update_in(cx, |b, w, cx| b.open_or_focus(w, cx));
+    cx.run_until_parked_with_frame();
+    assert_eq!(f.page(cx).as_deref(), Some("localhost:4387"));
+    assert_eq!(f.forwarded(), [4387]);
+    assert!(!cx.update(|w, cx| f.pane.read(cx).address.focus_handle(cx).is_focused(w)));
+}

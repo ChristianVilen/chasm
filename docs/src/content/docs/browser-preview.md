@@ -7,6 +7,8 @@ When you're building a web app, open the built-in browser preview beside your ch
 
 ## Open a page
 
+Click the globe in the chat's header, or run **Toggle Local Page** (`⇧⌘L` on macOS, or from the command palette), to open or hide the preview beside a chat. When a single web server is running in the chat's worktree and the preview has no page open yet, it opens straight onto that server's page; otherwise it opens the start page, where you can type an address or pick from the servers running in the worktree.
+
 Clicking a link to a local page in a chat opens it beside that chat. `Shift`-click it to use your system browser instead, or right-click it to choose or to copy the link. Links to other sites always open in the system browser, as do local pages where Chasm's browser isn't available, such as on Windows.
 
 A web page's port works the same way, wherever Chasm lists it: click `:5173` on a row in the sidebar to open the page beside that row's chat, or `Shift`-click it for your system browser. Right-click the port to choose or to copy the address. In **Open port…** in the command palette, press `Enter` or `Shift+Enter`. A port of a terminal, or of a program you started outside Chasm, opens beside a chat in the same worktree.

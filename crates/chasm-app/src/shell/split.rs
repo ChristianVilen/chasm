@@ -2261,7 +2261,7 @@ impl Shell {
             };
             let name = SharedString::from(format!("browser-{id}"));
             top.child(
-                pane_button(name.clone(), Icon::Globe, label, None::<Cmd>, true)
+                pane_button(name.clone(), Icon::Globe, label, Cmd::ToggleBrowser, true)
                     .children(crate::dev_control::maybe_target(|| name))
                     // Lit while its pane shows, as a pressed toggle.
                     .when(open, |button| button.bg(style::sel()))
