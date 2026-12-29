@@ -160,6 +160,7 @@ pub(super) fn over_history(cmd: Cmd) -> OverHistory {
         | Cmd::ShowSettings
         | Cmd::ShowDiagnostics
         | Cmd::ShowUsage
+        | Cmd::OpenDocs
         | Cmd::RevealLogs
         | Cmd::OpenDaemonLog
         | Cmd::RevealDataFolder
@@ -468,6 +469,9 @@ impl Shell {
             Cmd::ShowSettings => return self.open_settings(window, cx),
             Cmd::ShowDiagnostics => return self.open_diagnostics(window, cx),
             Cmd::ShowUsage => return self.open_usage(None, window, cx),
+            Cmd::OpenDocs => {
+                return crate::dev_control::open_url(&crate::menu_bar::docs_url("/"), cx);
+            }
             Cmd::RevealLogs => return self.reveal_logs(cx),
             Cmd::OpenDaemonLog => return self.open_daemon_log(cx),
             Cmd::RevealDataFolder => return self.reveal_data_folder(cx),

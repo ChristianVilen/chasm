@@ -220,6 +220,8 @@ pub enum Cmd {
     ShowDiagnostics,
     /// Shows what used up the plans, by project, model and chat.
     ShowUsage,
+    /// Opens the docs site in the browser.
+    OpenDocs,
     /// Shows the daemon log in the file manager.
     RevealLogs,
     /// Opens the daemon log in the system's app for it.

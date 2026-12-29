@@ -910,6 +910,12 @@ const SPECS: &[Spec] = &[
         "limit plan weekly quota tokens cost price spent statistics dashboard",
     ),
     spec(
+        "open-docs",
+        "Open documentation",
+        Group::App,
+        "docs help manual guide website",
+    ),
+    spec(
         "show-diagnostics",
         "Open Diagnostics",
         Group::App,

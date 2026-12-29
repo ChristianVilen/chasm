@@ -186,7 +186,8 @@ impl Shell {
             | Cmd::AddServer => {
                 return None;
             }
-            Cmd::RevealLogs
+            Cmd::OpenDocs
+            | Cmd::RevealLogs
             | Cmd::OpenDaemonLog
             | Cmd::RevealDataFolder
             | Cmd::RevealCrashReports

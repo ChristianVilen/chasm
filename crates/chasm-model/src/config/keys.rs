@@ -320,6 +320,7 @@ pub const COMMAND_NAMES: &[&str] = &[
     "show-settings",
     "show-diagnostics",
     "show-usage",
+    "open-docs",
     "reveal-logs",
     "open-daemon-log",
     "reveal-data-folder",
