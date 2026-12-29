@@ -1,5 +1,6 @@
-/* clean up worktrees */
-.modal.cln { width: 980px; height: min(680px, 80vh); }
+/* clean up worktrees: 760px wide, Top(10%), 5 columns with inline notes under worktree name */
+#cleandlg { align-items: flex-start; padding-top: 10vh; }
+.modal.cln { width: 760px; max-width: calc(100vw - 40px); height: min(680px, 78vh); }
 .cln .clscope { display: flex; align-items: center; gap: 6px; max-width: 260px; height: 24px; margin-left: 4px; padding: 0 7px 0 9px; border: 1px solid var(--border); border-radius: 6px; color: var(--text2); font-size: 12.5px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .cln .clscope:hover:not(:disabled) { border-color: var(--edge); color: var(--text); }
 .cln .clscope:disabled { opacity: .5; cursor: default; }
@@ -10,17 +11,17 @@
 .clsum .dim { font-size: 11.5px; }
 .clsum.end { margin: 0 14px 10px; padding: 6px 8px 6px 11px; border: 1px solid var(--border); border-radius: 8px; background: var(--panel2); }
 .clsum.end .mi { color: var(--done); } .clsum .sp { flex: 1; }
-.clcols, .clr, .clg { display: grid; grid-template-columns: 22px minmax(0, 1.6fr) minmax(0, 1fr) 44px 150px 72px; gap: 12px; align-items: center; padding: 0 14px 0 18px; }
+.clcols, .clr, .clg { display: grid; grid-template-columns: 22px minmax(0, 1fr) 44px 136px 68px; gap: 12px; align-items: center; padding: 0 14px 0 18px; }
 .clcols { height: 26px; border-top: 1px solid var(--border); border-bottom: 1px solid var(--border); color: var(--faint); font-size: 11px; }
 .clcols .rt, .clr .cz, .clr .ca { text-align: right; justify-items: end; font-variant-numeric: tabular-nums; }
 .cllist { padding-bottom: 6px; }
 .clg { height: 28px; margin-top: 4px; font-size: 12.5px; color: var(--text2); font-weight: 600; }
-.clg .gt { display: flex; align-items: baseline; gap: 6px; grid-column: 2 / 6; min-width: 0; white-space: nowrap; }
+.clg .gt { display: flex; align-items: baseline; gap: 6px; grid-column: 2 / 5; min-width: 0; white-space: nowrap; }
 .clg .gc { display: flex; justify-content: center; color: var(--faint); }
 .clg .gh { margin-left: 4px; font-weight: 400; color: var(--faint); font-size: 11.5px; overflow: hidden; text-overflow: ellipsis; }
 .clg.fold { cursor: pointer; color: var(--muted); } .clg.fold:hover, .clg.fold:hover .gc { color: var(--text); }
 .clg .cn { font-size: 11.5px; color: var(--faint); font-weight: 400; } .clg .cn::before { content: '· '; }
-.clg .gs { grid-column: 6; text-align: right; font-weight: 400; color: var(--muted); font-size: 11.5px; font-variant-numeric: tabular-nums; }
+.clg .gs { grid-column: 5; text-align: right; font-weight: 400; color: var(--muted); font-size: 11.5px; font-variant-numeric: tabular-nums; }
 .clr { min-height: 44px; padding-top: 5px; padding-bottom: 5px; font-size: 12.5px; border-top: 1px solid var(--border); color: var(--text2); }
 .clr.on { background: color-mix(in srgb, var(--accent) 5%, transparent); }
 .clr .cn { min-width: 0; }

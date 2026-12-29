@@ -6,6 +6,7 @@
 
 const DIAG = {
   on: false,
+  reportView: false,
   filter: 'review', // 'all' | 'review' | 'fail' | 'warn' | 'ok' | 'info' | 'skip'
   expanded: {},
   fixed: new Set(),
@@ -265,16 +266,16 @@ function diagRenderRow(item, showGroup) {
   return `<div class="diag-row">`
     + `<${tag} class="diag-rhd" ${attr}>`
     + diagIcon(item.sev)
-    + `<code class="dkey">${esc(item.key)}</code>`
-    + `<span class="dval">${esc(item.title)}</span>`
+    + `<span class="dlbl">${esc(item.title)}</span>`
+    + `<code class="dval">${esc(item.summary || item.key)}</code>`
     + (showGroup ? `<span class="dgrp">${esc(item.group)}</span>` : '')
     + (hasDetail ? `<span class="dcv ${open ? 'o' : ''}">${mi(MI.chev || '<path d="m6 4 4 4-4 4"/>', 12)}</span>` : '<span class="dcv"></span>')
     + `</${tag}>`
     + (open && hasDetail
       ? `<div class="diag-det">`
-        + (item.effect ? `<div class="diag-field"><span class="diag-fl">Effect</span><span class="diag-fx">${esc(item.effect)}</span></div>` : '')
-        + (item.evidence ? `<div class="diag-field"><span class="diag-fl">Evidence</span><pre class="diag-ev">${esc(item.evidence)}</pre></div>` : '')
-        + (item.remedy ? `<div class="diag-field"><span class="diag-fl">Remedy</span><span class="diag-fx">${esc(item.remedy)}</span></div>` : '')
+        + (item.effect ? `<div class="diag-fx">${esc(item.effect)}</div>` : '')
+        + (item.evidence ? `<pre class="diag-ev">${esc(item.evidence)}</pre>` : '')
+        + (item.remedy ? `<div class="diag-rem">${esc(item.remedy)}</div>` : '')
         + actsHtml
         + `</div>`
       : '')
@@ -328,6 +329,22 @@ function renderDiagnostics() {
     }
   }
 
+  if (DIAG.reportView) {
+    const text = diagBuildReport();
+    page.innerHTML = `<div class="diaghead">`
+      + `<button class="btn quiet" data-diag-act="backReport">← Diagnostics</button>`
+      + `<h1>${DIAG.running ? 'Partial diagnostics report' : 'Diagnostics report'}</h1>`
+      + `<span class="dmeta"></span>`
+      + `<button class="btn pri" data-diag-act="copyReportNow">Copy report</button>`
+      + `<button class="btn" data-act="closeDiagnostics">Close</button>`
+      + `</div>`
+      + `<div class="diag-scroll"><div class="diag-wrap">`
+      + `<div class="diag-rn">${mi(DIAG_IC.ok, 14)}<span>Privacy-safe preview: tokens, env values, and unknown config key names are withheld before copying.</span></div>`
+      + `<pre class="diag-rpre inline">${esc(text)}</pre>`
+      + `</div></div>`;
+    return;
+  }
+
   const pct = DIAG.total ? Math.round((DIAG.progress / DIAG.total) * 100) : 0;
   page.innerHTML = `<div class="diaghead">`
     + `<h1>Diagnostics</h1>`
@@ -372,26 +389,22 @@ function diagCancelRun() {
 }
 
 function diagOpenReport() {
-  const title = DIAG.running ? 'Copy partial report' : 'Copy diagnostics report';
-  const text = diagBuildReport();
-  $('diagReportBody').innerHTML = `<h2>${esc(title)}</h2>`
-    + `<div class="diag-rn">${mi(DIAG_IC.ok, 14)}<span>Privacy-safe preview: tokens, env values, and unknown config key names are withheld before copying.</span></div>`
-    + `<pre class="diag-rpre">${esc(text)}</pre>`
-    + `<div class="mfoot"><button class="btn" data-drep="close">Cancel</button><button class="btn pri" data-drep="copy">Copy report</button></div>`;
-  $('diagreportdlg').classList.add('on');
+  DIAG.reportView = true;
+  renderDiagnostics();
 }
 
 function diagCloseReport() {
-  $('diagreportdlg').classList.remove('on');
+  DIAG.reportView = false;
+  if (DIAG.on) renderDiagnostics();
 }
 
 function diagHide() {
   if (!DIAG.on) return;
   DIAG.on = false;
+  DIAG.reportView = false;
   clearInterval(DIAG.timer);
   DIAG.timer = null;
   DIAG.running = false;
-  diagCloseReport();
   const page = $('diagPage');
   if (page) page.classList.remove('on');
 }
@@ -454,6 +467,13 @@ document.addEventListener('click', e => {
   if (a === 'run') return diagRunChecks();
   if (a === 'cancel') return diagCancelRun();
   if (a === 'report') return diagOpenReport();
+  if (a === 'backReport') return diagCloseReport();
+  if (a === 'copyReportNow') {
+    const text = diagBuildReport();
+    if (navigator.clipboard && navigator.clipboard.writeText) navigator.clipboard.writeText(text).catch(() => {});
+    toast('Report copied', DIAG.running ? 'Partial redacted report on clipboard' : 'Redacted diagnostics report on clipboard');
+    return;
+  }
   if (a === 'retry') {
     if (typeof setConn === 'function') setConn('connected');
     return diagRunChecks();
@@ -480,5 +500,5 @@ document.addEventListener('keydown', e => {
     return;
   }
   if (!DIAG.on || $('pal').classList.contains('on') || $('themedlg').classList.contains('on') || S.menu) return;
-  if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); closeDiagnostics(); }
+  if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); if (DIAG.reportView) return diagCloseReport(); closeDiagnostics(); }
 }, true);

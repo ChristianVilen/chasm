@@ -112,18 +112,22 @@ const CFG_THEME_IDS = ['default', 'catppuccin-frappe', 'catppuccin-macchiato', '
 const CFG_SCHEMA = [
   ['project_roots', CT.list, '[~/code]'],
   ['editor', CT.any, 'zed', 'found: Zed.app'],
-  ['agents.default_harness', CT.en('claude', 'agy', 'pi', 'codex'), 'claude'],
-  ['agents.order', CT.list, '[claude, codex, agy, pi]'],
+  ['agents.default_harness', CT.en('claude', 'agy', 'pi', 'codex', 'opencode'), 'claude'],
+  ['agents.order', CT.list, '[claude, codex, opencode, agy, pi]'],
   ['agents.default_mode.claude', CT.en('default', 'acceptEdits', 'plan', 'auto', 'bypassPermissions'), '', "Claude Code's own"],
   ['agents.default_mode.agy', CT.en('default', 'acceptEdits', 'plan', 'bypassPermissions'), 'bypassPermissions'],
   ['agents.default_mode.codex', CT.en('default', 'bypassPermissions'), 'bypassPermissions'],
+  ['agents.default_mode.opencode', CT.en('default', 'plan', 'bypassPermissions'), 'default'],
+  ['agents.hide_older_models.claude', CT.bool, 'false'],
   ['agents.hide_older_models.codex', CT.bool, 'false'],
   ['agents.idle_stop', CT.durOff, '1h'],
+  ['agents.idle_compact', CT.bool, 'true'],
   ['agents.auto_continue', CT.bool, 'true'],
   ['agents.direnv', CT.bool, 'true'],
   ['titles.generate', CT.bool, 'true'],
   ['titles.harness', CT.en('claude', 'codex', 'pi'), 'claude', 'first installed'],
   ['titles.model', CT.model, 'haiku'],
+  ['notifications.banners', CT.en('everything', 'needs_you'), 'everything'],
   ['notifications.sound.needs_you', CT.sound, 'none'],
   ['notifications.sound.finished', CT.sound, 'none'],
   ['notifications.sound.shell', CT.sound, 'none'],
@@ -131,14 +135,22 @@ const CFG_SCHEMA = [
   ['ui.light_theme', CT.en(...CFG_THEME_IDS), 'catppuccin-latte'],
   ['ui.dark_theme', CT.en(...CFG_THEME_IDS), 'default'],
   ['ui.text_size', CT.num(11, 22, true), '14'],
+  ['ui.project_icons', CT.bool, 'true'],
   ['ui.usage_meters', CT.en('columns', 'stacked'), 'columns'],
   ['ui.spinner', CT.en('spinner', 'pulse-bars', 'neural-matrix', 'quad-stepper', 'braille-trace', 'breathing-core', 'log-tail'), 'spinner'],
   ['ui.spinner_color', CT.spinnerColor, 'green'],
   ['ui.inactive_pane_opacity', CT.num(0, 1), '0.62'],
+  ['status_bar.left', CT.list, '[connection, agents, memory, pull_request, update]'],
+  ['status_bar.right', CT.list, '[usage]'],
+  ['status_bar.usage.style', CT.en('columns', 'stacked'), 'columns'],
   ['sidebar.outside_processes', CT.en('all', 'none'), 'none'],
   ['sidebar.sort', CT.en('manual', 'activity'), 'manual'],
+  ['sidebar.hide_project_chevrons', CT.bool, 'false'],
+  ['sidebar.compact_worktrees', CT.bool, 'false'],
+  ['github.show_new', CT.en('auto', 'everything', 'for_me', 'off'), 'auto'],
   ['terminal.theme', CT.en('app', 'ghostty'), 'app'],
   ['terminal.shell', CT.str, '/bin/zsh', 'your login shell'],
+  ['terminal.shell_integration', CT.bool, 'true'],
   ['terminal.scrollback', CT.num(0, 1000000, true), '10000'],
   ['terminal.font_family', CT.list, 'JetBrains Mono'],
   ['terminal.font_size', CT.num(6, 72), '12'],
@@ -150,6 +162,8 @@ const CFG_SCHEMA = [
   ['terminal.remain_on_exit', CT.bool, 'false'],
   ['terminal.popup_size', CT.any, 'big'],
   ['terminal.popup_scope', CT.en('worktree', 'global'), 'worktree'],
+  ['devices.enabled', CT.bool, 'false'],
+  ['devices.max', CT.en('auto', '1', '2', '3', '4'), 'auto'],
   ['worktree.hook_timeout', CT.dur, '10m'],
   ['worktree.cleanup.idle_after', CT.dur, '14d'],
   ['worktree.cleanup.disposable', CT.list, '[target, node_modules, .venv, dist, build, .next, …]'],
@@ -231,8 +245,9 @@ function cfgWalk(lines, path) {
 }
 // `text` with the scalar at `path` set to `value`: its line rewritten with its comment kept, or the missing keys
 // added at the end of their section.
+const CFG_LIST_EDITABLE = new Set(['agents.order', 'status_bar.left', 'status_bar.right']);
 function cfgSetScalar(text, path, value) {
-  const lines = cfgLines(text), w = cfgWalk(lines, path);
+  const lines = cfgLines(text), w = cfgWalk(lines, path), key = path.join('.');
   if (w.depth < path.length) {
     const added = path.slice(w.depth).map((k, n) => ' '.repeat(w.indent + 2 * n) + k + (n + w.depth + 1 === path.length ? `: ${value}\n` : ':\n'));
     // a new section starts after a blank line, as the others do
@@ -240,7 +255,8 @@ function cfgSetScalar(text, path, value) {
     lines.splice(w.end, 0, ...added);
     return { text: lines.join(''), line: w.end + added.length };
   }
-  if (/^[{[|>&*!"']/.test(w.val)) throw `${path.join('.')} ${CFG_FORM}`;
+  const allowList = CFG_LIST_EDITABLE.has(key) && /^\[.*\]$/.test(w.val);
+  if (!allowList && /^[{[|>&*!"']/.test(w.val)) throw `${key} ${CFG_FORM}`;
   // the comment stays in its column while the new value leaves room
   const gap = Math.max(1, w.inline.length - 1 - value.length);
   lines[w.at] = `${cfgHead(lines[w.at])} ${value}${w.comment ? ' '.repeat(gap) + w.comment : ''}\n`;
@@ -380,9 +396,15 @@ function cfgApply(text, note) {
   if (opE) S.inactiveOpacity = Number.isFinite(+opE.v) ? +opE.v : 0.62;
   const sortE = cfgE('sidebar.sort'), prevSort = S.sort;
   if (sortE) S.sort = sortE.v || 'manual';
+  const piE = cfgE('ui.project_icons'), hcE = cfgE('sidebar.hide_project_chevrons'), cwE = cfgE('sidebar.compact_worktrees');
+  const prevPi = S.projectIcons, prevHc = S.hideProjectChevrons, prevCw = S.compactWorktrees;
+  if (piE) S.projectIcons = piE.v !== 'false';
+  if (hcE) S.hideProjectChevrons = hcE.v === 'true';
+  if (cwE) S.compactWorktrees = cwE.v === 'true';
   if (typeof applyTheme === 'function') applyTheme(S.theme, true);
   else if (typeof applyWorkingIndicator === 'function') applyWorkingIndicator();
-  if (typeof render === 'function' && (sortE && prevSort !== S.sort || note && (note.wrote === 'ui.usage_meters' || note.wrote === 'sidebar.outside_processes' || note.wrote === 'ui.text_size'))) render();
+  const sidebarChanged = (sortE && prevSort !== S.sort) || prevPi !== S.projectIcons || prevHc !== S.hideProjectChevrons || prevCw !== S.compactWorktrees;
+  if (typeof render === 'function' && (sidebarChanged || (note && ['ui.usage_meters', 'status_bar.usage.style', 'status_bar.left', 'status_bar.right', 'sidebar.outside_processes', 'github.show_new', 'ui.text_size'].includes(note.wrote)))) render();
   if (typeof renderSettings === 'function') renderSettings(note && note.typed);
 }
 // An edit the app asks of chasmd (as Action::SetDefaultMode is today): `value` null takes the key out of the file.
@@ -392,12 +414,18 @@ function cfgWrite(key, value) {
   if (S.offline) return refuse("chasmd isn't connected");
   if (!CFG.R.ok) return refuse(`${key} can't be written: the file doesn't read`);
   const e = CFG.R.entries[key];
+  if (!e) return refuse(`${key}: unknown key`);
   if (e.source === 'channel') return refuse(`${key} is set elsewhere in the file, under channels.${CFG.channel}`);
-  if (value !== null) try { CFG_DEF[key][1]({ kind: 'scalar', v: String(value) }); } catch (msg) { return refuse(`${key}: ${msg}`); }
+  if (value !== null) {
+    const str = String(value);
+    const node = CFG_LIST_EDITABLE.has(key) && str.startsWith('[') ? cfgInline(str, 1) : { kind: 'scalar', v: str };
+    try { CFG_DEF[key][1](node); } catch (msg) { return refuse(`${key}: ${msg}`); }
+  }
   let out;
   try { out = value === null ? cfgUnset(CFG.text, key.split('.')) : cfgSetScalar(CFG.text, key.split('.'), String(value)); } catch (msg) { return refuse(msg); }
   const after = cfgRead(out.text, CFG.channel), errs = R => R.diags.filter(d => d.sev === 'err').length;
-  const took = after.ok && (value === null ? after.entries[key].source === 'default' || after.entries[key].source === 'ghostty' : after.entries[key].v === String(value) && after.entries[key].source === 'file');
+  const normList = s => String(s).replace(/\s+/g, ' ').trim();
+  const took = after.ok && (value === null ? after.entries[key].source === 'default' || after.entries[key].source === 'ghostty' : normList(after.entries[key].v) === normList(value) && after.entries[key].source === 'file');
   if (!took || errs(after) > errs(CFG.R)) return refuse(`${key} ${CFG_FORM}`);
   cfgApply(out.text, { wrote: key, value, line: out.line });
   return true;

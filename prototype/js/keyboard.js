@@ -45,10 +45,17 @@ document.addEventListener('keydown', e => {
   // a direct key is bound everywhere, a focused terminal and the composer included
   if (!POP && !S.prefix && !$('pal').classList.contains('on') && keysTake(e, 'direct')) return;
   if ((POP || S.prefix || (termHasKeys() && !e.metaKey && (e.ctrlKey || e.altKey))) && paneKey(e)) return;
-  if (mod && e.key === 'p') { e.preventDefault(); if (!S.profMenu) return openProfMenu(); S.profI = (S.profI + 1) % Object.keys(PROFILES).length; return renderChrome(); }
+  if (mod && e.key === 'p') {
+    e.preventDefault();
+    const ks = Object.keys(PROFILES);
+    if (!S.profMenu) { openProfMenu(); S.profI = (ks.indexOf(S.profile) + 1) % ks.length; return renderChrome(); }
+    S.profI = (S.profI + 1) % ks.length; return renderChrome();
+  }
   if (S.profMenu) {
     const ks = Object.keys(PROFILES);
-    if (e.key === 'ArrowDown' || e.key === 'ArrowUp') { e.preventDefault(); S.profI = (S.profI + (e.key === 'ArrowDown' ? 1 : -1) + ks.length) % ks.length; return renderChrome(); }
+    const down = e.key === 'ArrowDown' || (e.ctrlKey && e.key === 'n');
+    const up = e.key === 'ArrowUp' || (e.ctrlKey && e.key === 'p');
+    if (down || up) { e.preventDefault(); S.profI = (S.profI + (down ? 1 : -1) + ks.length) % ks.length; return renderChrome(); }
     if (e.key === 'Enter') { e.preventDefault(); return setProfile(ks[S.profI]); }
     if (e.key === 'Escape') { S.profMenu = false; return renderChrome(); }
     return;
@@ -58,9 +65,12 @@ document.addEventListener('keydown', e => {
   if (S.rm) {
     const hit = sel => { const b = $('rmdlg').querySelector(sel); if (b && !b.disabled) { e.preventDefault(); b.click(); } };
     if (e.key === 'Escape') { S.rm = null; $('rmdlg').classList.remove('on'); }
+    else if (e.key === 'Enter' && e.shiftKey) { e.preventDefault(); S.rm.br = true; hit('[data-act="rmOk"]'); }
     else if (e.key === 'Enter') hit('[data-act="rmOk"]');
     else if (e.key === 't') hit('[data-term]');
-    else if (e.key === 'b' && $('rmBr')) { e.preventDefault(); S.rm.br = !$('rmBr').checked; renderRemove(); }
+    else if (e.key === 's') hit('[data-rmstopall]');
+    else if (e.key === 'r') hit('[data-act="rmAgain"]');
+    else if ((e.key === 'b' || e.key === 'u') && $('rmBr')) { e.preventDefault(); S.rm.br = !$('rmBr').checked; renderRemove(); }
     return;
   }
   if (S.rr || (S.cl && S.cl.on)) { if (e.key === 'Escape') clEsc(); return; }

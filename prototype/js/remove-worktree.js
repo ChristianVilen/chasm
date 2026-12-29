@@ -16,9 +16,26 @@ const LOSS = {
   'c-login': { files: [['!', '.env.development.local', 'ignored, only here']], ahead: [] },
   'i-creds': { files: [['M', 'staging/rds.tf', '+8 −8']], ahead: [] },
 };
-function openRemove(wid) {
-  S.rm = { wid, checking: true, br: false }; $('rmdlg').classList.add('on'); renderRemove();
-  setTimeout(() => { if (S.rm && S.rm.wid === wid) { S.rm.checking = false; renderRemove(); } }, 700);
+function rmIsClean(w) {
+  const L0 = lossOf(w);
+  const hasFiles = L0.files.some(f => f[0] !== '!');
+  const hasAhead = L0.ahead.length > 0 && !L0.in;
+  const hasAgents = SESSIONS.some(s => s.wt === w.id && live(s) && (busy(s) || s.state === 'approval' || (s.queue || []).length));
+  const hasTrees = jobsIn(w).some(j => !['runtime', 'shell'].includes(j.role));
+  return !hasFiles && !hasAhead && !hasAgents && !hasTrees;
+}
+function openRemove(wid, opts = {}) {
+  const w = WORKTREES.find(x => x.id === wid);
+  if (!w) return;
+  // Silent check for clean worktrees: remove immediately without flashing the modal
+  if (!opts.mergeFirst && !opts.forceModal && rmIsClean(w)) {
+    removeWt(w.id, false);
+    toast(`Removed ${w.name}`, 'Clean worktree removed silently; snapshot kept 30 days');
+    return;
+  }
+  S.rm = { wid, checking: true, br: !!opts.mergeFirst, mergeFirst: !!opts.mergeFirst };
+  $('rmdlg').classList.add('on'); renderRemove();
+  setTimeout(() => { if (S.rm && S.rm.wid === wid) { S.rm.checking = false; renderRemove(); } }, 500);
 }
 function renderRemove() {
   const r = S.rm, w = WORKTREES.find(x => x.id === r.wid), L0 = lossOf(w), z = sizeOf(w);
@@ -41,8 +58,11 @@ function renderRemove() {
   const treeRows = trees.map(j => `<div class="lr pg"><span class="k m">▶</span><span class="p">${esc(j.cmd)}</span><span class="r">${j.tree.length > 1 ? `${j.tree.length} processes · ` : ''}${origin[j.role]}${j.ports.length ? ' · :' + j.ports.map(x => x.port).join(', :') : ''}</span><button class="btn sm" data-rmstop="${j.pid}">${j.tree.length > 1 ? 'Stop these' : 'Stop'}</button></div>`
     + (j.tree.length > 1 ? j.tree.map(p => `<div class="lr sub"><span class="k"></span><span class="p">${esc(p.cmd)}</span><span class="r mono">${p.pid}</span></div>`).join('') : '')).join('');
   const links = linksOf(w);
-  if (r.run) { $('rmBody').innerHTML = `<h2>Remove worktree <span class="mono">${esc(w.name)}</span>?</h2><div class="d">The worktree directory is deleted. ${r.br ? 'The branch is deleted too.' : 'The branch is kept.'}</div>` + rmRunHtml(r); return; }
-  $('rmBody').innerHTML = `<h2>Remove worktree <span class="mono">${esc(w.name)}</span>?</h2><div class="d">The worktree directory is deleted. ${r.br ? 'The branch is deleted too.' : 'The branch is kept.'} Its changes and commits are kept for 30 days in Recently removed${r.checking ? '' : ignored}.</div>`
+  const headTitle = r.mergeFirst
+    ? `Merge and remove <span class="mono">${esc(w.name)}</span>?`
+    : `Remove worktree <span class="mono">${esc(w.name)}</span>?`;
+  if (r.run) { $('rmBody').innerHTML = `<h2>${headTitle}</h2><div class="d">The worktree directory is deleted. ${r.br ? 'The branch is deleted too.' : 'The branch is kept.'}</div>` + rmRunHtml(r); return; }
+  $('rmBody').innerHTML = `<h2>${headTitle}</h2><div class="d">${r.mergeFirst ? `Merges into <span class="mono">${esc(w.base || 'main')}</span> first, then deletes the worktree directory.` : 'The worktree directory is deleted.'} ${r.br ? 'The branch is deleted too.' : 'The branch is kept.'} Its changes and commits are kept for 30 days in Recently removed${r.checking ? '' : ignored}.</div>`
     + (r.checking ? '<div class="checking"><span class="st running"></span>Checking for work that exists only here…</div>'
       : (risky ? `<div class="loss"><div class="lh">${mi(MI.warn, 13)}${parts.join(' · ')}</div>${L0.files.filter(f => f[0] !== '!').map(f => `<div class="lr"><span class="k ${kc[f[0]]}">${f[0]}</span><span class="p">${esc(f[1])}</span><span class="r">${f[2]}</span></div>`).join('')}${own.length ? `<div class="lr"><span class="k">↑</span><span class="p">${plural(own.length, 'commit')} ${L0.not ? 'not in ' + L0.not : 'not on any other branch or remote'}</span><span class="r mono">${own.join(', ')}</span></div>` : ''}</div>`
         : `<div class="loss"><div class="lh ok">${mi(MI.check, 13)}Nothing to lose: no local changes, and every commit is ${L0.in ? 'in ' + L0.in : 'on another branch or a remote'}.</div>${L0.in ? `<div class="lr"><span class="k a">✓</span><span class="p">${plural(L0.ahead.length, 'commit')}, in ${L0.in}</span><span class="r mono">${L0.ahead.join(', ')}</span></div>` : ''}</div>`)
@@ -52,7 +72,7 @@ function renderRemove() {
     + (termsOf(w).length ? `<div class="d">${plural(termsOf(w).length, 'open terminal')} in this worktree will be closed.</div>` : '')
     + (conflict && !r.checking ? `<div class="d warn">${mi(MI.warn, 13)}Resolve the merge conflict first: a worktree with conflicts can't be snapshotted, so it can't be removed.</div>` : '')
     + `<label class="cbx"><input type="checkbox" id="rmBr" ${r.br ? 'checked' : ''}>Also delete the branch<kbd>b</kbd></label>`
-    + `<div class="mfoot"><button class="btn quiet" data-act="rmCancel">Cancel<kbd>esc</kbd></button>${(risky || eg) && !r.checking ? `<button class="btn" data-term="${w.id}">${mi(MI.term, 13)}Open terminal<kbd>t</kbd></button>` : ''}<button class="btn danger" data-act="rmOk" ${r.checking || conflict ? 'disabled' : ''}>${nrun && !r.checking ? `Stop ${nrun} and remove` : 'Remove'}<kbd>↵</kbd></button></div>`;
+    + `<div class="mfoot"><button class="btn quiet" data-act="rmCancel">Cancel<kbd>esc</kbd></button>${(risky || eg) && !r.checking ? `<button class="btn" data-term="${w.id}">${mi(MI.term, 13)}Open terminal<kbd>t</kbd></button>` : ''}${nrun && !r.checking ? `<button class="btn" data-rmstopall="1">Stop running<kbd>s</kbd></button>` : ''}<button class="btn danger" data-act="rmOk" ${r.checking || conflict ? 'disabled' : ''}>${r.mergeFirst ? 'Merge & remove' : nrun && !r.checking ? `Stop ${nrun} and remove` : 'Remove'}<kbd>↵</kbd></button></div>`;
 }
 function openRecreateConfirm(wid) {
   const w = WORKTREES.find(x => x.id === wid); if (!w) return;
@@ -75,6 +95,11 @@ $('rmdlg').addEventListener('click', e => {
       render(); if (S.rr) renderRemoved(); if (S.cl && S.cl.on) renderClean();
     }
     return;
+  }
+  if (e.target.closest('[data-rmstopall]')) {
+    const w = S.rm && WORKTREES.find(x => x.id === S.rm.wid);
+    if (w) jobsIn(w).filter(j => !['runtime', 'shell'].includes(j.role)).forEach(j => stopJob(j.pid));
+    render(); renderRemove(); return;
   }
   const t = e.target.closest('[data-rmstop]'); if (!t) return; stopJob(+t.dataset.rmstop); render(); renderRemove();
 });

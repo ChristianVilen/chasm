@@ -24,8 +24,8 @@ const CLEAN = {
   'w-tabs': { why: 'merged', ev: 'HEAD is the head of merged PR #205', lost: '3 commits, in merged PR #205', act: 4 * DAY, mb: 96, cache: 2600 },
   'w-kitty': { why: 'idle', ev: 'no activity for 31 days', lost: '2 commits, on origin/try/kitty-backend', act: 31 * DAY, mb: 88, cache: 1900 },
 };
-const CL_GROUPS = [['merged', 'PR merged'], ['auto', 'Automation runs, nothing changed'], ['base', 'Nothing beyond base'], ['closed', 'PR closed'], ['gone', 'Remote branch gone'], ['idle', 'Idle for 14 days or more'], ['held', 'Held'], ['other', 'Other worktrees']];
-const CL_PRESEL = ['merged', 'auto'];
+const CL_GROUPS = [['merged', 'PR merged'], ['base', 'Nothing beyond base'], ['closed', 'PR closed'], ['gone', 'Remote branch gone'], ['idle', 'Idle for 14 days or more'], ['held', 'Held'], ['other', 'Other worktrees']];
+const CL_PRESEL = ['merged'];
 // the prototype's answers to the design's open questions, switched from Simulate › Worktree cleanup
 S.clo = { hook: false, idle: true, unseen: 'hold', brDef: true, fail: true };
 S.rom = {}; S.intent = {};
@@ -80,7 +80,8 @@ const stopsOf = w => {
 function groupOf(w) {
   if (w.main || w.deleted || w.setup) return null;
   const c = CLEAN[w.id];
-  const why = c && !(c.why === 'merged' && w.pr?.state !== 'merged') && !(c.why === 'idle' && !S.clo.idle) ? c.why : 'other';
+  let why = c && !(c.why === 'merged' && w.pr?.state !== 'merged') && !(c.why === 'idle' && !S.clo.idle) ? c.why : 'other';
+  if (why === 'auto') why = 'base';
   return why !== 'other' && holdOf(w) ? 'held' : why;
 }
 
@@ -123,8 +124,8 @@ function clInspect() {
 // one-pass removal: at most one removal in flight per project, two overall, as removals in one repository share
 // .git/config and refs. A row waiting its turn isn't fenced, so its checkout stays usable meanwhile.
 const CL_FAIL = { 'b-retry': ['check', 'Changed since you looked: a prompt was queued for an agent'], 'b-dep': ['hook', 'pre_remove failed with exit 1: mbx: cache lock held by another build'], 'b-dec': ['branch', 'Checkout removed, branch kept: it is the base of open PR #490'] };
-// what Remove removes: selected rows that are listed, not held, and inspected (Other worktrees only once unfolded)
-const clSelected = () => clRows().filter(w => S.cl.sel[w.id] && groupOf(w) !== 'held' && !holdOf(w) && (groupOf(w) !== 'other' || S.cl.open.other));
+// what Remove removes: selected rows that are listed (including selectable held rows) and inspected
+const clSelected = () => clRows().filter(w => S.cl.sel[w.id] && (groupOf(w) !== 'other' || S.cl.open.other));
 function clStart() {
   const C = S.cl, ids = clSelected().map(w => w.id);
   if (!ids.length) return;
@@ -182,14 +183,14 @@ function renderClean() {
     sum = `<div class="clsum"><span>${plural(cands.length, 'candidate')} · ${sel.length} selected · <b>frees ${pend ? '…' : part + gb(mb)}</b></span>${cache ? `<span class="dim" title="Removing a checkout deletes its links, not what they point to">${gb(cache)} more in linked folders isn't counted${S.clo.hook ? '; pre_remove runs <span class="mono">mbx clean</span> in each' : ''}</span>` : ''}</div>`;
   }
   const head = `<div class="auh"><h2>Clean up worktrees</h2>${picker}<span class="sp"></span><button class="ib" data-cl="close" title="Close (esc)">${mi(MI.x, 14)}</button></div>`;
-  const cols = `<div class="clcols"><span></span><span>Worktree</span><span>Notes</span><span class="rt">Active</span><span>${C.run ? 'Status' : ''}</span><span class="rt">Size</span></div>`;
+  const cols = `<div class="clcols"><span></span><span>Worktree</span><span class="rt">Active</span><span>${C.run ? 'Status' : ''}</span><span class="rt">Size</span></div>`;
   let list = '';
   for (const [g, label] of CL_GROUPS) {
     const ws = by[g]; if (!ws.length) continue;
-    const fold = g === 'other' || g === 'held', open = !fold || C.open[g], selable = ws.filter(w => groupOf(w) !== 'held' && !R);
+    const fold = g === 'other' || g === 'held', open = !fold || C.open[g], selable = ws.filter(() => !R);
     const nOn = selable.filter(w => C.sel[w.id]).length, allOn = selable.length && nOn === selable.length;
     const gmb = ws.reduce((n, w) => n + sizeOf(w).mb, 0);
-    const hint = g === 'other' ? (open ? '' : 'not checked until you unfold it') : g === 'held' ? 'remove these one at a time, after a look' : '';
+    const hint = g === 'other' ? (open ? '' : 'not checked until you unfold it') : g === 'held' ? 'has local work or running processes' : '';
     const lead = fold ? `<span class="gc">${chev(open)}</span>` : selable.length ? `<label class="cbx"><input type="checkbox" data-clg="${g}" ${allOn ? 'checked' : ''} ${nOn && !allOn ? 'data-mixed="1"' : ''}></label>` : '<span></span>';
     list += `<div class="clg ${fold ? 'fold' : selable.length ? 'pick' : ''}" ${fold ? `data-cl="fold" data-v="${g}"` : selable.length ? `data-clgrow="${g}"` : ''}>${lead}`
       + `<span class="gt">${label}${ws.length > 1 ? `<span class="cn">${ws.length}</span>` : ''}${hint ? `<span class="gh">${hint}</span>` : ''}</span>`
@@ -197,9 +198,7 @@ function renderClean() {
     if (open) list += ws.map(w => clRow(w, g)).join('');
   }
   if (!list) list = `<div class="empty">No worktrees to clean up${all ? '' : ' in ' + esc(clProjs()[0].name)}.</div>`;
-  const rom = all ? PROJECTS.filter(p => p.profile === S.profile && !p.temp).every(p => S.rom[p.id]) : !!S.rom[C.scope];
-  const foot = `<div class="clfoot"><label class="cbx" title="worktree.remove_on_merge in config.yaml. A worktree is removed when the PR it had open merges, once nothing holds it; only PRs that merge from now on count.">`
-    + `<input type="checkbox" data-clrom="1" ${rom ? 'checked' : ''}>Remove ${all ? 'worktrees' : esc(clProjs()[0].name) + '\'s worktrees'} when their PR merges</label><span class="sp"></span>`
+  const foot = `<div class="clfoot"><span class="sp"></span>`
     + (C.run && C.run.done ? `<button class="btn pri" data-cl="close">Done<kbd>esc</kbd></button>`
       : C.run ? `<button class="btn quiet" data-cl="close" title="Removals go on; each shows on its worktree in the sidebar">Hide<kbd>esc</kbd></button><button class="btn danger" disabled>Removing…</button>`
         : `<button class="btn quiet" data-cl="close">Cancel<kbd>esc</kbd></button><button class="btn danger" data-cl="go" ${!sel.length || pend ? 'disabled' : ''} title="${pend ? 'Waiting for every selected worktree\'s inspection' : ''}">${pend ? `<span class="st running"></span>Checking ${pend}…` : sel.length ? `Remove ${plural(sel.length, 'worktree')}` : 'Remove'}</button>`) + '</div>';
@@ -235,13 +234,12 @@ function clRow(w, g) {
     const label = { wait: '<span class="dim">Waiting its turn</span>', run: `<span class="st running"></span>${r.steps && r.steps[r.i]}`, done: `${mi(MI.check, 12)}Removed`, kept: `${mi(MI.check, 12)}Branch kept`, changed: `${mi(MI.warn, 12)}Changed`, failed: `${mi(MI.xcirc, 12)}Failed` }[r.st];
     cb = `<span class="clst ${r.st}">${r.st === 'done' || r.st === 'kept' ? mi(MI.check, 13) : ''}</span>`;
     last = `<div class="clout ${r.st}">${label}${r.st === 'changed' ? `<button class="btn sm" data-cl="review" data-v="${w.id}">Review…</button>` : r.st === 'failed' ? `<button class="btn sm" data-cl="retry" data-v="${w.id}">Retry</button>` : ''}</div>`;
-    return `<div class="clr run ${r.st}">${cb}<div class="cn">${name}${r.msg ? `<div class="clmsg">${esc(r.msg)}</div>` : ''}</div><div class="cl">${notes}</div>${act}${last}<div class="cz">${sz}</div></div>`;
+    return `<div class="clr run ${r.st}">${cb}<div class="cn">${name}${notes ? `<div class="cl">${notes}</div>` : ''}${r.msg ? `<div class="clmsg">${esc(r.msg)}</div>` : ''}</div>${act}${last}<div class="cz">${sz}</div></div>`;
   }
-  const canSel = !held && !(other && (!chk || hold));
+  const canSel = !(other && !chk);
   cb = `<label class="cbx"><input type="checkbox" data-clsel="${w.id}" ${C.sel[w.id] && canSel ? 'checked' : ''} ${canSel ? '' : 'disabled'}></label>`;
-  last = held || (other && hold) ? `<div class="cb"><button class="btn sm" data-cl="review" data-v="${w.id}" title="Open the remove sheet for this worktree, with its files and processes">Review…</button></div>`
-    : `<div class="cb"><label class="cbx sm" title="${w.pr?.state === 'merged' ? 'The commits stay in the snapshot for 30 days' : 'Kept by default: the branch has no merged PR'}"><input type="checkbox" data-clbr="${w.id}" ${C.br[w.id] ? 'checked' : ''} ${canSel ? '' : 'disabled'}>Delete branch</label></div>`;
-  return `<div class="clr ${held || hold ? 'held' : ''} ${C.sel[w.id] && canSel ? 'on' : ''} ${canSel ? 'pick' : ''}" ${canSel ? `data-clrow="${w.id}"` : ''}>${cb}<div class="cn">${name}</div><div class="cl">${notes}</div>${act}${last}<div class="cz">${sz}</div></div>`;
+  last = `<div class="cb">${held || (other && hold) ? `<button class="btn sm" data-cl="review" data-v="${w.id}" title="Open the remove sheet for this worktree, with its files and processes">Review…</button>` : `<label class="cbx sm" title="${w.pr?.state === 'merged' ? 'The commits stay in the snapshot for 30 days' : 'Kept by default: the branch has no merged PR'}"><input type="checkbox" data-clbr="${w.id}" ${C.br[w.id] ? 'checked' : ''} ${canSel ? '' : 'disabled'}>Delete branch</label>`}</div>`;
+  return `<div class="clr ${held || hold ? 'held' : ''} ${C.sel[w.id] && canSel ? 'on' : ''} ${canSel ? 'pick' : ''}" ${canSel ? `data-clrow="${w.id}"` : ''}>${cb}<div class="cn">${name}${notes ? `<div class="cl">${notes}</div>` : ''}</div>${act}${last}<div class="cz">${sz}</div></div>`;
 }
 
 $('cleandlg').addEventListener('click', e => {

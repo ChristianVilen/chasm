@@ -47,17 +47,17 @@ button.diag-rhd:hover { background: var(--hover); }
 .diag-si.ok { color: var(--run); }
 .diag-si.info { color: var(--accent); }
 .diag-si.skip { color: var(--faint); }
-.diag-rhd .dkey { flex: none; font: 500 12px var(--mono); color: var(--strong); }
-.diag-rhd .dval { flex: 1; min-width: 0; font: 12px var(--mono); color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.diag-rhd .dlbl { flex: none; font: 500 13px var(--ui); color: var(--strong); }
+.diag-rhd .dval { flex: 1; min-width: 0; font: 11.5px var(--mono); color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .diag-rhd .dgrp { font-size: 12px; color: var(--faint); flex: none; }
 .diag-rhd .dcv { display: flex; color: var(--muted); flex: none; width: 12px; justify-content: center; transition: transform .12s; }
 .diag-rhd .dcv.o { transform: rotate(90deg); }
 
 .diag-det { padding: 2px 12px 12px 34px; display: flex; flex-direction: column; gap: 6px; font-size: 12.5px; }
-.diag-field { display: flex; flex-direction: column; gap: 2px; }
-.diag-fl { font-size: 10.5px; font-weight: 600; letter-spacing: .05em; text-transform: uppercase; color: var(--faint); }
 .diag-fx { color: var(--text2); line-height: 1.45; }
-.diag-ev { margin: 0; font: 11.5px/1.5 var(--mono); color: var(--muted); white-space: pre-wrap; overflow-wrap: anywhere; }
+.diag-rem { color: var(--muted); line-height: 1.45; }
+.diag-ev { margin: 0; padding: 6px 8px; border-radius: 6px; background: var(--well); border: 1px solid var(--border); font: 11.5px/1.5 var(--mono); color: var(--muted); white-space: pre-wrap; overflow-wrap: anywhere; }
+.diag-rpre.inline { max-height: none; }
 .diag-acts { display: flex; flex-wrap: wrap; gap: 7px; margin-top: 2px; }
 .diag-acts .btn { height: 25px; font-size: 12px; }
 .diag-cmd { display: inline-flex; align-items: center; gap: 7px; height: 25px; padding: 0 8px; border: 1px dashed var(--edge); border-radius: 6px; color: var(--muted); font: 11.5px var(--mono); }

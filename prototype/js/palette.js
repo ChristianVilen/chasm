@@ -92,6 +92,8 @@ const CMDS = [
   { id: 'restore-session', t: 'Restore archived session…', g: 'Agents', kw: 'unarchive', run: () => openMenu('archived', null, $('archivedBtn')), why: () => typeof archivedList === 'function' && archivedList().length ? '' : 'No archived sessions.' },
   { id: 'next-line', t: 'Next sidebar line', g: 'Worktrees', kw: 'down agent worktree', run: () => stepRow(1) },
   { id: 'prev-line', t: 'Previous sidebar line', g: 'Worktrees', kw: 'up agent worktree', run: () => stepRow(-1) },
+  { id: 'open-branch', t: 'Open branch or PR…', g: 'Worktrees', kw: 'branch pr checkout worktree github', run: () => typeof openBranchPicker === 'function' ? openBranchPicker('open') : toast('Open branch or PR…') },
+  { id: 'move-to-worktree', t: 'Move to worktree…', g: 'Worktrees', kw: 'branch transfer move conversation', run: () => typeof openBranchPicker === 'function' ? openBranchPicker('move') : toast('Move to worktree…') },
   { id: 'new-worktree', t: 'New worktree', g: 'Worktrees', kw: 'branch create', run: newWorktreeDraft, why: () => !curWt() && !PROJECTS.some(p => p.id === curProj()) ? 'No project to create a worktree in.' : curWt() && noGit(curWt()) ? npNoWt(curWt()) : '' },
   { id: 'set-up-git', t: 'Set up git in this folder', g: 'Worktrees', kw: 'init repository create', run: () => npSetUpGit(projOf(curWt())), why: () => { const w = curWt(); return !w || !noGit(w) ? 'This project is a git repository already' : projOf(w).home ? 'Home stays a plain folder: Chasm never sets up git there' : ''; } },
   { id: 'remove-worktree', t: 'Remove worktree…', g: 'Worktrees', kw: 'delete branch', run: () => openRemove(curWt().id), why: () => { const w = curWt(); return !w ? 'No worktree is selected to remove.' : w.main ? 'The main worktree can\'t be removed.' : w.deleted ? 'The selected worktree is no longer listed.' : ''; } },
@@ -120,14 +122,18 @@ const CMDS = [
   { id: 'text-larger', t: 'Larger text', g: 'View', kw: 'font size zoom bigger increase', run: () => toast('Text size up') },
   { id: 'text-smaller', t: 'Smaller text', g: 'View', kw: 'font size zoom decrease', run: () => toast('Text size down') },
   { id: 'text-reset', t: 'Reset text size', g: 'View', kw: 'font size zoom default', run: () => toast('Text size reset') },
-  { id: 'popup files', t: 'Files', g: 'Popups', kw: 'picker tmux-file-picker fzf', run: popPick, why: () => curWt() ? '' : 'A popup opens in a worktree, and this selection has none.' },
+  { id: 'popup files', t: 'Files', g: 'Popups', kw: 'picker tmux-file-picker fzf open file', run: () => typeof openFilePicker === 'function' ? openFilePicker() : popPick(), why: () => curWt() ? '' : 'A popup opens in a worktree, and this selection has none.' },
   { id: 'script:test', t: 'Run tests', g: 'Scripts', kw: 'script cargo test npm test', run: () => toast('Running script: test', 'scripts/test'), why: whyWt },
   { id: 'script:dev', t: 'Start dev server', g: 'Scripts', kw: 'script dev server watch', run: () => toast('Running script: dev', 'scripts/dev'), why: whyWt },
   { id: 'script:lint', t: 'Run lint & format', g: 'Scripts', kw: 'script clippy eslint fmt', run: () => toast('Running script: lint', 'scripts/lint'), why: whyWt },
   { id: 'stop-process', t: 'Stop process…', g: 'App', kw: 'kill job server port memory cpu', run: () => palSub('stop'), keep: true, why: () => S.offline ? "chasmd isn't connected; nothing can be stopped now." : palJobs().length ? '' : 'Nothing chasm can stop is running.' },
   { id: 'open-port', t: 'Open port…', g: 'App', kw: 'browser localhost server url', run: () => palSub('open'), keep: true, why: () => palJobs().some(j => j.ports.length) ? '' : 'Nothing listens on a port.' },
+  { id: 'watches', t: 'Watches…', g: 'App', kw: 'watch poll condition trigger wake', run: () => palSub('watches'), keep: true },
+  { id: 'wakeups', t: 'Wake-ups…', g: 'App', kw: 'timer schedule reminder wake', run: () => palSub('wakeups'), keep: true },
+  { id: 'automations-list', t: 'Automations…', g: 'App', kw: 'schedule cron jobs unattended list', run: () => palSub('automations'), keep: true },
+  { id: 'open-device', t: 'Open device…', g: 'App', kw: 'ios simulator iphone ipad device', run: () => palSub('devices'), keep: true },
   { id: 'show-processes', t: 'Show processes', g: 'App', kw: 'memory cpu resources', run: () => openProcs() },
-  { id: 'automations', t: 'Automations', g: 'App', kw: 'schedule scheduled cron runs jobs unattended', run: openAutos },
+  { id: 'automations', t: 'Automations', g: 'App', kw: 'schedule scheduled cron runs jobs unattended', run: () => typeof openAutomationPage === 'function' ? openAutomationPage() : openAutos() },
   { id: 'switch-profile', t: 'Switch profile…', g: 'App', kw: 'work hobby account', run: openProfMenu, hide: () => !multi() },
   { id: 'last-profile', t: 'Last profile', g: 'App', kw: 'previous switch account', run: () => setProfile(S.lastProfile), hide: () => !multi(), why: () => S.lastProfile && S.lastProfile !== S.profile ? '' : 'No previous profile.' },
   { id: 'show-diagnostics', t: 'Show diagnostics', g: 'App', kw: 'health doctor status check daemon', run: () => typeof openDiagnostics === 'function' ? openDiagnostics() : toast('Diagnostics') },
@@ -140,14 +146,14 @@ const CMDS = [
   { id: 'check-for-updates', t: 'Check for updates…', g: 'App', kw: 'update version upgrade', run: () => typeof checkForUpdates === 'function' ? checkForUpdates() : toast('Up to date') },
   { id: 'whats-new', t: "What's new…", g: 'App', kw: 'changelog release notes', run: () => typeof openUpdateSheet === 'function' ? openUpdateSheet('whats-new') : toast("What's new") },
   { id: 'toggle-banners', t: () => S.banners ? 'Disable notification banners' : 'Enable notification banners', g: 'App', kw: 'alerts mute notifications', run: () => { S.banners = !S.banners; toast(S.banners ? 'Notification banners enabled' : 'Notification banners disabled'); } },
-  { id: 'show-keys', t: 'Show keys', g: 'App', kw: 'shortcuts keybindings help cheatsheet card', run: () => toast('Lists every key', '⌘ keys, then the prefix\'s') },
+  { id: 'show-keys', t: 'Show keys', g: 'App', kw: 'shortcuts keybindings help cheatsheet card', run: () => typeof openHintCard === 'function' ? openHintCard() : toast('Lists every key') },
   { id: 'show-settings', t: 'Settings…', g: 'App', kw: 'preferences config options sounds notifications default mode', run: () => openSettings() },
   { id: 'open-config', t: 'Open config file', g: 'App', kw: 'settings keys keybindings rebind yaml preferences', run: () => toast('Opens config.yaml in your editor', '~/.config/chasm/config.yaml') },
 ];
 // While chasmd is away, every command that changes the layout or an agent waits for it; the app's own (the changes
 // panel, focus, processes, ports, the editor, the config file, popups) and the prototype's extras don't.
 const CHASMD_AWAY = "chasmd isn't connected; the layout can't change now.";
-const OWN = ['toggle-popup', 'popup files', 'switch-profile', 'last-profile', 'toggle-focus', 'toggle-sidebar', 'toggle-changes', 'maximise-changes', 'show-processes', 'open-port', 'stop-process', 'copy-debug-info', 'copy-session-link', 'copy-branch-name', 'open-in-editor', 'reveal-in-finder', 'open-config', 'show-settings', 'show-history', 'find', 'automations', 'recently-removed', 'set-up-git', 'search', 'next-line', 'prev-line', 'select-theme', 'next-theme', 'previous-theme', 'show-diagnostics', 'copy-support-info', 'reveal-logs', 'open-daemon-log', 'reveal-data-folder', 'reveal-crash-reports', 'add-project-root', 'check-for-updates', 'whats-new', 'toggle-banners', 'toggle-browser', 'toggle-browser-notes', 'terminal-select-all', 'focus-composer', 'show-keys', 'find-next', 'find-prev', 'text-larger', 'text-smaller', 'text-reset'];
+const OWN = ['toggle-popup', 'popup files', 'open-branch', 'move-to-worktree', 'watches', 'wakeups', 'automations-list', 'open-device', 'switch-profile', 'last-profile', 'toggle-focus', 'toggle-sidebar', 'toggle-changes', 'maximise-changes', 'show-processes', 'open-port', 'stop-process', 'copy-debug-info', 'copy-session-link', 'copy-branch-name', 'open-in-editor', 'reveal-in-finder', 'open-config', 'show-settings', 'show-history', 'find', 'automations', 'recently-removed', 'set-up-git', 'search', 'next-line', 'prev-line', 'select-theme', 'next-theme', 'previous-theme', 'show-diagnostics', 'copy-support-info', 'reveal-logs', 'open-daemon-log', 'reveal-data-folder', 'reveal-crash-reports', 'add-project-root', 'check-for-updates', 'whats-new', 'toggle-banners', 'toggle-browser', 'toggle-browser-notes', 'terminal-select-all', 'focus-composer', 'show-keys', 'find-next', 'find-prev', 'text-larger', 'text-smaller', 'text-reset'];
 CMDS.forEach(c => { if (OWN.includes(c.id)) return; const w = c.why; c.why = () => S.offline ? CHASMD_AWAY : w ? w() : ''; });
 const palTitle = c => typeof c.t === 'function' ? c.t() : c.t;
 // Stop process… and Open port… open a second list in the palette: the profile's jobs, or their ports
@@ -155,8 +161,32 @@ const palJobs = () => jobs().filter(j => !['runtime', 'shell'].includes(j.role) 
 function palSubRows() {
   const where = j => { const w = WORKTREES.find(x => x.id === j.wt); return projOf(w).name + ' › ' + w.name; };
   if (PAL.sub === 'stop') return palJobs().sort((a, b) => !!b.runaway - !!a.runaway || b.mb - a.mb).map(j => ({ id: 'stop-process', sub: true, g: 'App', t: 'Stop ' + j.cmd, kw: where(j), info: `${fmtCpu(j.cpu)} · ${fmtMem(j.mb)}`, det: `${where(j)} · ${j.tree.length > 1 ? `${j.tree.length} processes, group ${j.pid}` : 'pid ' + j.pid}`, run: () => { stopJob(j.pid); render(); } }));
-  return palJobs().flatMap(j => j.ports.map(x => ({ id: 'open-port', sub: true, g: 'App', t: (x.http ? 'Open localhost:' : 'Copy localhost:') + x.port, kw: j.cmd + ' ' + where(j), info: j.cmd, det: `${where(j)} · ${x.http ? 'opens in the default browser' : 'not a web page, so this copies its address'}`,
-    run: () => { if (x.http) return toast(`Opened http://localhost:${x.port}`, 'in the default browser'); navigator.clipboard?.writeText(`localhost:${x.port}`).catch(() => {}); toast('Copied', `localhost:${x.port}`); } })));
+  if (PAL.sub === 'open') return palJobs().flatMap(j => j.ports.map(x => ({
+    id: 'open-port', sub: true, g: 'App', port: ':' + x.port, t: j.cmd, kw: x.port + ' ' + where(j), info: where(j),
+    run: (ext) => {
+      if (x.http) return toast(ext ? `Opened http://localhost:${x.port} externally` : `Opened http://localhost:${x.port}`, ext ? 'in the default browser (⇧↵)' : 'in browser preview');
+      navigator.clipboard?.writeText(`localhost:${x.port}`).catch(() => {}); toast('Copied', `localhost:${x.port}`);
+    },
+  })));
+  if (PAL.sub === 'watches') return [
+    { id: 'watch-ci', sub: true, g: 'App', t: 'CI checks on PR #492', kw: 'github actions build', info: 'every 60s · billing-api', run: () => toast('Opened watch', 'CI checks on PR #492') },
+    { id: 'watch-deploy', sub: true, g: 'App', t: 'Staging health check', kw: 'deploy http 200', info: 'every 2m · infra', run: () => toast('Opened watch', 'Staging health check') },
+  ];
+  if (PAL.sub === 'wakeups') {
+    const all = SESSIONS.flatMap(s => (s.hbeats || []).map(h => ({ s, h })));
+    return all.length ? all.map(({ s, h }) => ({ id: 'wake-' + h.name, sub: true, g: 'App', t: h.prompt || h.name, kw: s.title, info: `${tHM(h.next)} · ${s.title}`, run: () => select(s.id) }))
+      : [{ id: 'wake-none', sub: true, g: 'App', t: 'No wake-ups scheduled', info: '', why: () => 'Ask an agent to set a wake-up with chasm agent wakeup add' }];
+  }
+  if (PAL.sub === 'automations') {
+    const list = typeof AUTOS !== 'undefined' ? AUTOS : [];
+    return list.map(a => ({ id: 'auto-' + a.name, sub: true, g: 'App', t: a.name, kw: a.cadence || 'manual', info: a.paused ? 'Paused' : (a.cadence || 'Manual'), run: () => typeof openAutomationPage === 'function' ? openAutomationPage(a.name) : openAutos() }));
+  }
+  if (PAL.sub === 'devices') return [
+    { id: 'dev-16pro', sub: true, g: 'App', t: 'iPhone 16 Pro', kw: 'ios 18.2 simulator', info: 'iOS 18.2 · Booted', run: () => toast('Opened device', 'iPhone 16 Pro (iOS 18.2)') },
+    { id: 'dev-16', sub: true, g: 'App', t: 'iPhone 16', kw: 'ios 18.2 simulator', info: 'iOS 18.2 · Shutdown', run: () => toast('Booting device…', 'iPhone 16 (iOS 18.2)') },
+    { id: 'dev-ipad', sub: true, g: 'App', t: 'iPad Air 11-inch (M2)', kw: 'ipados 18.2 simulator', info: 'iPadOS 18.2 · Shutdown', run: () => toast('Booting device…', 'iPad Air 11-inch (M2)') },
+  ];
+  return [];
 }
 function palSub(k) { PAL.sub = k; PAL.i = 0; $('palQ').value = ''; renderPal(); $('palQ').focus(); }
 
@@ -347,15 +377,17 @@ function palRow(c, j, m, grouped) {
   const why = c.why ? c.why() : '', title = palTitle(c);
   let t = esc(title);
   if (m && m.hl.length) { let out = '', at = 0; for (const [i, n] of [...m.hl].sort((a, b) => a[0] - b[0])) { out += esc(title.slice(at, i)) + `<b>${esc(title.slice(i, i + n))}</b>`; at = i + n; } t = out + esc(title.slice(at)); }
-  return `<div class="prow ${j === PAL.i ? 'sel' : ''} ${why ? 'dis' : ''}" data-pal="${j}"><span class="pt">${t}</span>${grouped ? '' : `<span class="pg">${c.g}</span>`}${why ? `<span class="why">${esc(why)}</span>` : c.info ? `<span class="pk info">${esc(c.info)}</span>` : `<span class="pk">${palKeys(c)}</span>`}</div>`;
+  const portCol = c.port ? `<span class="pal-port mono">${esc(c.port)}</span>` : '';
+  return `<div class="prow ${j === PAL.i ? 'sel' : ''} ${why ? 'dis' : ''}" data-pal="${j}">${portCol}<span class="pt">${t}</span>${grouped ? '' : `<span class="pg">${c.g}</span>`}${why ? `<span class="why">${esc(why)}</span>` : c.info ? `<span class="pk info">${esc(c.info)}</span>` : `<span class="pk">${palKeys(c)}</span>`}</div>`;
 }
 function renderPal() {
   const q = $('palQ').value.trim(), why = c => !!(c.why && c.why());
   let h = '';
+  const subHeads = { stop: 'Stop which process?', open: 'Open which port? (⇧↵ opens in external browser)', watches: 'Active watches', wakeups: 'Scheduled wake-ups', automations: 'Automations', devices: 'Open device' };
   if (PAL.sub) {
     const hits = palSubRows().map((c, n) => ({ c, n, m: palMatch(c, q) })).filter(x => x.m).sort((a, b) => b.m.score - a.m.score || a.n - b.n);
     PAL.rows = hits.map(x => x.c);
-    h = hits.length ? `<div class="sec">${PAL.sub === 'stop' ? 'Stop which process?' : 'Open which port?'}</div>` + hits.map((x, j) => palRow(x.c, j, x.m, true)).join('') : '';
+    h = hits.length ? `<div class="sec">${subHeads[PAL.sub] || 'Choose'}</div>` + hits.map((x, j) => palRow(x.c, j, x.m, true)).join('') : '';
   } else if (!q) {
     const rec = PAL.recent.map(id => CMDS.find(c => c.id === id)).filter(Boolean);
     PAL.rows = [...rec, ...PAL_GROUPS.flatMap(g => CMDS.filter(c => c.g === g && !rec.includes(c) && !(c.hide && c.hide())).sort((a, b) => Number(why(a)) - Number(why(b))))];
@@ -381,12 +413,16 @@ function palOpen() {
   PAL.from = document.activeElement; PAL.i = 0; PAL.sub = null; $('palQ').value = ''; $('pal').classList.add('on'); renderPal(); $('palQ').focus();
 }
 function palClose(back = true) { $('pal').classList.remove('on'); if (back && PAL.from && PAL.from.isConnected && PAL.from !== document.body) PAL.from.focus(); }
-function palRun(j) {
+function palRun(j, shift) {
   const c = PAL.rows[j]; if (!c) return;
-  if (c.why && c.why()) { const r = $('palList').querySelector(`[data-pal="${j}"]`); r.classList.remove('nudge'); void r.offsetWidth; r.classList.add('nudge'); return; }
+  if (c.why && c.why()) {
+    const r = $('palList').querySelector(`[data-pal="${j}"]`);
+    if (r) { r.classList.remove('refused'); void r.offsetWidth; r.classList.add('refused'); setTimeout(() => r.classList.remove('refused'), 420); }
+    return;
+  }
   if (!c.sub) { PAL.recent = [c.id, ...PAL.recent.filter(x => x !== c.id)].slice(0, 5); localStorage.setItem('proto-pal-recent', JSON.stringify(PAL.recent)); }
-  if (c.keep) return c.run();
-  palClose(); c.run();
+  if (c.keep) return c.run(shift);
+  palClose(); c.run(shift);
 }
 $('palQ').addEventListener('input', () => { PAL.i = 0; renderPal(); });
 $('palQ').addEventListener('keydown', e => {
@@ -394,10 +430,9 @@ $('palQ').addEventListener('keydown', e => {
   const down = e.key === 'ArrowDown' || (e.ctrlKey && e.key === 'n'), up = e.key === 'ArrowUp' || (e.ctrlKey && e.key === 'p');
   if (e.key === 'Escape') { e.preventDefault(); if (PAL.sub) { PAL.sub = null; PAL.i = 0; $('palQ').value = ''; return renderPal(); } return palClose(); }
   if (down || up) { e.preventDefault(); PAL.i = (PAL.i + (down ? 1 : -1) + PAL.rows.length) % Math.max(1, PAL.rows.length); return renderPal(); }
-  if (e.key === 'Enter') { e.preventDefault(); return palRun(PAL.i); }
+  if (e.key === 'Enter') { e.preventDefault(); return palRun(PAL.i, e.shiftKey); }
 });
-$('palList').addEventListener('mousemove', e => { const r = e.target.closest('[data-pal]'); if (r && +r.dataset.pal !== PAL.i) { PAL.i = +r.dataset.pal; renderPal(); } });
-$('palList').addEventListener('click', e => { const r = e.target.closest('[data-pal]'); if (r) palRun(+r.dataset.pal); });
+$('palList').addEventListener('click', e => { const r = e.target.closest('[data-pal]'); if (r) palRun(+r.dataset.pal, e.shiftKey); });
 $('pal').addEventListener('mousedown', e => { if (e.target === $('pal')) { e.preventDefault(); palClose(); } });
 
 renderCfgBan();

@@ -137,3 +137,78 @@ function hintPlace(card) {
 }
 // ? keeps the prefix armed and opens every key
 function hintAll() { HINT.all = true; hintShow(true); }
+
+// ---------- ⌘/ Show Keys: 2-band multi-column overlay card (Shortcuts + Prefix keys) ----------
+const DIRECT_HINT_GROUPS = [
+  ['Navigation', [
+    [['command-palette'], ['⇧⌘P'], 'command palette'],
+    [['search'], ['⌘K'], 'search past sessions'],
+    [['choose-window'], ['⌘P'], 'choose a window'],
+    [['switch-project'], ['⇧⌘J'], 'switch project'],
+    [['next-attention'], ['⇧⌘A'], 'next agent that needs you'],
+    [['navigate-back', 'navigate-forward'], ['⌘[', '⌘]'], 'back / forward'],
+  ]],
+  ['Windows & Panes', [
+    [['new-agent-tab'], ['⌘T'], 'new agent window'],
+    [['new-shell-tab'], ['⌥⌘T'], 'new shell window'],
+    [['split-right', 'split-down'], ['⌘D', '⇧⌘D'], 'split right / down'],
+    [['split-agent-right', 'split-agent-down'], ['⌘\\', '⇧⌘\\'], 'agent split right / down'],
+    [['toggle-zoom'], ['⌃⌘Z'], 'zoom pane', X => X.multi],
+    [['close-tab'], ['⇧⌘W'], 'close window', null, true],
+  ]],
+  ['View & Tools', [
+    [['toggle-sidebar'], ['⌃⌘S'], 'show / hide sidebar'],
+    [['toggle-changes'], ['⌘B'], 'show / hide changes'],
+    [['maximise-changes'], ['⇧⌘B'], 'maximise changes'],
+    [['find'], ['⌘F'], 'find in session'],
+    [['open-in-editor'], ['⌘O'], 'open in editor'],
+    [['show-settings'], ['⌘,'], 'settings'],
+  ]],
+];
+
+function hintDirectGroups(X) {
+  return DIRECT_HINT_GROUPS.map(([g, rows]) => {
+    const html = rows.map(([, labels, text, here, dz]) =>
+      hintRow(labels, esc(text), (dz ? 'dz ' : '') + (here && !here(X) ? 'dim' : ''))
+    ).join('');
+    return `<div class="hcol"><div class="hg">${g}</div>${html}</div>`;
+  }).join('');
+}
+
+function openHintCard() {
+  const card = $('hintCard');
+  if (!card) return;
+  if (HINT.cardOpen) return closeHintCard();
+  HINT.cardOpen = true;
+  const X = prefixCtx();
+  const pre = esc(keyShow(KEYS.prefixKey || 'ctrl-f'));
+  const directHtml = hintDirectGroups(X);
+  const prefixHtml = hintGroups(X);
+  const anyDim = (directHtml + prefixHtml).includes('class="hr dim"') || (directHtml + prefixHtml).includes(' dim"');
+  card.innerHTML = `<div class="hcard-top"><h2>Keyboard shortcuts</h2><span class="sp"></span><button class="hcard-x" data-hintclose="1" title="Close (esc)"><kbd>esc</kbd>close</button></div>`
+    + `<div class="hcard-scroll">`
+    + `<div class="hband"><div class="hband-h"><b>Shortcuts</b><span>Direct keys that work from anywhere</span></div><div class="hcols">${directHtml}</div></div>`
+    + `<div class="hband"><div class="hband-h"><b>Prefix keys</b><span>tmux style: press ${hk(pre)}, release it, then a key</span></div><div class="hcols">${prefixHtml}</div></div>`
+    + `</div>`
+    + (anyDim ? `<div class="hcard-foot">Dimmed keys don't apply in ${esc(X.title)} right now (for example, pane navigation needs a split).</div>` : '');
+  card.className = 'hcard full on';
+  hintPlace(card);
+}
+function closeHintCard() {
+  if (!HINT.cardOpen) return;
+  HINT.cardOpen = false;
+  const card = $('hintCard');
+  if (card) { card.className = 'hcard'; card.removeAttribute('style'); }
+}
+document.addEventListener('click', e => {
+  if (!HINT.cardOpen) return;
+  if (e.target.closest('[data-hintclose]') || !e.target.closest('#hintCard')) closeHintCard();
+});
+document.addEventListener('keydown', e => {
+  if (e.metaKey && !e.ctrlKey && !e.altKey && e.key === '/') {
+    e.preventDefault(); e.stopPropagation(); openHintCard(); return;
+  }
+  if (HINT.cardOpen && e.key === 'Escape') {
+    e.preventDefault(); e.stopPropagation(); closeHintCard();
+  }
+}, true);

@@ -32,20 +32,40 @@ function sessionPlaceHtml(s) {
 }
 const liveIndHtml = () => '<span class="liveind"><i></i>open in Chasm</span>';
 function ssHits() {
-  const q = SS.q.trim().toLowerCase(), pool = SESSIONS.filter(s => !s.draft && (SS.all || profOf(s) === S.profile)).sort((a, b) => a.ago - b.ago);
+  const rawQ = SS.q.trim().toLowerCase(), words = rawQ ? rawQ.split(/\s+/).filter(Boolean) : [];
+  const pool = SESSIONS.filter(s => !s.draft && (SS.all || profOf(s) === S.profile)).sort((a, b) => a.ago - b.ago);
   const hits = [];
   for (const s of pool) {
-    let snip = null;
-    for (const m of q ? s.msgs : []) {
-      const t = m.user || m.md || ''; if (!t) continue;
-      const i = t.toLowerCase().indexOf(q); if (i < 0) continue;
-      const a = Math.max(0, i - 24);
-      snip = { user: m.user !== undefined, text: (a ? '…' : '') + t.slice(a, i + 80).replace(/\s+/g, ' ') }; break;
+    if (!words.length) {
+      hits.push({ s, snip: null, missing: [] });
+      if (hits.length === 50) break;
+      continue;
     }
-    if (!q || snip || s.title.toLowerCase().includes(q)) hits.push({ s, snip });
+    const msgTexts = s.msgs.map(m => ({ user: m.user !== undefined, text: m.user || m.md || '' })).filter(x => x.text);
+    const fullHay = (s.title + ' ' + msgTexts.map(x => x.text).join(' ')).toLowerCase();
+    const matched = words.filter(wd => fullHay.includes(wd));
+    if (!matched.length) continue;
+    const missing = words.filter(wd => !fullHay.includes(wd));
+    let snip = null;
+    for (const m of msgTexts) {
+      const low = m.text.toLowerCase();
+      const wd = matched.find(x => low.includes(x));
+      if (!wd) continue;
+      const i = low.indexOf(wd), a = Math.max(0, i - 24);
+      snip = { user: m.user, text: (a ? '…' : '') + m.text.slice(a, i + 80).replace(/\s+/g, ' ') };
+      break;
+    }
+    hits.push({ s, snip, missing });
     if (hits.length === 50) break;
   }
   return hits;
+}
+function ssEnterVerb(s) {
+  if (!s) return 'open conversation';
+  if (live(s)) return 'switch to it';
+  if (s.archived) return 'restore';
+  if (s.msgs && s.msgs.length) return 'continue';
+  return 'open conversation';
 }
 function openSearch() {
   Object.assign(SS, { on: true, q: '', i: 0, all: false });
@@ -58,16 +78,22 @@ function renderSearch() {
   $('ssAll').hidden = !multi(); $('ssAll').classList.toggle('on', SS.all);
   $('ssHead').innerHTML = typed ? '<div class="sssec">Most recently active first</div>' : hits.length ? '' : '<div class="sssec">Recent sessions</div>';
   let last = '';
-  $('ssList').innerHTML = !hits.length ? `<div class="ssnone">${typed ? 'No session matches.' : 'No past sessions found.'}</div>` : hits.map(({ s, snip }, k) => {
+  $('ssList').innerHTML = !hits.length ? `<div class="ssnone">${typed ? 'No session matches.' : 'No past sessions found.'}</div>` : hits.map(({ s, snip, missing }, k) => {
     const per = ssPeriod(s.ago), head = !typed && per !== last ? `<div class="sssec">${per}</div>` : ''; last = per;
     const place = sessionPlaceHtml(s);
     const prof = SS.all && profOf(s) !== S.profile ? `<span>·</span><span>${esc(PROFILES[profOf(s)].label)}</span>` : '';
+    const miss = missing && missing.length ? `<span>·</span><span class="himiss">no ${esc(missing.join(' '))}</span>` : '';
     return head + `<div class="ssrow ${k === SS.i ? 'on' : ''}" data-ss="${k}"><span class="ic">${hbHtml(s.harness)}</span><span class="b">`
       + `<span class="t ${s.title ? '' : 'none'}">${s.title ? ssMark(s.title, q) : 'Untitled session'}</span>`
-      + `<span class="m"><span class="h">${hshort(s.harness)}</span>${place ? `<span>·</span>${place}` : ''}${live(s) ? `<span>·</span>${liveIndHtml()}` : ''}${prof}</span>`
+      + `<span class="m"><span class="h">${hshort(s.harness)}</span>${place ? `<span>·</span>${place}` : ''}${live(s) ? `<span>·</span>${liveIndHtml()}` : ''}${prof}${miss}</span>`
       + (snip ? `<span class="sn"><b class="${snip.user ? 'u' : 'a'}">${snip.user ? 'You' : hshort(s.harness)}: </b>${ssMark(snip.text, q)}</span>` : '')
       + `</span>${sessionAgeCol(s)}</div>`;
   }).join('');
+  const foot = $('ssdlg')?.querySelector('.pfoot');
+  if (foot) {
+    const verb = ssEnterVerb(hits[SS.i]?.s);
+    foot.innerHTML = `<span class="kh"><kbd>↑</kbd><kbd>↓</kbd>choose</span><span class="kh"><kbd>↵</kbd>${verb}</span><span class="kh end"><kbd>esc</kbd>close</span>`;
+  }
   const on = $('ssList').querySelector('.ssrow.on'); if (on) on.scrollIntoView({ block: 'nearest' });
 }
 function ssChoose(k) {
