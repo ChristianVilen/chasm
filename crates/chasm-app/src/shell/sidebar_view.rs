@@ -1039,8 +1039,9 @@ impl Shell {
             let nested = (focus.projects.iter())
                 .flat_map(|p| &p.cards)
                 .flat_map(|c| &c.workers)
-                .flat_map(|w| w.lines())
-                .filter_map(|l| l.agent().map(|a| a.id))
+                .flat_map(|w| &w.rows)
+                .filter(|r| r.own_worktree)
+                .filter_map(|r| r.line.agent().map(|a| a.id))
                 .chain(
                     (focus.projects.iter())
                         .flat_map(|p| &p.cards)

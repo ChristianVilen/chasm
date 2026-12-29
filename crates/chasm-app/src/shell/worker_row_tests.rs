@@ -135,3 +135,43 @@ fn a_hovered_row_s_stats_open_the_changes(cx: &mut TestAppContext) {
     let open = shell.read_with(cx, |s, _| s.changes.as_ref().is_some_and(|c| c.open));
     assert!(open, "{:?}", acted(cx));
 }
+
+#[gpui::test]
+fn same_worktree_worker_draws_title_and_keeps_worktree_out_of_its_menu(cx: &mut TestAppContext) {
+    let mut sibling = session(3, "/lead", Some("p"), SessionStatus::Idle {});
+    if let Row::Session(s) = &mut sibling {
+        s.parent = Some(id(1));
+        s.worktree = Some(WorktreeRef {
+            project: ProjectId("p".into()),
+            path: "/lead".into(),
+        });
+    }
+    let (shell, mut cx) = shown(cx, SessionStatus::Idle {}, |_| {}, vec![sibling]);
+    let cx = &mut cx;
+    let sibling_row = format!("agent-{}", id(3));
+    let sibling_branch = format!("worker-branch-{}", id(3));
+    let sibling_bounds = cx
+        .debug_bounds(Box::leak(sibling_row.into_boxed_str()))
+        .expect("same-worktree worker has no row");
+    assert!(
+        cx.debug_bounds(Box::leak(sibling_branch.into_boxed_str()))
+            .is_none(),
+        "same-worktree worker shouldn't draw a branch row"
+    );
+    cx.simulate_mouse_down(
+        sibling_bounds.center(),
+        gpui::MouseButton::Right,
+        Modifiers::none(),
+    );
+    cx.run_until_parked_with_frame();
+    shell.update(cx, |s, cx| {
+        let menu = s.menu.as_ref().expect("right-click opens menu");
+        let items = s.menu_items(menu, cx).expect("session menu");
+        assert!(
+            !items
+                .iter()
+                .any(|i| i.action == Some(sidebar::menu::Pick::RemoveWorktree)),
+            "same-worktree worker menu must not remove the lead's worktree"
+        );
+    });
+}
