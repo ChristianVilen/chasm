@@ -1,5 +1,9 @@
 import { expect, test } from "bun:test";
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { targetDirs } from "../build";
+import { env, linux, root } from "../env";
 import { capture, captureBytes, pipeline, run, runFor } from "../proc";
 
 /** Prints the signals a program starts with ignored. */
@@ -59,5 +63,72 @@ test("the lock is held whatever descriptors are open", async () => {
       "bash", "-c", "[[ -d /dev/fd/9 || -d /proc/self/fd/9 ]] && echo locked",
     ], { stdout: "pipe", stderr: "inherit" });
     expect([open, await new Response(child.stdout).text()]).toEqual([open, "locked\n"]);
+  }
+});
+
+test("acquireLock waits with a message and recovers when the holder is SIGKILLed", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "demo-lock."));
+  const lockHelper = `
+    import { acquireLock } from ${JSON.stringify(join(import.meta.dir, "../proc.ts"))};
+    await acquireLock(process.argv[1]!, "waiting for lock");
+    console.log("acquired");
+    if (process.argv[2] === "hold") await Bun.sleep(60_000);
+  `;
+  const holder = Bun.spawn([process.execPath, "-e", lockHelper, dir, "hold"], {
+    stdout: "pipe", stderr: "pipe",
+  });
+  let waiter: Bun.Subprocess<"ignore", "pipe", "pipe"> | undefined;
+  try {
+    const reader = holder.stdout.getReader();
+    const first = await reader.read();
+    expect(Buffer.from(first.value ?? []).toString()).toContain("acquired");
+
+    waiter = Bun.spawn([process.execPath, "-e", lockHelper, dir, "once"], {
+      stdout: "pipe", stderr: "pipe",
+    });
+    await Bun.sleep(250);
+    // Still blocked while holder is alive.
+    expect(waiter.exitCode).toBeNull();
+
+    // SIGKILL the holder: kernel releases the flock, waiter acquires it.
+    holder.kill("SIGKILL");
+    await holder.exited;
+
+    expect(await waiter.exited).toBe(0);
+    expect(await new Response(waiter.stdout).text()).toBe("acquired\n");
+    expect(await new Response(waiter.stderr).text()).toBe("demo-app: waiting for lock\n");
+  } finally {
+    holder.kill("SIGKILL");
+    waiter?.kill("SIGKILL");
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("targetDirs shares git-common-dir on macOS and respects CARGO_TARGET_DIR", async () => {
+  const saved = env.CARGO_TARGET_DIR;
+  try {
+    delete env.CARGO_TARGET_DIR;
+    const defaultDirs = await targetDirs();
+    if (linux) {
+      expect(defaultDirs.base).toBe(`${root}/target`);
+    } else {
+      const common = (await capture(["git", "-C", root, "rev-parse", "--path-format=absolute", "--git-common-dir"])).out;
+      expect(defaultDirs.base).toBe(`${common}/chasm-demo-target`);
+      expect(defaultDirs.coreBin).toBe(`${common}/chasm-demo-target/test/debug`);
+      expect(defaultDirs.appBin).toBe(`${common}/chasm-demo-target/demo-app/debug`);
+    }
+
+    env.CARGO_TARGET_DIR = "/tmp/custom-demo-target";
+    const customDirs = await targetDirs();
+    if (linux) {
+      expect(customDirs.base).toBe(`${root}/target`);
+    } else {
+      expect(customDirs.base).toBe("/tmp/custom-demo-target");
+      expect(customDirs.coreBin).toBe("/tmp/custom-demo-target/test/debug");
+      expect(customDirs.appBin).toBe("/tmp/custom-demo-target/demo-app/debug");
+    }
+  } finally {
+    if (saved === undefined) delete env.CARGO_TARGET_DIR;
+    else env.CARGO_TARGET_DIR = saved;
   }
 });

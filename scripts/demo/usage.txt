@@ -239,9 +239,11 @@ Options:
                missing) after exiting, for restart testing. A later run
                with the same DIR reattaches: it starts chasmd again if it
                is stopped and skips the setup. Remove it all with `down`.
-  --no-build   Use the binaries already built in target/test/debug and
-               target/demo-app/debug (shot needs chasm-app built with
-               --features demo-capture, as --control builds it).
+  --no-build   Use the binaries already built in the demo's target directory
+               (on macOS, <git-common-dir>/chasm-demo-target/{test,demo-app}/debug
+               or $CARGO_TARGET_DIR; on Linux, target/{test,demo-app}/debug;
+               shot needs chasm-app built with --features demo-capture, as
+               --control builds it).
   --binaries DIR
                Use the binaries in DIR rather than build any, and leave the
                leftover channels alone: such a demo touches nothing but its

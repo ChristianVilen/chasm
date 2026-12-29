@@ -257,6 +257,11 @@ check copying to or from other apps. Pages in the browser pane, and programs
 such as `pbcopy` run in a demo's terminal, still use the user's clipboard, so
 don't copy or paste with those.
 
+On macOS, local demo builds share `<git-common-dir>/chasm-demo-target` across
+worktrees (unless `CARGO_TARGET_DIR` is set) and hold one shared `flock` lock
+over building and staging so concurrent worktrees take turns without
+overwriting each other's binaries.
+
 ## Temporary checkouts
 
 The worker mirrors a checkout at its absolute path. For a merge preview or

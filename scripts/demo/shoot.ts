@@ -2,12 +2,12 @@
 // demos down.
 import { closeSync, mkdirSync, openSync, readFileSync, renameSync } from "node:fs";
 import { AGENT_SCENES } from "./agents/scenes";
-import { build } from "./build";
+import { build, lockBuild } from "./build";
 import { demoApp, linux } from "./env";
 import { control, isFile, isolation, load, physical, type Demo } from "./fixture";
 import { usage, type Options } from "./options";
 import { die, print, say, write } from "./output";
-import { output, run, sleep, start, type Job } from "./proc";
+import { output, releaseLock, run, sleep, start, type Job } from "./proc";
 import { scan } from "./privacy";
 import { agentScene, scene, SCENES, undoAgentScene, undoScene } from "./scenes";
 import { onExit } from "./signals";
@@ -109,7 +109,14 @@ export async function shoot(options: Options): Promise<void> {
   const names = chosen(options.scenes || stage.SCENES.join(" "), agents.map(({ name }) => name));
   mkdirSync(args[0]!, { recursive: true });
   const out = physical(args[0]!);
-  if (options.build) await build(["-p", "chasm-app", "--features", "demo-capture"]);
+  if (options.build) {
+    await lockBuild();
+    try {
+      await build(["-p", "chasm-app", "--features", "demo-capture"]);
+    } finally {
+      releaseLock();
+    }
+  }
   onExit(shootDown);
   // The showcase's scenes in one demo, then each story's in a demo of its
   // own.

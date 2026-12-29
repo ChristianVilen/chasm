@@ -7,6 +7,7 @@ const { symbols } = dlopen(process.platform === "darwin" ? "/usr/lib/libSystem.B
   dup: { args: [T.i32], returns: T.i32 },
   dup2: { args: [T.i32, T.i32], returns: T.i32 },
   execve: { args: [T.ptr, T.ptr, T.ptr], returns: T.i32 },
+  flock: { args: [T.i32, T.i32], returns: T.i32 },
   getrlimit: { args: [T.i32, T.ptr], returns: T.i32 },
   pipe: { args: [T.ptr], returns: T.i32 },
   setrlimit: { args: [T.i32, T.ptr], returns: T.i32 },
@@ -16,6 +17,8 @@ const { symbols } = dlopen(process.platform === "darwin" ? "/usr/lib/libSystem.B
 
 const SIG_DFL = 0n;
 const SIG_IGN = 1n;
+const LOCK_EX = 2;
+const LOCK_NB = 4;
 
 function cstring(text: string): Buffer {
   return Buffer.from(`${text}\0`);
@@ -72,4 +75,9 @@ export function execve(path: string, argv: string[], env: string[]): void {
   const args = vector(argv);
   const vars = vector(env);
   symbols.execve(ptr(cstring(path)), ptr(args.vector), ptr(vars.vector));
+}
+
+/** Acquires an exclusive non-blocking flock on `fd`. */
+export function tryLock(fd: number): boolean {
+  return symbols.flock(fd, LOCK_EX | LOCK_NB) === 0;
 }

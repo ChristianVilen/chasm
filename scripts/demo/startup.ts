@@ -7,7 +7,7 @@ import {
   writeFileSync,
 } from "node:fs";
 import { join } from "node:path";
-import { appBinDir, build, coreBinDir } from "./build";
+import { build, lockBuild, targetDirs } from "./build";
 import { CHASM_BINS, OWNER_FILE, reap, STAGE_MARK, teardown } from "./cleanup";
 import { chdir, demoApp, env, linux, root, self, uid } from "./env";
 import { dataRoot, home, isDirectory, isEmpty, isFile, isolation, linuxFixtureCommand, load, physical } from "./fixture";
@@ -40,8 +40,9 @@ function isExecutable(path: string): boolean {
  * demo_linux.py says. A clone where the file system can; replaced by a
  * rename, so a running copy is left alone. */
 async function stage(fixture: string, channel: string, { headless, binaries }: Options): Promise<void> {
-  const coreDir = binaries || coreBinDir;
-  const appDir = binaries || appBinDir;
+  const dirs = binaries ? undefined : await targetDirs();
+  const coreDir = binaries || dirs!.coreBin;
+  const appDir = binaries || dirs!.appBin;
   const bin = `${fixture}/bin`;
   const dir = linux ? `/var/tmp/chasm-${channel}` : bin;
   mkdirSync(bin, { recursive: true });
@@ -135,7 +136,7 @@ function temporaryLog(): { log: string; fd: number } {
  * caller (and on the worker, frees the rroute command slot), then prints
  * its output once the app is ready (with --headless, once it is set up)
  * and ends the script. */
-async function detach({ detach, control, given, state }: Options): Promise<never> {
+async function detach({ detach, control, given, state, binaries }: Options, lockHeld: boolean): Promise<never> {
   const kept = detach ? routedLog(state) : undefined;
   const mine = ["--detach", "--remote", "--local", "--foreground", "--no-build"];
   const args = [...given.filter((arg) => !mine.includes(arg)), "--local", "--foreground", "--no-build"];
@@ -143,7 +144,8 @@ async function detach({ detach, control, given, state }: Options): Promise<never
   if (!kept) onExit(() => rmSync(log, { force: true }));
   trap({ SIGINT: 130 });
   endOnQuit();
-  const job = start([demoApp, ...args], fd, { session: true });
+  const childEnv = lockHeld && !binaries ? { ...env, CHASM_DEMO_LOCK_HELD: "1" } : undefined;
+  const job = start([demoApp, ...args], fd, { session: true, unlocked: true, env: childEnv });
   closeSync(fd);
   let status = 0;
   try {
@@ -180,8 +182,9 @@ async function detach({ detach, control, given, state }: Options): Promise<never
 /** Claims a channel for the empty `fixture` on macOS. */
 async function claim(fixture: string, { scenario, state, binaries }: Options): Promise<void> {
   const channel = await channelOf(fixture);
+  const coreDir = binaries || (await targetDirs()).coreBin;
   // Checked before exporting it, so the cleanup leaves the other alone.
-  const status = await run([`${binaries || coreBinDir}/chasm`, "ctl", "status"], {
+  const status = await run([`${coreDir}/chasm`, "ctl", "status"], {
     env: { ...env, CHASM_CHANNEL: channel }, stdout: "null", stderr: "null",
   });
   if (status === 0) die(`channel ${channel} is in use`);
@@ -214,12 +217,18 @@ export async function up(options: Options): Promise<void> {
     await reap({ dryRun: false, leaving: "" }, fixture);
   }
 
+  // On macOS, hold one shared lock over build() and stage() together so two
+  // worktrees don't build at once or overwrite each other's binaries before
+  // they are staged.
+  const takeBuildLock = !linux && !options.binaries && !env.CHASM_DEMO_LOCK_HELD;
+  if (takeBuildLock) await lockBuild();
+
   if (options.build) {
     // Controlled, with offscreen shots (`shot`); otherwise as `just dev-app`
     // builds it.
     await build(headless ? undefined : ["-p", "chasm-app", ...(control ? ["--features", "demo-capture"] : [])]);
   }
-  if (options.detach || (!options.foreground && control && state)) await detach(options);
+  if (options.detach || (!options.foreground && control && state)) await detach(options, takeBuildLock);
 
   // Agents' records hold their environment.
   process.umask(0o077);
@@ -254,6 +263,7 @@ export async function up(options: Options): Promise<void> {
     die(`${fixture} is neither empty nor a finished demo fixture`);
   }
   await stage(fixture, env.CHASM_CHANNEL!, options);
+  if (takeBuildLock) releaseLock();
   mkdirSync(`${fixture}/home`, { recursive: true });
   mkdirSync(`${fixture}/tmp`, { recursive: true });
   if (linux) hostFonts(fixture);

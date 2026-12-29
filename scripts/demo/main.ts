@@ -21,10 +21,11 @@ async function main(): Promise<void> {
   const given = process.argv.slice(4);
   limitFiles(fileLimit);
   shellVars();
-  // A demo's binaries run from here, wherever Cargo is configured to build,
-  // and an inherited channel is never the demo's.
+  // On Linux a demo's binaries run from this checkout's target, and an
+  // inherited channel is never the demo's. On macOS, an explicit
+  // CARGO_TARGET_DIR is respected (see build.ts).
   if (given[0] !== "__inner") {
-    env.CARGO_TARGET_DIR = `${root}/target`;
+    if (linux) env.CARGO_TARGET_DIR = `${root}/target`;
     delete env.CHASM_CHANNEL;
     delete env.CHASM_SESSION;
   } else {

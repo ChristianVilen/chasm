@@ -4,9 +4,9 @@ import { accessSync, closeSync, constants, openSync, statSync, write as writeAsy
 import { constants as os } from "node:os";
 import { promisify } from "node:util";
 import { env, type Env } from "./env";
-import { execve, moveDescriptor, pipe, setSignal } from "./libc";
-import { exit, write } from "./output";
-import { foreground, ignored, untrap } from "./signals";
+import { execve, moveDescriptor, pipe, setSignal, tryLock } from "./libc";
+import { exit, say, write } from "./output";
+import { foreground, ignored, pause, untrap } from "./signals";
 
 export interface Options {
   /** Instead of this process's environment. */
@@ -37,6 +37,16 @@ let locked = false;
 export function holdLock(dir: string): void {
   moveDescriptor(openSync(dir, "r"), LOCK);
   locked = true;
+}
+
+/** Opens `dir` via `holdLock` and acquires an exclusive flock on descriptor 9,
+ * printing `waiting` once if another process holds it. Closing descriptor 9 or
+ * process exit (including SIGKILL) releases the lock. */
+export async function acquireLock(dir: string, waiting: string): Promise<void> {
+  holdLock(dir);
+  if (tryLock(LOCK)) return;
+  say(waiting);
+  while (!tryLock(LOCK)) await pause(100);
 }
 
 /** Takes over the lock that the process exec'd into this one held. */
@@ -249,9 +259,13 @@ export interface Job {
 /** Starts `argv` in the background, reading nothing and writing to `out`.
  * It ignores interrupts, or with `session` is out of their reach, in a
  * session of its own. */
-export function start(argv: string[], out: number, { session = false } = {}): Job {
+export function start(
+  argv: string[],
+  out: number,
+  { session = false, unlocked = false, env: vars }: { session?: boolean; unlocked?: boolean; env?: Env } = {},
+): Job {
   const command = session ? argv : ["/bin/sh", "-c", `trap '' INT QUIT; exec "$@"`, "sh", ...argv];
-  const child = spawn(command, { stdin: "null", stderr: out }, out, session);
+  const child = spawn(command, { stdin: "null", stderr: out, unlocked, env: vars }, out, session);
   if (typeof child === "number") exit(child);
   let end: Ended | undefined;
   void ended(child).then((result) => (end = result));
