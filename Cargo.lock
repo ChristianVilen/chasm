@@ -932,7 +932,7 @@ dependencies = [
 
 [[package]]
 name = "chasm"
-version = "0.1.13"
+version = "0.1.14"
 dependencies = [
  "anyhow",
  "chasm-build",
@@ -967,7 +967,7 @@ dependencies = [
 
 [[package]]
 name = "chasm-acp"
-version = "0.1.13"
+version = "0.1.14"
 dependencies = [
  "chasm-model",
  "serde_json",
@@ -975,7 +975,7 @@ dependencies = [
 
 [[package]]
 name = "chasm-agy"
-version = "0.1.13"
+version = "0.1.14"
 dependencies = [
  "chasm-acp",
  "chasm-fake",
@@ -986,7 +986,7 @@ dependencies = [
 
 [[package]]
 name = "chasm-app"
-version = "0.1.13"
+version = "0.1.14"
 dependencies = [
  "anyhow",
  "ashpd 0.13.13",
@@ -1057,7 +1057,7 @@ dependencies = [
 
 [[package]]
 name = "chasm-app-base"
-version = "0.1.13"
+version = "0.1.14"
 dependencies = [
  "anyhow",
  "chasm-config",
@@ -1079,7 +1079,7 @@ dependencies = [
 
 [[package]]
 name = "chasm-app-changes"
-version = "0.1.13"
+version = "0.1.14"
 dependencies = [
  "chasm-app-base",
  "chasm-app-chat",
@@ -1104,7 +1104,7 @@ dependencies = [
 
 [[package]]
 name = "chasm-app-chat"
-version = "0.1.13"
+version = "0.1.14"
 dependencies = [
  "async-channel",
  "chasm-app-base",
@@ -1140,7 +1140,7 @@ dependencies = [
 
 [[package]]
 name = "chasm-app-check-features"
-version = "0.1.13"
+version = "0.1.14"
 dependencies = [
  "aho-corasick",
  "ashpd 0.14.3",
@@ -1193,7 +1193,7 @@ dependencies = [
 
 [[package]]
 name = "chasm-app-state"
-version = "0.1.13"
+version = "0.1.14"
 dependencies = [
  "async-channel",
  "async-lock",
@@ -1227,7 +1227,7 @@ dependencies = [
 
 [[package]]
 name = "chasm-build"
-version = "0.1.13"
+version = "0.1.14"
 dependencies = [
  "embed-resource",
  "tempfile",
@@ -1235,7 +1235,7 @@ dependencies = [
 
 [[package]]
 name = "chasm-catalog"
-version = "0.1.13"
+version = "0.1.14"
 dependencies = [
  "chasm-config",
  "chasm-core",
@@ -1251,7 +1251,7 @@ dependencies = [
 
 [[package]]
 name = "chasm-check-features"
-version = "0.1.13"
+version = "0.1.14"
 dependencies = [
  "cc",
  "chasm-build",
@@ -1288,7 +1288,7 @@ dependencies = [
 
 [[package]]
 name = "chasm-claude"
-version = "0.1.13"
+version = "0.1.14"
 dependencies = [
  "chasm-fake",
  "chasm-model",
@@ -1299,7 +1299,7 @@ dependencies = [
 
 [[package]]
 name = "chasm-client"
-version = "0.1.13"
+version = "0.1.14"
 dependencies = [
  "chasm-build",
  "chasm-core",
@@ -1319,7 +1319,7 @@ dependencies = [
 
 [[package]]
 name = "chasm-codex"
-version = "0.1.13"
+version = "0.1.14"
 dependencies = [
  "chasm-fake",
  "chasm-model",
@@ -1329,7 +1329,7 @@ dependencies = [
 
 [[package]]
 name = "chasm-config"
-version = "0.1.13"
+version = "0.1.14"
 dependencies = [
  "chasm-core",
  "chasm-model",
@@ -1347,7 +1347,7 @@ dependencies = [
 
 [[package]]
 name = "chasm-core"
-version = "0.1.13"
+version = "0.1.14"
 dependencies = [
  "dunce",
  "libc",
@@ -1361,7 +1361,7 @@ dependencies = [
 
 [[package]]
 name = "chasm-daemon"
-version = "0.1.13"
+version = "0.1.14"
 dependencies = [
  "base64 0.22.1",
  "chasm-acp",
@@ -1410,7 +1410,7 @@ dependencies = [
 
 [[package]]
 name = "chasm-device-build"
-version = "0.1.13"
+version = "0.1.14"
 dependencies = [
  "libc",
  "serde",
@@ -1420,7 +1420,7 @@ dependencies = [
 
 [[package]]
 name = "chasm-device-capture"
-version = "0.1.13"
+version = "0.1.14"
 dependencies = [
  "block2 0.6.2",
  "chasm-device-simulator",
@@ -1444,7 +1444,7 @@ dependencies = [
 
 [[package]]
 name = "chasm-device-input"
-version = "0.1.13"
+version = "0.1.14"
 dependencies = [
  "block2 0.6.2",
  "chasm-device-capture",
@@ -1460,7 +1460,7 @@ dependencies = [
 
 [[package]]
 name = "chasm-device-probe"
-version = "0.1.13"
+version = "0.1.14"
 dependencies = [
  "base64 0.22.1",
  "chasm-device-protocol",
@@ -1475,7 +1475,7 @@ dependencies = [
 
 [[package]]
 name = "chasm-device-protocol"
-version = "0.1.13"
+version = "0.1.14"
 dependencies = [
  "chasm-core",
  "chasm-run",
@@ -1488,7 +1488,7 @@ dependencies = [
 
 [[package]]
 name = "chasm-device-shim"
-version = "0.1.13"
+version = "0.1.14"
 dependencies = [
  "chasm-build",
  "chasm-core",
@@ -1507,7 +1507,7 @@ dependencies = [
 
 [[package]]
 name = "chasm-device-simulator"
-version = "0.1.13"
+version = "0.1.14"
 dependencies = [
  "libc",
  "objc2 0.6.5",
@@ -1517,7 +1517,7 @@ dependencies = [
 
 [[package]]
 name = "chasm-docs"
-version = "0.1.13"
+version = "0.1.14"
 dependencies = [
  "serde",
  "serde_yaml_ng",
@@ -1525,7 +1525,7 @@ dependencies = [
 
 [[package]]
 name = "chasm-doctor"
-version = "0.1.13"
+version = "0.1.14"
 dependencies = [
  "chasm-build",
  "chasm-client",
@@ -1540,7 +1540,7 @@ dependencies = [
 
 [[package]]
 name = "chasm-editor"
-version = "0.1.13"
+version = "0.1.14"
 dependencies = [
  "gpui",
  "unicode-segmentation",
@@ -1548,7 +1548,7 @@ dependencies = [
 
 [[package]]
 name = "chasm-fake"
-version = "0.1.13"
+version = "0.1.14"
 dependencies = [
  "chasm-acp",
  "chasm-claude",
@@ -1562,7 +1562,7 @@ dependencies = [
 
 [[package]]
 name = "chasm-history"
-version = "0.1.13"
+version = "0.1.14"
 dependencies = [
  "chasm-agy",
  "chasm-claude",
@@ -1583,7 +1583,7 @@ dependencies = [
 
 [[package]]
 name = "chasm-markup"
-version = "0.1.13"
+version = "0.1.14"
 dependencies = [
  "comrak",
  "insta",
@@ -1593,7 +1593,7 @@ dependencies = [
 
 [[package]]
 name = "chasm-markup-view"
-version = "0.1.13"
+version = "0.1.14"
 dependencies = [
  "chasm-markup",
  "chasm-ui",
@@ -1602,7 +1602,7 @@ dependencies = [
 
 [[package]]
 name = "chasm-model"
-version = "0.1.13"
+version = "0.1.14"
 dependencies = [
  "base64 0.22.1",
  "proptest",
@@ -1614,7 +1614,7 @@ dependencies = [
 
 [[package]]
 name = "chasm-opencode"
-version = "0.1.13"
+version = "0.1.14"
 dependencies = [
  "chasm-acp",
  "chasm-model",
@@ -1623,7 +1623,7 @@ dependencies = [
 
 [[package]]
 name = "chasm-pi"
-version = "0.1.13"
+version = "0.1.14"
 dependencies = [
  "chasm-fake",
  "chasm-model",
@@ -1632,7 +1632,7 @@ dependencies = [
 
 [[package]]
 name = "chasm-protocol"
-version = "0.1.13"
+version = "0.1.14"
 dependencies = [
  "chasm-model",
  "chasm-shim-protocol",
@@ -1647,7 +1647,7 @@ dependencies = [
 
 [[package]]
 name = "chasm-release"
-version = "0.1.13"
+version = "0.1.14"
 dependencies = [
  "chasm-protocol",
  "chasm-update",
@@ -1659,7 +1659,7 @@ dependencies = [
 
 [[package]]
 name = "chasm-run"
-version = "0.1.13"
+version = "0.1.14"
 dependencies = [
  "chasm-core",
  "chasm-shim-protocol",
@@ -1674,7 +1674,7 @@ dependencies = [
 
 [[package]]
 name = "chasm-shim"
-version = "0.1.13"
+version = "0.1.14"
 dependencies = [
  "alacritty_terminal",
  "chasm-build",
@@ -1694,7 +1694,7 @@ dependencies = [
 
 [[package]]
 name = "chasm-shim-protocol"
-version = "0.1.13"
+version = "0.1.14"
 dependencies = [
  "chasm-core",
  "ciborium",
@@ -1706,7 +1706,7 @@ dependencies = [
 
 [[package]]
 name = "chasm-terminal-view"
-version = "0.1.13"
+version = "0.1.14"
 dependencies = [
  "async-channel",
  "chasm-client",
@@ -1732,7 +1732,7 @@ dependencies = [
 
 [[package]]
 name = "chasm-ui"
-version = "0.1.13"
+version = "0.1.14"
 dependencies = [
  "async-channel",
  "async-io",
@@ -1757,7 +1757,7 @@ dependencies = [
 
 [[package]]
 name = "chasm-update"
-version = "0.1.13"
+version = "0.1.14"
 dependencies = [
  "chasm-build",
  "chasm-core",
@@ -1778,7 +1778,7 @@ dependencies = [
 
 [[package]]
 name = "chasm-url-router"
-version = "0.1.13"
+version = "0.1.14"
 dependencies = [
  "http-body-util",
  "hyper",
@@ -1792,7 +1792,7 @@ dependencies = [
 
 [[package]]
 name = "chasm-worktree"
-version = "0.1.13"
+version = "0.1.14"
 dependencies = [
  "chasm-catalog",
  "chasm-config",

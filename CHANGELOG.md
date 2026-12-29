@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## v0.1.14 (2026-12-30)
+
 - New: [Comment on text selected](https://chasm.build/browser-preview/#annotate-a-page) in the browser preview: highlight text and click Comment, or press Annotate, to quote it in a note to the agent alongside any area annotations.
 - New: With nothing open, the window lists your latest past agent sessions to continue and the repositories they ran in.
 - New: [Check and land queued branches together](https://chasm.build/worktrees/#serialized-rebase-and-merge) as a merge train with `worktree.batch_merge: true` in `.chasm.yaml` or `config.yaml`; if a check fails, Chasm finds the branch at fault and lands the rest.
