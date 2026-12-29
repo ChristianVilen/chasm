@@ -453,7 +453,8 @@ impl State {
                 _ => None,
             });
         }
-        let running = matches!(self.live.turn, TurnState::Running { .. });
+        let running = matches!(self.live.turn, TurnState::Running { .. })
+            && !self.live.turn.is_idle_compacting();
         todos::clock(&mut self.live.todos, running, ev.at_ms);
         // A turn's clock runs while no request waits on the user in the
         // agent's way.
@@ -498,6 +499,18 @@ impl State {
             }
             CanonicalEvent::TurnStarted { turn, cause } => {
                 if turn.run == run && self.live.last_turn.is_none_or(|last| turn > last) {
+                    if cause.is_idle_compact() {
+                        // A quiet idle compaction runs without overwriting the
+                        // user's last turn, work time, error or attention state.
+                        self.live.turn = TurnState::Running {
+                            turn,
+                            cause,
+                            since_ms: ev.at_ms,
+                            work: WorkClock::start(ev.at_ms),
+                        };
+                        self.live.native_turn = None;
+                        return out;
+                    }
                     if !matches!(cause, crate::TurnCause::Steer { .. }) {
                         self.settle_retry(&mut out);
                         self.sent_back.clear();
@@ -775,7 +788,11 @@ impl State {
             CanonicalEvent::SubagentReported { task, text, stats } => {
                 self.subagent_reported(&task, Reported { text, stats }, &mut out);
             }
-            CanonicalEvent::Usage { usage } => self.live.usage = Some(usage),
+            CanonicalEvent::Usage { usage } => {
+                if !self.live.turn.is_idle_compacting() {
+                    self.live.usage = Some(usage);
+                }
+            }
             CanonicalEvent::Todos { op } => todos::apply(&mut self.live.todos, op, ev.at_ms),
             CanonicalEvent::Context {
                 model,
@@ -894,31 +911,35 @@ impl State {
                 let context = self.live.context.get_or_insert_default();
                 context.tokens = post_tokens;
                 context.system = None;
+                let idle = self.compaction_is_idle();
                 let notice = Notice::Compacted {
                     pre_tokens,
                     post_tokens,
+                    idle,
                 };
                 self.end_compaction(ev, notice, &mut out);
             }
             CanonicalEvent::Compacting {} => {
                 let id = ItemId::at(AtKind::Notice, &ev.pos);
                 if !self.is_known(&id) && self.compaction().is_none() {
+                    let idle = self.live.turn.is_idle_compacting();
                     let item = Item {
                         id,
                         scope: ScopeId::Main {},
                         parent: None,
-                        turn: self.current_turn(),
+                        turn: (!idle).then(|| self.current_turn()).flatten(),
                         status: ItemStatus::Streaming,
                         at_ms: ev.at_ms,
                         body: ItemBody::Notice {
-                            notice: Notice::Compacting {},
+                            notice: Notice::Compacting { idle },
                         },
                     };
                     self.open_item(item, &mut out);
                 }
             }
             CanonicalEvent::CompactFailed { message } => {
-                self.end_compaction(ev, Notice::CompactFailed { message }, &mut out);
+                let idle = self.compaction_is_idle();
+                self.end_compaction(ev, Notice::CompactFailed { message, idle }, &mut out);
             }
             CanonicalEvent::ContextReset { cause } => {
                 // The new conversation's size is unknown until it is
@@ -962,7 +983,9 @@ impl State {
                 self.live.handshake = Some(crate::RunHandshake { run, stage });
             }
             CanonicalEvent::RunEnded { outcome } => {
-                let cut_turn = self.current_turn();
+                let cut_turn = self
+                    .current_turn()
+                    .filter(|_| !self.live.turn.is_idle_compacting());
                 let cut_tasks = self
                     .live
                     .tasks
@@ -1228,6 +1251,16 @@ impl State {
         outcome: TurnOutcome,
         out: &mut Vec<ItemChange>,
     ) {
+        if matches!(
+            self.live.turn,
+            TurnState::Running { turn: t, cause: crate::TurnCause::Compact { idle: true }, .. }
+                if t == turn
+        ) {
+            self.interrupt_streaming(ev.at_ms, |item| item.scope == (ScopeId::Main {}), out);
+            self.live.turn = TurnState::Idle {};
+            self.live.native_turn = None;
+            return;
+        }
         // Only the running turn, or one a steer superseded, can end.
         let Some(current) = self.current_turn() else {
             return;
@@ -1677,6 +1710,7 @@ impl State {
         }
         if let Some(at_ms) = at_ms
             && matches!(self.live.turn, TurnState::Running { .. })
+            && !self.live.turn.is_idle_compacting()
         {
             self.live.last_worked_ms = self.worked_ms(at_ms);
         }
@@ -1734,10 +1768,23 @@ impl State {
             matches!(
                 o.item.body,
                 ItemBody::Notice {
-                    notice: Notice::Compacting {}
+                    notice: Notice::Compacting { .. }
                 }
             )
         })
+    }
+
+    /// Whether the compaction ending now was started by Chasm while idle.
+    fn compaction_is_idle(&self) -> bool {
+        self.live.turn.is_idle_compacting()
+            || self.compaction().is_some_and(|ix| {
+                matches!(
+                    self.open[ix].item.body,
+                    ItemBody::Notice {
+                        notice: Notice::Compacting { idle: true }
+                    }
+                )
+            })
     }
 
     /// Ends the compaction under way as `notice`, in its place; one that
@@ -1750,7 +1797,12 @@ impl State {
                 item.status = ItemStatus::Complete;
                 self.close(ix, out);
             }
-            None => self.notice(ev, notice, self.current_turn(), out),
+            None => {
+                let turn = (!self.live.turn.is_idle_compacting())
+                    .then(|| self.current_turn())
+                    .flatten();
+                self.notice(ev, notice, turn, out);
+            }
         }
     }
 

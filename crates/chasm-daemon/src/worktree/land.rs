@@ -940,6 +940,7 @@ pub(super) fn merge(
     refresh(shared, &catalog.project.root);
     if merged.is_ok() {
         crate::automation::tree::merged(shared, &found.path);
+        shared.idle_compacts.note(&found.path, now_ms());
     }
     match merged {
         Ok(merged) => ActResult::Done {

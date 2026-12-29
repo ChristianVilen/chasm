@@ -318,6 +318,8 @@ pub(crate) fn spawn(shared: Weak<Shared>, rx: Receiver<()>) {
                         .inspect_err(|e| eprintln!("chasmd: cannot look at watches: {e}")),
                     crate::automation::clock::pass(&shared, now)
                         .inspect_err(|e| eprintln!("chasmd: cannot look at automations: {e}")),
+                    crate::idle_compact::pass(&shared, now)
+                        .inspect_err(|e| eprintln!("chasmd: cannot look at idle compactions: {e}")),
                 ]);
                 if let Some(settling) = settling {
                     wait = wait.min(settling);

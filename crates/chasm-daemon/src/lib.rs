@@ -70,6 +70,7 @@ mod history_delete;
 mod history_owners;
 mod history_watch;
 mod idle;
+pub mod idle_compact;
 pub mod idle_stop;
 mod images;
 pub(crate) mod import;
@@ -293,6 +294,8 @@ pub struct Shared {
     pub(crate) awake: power::Assertion,
     /// When the idle sweep first saw runs waiting.
     pub(crate) idle_seen: idle_stop::Seen,
+    /// Recently merged worktree paths, for skipping idle compaction.
+    pub(crate) idle_compacts: idle_compact::Merged,
     pub(crate) purging: automation::Purging,
     pub(crate) trees: automation::tree::Trees,
     /// When the next session may be continued after a rate limit.
@@ -533,6 +536,7 @@ impl Daemon {
             lease: OnceLock::new(),
             awake: power::Assertion::default(),
             idle_seen: idle_stop::Seen::default(),
+            idle_compacts: idle_compact::Merged::default(),
             purging: automation::Purging::default(),
             trees: automation::tree::Trees::default(),
             scheduling: scheduler::Busy::default(),

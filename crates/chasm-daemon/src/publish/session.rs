@@ -1508,6 +1508,7 @@ fn outbox_rows(db: &Connection, session: &str) -> rusqlite::Result<Vec<OutboxRow
          CASE WHEN p.intent_id IS NULL THEN o.payload END, o.action_id, p.text, p.attachments \
          FROM outbox o LEFT JOIN prompts p ON p.intent_id = o.intent_id \
          WHERE o.session_id = ?1 AND o.retired_by IS NULL AND o.status <> 'written' \
+         AND o.intent_id NOT GLOB 'compact:*:idle' \
          ORDER BY o.seq",
     )?;
     stmt.query_map([session], |r| {

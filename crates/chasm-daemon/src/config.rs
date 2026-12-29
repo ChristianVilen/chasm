@@ -517,6 +517,8 @@ fn publish(shared: &Arc<Shared>, changed: Change) -> bool {
     shared.devices.configure(devices);
     // A profile or root added may own what had none.
     shared.profiles_changed();
+    // `agents.idle_compact` may have turned on.
+    shared.wake_schedule();
     true
 }
 

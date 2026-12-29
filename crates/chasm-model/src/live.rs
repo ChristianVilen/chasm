@@ -643,6 +643,13 @@ pub enum TurnState {
     },
 }
 
+impl TurnState {
+    /// Whether a quiet idle compaction started by Chasm is running.
+    pub fn is_idle_compacting(&self) -> bool {
+        matches!(self, Self::Running { cause, .. } if cause.is_idle_compact())
+    }
+}
+
 /// A running turn's work time: wall time since it started, less the
 /// stretches it spent waiting on the user's answer to a request.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]

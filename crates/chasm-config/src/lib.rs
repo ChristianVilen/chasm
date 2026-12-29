@@ -500,6 +500,12 @@ pub struct Agents {
     /// a new process. An agent with background tasks, an open request or
     /// a prompt on its way is left running. Default `1h`.
     pub idle_stop: Option<Duration>,
+    /// `agents.idle_compact`: compact a running Claude chat whose context is
+    /// over 200,000 tokens after about 55 minutes idle, once, while its 1-hour
+    /// prompt cache is still warm. Skips archived chats, chats with a composer
+    /// draft, chats with a wake-up due before the cache expires, finished
+    /// merged workers, and 5-minute API-key caches. Default `false`.
+    pub idle_compact: bool,
     /// `agents.auto_continue`: once a rate limit whose reset time the
     /// agent gave ends the session's latest turn, chasmd sends it a short
     /// prompt to continue once the limit resets, unless the user sent it
@@ -584,6 +590,7 @@ impl Default for Agents {
             hide_older_codex_models: false,
             hide_older_claude_models: false,
             idle_stop: Some(Duration::from_secs(3600)),
+            idle_compact: false,
             auto_continue: true,
             direnv: true,
             default_harness: None,
@@ -1633,6 +1640,15 @@ const KEYS: &[Key] = &[
                     .map_or_else(|| "off".to_owned(), format_duration),
             )
         },
+        default: "",
+    },
+    Key {
+        path: "agents.idle_compact",
+        set: |c, n, _| {
+            c.agents.idle_compact = boolean(n)?;
+            Ok(())
+        },
+        get: |c| Some(c.agents.idle_compact.to_string()),
         default: "",
     },
     Key {

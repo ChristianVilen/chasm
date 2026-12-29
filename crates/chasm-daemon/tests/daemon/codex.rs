@@ -1000,7 +1000,7 @@ fn codex_compact_runs_on_an_idle_thread_and_recovers_from_refusal() {
                 ItemBody::Notice { notice }
                     if matches!(
                         notice,
-                        Notice::Compacting {}
+                        Notice::Compacting { .. }
                             | Notice::Compacted { .. }
                             | Notice::CompactFailed { .. }
                     ) =>
@@ -1011,7 +1011,9 @@ fn codex_compact_runs_on_an_idle_thread_and_recovers_from_refusal() {
             })
             .collect::<Vec<_>>()
     };
-    wait_until("manual compaction", || notices() == [Notice::Compacting {}]);
+    wait_until("manual compaction", || {
+        notices() == [Notice::Compacting { idle: false }]
+    });
     assert!(matches!(
         app.act(compact()),
         ActResult::Rejected {
@@ -1027,10 +1029,12 @@ fn codex_compact_runs_on_an_idle_thread_and_recovers_from_refusal() {
         [
             Notice::Compacted {
                 pre_tokens: None,
-                post_tokens: None
+                post_tokens: None,
+                idle: false,
             },
             Notice::CompactFailed {
-                message: Some("unsupported".into())
+                message: Some("unsupported".into()),
+                idle: false,
             }
         ]
     );
@@ -1122,6 +1126,7 @@ fn compacting_a_codex_that_exited_resumes_its_thread_first() {
         [Notice::Compacted {
             pre_tokens: None,
             post_tokens: None,
+            idle: false,
         }]
     );
     // Only the first prompt is the user's.
@@ -1171,7 +1176,7 @@ fn a_prompt_sent_during_a_manual_compaction_waits_for_it() {
         matches!(
             live.live_state(&id).turn,
             TurnState::Running {
-                cause: chasm_model::TurnCause::Compact {},
+                cause: chasm_model::TurnCause::Compact { idle: false },
                 ..
             }
         )

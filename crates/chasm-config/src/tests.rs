@@ -121,7 +121,7 @@ fn every_key_is_read() {
          status_bar:\n  usage: {{ style: stacked }}\n\
          notifications: {{ banners: needs_you }}\n\
          updates: {{ check: false }}\n\
-         agents:\n  idle_stop: off\n  auto_continue: false\n  default_harness: opencode\n\
+         agents:\n  idle_stop: off\n  idle_compact: true\n  auto_continue: false\n  default_harness: opencode\n\
          power: {{ keep_awake: off }}\n\
          sidebar:\n  outside_processes: all\n  hide_project_chevrons: true\n  compact_worktrees: true\n  sort: activity\n\
          changes:\n  commit_prompt: |\n    Commit it.\n    Don't push.\n  review_prompt: |\n    Fix them.\n    Reply to each.\n\
@@ -188,6 +188,8 @@ fn every_key_is_read() {
         Config::default().agents.idle_stop,
         Some(Duration::from_secs(3600))
     );
+    assert!(c.agents.idle_compact);
+    assert!(!Config::default().agents.idle_compact);
     assert!(!c.agents.auto_continue);
     assert!(Config::default().agents.auto_continue);
     assert_eq!(c.agents.default_harness, Some(Harness::OpenCode));

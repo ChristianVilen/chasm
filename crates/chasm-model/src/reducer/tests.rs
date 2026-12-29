@@ -663,6 +663,7 @@ fn a_compaction_is_one_notice_from_its_start_to_its_end() {
         [Notice::Compacted {
             pre_tokens: Some(150_000),
             post_tokens: Some(12_000),
+            idle: false,
         }]
     );
     // A failure replaces the one under way the same way.
@@ -674,6 +675,7 @@ fn a_compaction_is_one_notice_from_its_start_to_its_end() {
         notices(&f.view)[1],
         Notice::CompactFailed {
             message: Some("Not enough messages to compact.".into()),
+            idle: false,
         }
     );
     assert_eq!(
@@ -2038,4 +2040,95 @@ fn a_flagged_call_the_agent_withdraws_or_dies_with_is_not_left_behind() {
             ..
         }
     ));
+}
+
+#[test]
+fn idle_compaction_leaves_turn_activity_and_error_state_untouched() {
+    let mut f = Fold::new();
+    f.ev(run_started(1));
+    f.ev(turn_started(1, 1, prompt()));
+    f.ev(CanonicalEvent::Context {
+        model: Some("claude-opus-5-5".into()),
+        tokens: Some(250_000),
+        window: Some(1_000_000),
+    });
+    f.ev(CanonicalEvent::Usage {
+        usage: crate::UsageSnapshot {
+            input_tokens: 10,
+            output_tokens: 20,
+            cache_read_tokens: 200_000,
+            cache_creation_tokens: 50_000,
+            context_window: Some(1_000_000),
+            cost_usd: Some(0.5),
+        },
+    });
+    f.ev(turn_ended(1, 1, TurnOutcome::Completed {}));
+
+    let before_turn = f.live().last_turn;
+    let before_end = f.live().last_turn_end.clone();
+    let before_worked = f.live().last_worked_ms;
+    let before_usage = f.live().usage.clone();
+
+    // Idle compaction starts and finishes cleanly.
+    f.ev(turn_started(1, 2, TurnCause::Compact { idle: true }));
+    assert!(f.live().turn.is_idle_compacting());
+    f.ev(CanonicalEvent::Compacting {});
+    assert_eq!(f.live().last_turn, before_turn);
+    assert_eq!(f.live().last_turn_end, before_end);
+    assert_eq!(f.live().last_worked_ms, before_worked);
+    f.ev(CanonicalEvent::Compacted {
+        pre_tokens: Some(250_000),
+        post_tokens: Some(18_000),
+    });
+    f.ev(turn_ended(1, 2, TurnOutcome::Completed {}));
+
+    assert_eq!(f.live().turn, TurnState::Idle {});
+    assert_eq!(f.live().last_turn, before_turn);
+    assert_eq!(f.live().last_turn_end, before_end);
+    assert_eq!(f.live().last_worked_ms, before_worked);
+    assert_eq!(f.live().usage, before_usage);
+    assert_eq!(f.live().last_turn_error, None);
+    assert_eq!(
+        f.live().context.as_ref().and_then(|c| c.tokens),
+        Some(18_000)
+    );
+    assert!(f.view.0.values().any(|(_, item)| matches!(
+        &item.body,
+        ItemBody::Notice {
+            notice: Notice::Compacted {
+                pre_tokens: Some(250_000),
+                post_tokens: Some(18_000),
+                idle: true,
+            },
+            ..
+        }
+    )));
+
+    // A failed idle compaction neither sets `last_turn_error` nor records a turn.
+    f.ev(turn_started(1, 3, TurnCause::Compact { idle: true }));
+    f.ev(CanonicalEvent::Compacting {});
+    f.ev(CanonicalEvent::CompactFailed {
+        message: Some("too short".into()),
+    });
+    f.ev(turn_ended(
+        1,
+        3,
+        TurnOutcome::Error {
+            message: "too short".into(),
+        },
+    ));
+    assert_eq!(f.live().turn, TurnState::Idle {});
+    assert_eq!(f.live().last_turn, before_turn);
+    assert_eq!(f.live().last_turn_end, before_end);
+    assert_eq!(f.live().last_turn_error, None);
+
+    // Run dying mid-idle-compaction does not mark a cut turn or advance `last_worked_ms`.
+    f.ev(turn_started(1, 4, TurnCause::Compact { idle: true }));
+    f.ev(CanonicalEvent::Compacting {});
+    f.ev(run_ended());
+    assert!(matches!(
+        f.live().run,
+        RunState::Ended { cut_turn: None, .. }
+    ));
+    assert_eq!(f.live().last_worked_ms, before_worked);
 }

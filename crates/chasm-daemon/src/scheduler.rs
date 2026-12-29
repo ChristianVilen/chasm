@@ -438,7 +438,8 @@ pub(crate) fn in_flight(
     }
     let prefix = IntentId::compact_prefix(session, run, &key);
     db.query_row(
-        "SELECT EXISTS(SELECT 1 FROM outbox WHERE intent_id GLOB ?1 AND status IN ('pending','written'))",
+        "SELECT EXISTS(SELECT 1 FROM outbox WHERE intent_id GLOB ?1 \
+         AND status IN ('pending','written') AND retired_by IS NULL)",
         [format!("{prefix}*")],
         |r| r.get(0),
     )
@@ -769,10 +770,10 @@ fn next_turn(shared: &Shared, session: &str, run: &str) -> Result<Option<Turn>, 
         return Ok(None);
     }
     let (steer_only, wait_turn) = match live.turn {
-        // Codex refuses a steer into a manual compaction: prompts wait
-        // for it to end.
+        // Codex refuses a steer into a manual compaction, and idle compaction
+        // finishes before any queued prompt runs.
         TurnState::Running {
-            cause: chasm_model::TurnCause::Compact {},
+            cause: chasm_model::TurnCause::Compact { .. },
             ..
         } => return Ok(None),
         TurnState::Running { .. } => (true, None),

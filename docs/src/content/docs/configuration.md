@@ -171,6 +171,7 @@ agents:
     codex: bypassPermissions
     opencode: default        # default (Build) or plan
   idle_stop: 1h              # stop idle agent processes to free memory (or off)
+  idle_compact: false        # compact running Claude chats over 200k tokens after ~55m idle, while their 1h prompt cache is warm
   auto_continue: true        # continue turns a usage limit stopped once it resets, even if the agent exited
   direnv: true               # load allowed .envrc files when starting agents
   hide_older_models:

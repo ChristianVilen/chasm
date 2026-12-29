@@ -386,7 +386,7 @@ impl CodexMapper {
             }
             "turn/start" => self.prompt(msg, false, at_ms, out),
             "thread/compact/start" => {
-                let turn = self.start_turn(TurnCause::Compact {}, out);
+                let turn = self.start_turn(TurnCause::Compact { idle: false }, out);
                 self.compacting = true;
                 out.push(CanonicalEvent::Compacting {});
                 Call::Compact { turn }

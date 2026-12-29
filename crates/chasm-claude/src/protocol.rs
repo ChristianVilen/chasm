@@ -18,6 +18,47 @@ fn line(value: Value) -> String {
     String::from_utf8(chasm_model::ndjson_line(&value)).expect("valid UTF-8 JSON")
 }
 
+/// The UUID prefix for `/compact` prompts Chasm sends while a chat is idle:
+/// zeroed top 16 bits never collide with a ULID timestamp (`ActionId::user_uuid`),
+/// and version/variant bits produce a valid RFC 4122 v4 UUID.
+const IDLE_COMPACT_UUID_PREFIX: &str = "0000c049-ac70-4";
+
+/// Deterministic valid RFC 4122 v4 UUID for an idle-compaction `/compact`
+/// write derived from its outbox `req_id`.
+pub fn idle_compact_uuid(req_id: u128) -> String {
+    let mut b = req_id.to_be_bytes();
+    b[0..6].copy_from_slice(&[0x00, 0x00, 0xc0, 0x49, 0xac, 0x70]);
+    b[6] = (b[6] & 0x0f) | 0x40;
+    b[8] = (b[8] & 0x3f) | 0x80;
+    format!(
+        "{:02x}{:02x}{:02x}{:02x}-{:02x}{:02x}-{:02x}{:02x}-{:02x}{:02x}-{:02x}{:02x}{:02x}{:02x}{:02x}{:02x}",
+        b[0],
+        b[1],
+        b[2],
+        b[3],
+        b[4],
+        b[5],
+        b[6],
+        b[7],
+        b[8],
+        b[9],
+        b[10],
+        b[11],
+        b[12],
+        b[13],
+        b[14],
+        b[15]
+    )
+}
+
+/// Whether `uuid` was produced by [`idle_compact_uuid`].
+pub fn is_idle_compact_uuid(uuid: &str) -> bool {
+    uuid.len() == 36
+        && uuid.starts_with(IDLE_COMPACT_UUID_PREFIX)
+        && uuid.as_bytes()[18] == b'-'
+        && uuid.as_bytes()[23] == b'-'
+}
+
 /// A user message. Text alone is sent as a string. claude keeps `uuid`: it
 /// comes back on the `--replay-user-messages` echo and names the message's
 /// line in the session JSONL, and a uuid claude has seen is not run again.

@@ -800,6 +800,7 @@ impl Adapter for Claude {
                     &Notice::Compacted {
                         pre_tokens: meta.as_ref().and_then(|m| m.pre_tokens),
                         post_tokens: meta.as_ref().and_then(|m| m.post_tokens),
+                        idle: false,
                     },
                 );
             }

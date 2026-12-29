@@ -384,8 +384,19 @@ pub enum TurnCause {
     Resume {},
     /// A background task finished and woke the agent.
     Task { task: TaskId },
-    /// A manual compaction, which takes no prompt until it ends.
-    Compact {},
+    /// A compaction turn, which takes no prompt until it ends. `idle` is true
+    /// when Chasm triggered it while the chat was idle so it stays quiet.
+    Compact {
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        idle: bool,
+    },
+}
+
+impl TurnCause {
+    /// Whether this turn is an idle compaction started by Chasm.
+    pub fn is_idle_compact(&self) -> bool {
+        matches!(self, Self::Compact { idle: true })
+    }
 }
 
 /// A change to the agent's task list.

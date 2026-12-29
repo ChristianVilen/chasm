@@ -77,7 +77,11 @@ impl HarnessDriver for Claude {
         }
         argv.extend([
             "--settings".to_owned(),
-            allow_settings(&plugins.texts_dir(), launch.allow_rules),
+            allow_settings(
+                &plugins.texts_dir(),
+                launch.allow_rules,
+                launch.disable_idle_compact,
+            ),
         ]);
         Ok(argv)
     }
@@ -174,6 +178,24 @@ impl HarnessDriver for Claude {
             intent,
             json!({"subtype": "get_context_usage", "detail": "summary"}),
         ))
+    }
+
+    fn idle_compact_window(
+        &self,
+        last_turn_end_ms: i64,
+        context_tokens: u64,
+        cache: Option<chasm_model::PromptCache>,
+    ) -> Option<super::IdleCompactWindow> {
+        idle_compact_window(last_turn_end_ms, context_tokens, cache)
+    }
+
+    fn idle_compact(&self, intent: &str) -> Option<Vec<u8>> {
+        let uuid = chasm_claude::protocol::idle_compact_uuid(outbox::req_id(intent));
+        Some(user_message(&[PromptContent::Text("/compact".into())], Some(&uuid)).into_bytes())
+    }
+
+    fn idle_compact_matches(&self, req_id: u128, uuid: &str) -> bool {
+        chasm_claude::protocol::idle_compact_uuid(req_id) == uuid
     }
 
     /// Claude's `initialize` answers with its commands and agents; it
@@ -755,7 +777,11 @@ fn session_rules(rules: &[chasm_model::PermissionRule]) -> Value {
 /// rule covers Claude's file tools and the shell commands it knows to only
 /// read, such as `grep`; naming the directory as an additional one covers
 /// only the tools.
-fn allow_settings(texts: &Path, rules: &[chasm_model::PermissionRule]) -> String {
+fn allow_settings(
+    texts: &Path,
+    rules: &[chasm_model::PermissionRule],
+    disable_idle_compact: bool,
+) -> String {
     // A rule's path is absolute after two slashes, and names a Windows
     // drive as a directory.
     let mut path = texts.display().to_string();
@@ -770,7 +796,70 @@ fn allow_settings(texts: &Path, rules: &[chasm_model::PermissionRule]) -> String
         .chain(rules)
         .map(rule_string)
         .collect();
-    json!({"permissions": {"allow": allow}}).to_string()
+    let mut settings = json!({"permissions": {"allow": allow}});
+    if disable_idle_compact {
+        settings["idleCompaction"] = json!(false);
+    }
+    settings.to_string()
+}
+
+/// Minimum context size (tokens) for idle compaction of a Claude chat.
+pub(crate) const IDLE_COMPACT_MIN_TOKENS: u64 = 200_000;
+/// Prompt cache lifetime for subscription Claude chats (1 hour).
+pub(crate) const CACHE_1H_MS: i64 = 60 * 60 * 1_000;
+/// Idle duration before compacting a warm 1-hour Claude cache (55 minutes).
+const IDLE_COMPACT_AFTER_MS: i64 = 55 * 60 * 1_000;
+/// Safety margin before the 1-hour cache expiry so compaction still hits cache.
+const IDLE_COMPACT_MARGIN_MS: i64 = 60 * 1_000;
+
+fn test_u64_env(var: &str) -> Option<u64> {
+    if !cfg!(debug_assertions) {
+        return None;
+    }
+    std::env::var(var)
+        .ok()
+        .and_then(|v| v.parse::<u64>().ok())
+        .filter(|&n| n > 0)
+}
+
+/// Computes the idle-compaction window for a Claude run.
+///
+/// Only runs whose latest main-scope request created a 1-hour cache
+/// (`ephemeral_1h_input_tokens > 0`) are eligible; 5-minute API-key caches
+/// and requests without a reported TTL are skipped.
+pub(crate) fn idle_compact_window(
+    last_turn_end_ms: i64,
+    context_tokens: u64,
+    cache: Option<chasm_model::PromptCache>,
+) -> Option<super::IdleCompactWindow> {
+    let min_tokens =
+        test_u64_env("CHASM_TEST_IDLE_COMPACT_MIN_TOKENS").unwrap_or(IDLE_COMPACT_MIN_TOKENS);
+    if context_tokens <= min_tokens {
+        return None;
+    }
+    let cache = cache?;
+    // Skip 5-minute API-key caches and unknown TTLs.
+    if cache.ttl_ms? < CACHE_1H_MS {
+        return None;
+    }
+    let ttl_ms = test_u64_env("CHASM_TEST_IDLE_COMPACT_TTL_MS")
+        .and_then(|n| i64::try_from(n).ok())
+        .unwrap_or(CACHE_1H_MS);
+    let after_ms = test_u64_env("CHASM_TEST_IDLE_COMPACT_AFTER_MS")
+        .and_then(|n| i64::try_from(n).ok())
+        .unwrap_or(IDLE_COMPACT_AFTER_MS);
+    let margin_ms = IDLE_COMPACT_MARGIN_MS.min((ttl_ms - after_ms).max(0) / 2);
+    let expires_ms = cache.at_ms.saturating_add(ttl_ms);
+    let latest_ms = expires_ms.saturating_sub(margin_ms);
+    let start_ms = last_turn_end_ms.max(cache.at_ms).saturating_add(after_ms);
+    if start_ms >= latest_ms {
+        return None;
+    }
+    Some(super::IdleCompactWindow {
+        start_ms,
+        latest_ms,
+        expires_ms,
+    })
 }
 
 /// `rule` in Claude's settings syntax, `Tool` or `Tool(content)`, with the
@@ -1225,6 +1314,7 @@ mod tests {
                 rule("WebSearch", None),
                 rule("Bash", Some("python3 -c 'print(1)' \\ x")),
             ],
+            false,
         );
         let v: Value = serde_json::from_str(&settings).unwrap();
         assert_eq!(
@@ -1235,6 +1325,10 @@ mod tests {
                 "Bash(python3 -c 'print\\(1\\)' \\\\ x)",
             ]}})
         );
+        let disabled: Value =
+            serde_json::from_str(&allow_settings(Path::new("/d/my data/pastes"), &[], true))
+                .unwrap();
+        assert_eq!(disabled["idleCompaction"], json!(false));
     }
 
     #[cfg(unix)]

@@ -253,6 +253,31 @@ pub(crate) trait HarnessDriver: Sync {
     /// the harness can't tell.
     fn probe_context(&self, intent: &str) -> Option<Vec<u8>>;
 
+    /// Whether and when an idle run of this harness should be compacted while
+    /// its prompt cache is still warm, given its latest turn end, context
+    /// size, and prompt cache metadata. `None` for harnesses without idle
+    /// compaction, small contexts, or caches too short to wait for.
+    fn idle_compact_window(
+        &self,
+        _last_turn_end_ms: i64,
+        _context_tokens: u64,
+        _cache: Option<chasm_model::PromptCache>,
+    ) -> Option<IdleCompactWindow> {
+        None
+    }
+
+    /// The stdin write that compacts an idle run for outbox `intent`; `None`
+    /// for harnesses without idle compaction.
+    fn idle_compact(&self, _intent: &str) -> Option<Vec<u8>> {
+        None
+    }
+
+    /// Whether settled idle-compaction message ID `uuid` corresponds to an
+    /// outbox row with `req_id`.
+    fn idle_compact_matches(&self, _req_id: u128, _uuid: &str) -> bool {
+        false
+    }
+
     /// The write asking a running agent for the slash commands, skills
     /// and agents a prompt can name, for a harness that reports them only
     /// when asked; `None` otherwise.
@@ -539,6 +564,18 @@ pub(crate) struct OwnTurn {
     pub from: Option<u64>,
 }
 
+/// When an idle run should be compacted while its prompt cache is still warm.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct IdleCompactWindow {
+    /// Earliest time (Unix ms) to send the compaction.
+    pub start_ms: i64,
+    /// Latest time (Unix ms) at which compacting is still worthwhile.
+    pub latest_ms: i64,
+    /// When the prompt cache expires (Unix ms): wake-ups due before this
+    /// renew the cache.
+    pub expires_ms: i64,
+}
+
 /// How a run starts.
 #[derive(Clone, Copy, Debug, Default)]
 pub(crate) struct Launch<'a> {
@@ -552,6 +589,8 @@ pub(crate) struct Launch<'a> {
     /// The session asks the user before the agent runs a tool, for a
     /// harness that can run tools without asking.
     pub ask_approvals: bool,
+    /// Disable the harness's own idle compaction so Chasm's doesn't race it.
+    pub disable_idle_compact: bool,
     /// The rules the user allowed calls by in the session's earlier runs,
     /// which the run starts with.
     pub allow_rules: &'a [chasm_model::PermissionRule],

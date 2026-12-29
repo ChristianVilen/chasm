@@ -485,6 +485,17 @@ pub enum RunEvidence<'a> {
     },
 }
 
+/// Prompt cache state of a run's latest main-scope model request, when the
+/// harness reports it (such as Claude Code's `usage.cache_creation`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct PromptCache {
+    /// When the request that created or refreshed the cache ran (Unix ms).
+    pub at_ms: i64,
+    /// Cache lifetime in milliseconds (e.g. 1 h vs 5 min), or `None` when
+    /// the request reported no cache creation TTL.
+    pub ttl_ms: Option<i64>,
+}
+
 /// Decodes one run's evidence into canonical events. A mapper is a pure
 /// function of the evidence fed to it, in order: feeding a run's evidence
 /// again from the start leaves it in the same state, which is how a
@@ -496,6 +507,18 @@ pub trait RunMapper: Send {
     /// task lifecycle. A receipt is evidence of activity, not liveness.
     fn background_shell_ms(&self) -> Option<i64> {
         None
+    }
+
+    /// The latest main-scope model request's prompt cache time and lifetime,
+    /// if the harness reports it and no compaction or reset has cleared it.
+    fn prompt_cache(&self) -> Option<PromptCache> {
+        None
+    }
+
+    /// Provider message UUIDs of Chasm-triggered idle compactions whose
+    /// turns have finished in this run.
+    fn settled_idle_compacts(&self) -> &[String] {
+        &[]
     }
 
     /// Steers the agent explicitly refused because their turn was over.

@@ -95,9 +95,9 @@ impl Standing {
     fn of(live: &LiveState) -> Self {
         let up = matches!(live.run, chasm_model::RunState::Running { .. });
         Self {
-            turn: match live.turn {
-                TurnState::Running { turn, .. } => Some(turn),
-                TurnState::Idle {} => None,
+            turn: match &live.turn {
+                TurnState::Running { turn, cause, .. } if !cause.is_idle_compact() => Some(*turn),
+                _ => None,
             },
             waits: live.open_requests.first().map(|r| r.id.clone()),
             background: up
@@ -296,6 +296,16 @@ impl Projector {
             launch: self.mapper.as_ref()?.background_shell_ms()?,
             latest: self.last_activity_ms(),
         })
+    }
+
+    pub(crate) fn prompt_cache(&self) -> Option<chasm_model::PromptCache> {
+        self.mapper.as_ref()?.prompt_cache()
+    }
+
+    pub(crate) fn settled_idle_compacts(&self) -> &[String] {
+        self.mapper
+            .as_ref()
+            .map_or(&[], |m| m.settled_idle_compacts())
     }
 
     pub fn open_items(&self) -> impl Iterator<Item = (ItemSeq, &Item)> {
@@ -555,9 +565,12 @@ impl Projector {
             }
             attribute(&mut event, via);
             let previous = self.live().last_turn;
-            let running = matches!(self.live().turn, TurnState::Running { .. });
-            let left_work = matches!(event, CanonicalEvent::TurnStarted { .. })
-                && self.driver.wakes_for_tasks()
+            let running = matches!(self.live().turn, TurnState::Running { .. })
+                && !self.live().turn.is_idle_compacting();
+            let left_work = matches!(
+                &event,
+                CanonicalEvent::TurnStarted { cause, .. } if !cause.is_idle_compact()
+            ) && self.driver.wakes_for_tasks()
                 && crate::report::left_work(self.live());
             let before = Standing::of(self.live());
             let updates = self.saved.reducer.apply(ev, event);
@@ -567,6 +580,7 @@ impl Projector {
             let live = self.saved.reducer.live();
             if live.last_turn != previous
                 && let TurnState::Running { turn, cause, .. } = &live.turn
+                && !cause.is_idle_compact()
                 && !(running && matches!(cause, chasm_model::TurnCause::Steer { .. }))
                 // A turn a finished background task starts goes on with
                 // the work of the one that left it running.
@@ -621,6 +635,11 @@ impl Projector {
 
 fn is_activity(event: &CanonicalEvent, turn: &TurnState) -> bool {
     use CanonicalEvent::*;
+    if turn.is_idle_compacting()
+        || matches!(event, TurnStarted { cause, .. } if cause.is_idle_compact())
+    {
+        return false;
+    }
     match event {
         TurnStarted { .. }
         | TurnNamed { .. }

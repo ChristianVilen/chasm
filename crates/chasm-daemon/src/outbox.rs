@@ -75,6 +75,14 @@ impl IntentId {
         format!("compact:{session}:{run}:{wait_turn}:")
     }
 
+    /// Chasm's idle compaction after `wait_turn` of `run`: shares
+    /// [`compact_prefix`](Self::compact_prefix) so the scheduler holds
+    /// concurrent prompts until the compaction settles, and deduplicates
+    /// per idle stretch even across restarts.
+    pub fn idle_compact(session: &str, run: &str, wait_turn: &str) -> String {
+        format!("{}idle", Self::compact_prefix(session, run, wait_turn))
+    }
+
     /// Answering control request `request_id` of a run. Request IDs are
     /// only unique within a run.
     pub fn approve(session_id: &str, run_id: &str, request_id: &str) -> String {

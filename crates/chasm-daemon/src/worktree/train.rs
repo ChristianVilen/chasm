@@ -1180,6 +1180,9 @@ impl TrainCtx<'_, '_> {
             });
             prev_tip = s.landed_oid;
             crate::automation::tree::merged(self.shared, &m.worktree.path);
+            self.shared
+                .idle_compacts
+                .note(&m.worktree.path, crate::now_ms());
             outcomes.push((m.queued, merged));
         }
         refresh(self.shared, &self.project.root);

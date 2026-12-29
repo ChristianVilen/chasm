@@ -1043,6 +1043,7 @@ mod tests {
                     resume,
                     fork_at,
                     ask_approvals,
+                    disable_idle_compact: false,
                     allow_rules: &[],
                 },
             )

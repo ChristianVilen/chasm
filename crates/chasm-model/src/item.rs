@@ -839,7 +839,7 @@ impl Notice {
     pub fn is_context(&self) -> bool {
         matches!(
             self,
-            Self::Compacting {}
+            Self::Compacting { .. }
                 | Self::Compacted { .. }
                 | Self::CompactFailed { .. }
                 | Self::ContextReset { .. }
@@ -857,18 +857,28 @@ pub enum Notice {
     /// compaction ends, when it becomes [`Notice::Compacted`] or
     /// [`Notice::CompactFailed`]; one its turn or run cut short is
     /// interrupted.
-    Compacting {},
+    Compacting {
+        /// True when Chasm started the compaction because the chat was idle.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        idle: bool,
+    },
     /// The agent compacted its context; token counts before and after.
     Compacted {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         pre_tokens: Option<u64>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         post_tokens: Option<u64>,
+        /// True when Chasm started the compaction because the chat was idle.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        idle: bool,
     },
     /// The agent couldn't compact its context, for the reason it gave.
     CompactFailed {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         message: Option<String>,
+        /// True when Chasm started the compaction because the chat was idle.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        idle: bool,
     },
     /// The agent dropped the conversation above and started a new one.
     ContextReset {

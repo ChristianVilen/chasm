@@ -22,6 +22,7 @@ mod fds;
 mod git_calls;
 mod git_tool;
 mod github_inbox;
+mod idle_compact;
 mod jobs;
 mod last_pick;
 mod live;

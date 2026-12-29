@@ -143,6 +143,7 @@ type CaughtUp = Result<(), String>;
 pub(crate) struct Snapshot {
     pub live: LiveState,
     pub shell_activity: Option<crate::idle_stop::ShellActivity>,
+    pub prompt_cache: Option<chasm_model::PromptCache>,
     pub missed_steers: Vec<ActionId>,
     pub control: Option<(String, Vec<u8>)>,
     /// The first turn ID of its latest turn an agent's prompt could start, which a steer doesn't change.
@@ -1174,6 +1175,8 @@ struct Actor {
     /// has arrived on this actor, distinguishing live turn ends from cold
     /// startup replay.
     saw_live_event: bool,
+    /// Idle-compaction message UUIDs already marked settled in `outbox`.
+    retired_idle_compacts: HashSet<String>,
 }
 
 /// What a session's reports are worked out by: whether a turn runs, its
@@ -1239,6 +1242,7 @@ impl Actor {
             last_turn_shared: false,
             last_ended_turn: None,
             saw_live_event: false,
+            retired_idle_compacts: HashSet::new(),
         }
     }
 
@@ -1425,7 +1429,7 @@ impl Actor {
         let evidence = CloseEvidence {
             activity: ProjectCloseActivity::observed(
                 crate::publish::clock(live, self.io.as_ref().map_or(0, |io| io.last_ms)),
-                matches!(live.turn, TurnState::Running { .. }),
+                matches!(&live.turn, TurnState::Running { cause, .. } if !cause.is_idle_compact()),
                 !live.open_requests.is_empty(),
             ),
             last_turn: live.last_turn,
@@ -1441,6 +1445,68 @@ impl Actor {
             .insert(self.session.clone(), evidence);
     }
 
+    /// Retires `compact:*:idle` outbox rows whose response has been projected,
+    /// so `scheduler::in_flight` stops holding concurrent user prompts.
+    fn retire_idle_compacts(&mut self) -> bool {
+        let Some(projector) = self.projector.as_ref() else {
+            return false;
+        };
+        let pending: Vec<String> = projector
+            .settled_idle_compacts()
+            .iter()
+            .filter(|uuid| !self.retired_idle_compacts.contains(*uuid))
+            .cloned()
+            .collect();
+        if pending.is_empty() {
+            return false;
+        }
+        let driver = projector.driver();
+        if self.db().is_err() {
+            return false;
+        }
+        let db = self.db.as_ref().unwrap();
+        let mut retired_any = false;
+        if let Ok(rows) = db
+            .prepare_cached(
+                "SELECT intent_id, req_id FROM outbox \
+                 WHERE session_id = ?1 AND intent_id GLOB 'compact:*:idle' \
+                 AND retired_by IS NULL",
+            )
+            .and_then(|mut stmt| {
+                stmt.query_map([&self.session], |r| {
+                    let id: String = r.get(0)?;
+                    let bytes: Vec<u8> = r.get(1)?;
+                    let req_id = <[u8; 16]>::try_from(bytes.as_slice())
+                        .map(u128::from_be_bytes)
+                        .ok();
+                    Ok((id, req_id))
+                })?
+                .collect::<rusqlite::Result<Vec<_>>>()
+            })
+        {
+            for (intent_id, req_id) in rows {
+                if let Some(req_id) = req_id
+                    && pending
+                        .iter()
+                        .any(|uuid| driver.idle_compact_matches(req_id, uuid))
+                    && db
+                        .execute(
+                            "UPDATE outbox SET retired_by = 'settled' \
+                             WHERE intent_id = ?1 AND retired_by IS NULL",
+                            [&intent_id],
+                        )
+                        .is_ok_and(|n| n > 0)
+                {
+                    retired_any = true;
+                }
+            }
+        }
+        for uuid in pending {
+            self.retired_idle_compacts.insert(uuid);
+        }
+        retired_any
+    }
+
     /// Publishes the live state and reports changed facts to the index.
     /// Publishes what changed of the session's state; whether the index
     /// has its facts.
@@ -1448,6 +1514,7 @@ impl Actor {
         if self.projector.is_none() {
             return false;
         }
+        let retired_any = self.retire_idle_compacts();
         if self.db().is_err() {
             return false;
         }
@@ -1464,7 +1531,7 @@ impl Actor {
         let db = self.db.as_ref().unwrap();
         let is_running = matches!(
             &live.turn,
-            TurnState::Running { cause, .. } if !matches!(cause, chasm_model::TurnCause::Compact {})
+            TurnState::Running { cause, .. } if !matches!(cause, chasm_model::TurnCause::Compact { .. })
         );
         if is_running && !self.tracked_running {
             if let Ok(Some(checkout)) = crate::checkpoints::checkout_of(db, &self.session) {
@@ -1527,7 +1594,7 @@ impl Actor {
             self.projector().pending_control().map(|(key, _)| key),
             live.speed.as_ref().map(|r| r.tier.clone()),
         );
-        if self.sched.as_ref() != Some(&sched) {
+        if self.sched.as_ref() != Some(&sched) || retired_any {
             // A turn's end may let the next prompt go, a handshake's step
             // the next step, a request's answer a restart.
             self.sched = Some(sched);
@@ -1548,7 +1615,7 @@ impl Actor {
         };
         let reported = (
             // A turn its run's end cut off has no end of its own.
-            matches!(live.turn, TurnState::Running { .. }),
+            matches!(&live.turn, TurnState::Running { cause, .. } if !cause.is_idle_compact()),
             live.last_turn_end.as_ref().map(|e| e.turn),
             live.open_requests.iter().map(|r| r.id.clone()).collect(),
             turn.prompt_count(),
@@ -1616,11 +1683,12 @@ impl Actor {
     fn secret_turn(&self) -> Option<TurnId> {
         let live = self.projector.as_ref()?.live();
         if let RunState::Running { run } = live.run
-            && let TurnState::Running { turn, .. } = live.turn
+            && let TurnState::Running { turn, cause, .. } = &live.turn
+            && !cause.is_idle_compact()
             && run == turn.run
             && !crate::stop::is_stopped(self.db.as_ref()?, &self.session, run).unwrap_or(true)
         {
-            Some(turn)
+            Some(*turn)
         } else {
             None
         }
@@ -1696,11 +1764,13 @@ impl Actor {
             Msg::Live(reply) => {
                 let live = self.catch_up().map(|()| {
                     self.observe();
+                    self.retire_idle_compacts();
                     let live = self.live().into_owned();
                     self.record_close_evidence(&live);
                     Snapshot {
                         live,
                         shell_activity: self.projector().shell_activity(),
+                        prompt_cache: self.projector().prompt_cache(),
                         missed_steers: self.projector().missed_steers().to_vec(),
                         control: self.projector().pending_control(),
                         turn: self.projector().report().first(),

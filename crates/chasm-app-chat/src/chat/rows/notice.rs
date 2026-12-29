@@ -498,7 +498,7 @@ pub fn context_row(
 ) -> AnyElement {
     let (text, color) = context_text(notice, status);
     let glyph = match (notice, status) {
-        (Notice::Compacting {}, ItemStatus::Streaming) if !as_of.lost() => {
+        (Notice::Compacting { .. }, ItemStatus::Streaming) if !as_of.lost() => {
             Some(crate::chat::ui::spinner(style::icon::I12, style::faint()))
         }
         _ => notice_glyph(notice),
@@ -512,7 +512,7 @@ pub fn context_row(
 /// longer running says it stopped.
 pub fn context_text(notice: &Notice, status: ItemStatus) -> (String, Rgba) {
     match (notice, status) {
-        (Notice::Compacting {}, status) if status != ItemStatus::Streaming => {
+        (Notice::Compacting { .. }, status) if status != ItemStatus::Streaming => {
             ("Compaction stopped".to_owned(), style::wait())
         }
         _ => notice_text(notice),
@@ -529,22 +529,42 @@ pub(in crate::chat::rows) fn notice_text(notice: &Notice) -> (String, Rgba) {
         Notice::Compacted {
             pre_tokens,
             post_tokens,
+            idle,
         } => {
             let k = |n: u64| format!("{}k", (n + 500) / 1000);
+            let label = if *idle {
+                "Compacted while idle"
+            } else {
+                "Context compacted"
+            };
             let text = match (pre_tokens, post_tokens) {
-                (Some(a), Some(b)) => format!("Context compacted · {} → {} tokens", k(*a), k(*b)),
-                _ => "Context compacted".to_owned(),
+                (Some(a), Some(b)) => format!("{label} · {} → {} tokens", k(*a), k(*b)),
+                _ => label.to_owned(),
             };
             (text, style::faint())
         }
-        Notice::Compacting {} => ("Compacting context…".to_owned(), style::faint()),
-        Notice::CompactFailed { message } => (
-            match message {
-                Some(message) => format!("Couldn't compact context · {message}"),
-                None => "Couldn't compact context".to_owned(),
+        Notice::Compacting { idle } => (
+            if *idle {
+                "Compacting idle context…".to_owned()
+            } else {
+                "Compacting context…".to_owned()
             },
-            style::fail(),
+            style::faint(),
         ),
+        Notice::CompactFailed { message, idle } => {
+            let label = if *idle {
+                "Couldn't compact idle context"
+            } else {
+                "Couldn't compact context"
+            };
+            (
+                match message {
+                    Some(message) => format!("{label} · {message}"),
+                    None => label.to_owned(),
+                },
+                style::fail(),
+            )
+        }
         Notice::ContextReset { cause } => (reset_text(*cause).to_owned(), style::faint()),
         Notice::Interrupted {} => ("Interrupted".to_owned(), style::wait()),
         Notice::Vcs { kind, branch, .. } => (vcs_text(kind, branch.as_deref()), style::faint()),
@@ -634,7 +654,7 @@ pub(in crate::chat::rows) fn notice_glyph(notice: &Notice) -> Option<AnyElement>
         )
     };
     match notice {
-        Notice::Compacting {} | Notice::Compacted { .. } | Notice::CompactFailed { .. } => {
+        Notice::Compacting { .. } | Notice::Compacted { .. } | Notice::CompactFailed { .. } => {
             faint(Icon::Compact)
         }
         Notice::Forked { .. } => faint(Icon::Fork),

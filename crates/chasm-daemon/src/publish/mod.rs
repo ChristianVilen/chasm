@@ -209,9 +209,11 @@ impl SessionFacts {
         let status = match &live.run {
             RunState::NotStarted {} => SessionStatus::New {},
             RunState::Running { .. } if request.is_some() => SessionStatus::Blocked {},
-            RunState::Running { .. } => match live.turn {
-                TurnState::Running { .. } => SessionStatus::Working {},
-                TurnState::Idle {} => SessionStatus::Idle {},
+            RunState::Running { .. } => match &live.turn {
+                TurnState::Running { cause, .. } if !cause.is_idle_compact() => {
+                    SessionStatus::Working {}
+                }
+                _ => SessionStatus::Idle {},
             },
             RunState::Ended {
                 outcome: RunOutcome::SpawnFailed { message },
@@ -266,9 +268,11 @@ impl SessionFacts {
             renamed: None,
             generated_title: None,
             plan_usage: live.plan_usage.clone(),
-            turn_since_ms: match live.turn {
-                TurnState::Running { since_ms, .. } => Some(since_ms),
-                TurnState::Idle {} => None,
+            turn_since_ms: match &live.turn {
+                TurnState::Running {
+                    since_ms, cause, ..
+                } if !cause.is_idle_compact() => Some(*since_ms),
+                _ => None,
             },
             clock: clock(live, at_ms),
             limit: live.rate_limit_rejection.as_ref().and_then(|ep| {
@@ -614,9 +618,15 @@ fn starting_turn(live: &LiveState, control: &Control) -> Option<i64> {
 
 /// The turn clock `live` shows as of `at_ms`.
 pub(crate) fn clock(live: &LiveState, at_ms: i64) -> Option<TurnClock> {
-    // A turn whose start is unknown has no clock to tell.
+    // A turn whose start is unknown has no clock to tell, and a quiet idle
+    // compaction runs without changing the session's turn clock.
     let work = match &live.turn {
-        TurnState::Running { since_ms, work, .. } if *since_ms > 0 => Some(work),
+        TurnState::Running {
+            since_ms,
+            work,
+            cause,
+            ..
+        } if *since_ms > 0 && !cause.is_idle_compact() => Some(work),
         _ => None,
     };
     // A turn at work waits only for what keeps the agent itself from
@@ -630,15 +640,19 @@ pub(crate) fn clock(live: &LiveState, at_ms: i64) -> Option<TurnClock> {
             since_ms: request.opened_ms,
             worked_ms: work.map(|w| w.worked_ms(request.opened_ms)),
         }),
-        (TurnState::Running { .. }, None) => Some(match *work? {
-            WorkClock::Running { since_ms, prior_ms } => TurnClock::Working { since_ms, prior_ms },
-            // Paused only while a request waits.
-            WorkClock::Paused { worked_ms } => TurnClock::Working {
-                since_ms: at_ms,
-                prior_ms: worked_ms,
-            },
-        }),
-        (TurnState::Idle {}, None) => live
+        (TurnState::Running { cause, .. }, None) if !cause.is_idle_compact() => {
+            Some(match *work? {
+                WorkClock::Running { since_ms, prior_ms } => {
+                    TurnClock::Working { since_ms, prior_ms }
+                }
+                // Paused only while a request waits.
+                WorkClock::Paused { worked_ms } => TurnClock::Working {
+                    since_ms: at_ms,
+                    prior_ms: worked_ms,
+                },
+            })
+        }
+        (_, None) => live
             .last_worked_ms
             .map(|worked_ms| TurnClock::Ended { worked_ms }),
     }
@@ -831,7 +845,7 @@ pub(crate) fn unseen(last: Option<chasm_model::TurnId>, seen: Option<chasm_model
 /// Whether the latest turn of `live` completed and no other has started:
 /// one the user can mark unread.
 pub fn completed(live: &LiveState) -> bool {
-    matches!(live.turn, TurnState::Idle {})
+    (matches!(live.turn, TurnState::Idle {}) || live.turn.is_idle_compacting())
         && live
             .last_turn_end
             .as_ref()

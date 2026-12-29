@@ -132,6 +132,16 @@ pub struct Mapper {
     /// The turn in which the context was last compacted or reset: the
     /// echo of a context command there is told by its notice.
     context_turn: Option<TurnId>,
+    /// Prompt cache time and TTL of the latest main-scope model request,
+    /// cleared when the context is compacted or reset.
+    prompt_cache: Option<chasm_model::PromptCache>,
+    /// Provider UUID of the Chasm idle compaction currently running, if any.
+    idle_compact_uuid: Option<String>,
+    /// Provider UUIDs of Chasm idle compactions written to stdin and not yet
+    /// started on stdout (handles Claude versions without `command_lifecycle`).
+    pending_idle_compacts: VecDeque<String>,
+    /// Provider UUIDs of Chasm idle compactions whose turns ended in this run.
+    settled_idle_compacts: Vec<String>,
 }
 
 #[derive(Debug, Default)]
@@ -177,6 +187,14 @@ impl RunMapper for Mapper {
 
     fn ends_plainly(&self) -> bool {
         true
+    }
+
+    fn prompt_cache(&self) -> Option<chasm_model::PromptCache> {
+        self.prompt_cache
+    }
+
+    fn settled_idle_compacts(&self) -> &[String] {
+        &self.settled_idle_compacts
     }
 
     fn end(&mut self, outcome: RunOutcome) -> Vec<CanonicalEvent> {
@@ -229,6 +247,12 @@ impl Mapper {
                 let effort = effort.as_str().map(str::to_owned);
                 self.efforts.insert(id.to_owned(), effort);
             }
+            if frame["type"] == "user"
+                && let Some(uuid) = frame["uuid"].as_str()
+                && crate::protocol::is_idle_compact_uuid(uuid)
+            {
+                self.pending_idle_compacts.push_back(uuid.to_owned());
+            }
         }
     }
 
@@ -277,6 +301,10 @@ impl Mapper {
             skill_loaded: VecDeque::new(),
             hook_errors: Vec::new(),
             context_turn: None,
+            prompt_cache: None,
+            idle_compact_uuid: None,
+            pending_idle_compacts: VecDeque::new(),
+            settled_idle_compacts: Vec::new(),
         }
     }
 
@@ -395,6 +423,7 @@ impl Mapper {
                     _ => ResetCause::Other,
                 };
                 self.context_turn = self.turn;
+                self.prompt_cache = None;
                 out.push(CanonicalEvent::ContextReset { cause });
                 true
             }
@@ -452,6 +481,12 @@ impl Mapper {
                     self.set_mode(mode, out);
                 }
                 if frame["status"] == "compacting" {
+                    if self.turn.is_none()
+                        && let Some(uuid) = self.pending_idle_compacts.pop_front()
+                        && self.prompts.insert(uuid.clone())
+                    {
+                        self.start_prompt_turn(&uuid, out);
+                    }
                     self.context_turn = self.turn;
                     out.push(CanonicalEvent::Compacting {});
                 }
@@ -463,7 +498,14 @@ impl Mapper {
                 }
             }
             "compact_boundary" => {
+                if self.turn.is_none()
+                    && let Some(uuid) = self.pending_idle_compacts.pop_front()
+                    && self.prompts.insert(uuid.clone())
+                {
+                    self.start_prompt_turn(&uuid, out);
+                }
                 self.context_turn = self.turn;
+                self.prompt_cache = None;
                 let meta = &frame["compact_metadata"];
                 out.push(CanonicalEvent::Compacted {
                     pre_tokens: meta["pre_tokens"].as_u64(),
@@ -783,10 +825,12 @@ impl Mapper {
             self.start_prompt_turn(uuid, out);
         }
         let text = command_prompt(text).unwrap_or_else(|| text.to_owned());
-        // A context command's notice tells all it did.
-        if self.turn.is_some()
-            && self.context_turn == self.turn
-            && Harness::Claude.context_command(&text).is_some()
+        // A context command's notice tells all it did, and Chasm's own idle
+        // compaction never shows as a user prompt bubble.
+        if crate::protocol::is_idle_compact_uuid(uuid)
+            || (self.turn.is_some()
+                && self.context_turn == self.turn
+                && Harness::Claude.context_command(&text).is_some())
         {
             return true;
         }
@@ -832,7 +876,7 @@ impl Mapper {
         }
         if parent.is_none() {
             self.ensure_turn(out);
-            self.measure(message, message_id, out);
+            self.measure(message, message_id, at.at_ms(), out);
             self.skill_loaded.clear();
         }
         // An interrupt cut the message short; this is what it got to.
@@ -915,7 +959,7 @@ impl Mapper {
                 };
                 // The call's input is known from its start.
                 if key.is_none() {
-                    self.measure(&event["message"], id, out);
+                    self.measure(&event["message"], id, at.at_ms(), out);
                 }
                 self.streaming.insert(key, id.to_owned());
                 true
@@ -1077,6 +1121,12 @@ impl Mapper {
                 },
             });
         }
+        if self.idle_compact_uuid.is_none()
+            && let Some(cache) = &mut self.prompt_cache
+            && let Some(ttl) = cache_ttl_ms(usage)
+        {
+            cache.ttl_ms = Some(ttl);
+        }
         let signed_out = std::mem::take(&mut self.signed_out);
         let outcome = if result_aborted(frame) {
             TurnOutcome::Interrupted {}
@@ -1094,6 +1144,14 @@ impl Mapper {
         }
         self.woken_by = None;
         self.stopped = None;
+        let settled_idle = self.idle_compact_uuid.take().or_else(|| {
+            let uuid = frame["user_message_uuid"].as_str()?;
+            crate::protocol::is_idle_compact_uuid(uuid).then(|| uuid.to_owned())
+        });
+        if let Some(uuid) = settled_idle {
+            self.pending_idle_compacts.retain(|u| u != &uuid);
+            self.settled_idle_compacts.push(uuid);
+        }
         if let Some(turn) = self.turn.take() {
             out.push(CanonicalEvent::TurnEnded { turn, outcome });
         }
@@ -1464,7 +1522,7 @@ impl Mapper {
     /// Reports a main-scope message's input as the context's size: what
     /// the model was given, cached or not, which is where the next call
     /// starts.
-    fn measure(&mut self, message: &Value, id: &str, out: &mut Vec<CanonicalEvent>) {
+    fn measure(&mut self, message: &Value, id: &str, at_ms: i64, out: &mut Vec<CanonicalEvent>) {
         if self.measured.as_deref() == Some(id) {
             return;
         }
@@ -1486,6 +1544,16 @@ impl Mapper {
             return;
         }
         self.measured = Some(id.to_owned());
+        if self.idle_compact_uuid.is_none()
+            && (usage["cache_read_input_tokens"].as_u64().unwrap_or(0) > 0
+                || usage["cache_creation_input_tokens"].as_u64().unwrap_or(0) > 0)
+        {
+            let prev_ttl = self.prompt_cache.and_then(|c| c.ttl_ms);
+            self.prompt_cache = Some(chasm_model::PromptCache {
+                at_ms,
+                ttl_ms: cache_ttl_ms(usage).or(prev_ttl),
+            });
+        }
         out.push(CanonicalEvent::Context {
             model: None,
             tokens: Some(tokens),
@@ -1833,9 +1901,15 @@ impl Mapper {
     fn start_prompt_turn(&mut self, uuid: &str, out: &mut Vec<CanonicalEvent>) {
         self.woken_by = None;
         self.stopped = None;
-        let cause = TurnCause::Prompt {
-            action: None,
-            message: Some(uuid.to_owned()),
+        let cause = if crate::protocol::is_idle_compact_uuid(uuid) {
+            self.pending_idle_compacts.retain(|u| u != uuid);
+            self.idle_compact_uuid = Some(uuid.to_owned());
+            TurnCause::Compact { idle: true }
+        } else {
+            TurnCause::Prompt {
+                action: None,
+                message: Some(uuid.to_owned()),
+            }
         };
         self.start_turn(cause, out);
     }
@@ -2089,6 +2163,20 @@ pub fn plan_windows(info: &Value) -> Vec<PlanWindow> {
         .and_then(|(_, span)| window(*span, info))
         .into_iter()
         .collect()
+}
+
+/// The prompt cache lifetime reported on a Claude usage object, in ms:
+/// 1 hour for subscriptions (`ephemeral_1h_input_tokens`), 5 minutes for API
+/// keys (`ephemeral_5m_input_tokens`), or `None` when neither was written.
+fn cache_ttl_ms(usage: &Value) -> Option<i64> {
+    let created = &usage["cache_creation"];
+    if created["ephemeral_1h_input_tokens"].as_u64().unwrap_or(0) > 0 {
+        Some(60 * 60 * 1_000)
+    } else if created["ephemeral_5m_input_tokens"].as_u64().unwrap_or(0) > 0 {
+        Some(5 * 60 * 1_000)
+    } else {
+        None
+    }
 }
 
 #[cfg(test)]

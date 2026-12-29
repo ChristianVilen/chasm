@@ -2189,3 +2189,132 @@ fn a_denial_the_host_decided_is_one_sent_back() {
     ));
     assert!(!resolved(json!({"behavior": "deny", "message": "m"})));
 }
+
+#[test]
+fn prompt_cache_tracks_ttl_preserves_across_pure_reads_and_clears_on_compact() {
+    let mut mapper = Mapper::new(RunSeq(1));
+    let feed = |mapper: &mut Mapper, frame: Value, at_ms: i64| {
+        let line = format!("{frame}\n");
+        mapper.line(0, line.as_bytes(), at_ms)
+    };
+    feed(&mut mapper, init("claude-opus-5-5"), 100);
+    // Initial 1h cache creation.
+    feed(
+        &mut mapper,
+        json!({"type": "assistant", "message": {"id": "m1", "model": "claude-opus-5-5",
+            "content": [{"type": "text", "text": "hi"}],
+            "usage": {"input_tokens": 5, "cache_creation_input_tokens": 210_000,
+                "cache_read_input_tokens": 0,
+                "cache_creation": {"ephemeral_1h_input_tokens": 210_000,
+                    "ephemeral_5m_input_tokens": 0}}}}),
+        1_000,
+    );
+    assert_eq!(
+        mapper.prompt_cache(),
+        Some(chasm_model::PromptCache {
+            at_ms: 1_000,
+            ttl_ms: Some(60 * 60 * 1_000),
+        })
+    );
+    // A pure cache read refreshes `at_ms` without losing the 1h TTL.
+    feed(
+        &mut mapper,
+        json!({"type": "assistant", "message": {"id": "m2", "model": "claude-opus-5-5",
+            "content": [{"type": "text", "text": "next"}],
+            "usage": {"input_tokens": 5, "cache_creation_input_tokens": 0,
+                "cache_read_input_tokens": 210_000,
+                "cache_creation": {"ephemeral_1h_input_tokens": 0,
+                    "ephemeral_5m_input_tokens": 0}}}}),
+        5_000,
+    );
+    assert_eq!(
+        mapper.prompt_cache(),
+        Some(chasm_model::PromptCache {
+            at_ms: 5_000,
+            ttl_ms: Some(60 * 60 * 1_000),
+        })
+    );
+    // A 5m API-key cache updates TTL to 5m.
+    feed(
+        &mut mapper,
+        json!({"type": "assistant", "message": {"id": "m3", "model": "claude-opus-5-5",
+            "content": [{"type": "text", "text": "api"}],
+            "usage": {"input_tokens": 5, "cache_creation_input_tokens": 100,
+                "cache_read_input_tokens": 0,
+                "cache_creation": {"ephemeral_1h_input_tokens": 0,
+                    "ephemeral_5m_input_tokens": 100}}}}),
+        9_000,
+    );
+    assert_eq!(
+        mapper.prompt_cache(),
+        Some(chasm_model::PromptCache {
+            at_ms: 9_000,
+            ttl_ms: Some(5 * 60 * 1_000),
+        })
+    );
+    // Compaction clears the prompt cache until the next model request.
+    feed(
+        &mut mapper,
+        json!({"type": "system", "subtype": "compact_boundary", "session_id": SESSION,
+            "compact_metadata": {"pre_tokens": 210_000, "post_tokens": 12_000}}),
+        10_000,
+    );
+    assert_eq!(mapper.prompt_cache(), None);
+}
+
+#[test]
+fn idle_compact_turn_is_tagged_quiet_and_recorded_settled() {
+    let uuid = crate::protocol::idle_compact_uuid(42);
+    assert!(crate::protocol::is_idle_compact_uuid(&uuid));
+
+    let mut mapper = Mapper::new(RunSeq(1));
+    let mut events = Vec::new();
+    let mut feed = |frame: Value, at_ms: i64| {
+        let line = format!("{frame}\n");
+        events.extend(mapper.line(0, line.as_bytes(), at_ms));
+    };
+    feed(init("claude-opus-5-5"), 100);
+    // Real Claude order for `/compact`: command_lifecycle -> status -> compact_boundary
+    // -> late user replay -> result.
+    feed(
+        json!({"type": "command_lifecycle", "command_uuid": uuid, "state": "started"}),
+        200,
+    );
+    feed(
+        json!({"type": "system", "subtype": "status", "status": "compacting"}),
+        250,
+    );
+    feed(
+        json!({"type": "system", "subtype": "compact_boundary", "session_id": SESSION,
+            "compact_metadata": {"pre_tokens": 220_000, "post_tokens": 14_000}}),
+        300,
+    );
+    feed(
+        prompt(
+            &uuid,
+            "<command-name>/compact</command-name><command-message>compact</command-message>",
+        ),
+        310,
+    );
+    feed(
+        json!({"type": "result", "subtype": "success", "is_error": false,
+            "user_message_uuid": uuid, "local_command": "compact",
+            "usage": {"input_tokens": 0, "output_tokens": 0}}),
+        320,
+    );
+
+    assert!(events.iter().any(|e| matches!(
+        e,
+        CanonicalEvent::TurnStarted {
+            cause: TurnCause::Compact { idle: true },
+            ..
+        }
+    )));
+    // The idle `/compact` prompt echo must not produce a UserMessage item.
+    assert!(!events.iter().any(|e| matches!(
+        e,
+        CanonicalEvent::ItemCompleted { item }
+            if matches!(item.body, ItemBody::UserMessage { .. })
+    )));
+    assert_eq!(mapper.settled_idle_compacts(), &[uuid]);
+}

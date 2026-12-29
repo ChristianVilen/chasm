@@ -240,7 +240,7 @@ fn repeats_compaction_error(view: &TimelineView, row: &TimelineRow) -> bool {
     // Keep a regular turn's own error when it also compacted mid-turn.
     prev.turn == row.item.turn
         && matches!(&prev.body, ItemBody::Notice {
-            notice: Notice::CompactFailed { message: Some(reason) }
+            notice: Notice::CompactFailed { message: Some(reason), .. }
         } if reason == message)
         && before.next().is_none_or(|item| item.turn != prev.turn)
 }

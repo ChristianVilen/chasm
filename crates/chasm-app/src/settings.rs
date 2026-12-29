@@ -181,6 +181,12 @@ const AGENTS: &[Group] = &[
                 ]),
             ),
             row(
+                "agents.idle_compact",
+                "Compact large idle Claude chats",
+                "Compact a running Claude chat over 200,000 tokens after about 55 minutes idle, before its 1-hour prompt cache expires. Skips archived chats and ones with a draft.",
+                SWITCH,
+            ),
+            row(
                 "agents.auto_continue",
                 "Continue after a usage limit",
                 "When a usage limit ends a turn, send a short prompt to go on once the limit resets.",
