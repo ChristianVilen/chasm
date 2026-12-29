@@ -2360,6 +2360,63 @@ fn a_conflicting_merge_into_the_base_is_aborted_and_moves_nothing() {
 }
 
 #[test]
+fn rebase_conflicts_matches_git_rebase_including_cherry_picks_and_intermediate_commits() {
+    let sb = Sandbox::new("");
+    let project = sb.project();
+    let check = |path: &Path, rebase: Option<bool>| {
+        let wt = chasm_catalog::list_worktrees(&sb.tools, &project)
+            .unwrap()
+            .into_iter()
+            .find(|w| w.path == path)
+            .unwrap();
+        land::rebase_conflicts(&sb.tools, &project, &wt, "main", rebase, None).unwrap()
+    };
+
+    // 1. Direct conflict reports the conflicting file without touching the worktree.
+    let direct = sb.created("direct");
+    fs::write(direct.join("README"), "direct\n").unwrap();
+    sb.git(&direct, &["commit", "-qam", "direct"]);
+
+    // 2. Intermediate conflict reverted by a later commit still conflicts on rebase.
+    let reverted = sb.created("reverted");
+    let orig_readme = fs::read_to_string(reverted.join("README")).unwrap();
+    fs::write(reverted.join("README"), "conflict-step\n").unwrap();
+    sb.git(&reverted, &["commit", "-qam", "c1"]);
+    fs::write(reverted.join("README"), &orig_readme).unwrap();
+    sb.git(&reverted, &["commit", "-qam", "c2-revert"]);
+
+    // 3. Cherry-picked commit followed by an edit to the same lines applies cleanly.
+    let cherry = sb.created("cherry");
+    fs::write(cherry.join("cherry.txt"), "v1\n").unwrap();
+    sb.git(&cherry, &["add", "cherry.txt"]);
+    sb.git(&cherry, &["commit", "-qm", "c1"]);
+    let c1 = sb.git(&cherry, &["rev-parse", "HEAD"]);
+    fs::write(cherry.join("cherry.txt"), "v2\n").unwrap();
+    sb.git(&cherry, &["commit", "-qam", "c2"]);
+
+    // Advance main: conflicting README edit + cherry-pick of c1.
+    fs::write(sb.root.join("README"), "main\n").unwrap();
+    sb.git(&sb.root, &["commit", "-qam", "main-readme"]);
+    sb.git(&sb.root, &["cherry-pick", &c1]);
+
+    let found = check(&direct, None).unwrap();
+    assert_eq!(found.conflicts, vec!["README".to_owned()]);
+    assert_eq!(land::stopped_rebase(&sb.tools, &direct), None);
+    // --no-rebase skips the rebase conflict check.
+    assert_eq!(check(&direct, Some(false)), None);
+
+    let found = check(&reverted, None).unwrap();
+    assert_eq!(found.conflicts, vec!["README".to_owned()]);
+
+    // Tip-only merge-tree would falsely conflict on cherry.txt; commit-by-commit
+    // skips c1 just as git rebase does, and the real merge succeeds.
+    let found = check(&cherry, None).unwrap();
+    assert!(found.conflicts.is_empty(), "{found:?}");
+    let (_, merged) = sb.merge_default(&cherry);
+    assert!(merged.is_ok(), "{merged:?}");
+}
+
+#[test]
 fn merging_into_the_base_refuses_changes_and_a_base_checked_out_nowhere() {
     let sb = Sandbox::new("");
     let path = sb.created("feat");

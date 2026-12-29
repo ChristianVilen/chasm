@@ -1036,6 +1036,80 @@ impl Targets<'_> {
     }
 }
 
+/// The result of checking whether rebasing a branch onto its target would
+/// conflict, without modifying any checkout or repository objects.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RebaseCheck {
+    /// The target branch's commit OID that was checked against.
+    pub target_tip: String,
+    /// Conflicting file paths; empty when the rebase would apply cleanly or
+    /// couldn't be simulated.
+    pub conflicts: Vec<String>,
+}
+
+/// Checks without modifying any worktree or repository objects whether
+/// rebasing `worktree`'s branch onto `into` would conflict. Returns `None`
+/// when `into` is still at `skip_tip`, or when the worktree cannot be
+/// checked right now (detached HEAD, operation in progress, or `--no-rebase`).
+pub fn rebase_conflicts(
+    tools: &Tools,
+    project: &Project,
+    worktree: &Worktree,
+    into: &str,
+    rebase: Option<bool>,
+    skip_tip: Option<&str>,
+) -> Result<Option<RebaseCheck>, String> {
+    if rebase == Some(false) {
+        return Ok(None);
+    }
+    let dir = &worktree.path;
+    if dir == &project.root || worktree.bare || worktree.prunable.is_some() {
+        return Ok(None);
+    }
+    let Some(branch) = worktree.branch_name() else {
+        return Ok(None);
+    };
+    if into == branch {
+        return Ok(None);
+    }
+    let Some(before) = git::commit(tools, &project.root, &format!("refs/heads/{into}"))? else {
+        return Ok(None);
+    };
+    if skip_tip == Some(before.as_str()) {
+        return Ok(None);
+    }
+    if operation_under_way(tools, dir)?.is_some() || ensure_on(tools, dir, branch).is_err() {
+        return Ok(None);
+    }
+    let config = crate::config::landing(tools, dir)?;
+    if !rebase.unwrap_or(config.rebase) {
+        return Ok(None);
+    }
+    let Some(source) = git::commit(tools, &project.root, &format!("refs/heads/{branch}"))? else {
+        return Ok(None);
+    };
+    let by = Instant::now() + COMPARE;
+    if merge::is_ancestor(tools, &project.root, &source, &before, by) != Some(false)
+        || merge::is_ancestor(tools, &project.root, &before, &source, by) != Some(false)
+    {
+        return Ok(Some(RebaseCheck {
+            target_tip: before,
+            conflicts: Vec::new(),
+        }));
+    }
+    let theirs = not_own(tools, dir, into)?;
+    let from = history::replay_from(tools, dir, &source, &before, &theirs, Some(by))
+        .map_err(|e| e.message)?;
+    let conflicts =
+        history::rebase_conflicts(tools, project, &before, &source, from.as_deref(), Some(by))
+            .map_err(|e| e.message)?
+            .unwrap_or_default();
+    Ok(Some(RebaseCheck {
+        target_tip: before,
+        conflicts,
+    }))
+}
+
 /// The files in conflict in `dir` if a rebase stopped there, else none.
 pub fn stopped_rebase(tools: &Tools, dir: &Path) -> Option<Vec<String>> {
     match operation_under_way(tools, dir) {

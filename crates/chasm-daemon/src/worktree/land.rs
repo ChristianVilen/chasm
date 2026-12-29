@@ -166,16 +166,39 @@ impl<'a> Hold<'a> {
     }
 
     /// Queues the merge of `branch` in `worktree` for its turn. Returns
-    /// whether we waited and must inspect both checkouts again.
+    /// whether we waited and must inspect both checkouts again. When another
+    /// merge already owns the target, checks for rebase conflicts before
+    /// joining and again whenever the target advances while waiting.
     fn join(
         &mut self,
         project: &Project,
         asked: board::Asked<'_>,
         into: &str,
+        mut check_conflicts: impl FnMut(Option<&str>) -> Result<Option<String>, Vec<String>>,
     ) -> Result<bool, ActResult> {
         let ops = &self.shared.worktree_ops;
         let key = (project.git_dir.clone(), into.to_owned());
         let mut queues = ops.merges.lock().unwrap();
+        let busy = queues.get(&key).is_some_and(|q| !q.is_empty());
+        let mut checked_tip = None;
+        if busy {
+            drop(queues);
+            match check_conflicts(None) {
+                Ok(tip) => checked_tip = tip,
+                Err(conflicts) => {
+                    board::refused_conflict(self.shared, &key, asked, conflicts.clone());
+                    return Err(rejected(Rejection::MergeConflict {
+                        into: into.to_owned(),
+                        conflicts,
+                    }));
+                }
+            }
+            if self.wait.is_some_and(Conn::is_closed) {
+                self.canceled = true;
+                return Err(check_failed("merge canceled before starting".into(), None));
+            }
+            queues = ops.merges.lock().unwrap();
+        }
         let queue = queues.entry(key.clone()).or_default();
         let ahead = queue.len();
         queue.push_back(self.action);
@@ -205,6 +228,26 @@ impl<'a> Hold<'a> {
                 return Ok(true);
             }
             queues = ops.merge_changed.wait(queues).unwrap();
+            if self.wait.is_some_and(Conn::is_closed) {
+                self.canceled = true;
+                return Err(check_failed("merge canceled while waiting".into(), None));
+            }
+            if queues[&key].front() == Some(&self.action) {
+                board::started(self.shared, self.action);
+                return Ok(true);
+            }
+            drop(queues);
+            match check_conflicts(checked_tip.as_deref()) {
+                Ok(Some(tip)) => checked_tip = Some(tip),
+                Ok(None) => {}
+                Err(conflicts) => {
+                    return Err(rejected(Rejection::MergeConflict {
+                        into: into.to_owned(),
+                        conflicts,
+                    }));
+                }
+            }
+            queues = ops.merges.lock().unwrap();
         }
     }
 
@@ -559,6 +602,18 @@ pub(super) fn merge(
                     turn: hold.turn,
                 },
                 into,
+                |skip_tip| match chasm_worktree::land::rebase_conflicts(
+                    &tools,
+                    &catalog.project,
+                    &found,
+                    into,
+                    options.rebase,
+                    skip_tip,
+                ) {
+                    Ok(Some(check)) if !check.conflicts.is_empty() => Err(check.conflicts),
+                    Ok(Some(check)) => Ok(Some(check.target_tip)),
+                    Ok(None) | Err(_) => Ok(None),
+                },
             )?
         {
             if let Some(reason) = shared.state().rejection() {

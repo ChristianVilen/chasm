@@ -219,11 +219,78 @@ impl Board {
             }
         }
     }
+    /// Removes prior failed rows of `asked`'s worktree for this target (or
+    /// an earlier branch there) and returns the next attempt number and last
+    /// failure.
+    fn take_failed(
+        &mut self,
+        shared: &Shared,
+        target: &MergeTarget,
+        asked: &Asked<'_>,
+    ) -> (u32, Option<MergeFailure>) {
+        let mut last = None;
+        let mut attempt = 1;
+        let failed = self.ids(|e| {
+            e.row.worktree == *asked.worktree
+                && matches!(e.row.state, MergeState::Failed(_))
+                && (e.target == *target || e.row.branch != asked.branch)
+        });
+        for id in failed {
+            if let Some(Entry { row, .. }) = self.remove(shared, id)
+                && let MergeState::Failed(failure) = row.state
+                && row.branch == asked.branch
+            {
+                attempt = row.attempt + 1;
+                last = Some(failure);
+            }
+        }
+        (attempt, last)
+    }
 }
 
 fn board(shared: &Shared) -> std::sync::MutexGuard<'_, Board> {
     // Also taken as a panicking merge lets go of its checkouts.
     (shared.worktree_ops.board.lock()).unwrap_or_else(|e| e.into_inner())
+}
+
+/// Records an immediate conflict refusal before joining `target`'s queue.
+pub(super) fn refused_conflict(
+    shared: &Shared,
+    target: &MergeTarget,
+    asked: Asked<'_>,
+    files: Vec<String>,
+) {
+    let mut board = board(shared);
+    let (attempt, _) = board.take_failed(shared, target, &asked);
+    if asked.from.is_none() {
+        return;
+    }
+    let now = now_ms();
+    let row = WorktreeMergeRow {
+        id: asked.id,
+        worktree: asked.worktree.clone(),
+        branch: asked.branch.to_owned(),
+        into: target.1.clone(),
+        from: asked.from,
+        asked_ms: now,
+        attempt,
+        state: MergeState::Failed(MergeFailure {
+            at_ms: now,
+            ran_ms: 0,
+            turn_over: false,
+            why: MergeFailed::Conflict { files },
+        }),
+        last: None,
+    };
+    let entry = Entry {
+        row,
+        target: target.clone(),
+        turn: asked.turn,
+        printed: VecDeque::new(),
+        dirty: false,
+    };
+    board.rows.insert(asked.id, entry);
+    board.publish(shared, asked.id);
 }
 
 /// Shows a merge that joined the end of `queue`, in place of the last try
@@ -236,22 +303,7 @@ pub(super) fn asked(
     asked: Asked<'_>,
 ) {
     let mut board = board(shared);
-    let mut last = None;
-    let mut attempt = 1;
-    let failed = board.ids(|e| {
-        e.row.worktree == *asked.worktree
-            && matches!(e.row.state, MergeState::Failed(_))
-            && (e.target == *target || e.row.branch != asked.branch)
-    });
-    for id in failed {
-        if let Some(Entry { row, .. }) = board.remove(shared, id)
-            && let MergeState::Failed(failure) = row.state
-            && row.branch == asked.branch
-        {
-            attempt = row.attempt + 1;
-            last = Some(failure);
-        }
-    }
+    let (attempt, last) = board.take_failed(shared, target, &asked);
     let state = match queue.len() {
         1 => board.running(target),
         _ => MergeState::Queued { ahead: Vec::new() },
@@ -379,6 +431,7 @@ fn concluded(entry: &Entry, ended: Option<Ended>, now: i64) -> Option<MergeState
         MergeState::Running {
             started_ms, hook, ..
         } => ((now - started_ms).max(0), hook.as_ref()),
+        MergeState::Queued { .. } if matches!(ended, Ended::Conflict(_)) => (0, None),
         _ => return last(),
     };
     let why = match ended {

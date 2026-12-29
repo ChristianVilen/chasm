@@ -23,6 +23,8 @@ pub const BODY_CHARS: usize = 4000;
 const REFLOG_READ: &str = "2000";
 /// Commits [`Graph`] reads.
 const GRAPH_READ: usize = 20_000;
+/// Most commits [`rebase_conflicts`] simulates commit-by-commit.
+const MAX_DRY_REBASE_COMMITS: usize = 64;
 /// Bytes of a file searched for conflict markers.
 const MARKER_READ: u64 = 4 << 20;
 
@@ -457,6 +459,22 @@ fn had(
     Ok(String::from_utf8_lossy(&out).lines().any(|l| l == commit))
 }
 
+/// A temporary object directory reading `project`'s objects via alternates,
+/// so scratch trees never pollute the repository.
+fn scratch_objects(project: &Project) -> Result<tempfile::TempDir, git::Error> {
+    let io = |e: std::io::Error| git::Error::from(e.to_string());
+    let scratch = tempfile::Builder::new()
+        .prefix("chasm-merge-")
+        .tempdir()
+        .map_err(io)?;
+    std::fs::create_dir(scratch.path().join("info")).map_err(io)?;
+    let mut objects = project.git_dir.join("objects").into_os_string();
+    objects.push("\n");
+    let alternates = scratch.path().join("info/alternates");
+    std::fs::write(alternates, objects.as_encoded_bytes()).map_err(io)?;
+    Ok(scratch)
+}
+
 /// The files a merge of commits `ours` and `theirs` would leave in
 /// conflict, by path, with what `theirs` changed counted from `from` where
 /// given ([`replay_from`]). `None` if git can't tell: before Git 2.38, or for
@@ -470,16 +488,7 @@ pub fn conflicts(
     from: Option<&str>,
     deadline: Option<Instant>,
 ) -> Result<Option<Vec<String>>, git::Error> {
-    let io = |e: std::io::Error| git::Error::from(e.to_string());
-    let scratch = tempfile::Builder::new()
-        .prefix("chasm-merge-")
-        .tempdir()
-        .map_err(io)?;
-    std::fs::create_dir(scratch.path().join("info")).map_err(io)?;
-    let mut objects = project.git_dir.join("objects").into_os_string();
-    objects.push("\n");
-    let alternates = scratch.path().join("info/alternates");
-    std::fs::write(alternates, objects.as_encoded_bytes()).map_err(io)?;
+    let scratch = scratch_objects(project)?;
     let mut cmd = reader(tools, &project.root);
     cmd.env("GIT_OBJECT_DIRECTORY", scratch.path()).args([
         "merge-tree",
@@ -508,6 +517,107 @@ pub fn conflicts(
         Some(128 | 129) => Ok(None),
         _ => Err(git::Error::ended(git::failed(&cmd, &out), out.status)),
     }
+}
+
+/// The files rebasing `head`'s commits onto `onto` would leave in conflict
+/// at the first conflicting commit, skipping patches already in `onto` just
+/// as `git rebase` does (counting commits after `from` where given).
+/// `None` if git cannot simulate it cleanly (merge commits in range, root
+/// commit, too many commits, or Git before 2.40). Writes nothing to the
+/// worktree or repository object store.
+pub fn rebase_conflicts(
+    tools: &Tools,
+    project: &Project,
+    onto: &str,
+    head: &str,
+    from: Option<&str>,
+    deadline: Option<Instant>,
+) -> Result<Option<Vec<String>>, git::Error> {
+    let base = from.unwrap_or(onto);
+    let merges = git::run_with_by(
+        reader(tools, &project.root),
+        [
+            "rev-list",
+            "--merges",
+            "--max-count=1",
+            "--not",
+            base,
+            "--not",
+            "--end-of-options",
+            head,
+            "--",
+        ],
+        deadline,
+    )?;
+    if !text(&merges).is_empty() {
+        return Ok(None);
+    }
+
+    let mut cherry = reader(tools, &project.root);
+    cherry.args(["cherry", "--end-of-options", onto, head]);
+    if let Some(from) = from {
+        cherry.arg(from);
+    }
+    let out = git::output_by(&mut cherry, deadline)?;
+    if !out.status.success() {
+        return Ok(None);
+    }
+    let commits: Vec<String> = String::from_utf8_lossy(&out.stdout)
+        .lines()
+        .filter_map(|line| line.strip_prefix("+ ").map(str::trim))
+        .filter(|oid| chasm_core::text::is_hex_oid(oid))
+        .map(str::to_owned)
+        .collect();
+    if commits.is_empty() {
+        return Ok(Some(Vec::new()));
+    }
+    if commits.len() > MAX_DRY_REBASE_COMMITS {
+        return Ok(None);
+    }
+
+    let scratch = scratch_objects(project)?;
+    let mut cur = onto.to_owned();
+    for commit in &commits {
+        let mut cmd = reader(tools, &project.root);
+        cmd.env("GIT_OBJECT_DIRECTORY", scratch.path()).args([
+            "merge-tree",
+            "--write-tree",
+            "--name-only",
+            "--no-messages",
+            "-z",
+            &format!("--merge-base={commit}^"),
+            &cur,
+            commit,
+        ]);
+        let out = git::output_by(&mut cmd, deadline)?;
+        match out.status.code() {
+            Some(0) => {
+                let Some(tree) = out.stdout.split(|&b| b == 0).next() else {
+                    return Ok(None);
+                };
+                let tree = String::from_utf8_lossy(tree).trim().to_owned();
+                if !chasm_core::text::is_hex_oid(&tree) {
+                    return Ok(None);
+                }
+                cur = tree;
+            }
+            Some(1) => {
+                let mut files: Vec<String> = (out.stdout.split(|&b| b == 0).skip(1))
+                    .filter(|p| !p.is_empty())
+                    .map(|p| String::from_utf8_lossy(p).into_owned())
+                    .collect();
+                files.sort();
+                files.dedup();
+                if files.is_empty() {
+                    return Ok(None);
+                }
+                return Ok(Some(files));
+            }
+            Some(128 | 129) => return Ok(None),
+            _ => return Err(git::Error::ended(git::failed(&cmd, &out), out.status)),
+        }
+    }
+    Ok(Some(Vec::new()))
 }
 
 /// A rebase that stopped, or is running.

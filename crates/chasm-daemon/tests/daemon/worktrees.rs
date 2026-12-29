@@ -3196,6 +3196,135 @@ fn a_merge_is_told_from_its_queue_to_its_landing() {
     });
 }
 
+/// A branch that already conflicts with the target is refused immediately on
+/// joining a busy merge queue instead of waiting behind earlier merges, and
+/// a waiting branch whose conflict appears once an earlier merge lands is
+/// refused right away without waiting for merges still ahead of it.
+#[test]
+fn a_conflicting_merge_is_refused_on_join_and_when_the_target_moves() {
+    use chasm_protocol::{MergeFailed, MergeState, WorktreeMergeRow};
+    let fx = Fixture::with_config(30_000, STEERED_MERGE);
+    git(&fx.root, &["config", "user.name", "t"]);
+    git(&fx.root, &["config", "user.email", "t@t"]);
+    let mut observer = App::new(&fx.live);
+    let index = observer.subscribe(Topic::Index {});
+
+    let (_, agent) = created(&observer.act(fx.create("one", true)));
+    let agent = agent.expect("an agent");
+    for name in ["two", "three", "conflicted"] {
+        created(&observer.act(fx.create(name, false)));
+    }
+    // `one` and `three` both create `shared` with different content (conflicts
+    // only once `one` lands). `conflicted` edits `README` against a commit
+    // already on `main`.
+    commit_file(&fx.path("one"), "shared", "from-one\n");
+    commit_file(&fx.path("two"), "two", "from-two\n");
+    commit_file(&fx.path("three"), "shared", "from-three\n");
+    commit_file(&fx.path("conflicted"), "README", "from-conflicted\n");
+    commit_file(&fx.root, "README", "from-main\n");
+
+    let go = |name: &str, code: u8| {
+        let (at, tmp) = (fx.dir.join(format!("go-{name}")), fx.dir.join("go.tmp"));
+        fs::write(&tmp, format!("{code}\n")).unwrap();
+        fs::rename(tmp, at).unwrap();
+    };
+    let row = |app: &App, branch: &str| -> Option<WorktreeMergeRow> {
+        index_rows(app, index).into_iter().find_map(|r| match r {
+            Row::WorktreeMerge(m) if m.branch == branch => Some(m),
+            _ => None,
+        })
+    };
+    let checking = |app: &App, branch: &str| {
+        row(app, branch).is_some_and(|m| {
+            matches!(&m.state, MergeState::Running { hook: Some(h), .. }
+                if h.line.as_deref() == Some(&*format!("checking {branch}")))
+        })
+    };
+
+    // Start `one` and hold it in its hook.
+    let (mut one, one_id) = cli_merge(&fx, "one", Some(agent), false);
+    observer.wait("one running", |app| checking(app, "one"));
+
+    // `conflicted` fails immediately on join while `one` is still blocked.
+    let (mut conflicted, conflicted_id) = cli_merge(&fx, "conflicted", Some(agent), false);
+    assert_eq!(
+        conflicted.ack(conflicted_id),
+        ActResult::Rejected {
+            reason: Rejection::MergeConflict {
+                into: "main".into(),
+                conflicts: vec!["README".into()],
+            }
+        }
+    );
+    assert!(checking(&observer, "one"), "one must still be running");
+    assert_eq!(git(&fx.path("conflicted"), &["status", "--porcelain"]), "");
+    assert_eq!(
+        git(&fx.path("conflicted"), &["symbolic-ref", "--short", "HEAD"]),
+        "conflicted"
+    );
+    observer.wait("conflicted failure row", |app| {
+        row(app, "conflicted").is_some_and(|m| {
+            matches!(
+                &m.state,
+                MergeState::Failed(f) if matches!(&f.why, MergeFailed::Conflict { files } if files == &["README"])
+            )
+        })
+    });
+
+    // Queue `two` and `three` behind `one`: `three` does NOT conflict with
+    // `main` yet (only with unlanded `one`), so it must wait cleanly.
+    let (mut two, two_id) = cli_merge(&fx, "two", Some(agent), false);
+    observer.wait("two queued", |app| {
+        row(app, "two").is_some_and(|m| {
+            m.state
+                == MergeState::Queued {
+                    ahead: vec!["one".into()],
+                }
+        })
+    });
+    let (mut three, three_id) = cli_merge(&fx, "three", Some(agent), false);
+    observer.wait("three queued", |app| {
+        row(app, "three").is_some_and(|m| {
+            m.state
+                == MergeState::Queued {
+                    ahead: vec!["one".into(), "two".into()],
+                }
+        })
+    });
+
+    // Release `one`: it lands on `main`, `two` starts running and blocks, and
+    // `three` immediately fails with conflict on `shared` while `two` still runs.
+    go("one", 0);
+    done(&one.ack(one_id));
+    observer.wait("two running", |app| checking(app, "two"));
+    assert_eq!(
+        three.ack(three_id),
+        ActResult::Rejected {
+            reason: Rejection::MergeConflict {
+                into: "main".into(),
+                conflicts: vec!["shared".into()],
+            }
+        }
+    );
+    assert_eq!(git(&fx.path("three"), &["status", "--porcelain"]), "");
+    assert_eq!(
+        git(&fx.path("three"), &["symbolic-ref", "--short", "HEAD"]),
+        "three"
+    );
+    observer.wait("three conflict row", |app| {
+        row(app, "three").is_some_and(|m| {
+            matches!(
+                &m.state,
+                MergeState::Failed(f) if matches!(&f.why, MergeFailed::Conflict { files } if files == &["shared"])
+            )
+        })
+    });
+
+    // Release `two`: it lands cleanly.
+    go("two", 0);
+    done(&two.ack(two_id));
+}
+
 /// Runs in `pre_merge` with a child in its own process group, until it is
 /// stopped; for the branch `next` it passes at once.
 const ENDLESS_MERGE: &str = r#"pre_merge:
