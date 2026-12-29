@@ -30,6 +30,7 @@ mod secret;
 mod statusbar;
 mod terminal;
 mod update;
+mod usage;
 mod watch;
 mod worktree;
 
@@ -62,6 +63,8 @@ enum Commands {
     Automation(agent::automation::AutomationCmd),
     /// Search and read past sessions of every harness
     History(history::HistoryCmd),
+    /// Show how much of each plan's usage limits is used, and when they reset
+    Usage,
     /// Run commands in terminal tabs or splits, and list, read or close terminals
     Terminal(terminal::Terminal),
     /// Inspect and arrange the panes of a worktree
@@ -303,6 +306,10 @@ fn run() -> Result<ExitCode> {
         }
         Commands::History(cmd) => {
             history::run(&paths, cmd)?;
+            Ok(ExitCode::SUCCESS)
+        }
+        Commands::Usage => {
+            usage::run(&paths)?;
             Ok(ExitCode::SUCCESS)
         }
         Commands::Pane(p) => pane::run(&paths, p),

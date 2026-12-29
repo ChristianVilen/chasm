@@ -1327,6 +1327,15 @@ pub struct PlanWindow {
     pub group: Option<String>,
 }
 
+impl PlanWindow {
+    /// When the window, as reported at `at_ms`, is over and its figure void:
+    /// at its reset, or without one, once as long as it lasts has passed.
+    pub fn ends_ms(&self, at_ms: i64) -> i64 {
+        self.resets_at_ms
+            .unwrap_or_else(|| at_ms.saturating_add(self.span.duration_ms()))
+    }
+}
+
 /// How long a plan usage window lasts.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 pub enum PlanSpan {
@@ -1349,6 +1358,17 @@ pub struct PlanUsage {
     pub at_ms: i64,
     /// Each window once per group, shortest first within each group.
     pub windows: Vec<PlanWindow>,
+}
+
+impl PlanUsage {
+    /// How old a report may be to be taken as current.
+    const CURRENT_MS: i64 = 10 * 60_000;
+
+    /// Whether a report observed at `at_ms` is too old by `now_ms` to be
+    /// taken as current, so that its age is worth telling.
+    pub fn is_old(at_ms: i64, now_ms: i64) -> bool {
+        now_ms - at_ms > Self::CURRENT_MS
+    }
 }
 
 impl Default for RunState {

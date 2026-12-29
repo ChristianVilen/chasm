@@ -13,6 +13,7 @@ chasm agent read feature-x                      # status, requests, last prompt 
 chasm agent send feature-x "Rebase on main."    # steers running turn; --queue / --interrupt
 chasm worktree list                             # branch, base, changes, ahead/behind, path
 chasm worktree path feature-x                   # print its path
+chasm usage                                     # how much of each plan's usage limits is used
 ```
 
 Name an agent by the address `list` prints (`feature-x`, `feature-x/2`,

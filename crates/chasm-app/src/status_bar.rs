@@ -9,7 +9,7 @@ pub mod bar;
 use chasm_client::ConnState;
 use chasm_config::UsageMeters;
 use chasm_model::config::{BarEntry, BarLayout, BarPart, BarSide};
-use chasm_model::{Harness, PlanSpan, PlanWindow};
+use chasm_model::{Harness, PlanSpan, PlanUsage, PlanWindow};
 use chasm_protocol::{Account, DaemonPhase, HarnessUsage, PullRequest, WorktreeRef};
 use chasm_ui::float::Floats as _;
 use chasm_ui::tip::Beside as _;
@@ -462,18 +462,11 @@ fn meters(usage: &[HarnessUsage], now_ms: i64) -> Vec<Meter> {
         .collect()
 }
 
-/// When `w`, as reported at `at_ms`, is over and its figure void: at its
-/// reset, or without one, once as long as it lasts has passed.
-fn ends_ms(w: &PlanWindow, at_ms: i64) -> i64 {
-    w.resets_at_ms
-        .unwrap_or_else(|| at_ms.saturating_add(w.span.duration_ms()))
-}
-
 /// When the next window of `usage` is over after `now_ms`, which changes
 /// the meters.
 pub fn next_reset(usage: &[HarnessUsage], now_ms: i64) -> Option<i64> {
     (usage.iter())
-        .flat_map(|u| u.usage.windows.iter().map(|w| ends_ms(w, u.usage.at_ms)))
+        .flat_map(|u| u.usage.windows.iter().map(|w| w.ends_ms(u.usage.at_ms)))
         .filter(|&r| r > now_ms)
         .min()
 }
@@ -814,17 +807,6 @@ fn share(level: &Level) -> f32 {
     f32::from(level.used_pct.min(100)) / 100.
 }
 
-/// How old usage may be for a [`UsageTip`] to take it as current: up to
-/// this age it says how the windows end at their pace, past it how long
-/// ago the usage was observed instead.
-const CURRENT_MS: i64 = 10 * 60_000;
-
-/// Whether usage observed at `at_ms` is too old by `now_ms` to be taken as
-/// current.
-fn is_old(at_ms: i64, now_ms: i64) -> bool {
-    now_ms - at_ms > CURRENT_MS
-}
-
 /// A provider's plan usage (`.utip`): who it is of, how long ago it was
 /// observed once that is long, each window's use, a bar whose tick marks
 /// how much of the window has passed, and how it ends at this pace.
@@ -956,7 +938,8 @@ impl Render for UsageTip {
 /// How long before `now_ms` usage was observed, in words; `None` while it
 /// is current.
 fn updated(at_ms: i64, now_ms: i64) -> Option<String> {
-    is_old(at_ms, now_ms).then(|| format!("updated {} ago", crate::sidebar::ago(at_ms, now_ms)))
+    PlanUsage::is_old(at_ms, now_ms)
+        .then(|| format!("updated {} ago", crate::sidebar::ago(at_ms, now_ms)))
 }
 
 /// Who a [`UsageTip`]'s usage is of: the email, cut in its middle to keep
@@ -997,7 +980,7 @@ impl Projection {
     /// or when by `now_ms` the report is too old to go by.
     fn of(w: &PlanWindow, at_ms: i64, now_ms: i64) -> Option<Self> {
         let resets = w.resets_at_ms?;
-        if is_old(at_ms, now_ms) {
+        if PlanUsage::is_old(at_ms, now_ms) {
             return None;
         }
         let used = i64::from(w.used_pct);
@@ -1078,7 +1061,7 @@ pub(crate) fn current_windows(
     usage: &HarnessUsage,
     now_ms: i64,
 ) -> impl Iterator<Item = &PlanWindow> {
-    (usage.usage.windows.iter()).filter(move |w| ends_ms(w, usage.usage.at_ms) > now_ms)
+    (usage.usage.windows.iter()).filter(move |w| w.ends_ms(usage.usage.at_ms) > now_ms)
 }
 
 /// One window of a [`UsageTip`], as reported at `at_ms`, at `now`.
