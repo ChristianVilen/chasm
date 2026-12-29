@@ -63,12 +63,15 @@ pub fn bind_static(composer: &[(String, Option<&'static str>)], cx: &mut App) {
     chasm_editor::init(cx);
     crate::chat::composer::bind_fixed(cx);
     // The composer's keys, over the editor's, under the completion menu's.
-    let ctx = "Composer > Editor";
     for (key, command) in composer {
         match command {
-            Some(name) => bind_boxed(cx, key, crate::chat::composer::action(name), ctx),
+            Some(name) => {
+                for ctx in crate::chat::composer::contexts(name) {
+                    bind_boxed(cx, key, crate::chat::composer::action(name), ctx);
+                }
+            }
             // A key the file gave back is the editor's own action again.
-            None => unbind(cx, key, ctx),
+            None => unbind(cx, key, "Composer > Editor"),
         }
     }
     crate::chat::composer::bind_menu(cx);
@@ -498,5 +501,137 @@ mod tests {
             assert_eq!(view.ran, [Cmd::Search]);
             assert_eq!(view.typed, ["pageup", "pagedown", "end", "x"]);
         });
+    }
+
+    /// Location and base menu shortcuts are configurable under `keys.composer`,
+    /// scoped to their launch contexts, and on macOS don't take Option+letter
+    /// keys that type characters such as `@` on German keyboards.
+    #[gpui::test]
+    fn launch_menu_keys_are_scoped_and_configurable(cx: &mut gpui::TestAppContext) {
+        use crate::chat::launch::{OpenBaseMenu, OpenLocationMenu};
+
+        const LOCATION_KEY: &str = by_platform!("alt-cmd-l", "alt-l");
+        const BASE_KEY: &str = by_platform!("alt-cmd-b", "alt-b");
+
+        type Bound = Vec<(String, String)>;
+        let bindings_for = |cx: &mut gpui::TestAppContext| -> (Bound, Bound) {
+            cx.update(|cx| {
+                let collect = |is_location: bool| {
+                    (cx.key_bindings().borrow().bindings())
+                        .filter(|b| {
+                            if is_location {
+                                b.action().as_any().is::<OpenLocationMenu>()
+                            } else {
+                                b.action().as_any().is::<OpenBaseMenu>()
+                            }
+                        })
+                        .map(|b| {
+                            let context = b.predicate().map(|p| p.to_string()).unwrap_or_default();
+                            let key = b.keystrokes()[0].inner().unparse(KEY_OS);
+                            (canonical(&key), context)
+                        })
+                        .collect()
+                };
+                (collect(true), collect(false))
+            })
+        };
+
+        cx.update(|cx| apply(&Keymap::default(), cx));
+        let (loc, base) = bindings_for(cx);
+        assert_eq!(
+            loc,
+            [
+                (
+                    LOCATION_KEY.to_owned(),
+                    "Composer && LaunchLocation > Editor".to_owned(),
+                ),
+                (LOCATION_KEY.to_owned(), "LaunchField > Editor".to_owned()),
+            ]
+        );
+        assert_eq!(
+            base,
+            [
+                (
+                    BASE_KEY.to_owned(),
+                    "Composer && LaunchBase > Editor".to_owned(),
+                ),
+                (BASE_KEY.to_owned(), "LaunchField > Editor".to_owned()),
+            ]
+        );
+
+        #[cfg(target_os = "macos")]
+        cx.update(|cx| {
+            // Option+L / Option+B must remain unbound in the composer so
+            // layouts where Option+letter produces printable text (e.g. `@`
+            // on German keyboards) reach the editor untouched.
+            for key in ["alt-l", "alt-b"] {
+                let bound = (cx.key_bindings().borrow().bindings())
+                    .any(|b| canonical(&b.keystrokes()[0].inner().unparse(KEY_OS)) == key);
+                assert!(!bound, "{key} must not be bound by default on macOS");
+            }
+        });
+
+        let map = configured(&format!(
+            "keys:\n  composer:\n    {LOCATION_KEY}: none\n    {BASE_KEY}: none\n    ctrl-l: choose-location\n    ctrl-b: choose-base\n"
+        ));
+        assert_eq!(
+            map.composer_shortcut("choose-location").as_deref(),
+            Some(by_platform!("⌃L", "Ctrl+L"))
+        );
+        assert_eq!(
+            map.composer_shortcut("choose-base").as_deref(),
+            Some(by_platform!("⌃B", "Ctrl+B"))
+        );
+        cx.update(|cx| apply(&map, cx));
+        let (loc, base) = bindings_for(cx);
+        assert_eq!(
+            loc,
+            [
+                (
+                    "ctrl-l".to_owned(),
+                    "Composer && LaunchLocation > Editor".to_owned(),
+                ),
+                ("ctrl-l".to_owned(), "LaunchField > Editor".to_owned()),
+            ]
+        );
+        assert_eq!(
+            base,
+            [
+                (
+                    "ctrl-b".to_owned(),
+                    "Composer && LaunchBase > Editor".to_owned(),
+                ),
+                ("ctrl-b".to_owned(), "LaunchField > Editor".to_owned()),
+            ]
+        );
+
+        // In an existing (running) chat, LaunchLocation and LaunchBase are
+        // absent from the composer's key context so neither binding matches.
+        let mut vcx = running_composer(cx, Keymap::default());
+        vcx.update(|window, cx| {
+            let stack = crate::window::key_contexts(window, cx);
+            assert!(
+                stack.iter().any(|c| c.contains("Composer")),
+                "expected Composer in {stack:?}"
+            );
+            assert!(
+                !stack.iter().any(|c| c.contains("LaunchLocation")),
+                "unexpected LaunchLocation in existing chat: {stack:?}"
+            );
+            assert!(
+                !stack.iter().any(|c| c.contains("LaunchBase")),
+                "unexpected LaunchBase in existing chat: {stack:?}"
+            );
+        });
+        // Unbinding both leaves neither bound.
+        let unbound = configured(&format!(
+            "keys:\n  composer:\n    {LOCATION_KEY}: none\n    {BASE_KEY}: none\n"
+        ));
+        assert_eq!(unbound.composer_shortcut("choose-location"), None);
+        assert_eq!(unbound.composer_shortcut("choose-base"), None);
+        cx.update(|cx| apply(&unbound, cx));
+        let (loc, base) = bindings_for(cx);
+        assert!(loc.is_empty());
+        assert!(base.is_empty());
     }
 }

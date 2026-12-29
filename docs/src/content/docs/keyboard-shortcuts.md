@@ -290,7 +290,7 @@ keys:
     ctrl-alt-enter: edit-queued
 ```
 
-On macOS, you can also open the composer pickers directly: `⌥⌘A` (agent), `⌥⌘O` (model), `⌥⌘U` (mode), and `⌥⌘E` (reasoning effort).
+On macOS, you can also open the composer pickers directly: `⌥⌘A` (agent), `⌥⌘O` (model), `⌥⌘U` (mode), `⌥⌘E` (reasoning effort), `⌥⌘L` (location, in a new chat), and `⌥⌘B` (starting branch, in a new worktree). On Linux and Windows, location and starting branch use `Alt+L` and `Alt+B`.
 
 ## App, search, and profiles
 

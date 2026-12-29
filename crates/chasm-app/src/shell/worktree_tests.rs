@@ -596,8 +596,11 @@ fn choosing_an_existing_worktree_dismisses_the_form_before_placement(cx: &mut Te
     let cx = &mut cx;
     let (placed, _) = placement(cx);
     facts(cx);
-    cx.update(|_, cx| crate::chat::launch::init(cx));
-    cx.simulate_keystrokes("alt-l");
+    cx.update(|_, cx| {
+        crate::chat::composer::init(cx);
+        crate::chat::launch::init(cx);
+    });
+    cx.simulate_keystrokes(chasm_editor::by_platform!("alt-cmd-l", "alt-l"));
     cx.run_until_parked_with_frame();
     check_form(&shell, cx, 2, false);
     cx.simulate_keystrokes("enter");
@@ -617,16 +620,20 @@ fn closing_the_location_list_leaves_the_place_as_it_was(cx: &mut TestAppContext)
     let cx = &mut cx;
     created(cx, Start::Placed, launch);
     facts(cx);
-    cx.update(|_, cx| crate::chat::launch::init(cx));
+    cx.update(|_, cx| {
+        crate::chat::composer::init(cx);
+        crate::chat::launch::init(cx);
+    });
     let listed = |shell: &Entity<Shell>, cx: &mut VisualTestContext| {
         shell.read_with(cx, |shell, cx| {
             shell.selected_chat().unwrap().read(cx).lists_locations()
         })
     };
+    const CHOOSE_LOCATION: &str = chasm_editor::by_platform!("alt-cmd-l", "alt-l");
     for open in [true, false] {
         check_form(&shell, cx, 2, open);
         for beside in [false, true] {
-            cx.simulate_keystrokes("alt-l");
+            cx.simulate_keystrokes(CHOOSE_LOCATION);
             cx.run_until_parked_with_frame();
             assert!(listed(&shell, cx));
             // Nor is an open list a choice.
@@ -645,7 +652,7 @@ fn closing_the_location_list_leaves_the_place_as_it_was(cx: &mut TestAppContext)
             request(&shell, cx);
         }
     }
-    cx.simulate_keystrokes("alt-l down enter");
+    cx.simulate_keystrokes(&format!("{CHOOSE_LOCATION} down enter"));
     cx.run_until_parked_with_frame();
     check_form(&shell, cx, 2, true);
 }

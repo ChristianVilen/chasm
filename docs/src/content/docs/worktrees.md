@@ -127,7 +127,7 @@ The new tab opens right away, while Chasm still fetches the branch. You can writ
 
 With just a shell, setup hooks still run, but your configured panes don't open. The shell starts as soon as the branch is checked out, while the hooks run. What you type before that is passed to the shell when it starts.
 
-To give the agent a first prompt instead, press `⌘N` on macOS or `Ctrl+Alt+N` on Linux. Click the project's name in the composer, or press `⌥L` (`Alt+L` on Linux), and choose **From branch or PR…**. Pick from the same list, then write your prompt and press `Enter`. You can leave the prompt empty to open an agent that waits.
+To give the agent a first prompt instead, press `⌘N` on macOS or `Ctrl+Alt+N` on Linux. Click the project's name in the composer, or press `⌥⌘L` (`Alt+L` on Linux), and choose **From branch or PR…**. Pick from the same list, then write your prompt and press `Enter`. You can leave the prompt empty to open an agent that waits.
 
 #### Remote branches
 

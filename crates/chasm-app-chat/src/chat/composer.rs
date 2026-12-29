@@ -134,7 +134,21 @@ pub fn action(name: &str) -> Box<dyn gpui::Action> {
         "stop" => Box::new(Stop),
         "increase-effort" => Box::new(IncreaseEffort),
         "decrease-effort" => Box::new(DecreaseEffort),
+        "choose-location" => Box::new(super::launch::OpenLocationMenu),
+        "choose-base" => Box::new(super::launch::OpenBaseMenu),
         _ => Box::new(CycleAgent),
+    }
+}
+
+/// The key contexts in which a command of `keys.composer` applies.
+pub fn contexts(name: &str) -> &'static [&'static str] {
+    match name {
+        "choose-location" => &[
+            "Composer && LaunchLocation > Editor",
+            "LaunchField > Editor",
+        ],
+        "choose-base" => &["Composer && LaunchBase > Editor", "LaunchField > Editor"],
+        _ => &["Composer > Editor"],
     }
 }
 
@@ -145,17 +159,19 @@ pub fn action(name: &str) -> Box<dyn gpui::Action> {
 pub fn init(cx: &mut App) {
     bind_fixed(cx);
     for (key, name) in chasm_config::DEFAULT_COMPOSER {
-        if let Ok(binding) = KeyBinding::load(
-            key,
-            action(name),
-            Some(std::rc::Rc::new(
-                gpui::KeyBindingContextPredicate::parse("Composer > Editor").expect("a context"),
-            )),
-            false,
-            None,
-            cx,
-        ) {
-            cx.bind_keys([binding]);
+        for ctx in contexts(name) {
+            if let Ok(binding) = KeyBinding::load(
+                key,
+                action(name),
+                Some(std::rc::Rc::new(
+                    gpui::KeyBindingContextPredicate::parse(ctx).expect("a context"),
+                )),
+                false,
+                None,
+                cx,
+            ) {
+                cx.bind_keys([binding]);
+            }
         }
     }
     bind_menu(cx);
@@ -2820,15 +2836,26 @@ impl ChatView {
             |b| b.border_color(style::accent()),
         );
 
-        let context = match self.completing.showing() {
+        let mut context = match self.completing.showing() {
             _ if self.picked(cx).is_some() => CHIP_CONTEXT,
             _ if self.completing.opening() => MENU_CONTEXT,
             true if self.completing.entries.is_empty() => EMPTY_MENU_CONTEXT,
             true => MENU_CONTEXT,
             false => CONTEXT,
-        };
+        }
+        .to_owned();
+        if self.can_open_location_menu(cx) {
+            context.push(' ');
+            context.push_str(super::launch::LOCATION_CONTEXT);
+        }
+        if self.can_open_base_menu() {
+            context.push(' ');
+            context.push_str(super::launch::BASE_CONTEXT);
+        }
         div()
-            .when(self.mode == Mode::Active, |d| d.key_context(context))
+            .when(self.mode == Mode::Active, |d| {
+                d.key_context(context.as_str())
+            })
             .on_action(cx.listener(|this, _: &MenuUp, _, cx| this.move_in_menu(false, cx)))
             .on_action(cx.listener(|this, _: &MenuDown, _, cx| this.move_in_menu(true, cx)))
             .on_action(cx.listener(|this, _: &MenuPageUp, _, cx| this.page_in_menu(false, cx)))

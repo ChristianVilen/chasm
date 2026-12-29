@@ -410,6 +410,8 @@ pub const COMPOSER_COMMAND_NAMES: &[&str] = &[
     "cycle-agent",
     "increase-effort",
     "decrease-effort",
+    "choose-location",
+    "choose-base",
 ];
 
 /// The composer's keys: what each does in its text field.
@@ -437,6 +439,22 @@ pub const DEFAULT_COMPOSER: &[(&str, &str)] = &[
     ("shift-tab", "cycle-agent"),
     ("alt-up", "increase-effort"),
     ("alt-down", "decrease-effort"),
+    (
+        if cfg!(target_os = "macos") {
+            "alt-cmd-l"
+        } else {
+            "alt-l"
+        },
+        "choose-location",
+    ),
+    (
+        if cfg!(target_os = "macos") {
+            "alt-cmd-b"
+        } else {
+            "alt-b"
+        },
+        "choose-base",
+    ),
 ];
 
 /// The keys the armed prefix takes by default, and what each runs. A

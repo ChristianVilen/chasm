@@ -53,7 +53,7 @@ If a check fails, the dialog shows what went wrong, the output from SSH or the s
 
 ## Start an agent on a server
 
-Open a new chat on your computer. Before sending your first message, click the location in the composer or press `⌥L` (`Alt+L` on Linux and Windows). The list groups projects and worktrees by machine.
+Open a new chat on your computer. Before sending your first message, click the location in the composer or press `⌥⌘L` (`Alt+L` on Linux and Windows). The list groups projects and worktrees by machine.
 
 Under the server's name, choose where the agent should work:
 
@@ -94,7 +94,7 @@ Chasm copies the address of `origin` if it can be used on another machine, strip
 
 ### Send work in progress
 
-To have an agent work on your current edits without committing or pushing them first, open a new chat in the local worktree, press `⌥L` (`Alt+L` on Linux and Windows) and choose **Use current files** under the server.
+To have an agent work on your current edits without committing or pushing them first, open a new chat in the local worktree, press `⌥⌘L` (`Alt+L` on Linux and Windows) and choose **Use current files** under the server.
 
 If the server doesn't have a copy of the project, choose **Create a copy on build-box…** first.
 

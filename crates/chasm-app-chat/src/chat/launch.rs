@@ -65,6 +65,10 @@ actions!(
 
 /// The key context of the branch and base fields.
 const CONTEXT: &str = "LaunchField";
+/// The composer context flag while the launch location can still be changed.
+pub(super) const LOCATION_CONTEXT: &str = "LaunchLocation";
+/// The composer context flag while the starting branch can be chosen.
+pub(super) const BASE_CONTEXT: &str = "LaunchBase";
 /// The key context of the menu's filter.
 const PICKER: &str = "LaunchPicker";
 /// The entry that opens the picker of branches and pull requests.
@@ -102,13 +106,6 @@ pub fn init(cx: &mut App) {
         KeyBinding::new("enter", PickerPick, filter),
         KeyBinding::new("escape", PickerClose, filter),
     ]);
-    // The menus open from the prompt and from the fields beside it.
-    for ctx in [Some("Composer > Editor"), Some(field.as_str())] {
-        cx.bind_keys([
-            KeyBinding::new("alt-l", OpenLocationMenu, ctx),
-            KeyBinding::new("alt-b", OpenBaseMenu, ctx),
-        ]);
-    }
 }
 
 /// The chat made the worktree's agent: its host shows it.
@@ -1773,6 +1770,18 @@ impl ChatView {
         });
     }
 
+    pub(super) fn can_open_location_menu(&self, cx: &App) -> bool {
+        self.can_choose_destination(cx)
+            && (self.launch.new.is_some() || self.can_start_worktree(cx))
+    }
+
+    pub(super) fn can_open_base_menu(&self) -> bool {
+        self.launch
+            .new
+            .as_ref()
+            .is_some_and(|n| !n.listed && n.pull.is_none() && n.existing.is_none())
+    }
+
     pub(super) fn open_location_menu(
         &mut self,
         _: &OpenLocationMenu,
@@ -1794,12 +1803,7 @@ impl ChatView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self
-            .launch
-            .new
-            .as_ref()
-            .is_some_and(|n| !n.listed && n.pull.is_none() && n.existing.is_none())
-        {
+        if self.can_open_base_menu() {
             self.open_picker(Kind::Base, window, cx);
         }
     }
@@ -2645,7 +2649,7 @@ impl ChatView {
                     .tooltip_beside(|_, cx| {
                         crate::tooltip::keyed(
                             "Where the agent runs: a new worktree, or one that exists.",
-                            Some(chasm_editor::by_platform!("⌥L", "Alt+L")),
+                            crate::keymap::composer_shortcut("choose-location", cx),
                             cx,
                         )
                     })
@@ -2908,7 +2912,7 @@ impl ChatView {
                             .tooltip_beside(|_, cx| {
                                 crate::tooltip::keyed(
                                     "Choose the starting branch",
-                                    Some(chasm_editor::by_platform!("⌥B", "Alt+B")),
+                                    crate::keymap::composer_shortcut("choose-base", cx),
                                     cx,
                                 )
                             })
@@ -3123,7 +3127,7 @@ impl ChatView {
                                 .tooltip_beside(|_, cx| {
                                     crate::tooltip::keyed(
                                         "Choose where this new agent runs",
-                                        Some(chasm_editor::by_platform!("⌥L", "Alt+L")),
+                                        crate::keymap::composer_shortcut("choose-location", cx),
                                         cx,
                                     )
                                 })
