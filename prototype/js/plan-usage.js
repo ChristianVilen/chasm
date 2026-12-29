@@ -1,8 +1,26 @@
-// ---------- plan usage ----------
+// ---------- plan usage & status bar ----------
 // per profile and provider: [percent used, percent of the window elapsed]
 const USAGE = {
-  work: [{ p: 'Claude', harness: 'claude', h5: [38, 24], wk: [18, 30] }],
-  hobby: [{ p: 'Claude', harness: 'claude', h5: [34, 70], wk: [52, 55] }, { p: 'Codex', harness: 'codex', h5: [8, 20], wk: [12, 55] }],
+  work: [{
+    p: 'Claude', harness: 'claude',
+    account: { email: 'raine@acme.dev', plan: 'Max' },
+    updatedAgo: null,
+    h5: [38, 24], wk: [18, 30],
+  }],
+  hobby: [
+    {
+      p: 'Claude', harness: 'claude',
+      account: { email: 'raine@home.dev', plan: 'Pro' },
+      updatedAgo: '14m',
+      h5: [34, 70], wk: [52, 55],
+    },
+    {
+      p: 'Codex', harness: 'codex',
+      account: { email: 'raine@home.dev', plan: 'Plus' },
+      updatedAgo: null,
+      h5: [8, 20], wk: [12, 55],
+    },
+  ],
 };
 function meterHtml(u) {
   const stacked = S.usageMeters === 'stacked';
@@ -15,8 +33,7 @@ function meterHtml(u) {
   return `${HICON[u.harness]}<span class="levels ${stacked ? 'stacked' : ''}">${bars}</span>`
     + (stacked ? `<b class="${tone(top)}">${top.used}<small>%</small></b>` : '');
 }
-// One row per window: how much is used, a bar whose tick marks how much of the window has passed (fill past the
-// tick means you're ahead of pace), and one line saying how it ends at this pace.
+// Matches crates/chasm-app/src/status_bar.rs UsageTip
 function usageTip(u) {
   const t = d => `${d.getHours()}:${String(d.getMinutes()).padStart(2, '0')}`, day = d => d.toLocaleDateString('en-US', { weekday: 'short' }) + ' ' + t(d);
   const win = ([used, el], name, mins, fmt) => {
@@ -25,8 +42,172 @@ function usageTip(u) {
       : `~${100 - Math.round(used / el * 100)}% left at reset · ${fmt(reset)}`;
     return `<div class="ur ${lvl}"><div class="ul"><span>${name}</span><b>${used}<small>%</small></b></div><div class="ub"><i style="width:${used}%"></i><s style="left:${el}%" title="${el}% of the window has passed"></s></div><div class="uf">${fc}</div></div>`;
   };
-  return `<div class="h"><b>${u.p}</b></div>${u.h5 ? win(u.h5, '5-hour window', 300, t) : ''}${u.wk ? win(u.wk, 'Weekly', 10080, day) : ''}<div class="uk"><s></s>time passed in the window</div>`;
+  const head = `<div class="uh-wrap"><div class="h"><b>${esc(u.p)}</b>${u.updatedAgo ? `<span class="uage">updated ${esc(u.updatedAgo)} ago</span>` : ''}</div>`
+    + (u.account ? `<div class="uacct"><span class="uemail">${esc(u.account.email)}</span>${u.account.plan ? `<span class="uplan">${esc(u.account.plan)}</span>` : ''}</div>` : '')
+    + `</div>`;
+  let body = '';
+  if (Array.isArray(u.groups) && u.groups.length) {
+    body = u.groups.map((g, ix) =>
+      `<div class="ugroup${ix > 0 ? ' sep' : ''}">${g.name ? `<div class="ugname">${esc(g.name)}</div>` : ''}`
+      + `${g.h5 ? win(g.h5, '5-hour window', 300, t) : ''}${g.wk ? win(g.wk, 'Weekly', 10080, day) : ''}</div>`
+    ).join('');
+  } else {
+    body = `${u.h5 ? win(u.h5, '5-hour window', 300, t) : ''}${u.wk ? win(u.wk, 'Weekly', 10080, day) : ''}`;
+  }
+  return `${head}${body}<div class="uk"><s></s>time passed in the window</div><div class="ufoot">Click to see what used it</div>`;
 }
+
+// ---------- Agents status-bar item & 330px hover card ----------
+// Matches crates/chasm-app/src/status_bar/agents.rs
+let agCardEl = null, agShowT = null, agHideT = null;
+
+function agentsGroupsData() {
+  const all = profSessions().filter(s => live(s) && !s.draft);
+  const needs = [], working = [], finished = [];
+  let idle = 0;
+  for (const s of all) {
+    if (s.snooze) { idle++; continue; }
+    const st = sttOf(s);
+    if (needsYou(s)) needs.push(s);
+    else if (st === 'running' || (s.queue && s.queue.length)) working.push(s);
+    else if (st === 'done' || s.done) finished.push(s);
+    else idle++;
+  }
+  needs.sort((a, b) => b.ago - a.ago);
+  finished.sort((a, b) => a.ago - b.ago);
+  return {
+    groups: [
+      ['Needs you', needs],
+      ['Working', working],
+      ['Finished, not read yet', finished],
+    ].filter(([, list]) => list.length > 0),
+    idle,
+    total: all.length,
+    hasNeeds: needs.length > 0,
+  };
+}
+
+function agentCardDetail(s, groupName) {
+  const lm = lastMsg(s);
+  if (groupName === 'Needs you') {
+    if (lm.approval) return `Approve ${oneLine(lm.cmd || 'tool')}`;
+    if (lm.ask) return oneLine(lm.ask);
+    if (lm.form) return oneLine(typeof formSummary === 'function' ? formSummary(lm) : 'Waiting for input');
+    if (lm.note) return oneLine(lm.note);
+  } else if (groupName === 'Working') {
+    if (s.setup) return 'Setting up worktree';
+    if (s.queue && s.queue.length && sttOf(s) !== 'running') return 'Prompt queued';
+    return '';
+  } else if (groupName === 'Finished, not read yet') {
+    const a = [...s.msgs].reverse().find(m => m.md);
+    if (a && typeof plain === 'function') {
+      const txt = oneLine(plain(a.md));
+      if (txt) return `“${txt.slice(0, 80)}${txt.length > 80 ? '…' : ''}”`;
+    }
+  }
+  return '';
+}
+
+function ensureAgentsCard() {
+  if (!agCardEl) {
+    agCardEl = document.createElement('div');
+    agCardEl.id = 'agentsCard';
+    agCardEl.className = 'ag-card';
+    document.body.appendChild(agCardEl);
+    agCardEl.addEventListener('mouseenter', () => { clearTimeout(agHideT); });
+    agCardEl.addEventListener('mouseleave', () => { scheduleHideAgentsCard(220); });
+    agCardEl.addEventListener('click', e => {
+      const row = e.target.closest('[data-ag-jump]');
+      if (!row) return;
+      const s = SESSIONS.find(x => x.id === row.dataset.agJump);
+      closeAgentsCard();
+      if (s) goSession(s);
+    });
+  }
+  return agCardEl;
+}
+
+function openAgentsCard(anchor) {
+  clearTimeout(agShowT);
+  clearTimeout(agHideT);
+  const el = anchor || document.querySelector('[data-agents-item]');
+  if (!el) return;
+  const card = ensureAgentsCard();
+  const data = agentsGroupsData();
+  let listHtml = '';
+  if (!data.groups.length) {
+    listHtml = '<div class="ag-quiet">Nothing is running or waiting for you.</div>';
+  } else {
+    for (const [name, list] of data.groups) {
+      listHtml += `<div class="ag-sec">${esc(name)}</div>`;
+      for (const s of list) {
+        const w = wtOf(s), p = projOf(w);
+        const det = agentCardDetail(s, name);
+        const parts = [projLabel(p), !w.main ? w.name : '', det].filter(Boolean);
+        const age = sttOf(s) === 'running' && typeof turnTime === 'function' ? turnTime(s) : fmtAgo(s.ago);
+        const glyph = sttOf(s) === 'running' && window.ChasmMotion
+          ? window.ChasmMotion.workingGlyph(S.spinner, '', 'Working')
+          : statusIcon(s);
+        listHtml += `<button type="button" class="ag-row" data-ag-jump="${esc(s.id)}">`
+          + `<div class="ag-l1"><span class="ag-ic">${glyph}</span><span class="ag-title">${esc(s.title)}</span><span class="ag-age">${esc(age)}</span></div>`
+          + `<div class="ag-l2">${esc(parts.join(' · '))}</div>`
+          + `</button>`;
+      }
+    }
+  }
+  card.innerHTML = `<div class="ag-list" id="agCardList">${listHtml}</div>`
+    + (data.idle > 0 ? `<div class="ag-idle">${data.idle} idle</div>` : '');
+  card.classList.add('on');
+  const r = el.getBoundingClientRect();
+  const left = Math.max(8, Math.min(r.left, innerWidth - card.offsetWidth - 8));
+  const top = Math.max(8, r.top - card.offsetHeight - 6);
+  card.style.left = left + 'px';
+  card.style.top = top + 'px';
+  const listEl = $('agCardList');
+  if (listEl && window.ChasmMotion) window.ChasmMotion.attachScrollEdges(listEl, { left: false, right: false, zIndex: 32 });
+}
+
+function closeAgentsCard() {
+  clearTimeout(agShowT);
+  clearTimeout(agHideT);
+  if (agCardEl) agCardEl.classList.remove('on');
+}
+
+function scheduleHideAgentsCard(delay = 220) {
+  clearTimeout(agShowT);
+  clearTimeout(agHideT);
+  agHideT = setTimeout(closeAgentsCard, delay);
+}
+
+window.openAgentsCard = openAgentsCard;
+window.closeAgentsCard = closeAgentsCard;
+
+document.addEventListener('mouseover', e => {
+  const item = e.target.closest('[data-agents-item]');
+  if (item) {
+    clearTimeout(agHideT);
+    if (!agCardEl || !agCardEl.classList.contains('on')) {
+      clearTimeout(agShowT);
+      agShowT = setTimeout(() => openAgentsCard(item), 220);
+    }
+  }
+});
+document.addEventListener('mouseout', e => {
+  const item = e.target.closest('[data-agents-item]');
+  if (item && !item.contains(e.relatedTarget) && (!agCardEl || !agCardEl.contains(e.relatedTarget))) {
+    scheduleHideAgentsCard(220);
+  }
+});
+document.addEventListener('click', e => {
+  if (agCardEl && agCardEl.classList.contains('on') && !agCardEl.contains(e.target) && !e.target.closest('[data-agents-item]')) {
+    closeAgentsCard();
+  }
+});
+document.addEventListener('keydown', e => {
+  if (e.key === 'Escape' && agCardEl && agCardEl.classList.contains('on')) {
+    closeAgentsCard();
+  }
+});
 
 function pickMark(text, q) {
   const s = String(text || '');
@@ -140,6 +321,11 @@ function jump(pid) {
   S.sel[S.profile] = (ss.find(s => s.id === S.lastSel[pid]) || ss[0] || {}).id; S.fopen[pid] = true;
   loadDraft(); render();
 }
+function syncFocBtnTitle() {
+  const fb = $('focBtn');
+  if (!fb || typeof focused !== 'function') return;
+  fb.title = focused() ? 'Show all projects (⌥⌘F)' : 'Focus on this project (⌥⌘F)';
+}
 function renderChrome() {
   document.body.className = S.profile + ' L-' + S.layout + (S.offline ? ' offline' : '');
   const dot = k => `<span class="pdot" style="background:${PROFILES[k].color}"></span>`;
@@ -148,27 +334,33 @@ function renderChrome() {
       const of = k => SESSIONS.filter(x => profOf(x) === k), needs = k => of(k).filter(x => live(x) && !x.snooze && needsYou(x)).length, lv = k => of(k).filter(live).length;
       const others = Object.keys(PROFILES).filter(k => k !== S.profile), away = others.reduce((n, k) => n + needs(k), 0);
       const awayIn = others.filter(needs).map(k => PROFILES[k].label).join(', ');
-      // the button's amber badge and a row's amber count are the same mark, so the badge reads as "look in the menu"
       return `<button class="profbtn ${S.profMenu ? 'open' : ''}" data-act="profmenu" title="Switch profile (⌥⌘P)${away ? ` · ${away} need${away === 1 ? 's' : ''} you in ${esc(awayIn)}` : ''}">${dot(S.profile)}<span class="pbl">${esc(PROFILES[S.profile].label)}</span>${svg('', 10, '<path d="M2.5 4 5 6.5 7.5 4"/>')}${away ? '<span class="paway"></span>' : ''}</button>`
         + (S.profMenu ? `<div class="profmenu"><div class="pmlist">${Object.keys(PROFILES).map((k, i) => { const P = PROFILES[k], n = needs(k), cur = k === S.profile, tip = `Projects under ${P.roots.join(', ')}. Agents and shells started there use ${Object.entries(P.env).map(([k, v]) => k + '=' + v).join(', ')}${P.agy ? '' : '. agy is off'}.`;
-          // one highlighted row, moved by the keys and by the pointer alike; its trailing slot says what Enter does
           return `<button class="pmrow ${cur ? 'on' : ''} ${i === S.profI ? 'kb' : ''}" data-profile="${k}" data-pi="${i}" title="${esc(tip)}">${dot(k)}<span class="pmb"><span class="pml">${esc(P.label)}</span><span class="pme mono">${esc(P.roots.join('  '))}</span></span>${n ? `<span class="pmn w"><i></i>${n} need${n === 1 ? 's' : ''} you</span>` : `<span class="pmn">${lv(k)} live</span>`}<span class="pmc">${cur ? svg('', 10, CHECKS.pass) : i === S.profI ? '<kbd>↵</kbd>' : ''}</span></button>`; }).join('')}</div><div class="pmf"><span class="kh"><kbd>⌃P</kbd>next</span><span class="kh"><kbd>↑</kbd><kbd>↓</kbd>move</span><span class="kh"><kbd>esc</kbd>close</span></div></div>` : '');
     })();
   document.querySelectorAll('#segLayout button').forEach(b => b.classList.toggle('on', b.dataset.layout === S.layout));
   document.querySelectorAll('#segGone button').forEach(b => b.classList.toggle('on', b.dataset.gone === S.gone));
-  const n = profSessions().filter(live).length;
+  const ag = agentsGroupsData();
+  const agLabel = ag.total === 1 ? '1 session' : `${ag.total} sessions`;
+  const agHtml = `<span class="ag-item" id="statusAgents" data-agents-item="1">${ag.hasNeeds ? '<span class="ag-dot" aria-hidden="true"></span>' : ''}${agLabel}</span>`;
   renderConnBar();
   const hb = $('histBtn'); if (hb) { hb.textContent = 'History'; hb.classList.toggle('on', !!S.hist); }
   const w = curWt(), meters = (USAGE[S.profile] || []).map((u, j) => `<span class="use" data-use="${j}">${meterHtml(u)}</span>`).join('');
-  const chan = S.channel ? `<span class="channel">${esc(S.channel)}</span><span class="sep"></span>` : '';
-  const skillWarn = S.pluginProblem ? `<span class="sep"></span><button class="skillwarn" data-act="openDiagnostics" title="${esc(S.pluginProblem)}">${mi(MI.warn, 12)}No chasm skill</button>` : '';
+  const skillWarn = S.pluginProblem
+    ? `<span class="sep"></span><span class="skillwarn" title="${esc(`Agents start without Chasm's skill, so they don't know the Chasm command: ${S.pluginProblem}`)}">No chasm skill</span>`
+    : '';
+  const diskWarn = S.diskFull
+    ? `<span class="sep"></span><span class="diskwarn" title="The disk is full. Free space so Chasm can save sessions and run agents.">Disk full</span>`
+    : '';
   const updHtml = typeof renderUpdateStatus === 'function' ? renderUpdateStatus() : '';
-  $('status').innerHTML = `${chan}${connItem()}<span class="sep"></span><span>${n} live</span><span class="sep"></span>${resItem()}`
+  $('status').innerHTML = `${connItem()}<span class="sep"></span>${agHtml}<span class="sep"></span>${resItem()}`
     + (w?.pr ? `<span class="sep"></span><span class="status-pr">PR ${prBadge(w)}</span>` : '')
     + skillWarn
+    + diskWarn
     + `<span class="sp"></span><span class="experiments">${autoStatus()}<button data-act="simMenu" title="Prototype scenarios and experiments">Simulate…</button></span>${updHtml ? `${updHtml}<span class="sep"></span>` : ''}<span class="meters">${meters}</span>`;
+  syncFocBtnTitle();
 }
-function render() { renderChrome(); renderList(); renderMain(); chgFollow(); renderProcs(); }
+function render() { renderChrome(); renderList(); syncFocBtnTitle(); renderMain(); chgFollow(); renderProcs(); }
 // the panel follows the worktree in view; a new worktree starts on Branch, as does a new recipient in Turn scope
 function chgFollow() {
   if (typeof CH === 'undefined' || !CH.open) return;

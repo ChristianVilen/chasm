@@ -13,7 +13,7 @@ const S = {
   // Attachments, checkout card, subagents, attention
   pickedAttach: null, checkoutConfirm: null, closedNativeTabs: {}, seenNeedsCauses: new Set(),
   // Chrome, history, chooser, diagnostics, updates, notifications, toasts
-  banners: true, pluginProblem: null, update: null, toasts: [], diag: null,
+  banners: true, pluginProblem: null, diskFull: false, crashBanner: null, update: null, toasts: [], diag: null,
   pickAllProfiles: false, histAllProfiles: false, histTools: false, newPill: false,
 };
 PROJECTS.forEach(p => S.open['gone-' + p.id] = true);

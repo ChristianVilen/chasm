@@ -1,12 +1,16 @@
 // ---------- text size ----------
-// ⌘= (⌘+) makes the whole UI a pixel larger, ⌘- a pixel smaller and ⌘0 sets it back, like a browser's zoom, from
-// anywhere but the armed prefix, a terminal included. The size is 14 by default, between 11 and 22, and is kept
-// across reloads.
+// ⌘= (⌘+) makes the whole UI a pixel larger, ⌘- a pixel smaller and ⌘0 sets it back, from
+// anywhere but the armed prefix, a terminal included. Scales via root font-size / --scale
+// rather than documentElement.style.zoom so 1px borders and radii stay crisp.
 const TEXT = { base: 14, min: 11, max: 22, off: +localStorage.getItem('proto-text-offset') || 0 };
 function textSize(off, quiet) {
   TEXT.off = Math.max(TEXT.min, Math.min(TEXT.max, TEXT.base + off)) - TEXT.base;
   localStorage.setItem('proto-text-offset', TEXT.off);
-  document.documentElement.style.zoom = (TEXT.base + TEXT.off) / TEXT.base;
+  const scale = (TEXT.base + TEXT.off) / TEXT.base;
+  const root = document.documentElement;
+  root.style.zoom = '';
+  root.style.setProperty('--scale', String(scale));
+  root.style.fontSize = (16 * scale) + 'px';
   dispatchEvent(new Event('resize'));
   if (!quiet) toast('Text size ' + (TEXT.base + TEXT.off), TEXT.off ? '⌘0 sets it back' : 'The configured size');
 }

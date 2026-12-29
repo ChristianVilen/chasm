@@ -1,265 +1,111 @@
 // ---------- themes & working indicators ----------
-// 21 built-in colour schemes matching crates/chasm-ui/src/scheme/ verbatim
-// (15 dark, 6 light), live theme picker modal with hover/arrow preview,
-// cycling shortcut helper, and working-indicator style/colour resolution.
+// 101 built-in colour schemes synced from crates/chasm-ui/src/scheme/
+// (74 dark, 27 light), 2-column live theme picker modal with embedded mini app
+// preview, cycling shortcut helper, and working-indicator style/colour resolution.
 
 const THEMES = [
-  // Dark (15)
-  {
-    id: 'default', name: 'Default Dark', isDark: true,
-    bg: '#131417', panel: '#191a1e', panelLow: '#16171b', panel2: '#202227',
-    hover: '#25272d', sel: '#2b2e36', border: '#2b2d33', edge: '#3a3d46',
-    edgeHover: '#484c57', stripe: '#3a3d45', well: '#0f1013',
-    text: '#d9dbe0', text2: '#b4b7bf', strong: '#eceef2', soft: '#b6bac3',
-    muted: '#8d919b', faint: '#767a84',
-    run: '#6fcf97', wait: '#f2b155', fail: '#ef6b73', hot: '#ff8a5c',
-    merged: '#b48ef0', draft: '#8d919b', done: '#b5d86b',
-    accent: '#7aa2f7', onAccent: '#0e1014', ask: '#a3adff', claude: '#d97757',
-    diffAdded: '#a8e0bf', diffRemoved: '#f0a3a8', cyan: '#7fcdd8',
-  },
-  {
-    id: 'catppuccin-frappe', name: 'Catppuccin Frappé', isDark: true,
-    bg: '#303446', panel: '#292c3c', panelLow: '#2c3041', panel2: '#414559',
-    hover: '#45495d', sel: '#484d62', border: '#484d62', edge: '#51576d',
-    edgeHover: '#626880', stripe: '#51576d', well: '#232634',
-    text: '#c6d0f5', text2: '#b5bfe2', strong: '#d1d9f7', soft: '#b5bfe2',
-    muted: '#a5adce', faint: '#949cbb',
-    run: '#a6d189', wait: '#e5c890', fail: '#e78284', hot: '#ef9f76',
-    merged: '#ca9ee6', draft: '#a5adce', done: '#81c8be',
-    accent: '#8caaee', onAccent: '#232634', ask: '#babbf1', claude: '#ef9f76',
-    diffAdded: '#afd1a7', diffRemoved: '#de98a4', cyan: '#80cec6',
-  },
-  {
-    id: 'catppuccin-macchiato', name: 'Catppuccin Macchiato', isDark: true,
-    bg: '#24273a', panel: '#1e2030', panelLow: '#212335', panel2: '#363a4f',
-    hover: '#3a3e54', sel: '#3f4358', border: '#3f4358', edge: '#494d64',
-    edgeHover: '#5b6078', stripe: '#494d64', well: '#181926',
-    text: '#cad3f5', text2: '#b8c0e0', strong: '#d5dcf7', soft: '#b8c0e0',
-    muted: '#a5adcb', faint: '#939ab7',
-    run: '#a6da95', wait: '#eed49f', fail: '#ed8796', hot: '#f5a97f',
-    merged: '#c6a0f6', draft: '#a5adcb', done: '#8bd5ca',
-    accent: '#8aadf4', onAccent: '#181926', ask: '#b7bdf8', claude: '#f5a97f',
-    diffAdded: '#b0d8b0', diffRemoved: '#e39cb1', cyan: '#63cbc0',
-  },
-  {
-    id: 'catppuccin-mocha', name: 'Catppuccin Mocha', isDark: true,
-    bg: '#1e1e2e', panel: '#181825', panelLow: '#1b1b29', panel2: '#313244',
-    hover: '#353749', sel: '#3a3b4e', border: '#3a3b4e', edge: '#45475a',
-    edgeHover: '#585b70', stripe: '#45475a', well: '#11111b',
-    text: '#cdd6f4', text2: '#bac2de', strong: '#d7def6', soft: '#bac2de',
-    muted: '#a6adc8', faint: '#9399b2',
-    run: '#a6e3a1', wait: '#f9e2af', fail: '#f38ba8', hot: '#fab387',
-    merged: '#cba6f7', draft: '#a6adc8', done: '#94e2d5',
-    accent: '#89b4fa', onAccent: '#11111b', ask: '#b4befe', claude: '#fab387',
-    diffAdded: '#b1dfb8', diffRemoved: '#e8a0bd', cyan: '#6bd7ca',
-  },
-  {
-    id: 'tokyo-night', name: 'Tokyo Night', isDark: true,
-    bg: '#1a1b26', panel: '#16161e', panelLow: '#181822', panel2: '#242738',
-    hover: '#292e42', sel: '#333953', border: '#30364e', edge: '#3b4261',
-    edgeHover: '#545c7e', stripe: '#3b4261', well: '#0c0e14',
-    text: '#c0caf5', text2: '#a9b1d6', strong: '#cdd5f7', soft: '#a9b1d6',
-    muted: '#7880a8', faint: '#717aa4',
-    run: '#9ece6a', wait: '#e0af68', fail: '#f7768e', hot: '#ff9e64',
-    merged: '#bb9af7', draft: '#7880a8', done: '#73daca',
-    accent: '#7aa2f7', onAccent: '#0c0e14', ask: '#9d7cd8', claude: '#ff9e64',
-    diffAdded: '#a8cd91', diffRemoved: '#e88eab', cyan: '#a4daff',
-  },
-  {
-    id: 'tokyo-night-storm', name: 'Tokyo Night Storm', isDark: true,
-    bg: '#24283b', panel: '#1f2335', panelLow: '#212538', panel2: '#292e42',
-    hover: '#2e344b', sel: '#353b56', border: '#323852', edge: '#3b4261',
-    edgeHover: '#545c7e', stripe: '#3b4261', well: '#1b1e2d',
-    text: '#c0caf5', text2: '#a9b1d6', strong: '#cdd5f7', soft: '#a9b1d6',
-    muted: '#848cb4', faint: '#7c86b0',
-    run: '#9ece6a', wait: '#e0af68', fail: '#f7768e', hot: '#ff9e64',
-    merged: '#bb9af7', draft: '#848cb4', done: '#73daca',
-    accent: '#7aa2f7', onAccent: '#1b1e2d', ask: '#9d7cd8', claude: '#ff9e64',
-    diffAdded: '#a8cd91', diffRemoved: '#e88eab', cyan: '#a4daff',
-  },
-  {
-    id: 'gruvbox-dark', name: 'Gruvbox Dark', isDark: true,
-    bg: '#282828', panel: '#232425', panelLow: '#252626', panel2: '#32302f',
-    hover: '#3c3836', sel: '#504945', border: '#3c3836', edge: '#504945',
-    edgeHover: '#665c54', stripe: '#504945', well: '#1d2021',
-    text: '#ebdbb2', text2: '#d5c4a1', strong: '#fbf1c7', soft: '#d5c4a1',
-    muted: '#a89984', faint: '#928374',
-    run: '#b8bb26', wait: '#fabd2f', fail: '#fb5643', hot: '#fe8019',
-    merged: '#d3869b', draft: '#a89984', done: '#8ec07c',
-    accent: '#83a598', onAccent: '#1d2021', ask: '#83a598', claude: '#fe8019',
-    diffAdded: '#c6c44d', diffRemoved: '#f77b62', cyan: '#9ac78a',
-  },
-  {
-    id: 'nord', name: 'Nord', isDark: true,
-    bg: '#2e3440', panel: '#272c36', panelLow: '#2a303b', panel2: '#3b4252',
-    hover: '#3f4757', sel: '#434c5e', border: '#3f4758', edge: '#434c5e',
-    edgeHover: '#4c566a', stripe: '#434c5e', well: '#22262f',
-    text: '#d8dee9', text2: '#b9c0cd', strong: '#eceff4', soft: '#b9c0cd',
-    muted: '#989faf', faint: '#8c94a4',
-    run: '#a3be8c', wait: '#ebcb8b', fail: '#d08a91', hot: '#d28b75',
-    merged: '#b691b0', draft: '#989faf', done: '#8fbcbb',
-    accent: '#88c0d0', onAccent: '#22262f', ask: '#81a1c1', claude: '#d28b75',
-    diffAdded: '#b2c7a6', diffRemoved: '#d2a1a9', cyan: '#9dc4c3',
-  },
-  {
-    id: 'dracula', name: 'Dracula', isDark: true,
-    bg: '#282a36', panel: '#21222c', panelLow: '#242631', panel2: '#353746',
-    hover: '#3c3e4f', sel: '#44475a', border: '#393b4c', edge: '#44475a',
-    edgeHover: '#6272a4', stripe: '#44475a', well: '#191a21',
-    text: '#f8f8f2', text2: '#d7dbe1', strong: '#ffffff', soft: '#d7dbe1',
-    muted: '#b0b8cd', faint: '#7b88b1',
-    run: '#50fa7b', wait: '#f1fa8c', fail: '#ff5555', hot: '#ffb86c',
-    merged: '#ff79c6', draft: '#b0b8cd', done: '#8be9fd',
-    accent: '#bd93f9', onAccent: '#191a21', ask: '#bd93f9', claude: '#ffb86c',
-    diffAdded: '#7ff99c', diffRemoved: '#fd8381', cyan: '#a4ffff',
-  },
-  {
-    id: 'rose-pine', name: 'Rosé Pine', isDark: true,
-    bg: '#191724', panel: '#1f1d2e', panelLow: '#1c1a2a', panel2: '#26233a',
-    hover: '#21202e', sel: '#403d52', border: '#302d43', edge: '#403d52',
-    edgeHover: '#524f67', stripe: '#403d52', well: '#14121c',
-    text: '#e0def4', text2: '#b6b3ce', strong: '#e6e5f6', soft: '#b6b3ce',
-    muted: '#908caa', faint: '#7a7692',
-    run: '#588ea4', wait: '#f6c177', fail: '#eb6f92', hot: '#ebbcba',
-    merged: '#c4a7e7', draft: '#908caa', done: '#9ccfd8',
-    accent: '#9ccfd8', onAccent: '#14121c', ask: '#d6b0d3', claude: '#ebbcba',
-    diffAdded: '#7ea5ba', diffRemoved: '#e88ead', cyan: '#ebbcba',
-  },
-  {
-    id: 'rose-pine-moon', name: 'Rosé Pine Moon', isDark: true,
-    bg: '#232136', panel: '#2a273f', panelLow: '#27243b', panel2: '#393552',
-    hover: '#2a283e', sel: '#44415a', border: '#3f3b56', edge: '#44415a',
-    edgeHover: '#56526e', stripe: '#44415a', well: '#1b1a2a',
-    text: '#e0def4', text2: '#b6b3ce', strong: '#e6e5f6', soft: '#b6b3ce',
-    muted: '#908caa', faint: '#837f9a',
-    run: '#519ab8', wait: '#f6c177', fail: '#eb6f92', hot: '#ea9a97',
-    merged: '#c4a7e7', draft: '#908caa', done: '#9ccfd8',
-    accent: '#9ccfd8', onAccent: '#1b1a2a', ask: '#d5a1c3', claude: '#ea9a97',
-    diffAdded: '#79adc9', diffRemoved: '#e88ead', cyan: '#eb9d9b',
-  },
-  {
-    id: 'one-dark', name: 'One Dark', isDark: true,
-    bg: '#282c34', panel: '#21252b', panelLow: '#24282f', panel2: '#31353f',
-    hover: '#393f4a', sel: '#3b3f4c', border: '#353a45', edge: '#393f4a',
-    edgeHover: '#5c6370', stripe: '#393f4a', well: '#181a1f',
-    text: '#b6bcc7', text2: '#a5acb8', strong: '#c3c8d1', soft: '#a2a9b6',
-    muted: '#8a919e', faint: '#848b97',
-    run: '#98c379', wait: '#e5c07b', fail: '#e96c77', hot: '#d19a66',
-    merged: '#c678dd', draft: '#8a919e', done: '#56b6c2',
-    accent: '#61afef', onAccent: '#181a1f', ask: '#61afef', claude: '#d19a66',
-    diffAdded: '#a0c18f', diffRemoved: '#db828d', cyan: '#5cb9c4',
-  },
-  {
-    id: 'solarized-dark', name: 'Solarized Dark', isDark: true,
-    bg: '#002b36', panel: '#00252e', panelLow: '#002832', panel2: '#073642',
-    hover: '#04313d', sel: '#123e49', border: '#16404b', edge: '#234a54',
-    edgeHover: '#586e75', stripe: '#234a54', well: '#001f27',
-    text: '#a9b4b4', text2: '#98a5a6', strong: '#eee8d5', soft: '#8a9a9b',
-    muted: '#839496', faint: '#77888d',
-    run: '#859900', wait: '#b58900', fail: '#e56664', hot: '#d67349',
-    merged: '#8488ce', draft: '#839496', done: '#2aa198',
-    accent: '#3895d6', onAccent: '#001f27', ask: '#da5595', claude: '#d67349',
-    diffAdded: '#8fa132', diffRemoved: '#d47c7a', cyan: '#98a5a5',
-  },
-  {
-    id: 'github-dark', name: 'GitHub Dark', isDark: true,
-    bg: '#0d1117', panel: '#151b23', panelLow: '#11171e', panel2: '#212830',
-    hover: '#262c36', sel: '#2a313c', border: '#2f3742', edge: '#3d444d',
-    edgeHover: '#656c76', stripe: '#3d444d', well: '#010409',
-    text: '#f0f6fc', text2: '#d1d7e0', strong: '#ffffff', soft: '#d1d7e0',
-    muted: '#9198a1', faint: '#6e757f',
-    run: '#3fb950', wait: '#d29922', fail: '#ff7b72', hot: '#f0883e',
-    merged: '#d2a8ff', draft: '#9198a1', done: '#39c5cf',
-    accent: '#58a6ff', onAccent: '#010409', ask: '#ab7df8', claude: '#f0883e',
-    diffAdded: '#71ca80', diffRemoved: '#fb9d99', cyan: '#56d4dd',
-  },
-  {
-    id: 'kanagawa', name: 'Kanagawa', isDark: true,
-    bg: '#1f1f28', panel: '#1a1a22', panelLow: '#1c1c25', panel2: '#2a2a37',
-    hover: '#223249', sel: '#2d4f67', border: '#2f2f3e', edge: '#363646',
-    edgeHover: '#54546d', stripe: '#363646', well: '#16161d',
-    text: '#dcd7ba', text2: '#c8c093', strong: '#e3dfc8', soft: '#c8c093',
-    muted: '#a19c80', faint: '#817f74',
-    run: '#98bb6c', wait: '#e6c384', fail: '#e46876', hot: '#ffa066',
-    merged: '#957fb8', draft: '#a19c80', done: '#7aa89f',
-    accent: '#7e9cd8', onAccent: '#16161d', ask: '#d27e99', claude: '#ffa066',
-    diffAdded: '#abc382', diffRemoved: '#e28789', cyan: '#a3c3bd',
-  },
-  // Light (6)
-  {
-    id: 'catppuccin-latte', name: 'Catppuccin Latte', isDark: false,
-    bg: '#eff1f5', panel: '#e6e9ef', panelLow: '#eaedf2', panel2: '#fbfbfc',
-    hover: '#e0e3ea', sel: '#d8dce4', border: '#bcc0cc', edge: '#acb0be',
-    edgeHover: '#9ca0b0', stripe: '#bcc0cc', well: '#dce0e8',
-    text: '#4c4f69', text2: '#51546e', strong: '#3b3e52', soft: '#51546e',
-    muted: '#60637b', faint: '#666980',
-    run: '#2d701e', wait: '#915c13', fail: '#c40e35', hot: '#b24608',
-    merged: '#8839ef', draft: '#60637b', done: '#116e73',
-    accent: '#1e66f5', onAccent: '#ffffff', ask: '#4b59a7', claude: '#b74808',
-    diffAdded: '#28641b', diffRemoved: '#ac0c2f', cyan: '#116a6f',
-  },
-  {
-    id: 'tokyo-night-day', name: 'Tokyo Night Day', isDark: false,
-    bg: '#e1e2e7', panel: '#d0d5e3', panelLow: '#d8dbe5', panel2: '#f7f7f8',
-    hover: '#d9dce5', sel: '#d4d8e4', border: '#c4c8da', edge: '#a8aecb',
-    edgeHover: '#848cb5', stripe: '#a8aecb', well: '#cbcfdf',
-    text: '#243e7c', text2: '#2f4a8b', strong: '#1e3569', soft: '#3a559b',
-    muted: '#425896', faint: '#4b5e93',
-    run: '#485f2e', wait: '#715732', fail: '#a91d46', hot: '#8e4a00',
-    merged: '#7043b1', draft: '#425896', done: '#0d6856',
-    accent: '#215ba9', onAccent: '#ffffff', ask: '#874ad5', claude: '#8e4a00',
-    diffAdded: '#3f5429', diffRemoved: '#94193d', cyan: '#006384',
-  },
-  {
-    id: 'gruvbox-light', name: 'Gruvbox Light', isDark: false,
-    bg: '#fbf1c7', panel: '#f2e5bc', panelLow: '#f6eac1', panel2: '#fcfbed',
-    hover: '#f0e2b9', sel: '#e3d3ac', border: '#d5c4a1', edge: '#bdae93',
-    edgeHover: '#a89984', stripe: '#bdae93', well: '#ebdbb2',
-    text: '#3c3836', text2: '#504945', strong: '#282828', soft: '#504945',
-    muted: '#665c54', faint: '#71665c',
-    run: '#67620c', wait: '#8d5c10', fail: '#9d0006', hot: '#af3a03',
-    merged: '#8f3f71', draft: '#665c54', done: '#3c7050',
-    accent: '#076678', onAccent: '#ffffff', ask: '#076678', claude: '#af3a03',
-    diffAdded: '#5c580b', diffRemoved: '#9d0006', cyan: '#426343',
-  },
-  {
-    id: 'rose-pine-dawn', name: 'Rosé Pine Dawn', isDark: false,
-    bg: '#faf4ed', panel: '#f2e9e1', panelLow: '#f6eee6', panel2: '#fffaf3',
-    hover: '#f4ede8', sel: '#dfdad9', border: '#dfdad9', edge: '#cecacd',
-    edgeHover: '#9893a5', stripe: '#cecacd', well: '#eae3de',
-    text: '#4f4a6e', text2: '#5b5679', strong: '#464261', soft: '#666184',
-    muted: '#686484', faint: '#6e6a86',
-    run: '#286983', wait: '#8e5f20', fail: '#935164', hot: '#945957',
-    merged: '#736287', draft: '#686484', done: '#417079',
-    accent: '#286983', onAccent: '#ffffff', ask: '#5c7296', claude: '#945957',
-    diffAdded: '#256179', diffRemoved: '#85495a', cyan: '#86514f',
-  },
-  {
-    id: 'solarized-light', name: 'Solarized Light', isDark: false,
-    bg: '#fdf6e3', panel: '#eee8d5', panelLow: '#f5eedb', panel2: '#fefcf7',
-    hover: '#f5eedb', sel: '#dcd9c9', border: '#d3d2c4', edge: '#bec1b6',
-    edgeHover: '#93a1a1', stripe: '#bec1b6', well: '#d9d7c8',
-    text: '#3a484d', text2: '#445459', strong: '#073642', soft: '#4d6066',
-    muted: '#4f6268', faint: '#57676a',
-    run: '#566300', wait: '#836300', fail: '#b02825', hot: '#b44314',
-    merged: '#5d61a8', draft: '#4f6268', done: '#1e736d',
-    accent: '#1e6ca4', onAccent: '#ffffff', ask: '#d33682', claude: '#b44314',
-    diffAdded: '#4c5700', diffRemoved: '#9b2321', cyan: '#1b6963',
-  },
-  {
-    id: 'github-light', name: 'GitHub Light', isDark: false,
-    bg: '#f6f8fa', panel: '#eff2f5', panelLow: '#f2f5f7', panel2: '#ffffff',
-    hover: '#f3f5f8', sel: '#e0e6eb', border: '#dae0e7', edge: '#d1d9e0',
-    edgeHover: '#c8d1da', stripe: '#d1d9e0', well: '#e6eaef',
-    text: '#1f2328', text2: '#393f46', strong: '#191c20', soft: '#393f46',
-    muted: '#59636e', faint: '#69717c',
-    run: '#197834', wait: '#956400', fail: '#cb212d', hot: '#b94b00',
-    merged: '#804fdc', draft: '#59636e', done: '#1a7980',
-    accent: '#0969da', onAccent: '#ffffff', ask: '#bf3989', claude: '#b94b00',
-    diffAdded: '#166c2f', diffRemoved: '#b41e28', cyan: '#187077',
-  },
+  {"id":"default","name":"Default Dark","isDark":true,"bg":"#131417","panel":"#191a1e","panelLow":"#16171b","panel2":"#202227","hover":"#25272d","sel":"#2b2e36","border":"#2b2d33","edge":"#3a3d46","edgeHover":"#484c57","stripe":"#3a3d45","well":"#0f1013","text":"#d9dbe0","text2":"#b4b7bf","strong":"#eceef2","soft":"#b6bac3","muted":"#8d919b","faint":"#767a84","run":"#6fcf97","wait":"#f2b155","fail":"#ef6b73","hot":"#ff8a5c","merged":"#b48ef0","draft":"#8d919b","done":"#b5d86b","accent":"#7aa2f7","onAccent":"#0e1014","ask":"#a3adff","claude":"#d97757","diffAdded":"#a8e0bf","diffRemoved":"#f0a3a8","diffAddedMark":"#1f5237","diffRemovedMark":"#612126","cyan":"#7fcdd8","tkK":"#c3a1f2","tkS":"#a8d48e","tkN":"#f0a774","tkT":"#7fcdd8","tkF":"#8fb1f9","tkC":"#8a8e99","termBg":"#0f1013","termFg":"#b4b7bf","ansi":["#3a3d46","#ef6b73","#7fcf8f","#e9c06c","#7aa2f7","#c3a1f2","#7fcdd8","#b4b7bf","#767a84","#ff8f95","#a3e3ae","#f7d58f","#9dbbff","#d8bfff","#a5e4ec","#eceef2"]},
+  {"id":"0x96f","name":"0x96f","isDark":true,"bg":"#262427","panel":"#1c1b1c","panelLow":"#211f21","panel2":"#322e32","hover":"#3b373b","sel":"#454045","border":"#151015","edge":"#3e3c3e","edgeHover":"#514f52","stripe":"#3e3c3e","well":"#161516","text":"#fcfcfc","text2":"#bcbcbc","strong":"#ffffff","soft":"#bcbcbc","muted":"#a6a6a5","faint":"#878287","run":"#bcdf59","wait":"#ffca58","fail":"#ff7272","hot":"#fc9d6f","merged":"#a093e2","draft":"#a6a6a5","done":"#aee8f4","accent":"#49cae4","onAccent":"#161516","ask":"#49cae4","claude":"#fc9d6f","diffAdded":"#cee787","diffRemoved":"#fe9999","diffAddedMark":"#373f20","diffRemovedMark":"#652324","cyan":"#baebf6","tkK":"#ff8787","tkS":"#ffd271","tkN":"#aea3e6","tkT":"#aee8f4","tkF":"#c6e472","tkC":"#757075","termBg":"#262427","termFg":"#fcfcfc","ansi":["#3e3c3e","#ff7272","#bcdf59","#ffca58","#49cae4","#a093e2","#aee8f4","#fcfcfc","#545452","#ff8787","#c6e472","#ffd271","#64d2e8","#aea3e6","#baebf6","#ffffff"]},
+  {"id":"abyss","name":"Abyss","isDark":true,"bg":"#000c18","panel":"#060621","panelLow":"#03091d","panel2":"#000c38","hover":"#061940","sel":"#041d52","border":"#1a1f36","edge":"#2b2b4a","edgeHover":"#2b3c5d","stripe":"#2b2b4a","well":"#00060f","text":"#6d91d5","text2":"#6889c7","strong":"#a3b8e0","soft":"#5978b5","muted":"#5978b1","faint":"#527598","run":"#22aa44","wait":"#ddbb88","fail":"#e33935","hot":"#dd6622","merged":"#9966b8","draft":"#5978b1","done":"#219186","accent":"#2277ff","onAccent":"#00060f","ask":"#f280d0","claude":"#dd6622","diffAdded":"#37a36d","diffRemoved":"#c45766","diffAddedMark":"#092d1c","diffRemovedMark":"#48161a","cyan":"#78ffff","tkK":"#396ca0","tkS":"#22aa44","tkN":"#f280d0","tkT":"#ffeebb","tkF":"#ddbb88","tkC":"#4a5c9c","termBg":"#000c18","termFg":"#6688cc","ansi":["#111111","#ff9da4","#d1f1a9","#ffeead","#bbdaff","#ebbbff","#99ffff","#cccccc","#333333","#ff7882","#b8f171","#ffe580","#80baff","#d778ff","#78ffff","#ffffff"]},
+  {"id":"andromeda","name":"Andromeda","isDark":true,"bg":"#23262e","panel":"#1a1c22","panelLow":"#1e2127","panel2":"#2b303b","hover":"#333844","sel":"#3d4352","border":"#333844","edge":"#3d4352","edgeHover":"#585c66","stripe":"#3d4352","well":"#0c0d10","text":"#d5ced9","text2":"#baafc0","strong":"#ddd8e1","soft":"#baafc0","muted":"#999999","faint":"#88838b","run":"#96e072","wait":"#ffe66d","fail":"#ee5d43","hot":"#ff9f2e","merged":"#d057f6","draft":"#999999","done":"#00e8c6","accent":"#00e8c6","onAccent":"#0c0d10","ask":"#7cb7ff","claude":"#ff9f2e","diffAdded":"#a8db8f","diffRemoved":"#e77d6d","diffAddedMark":"#28401e","diffRemovedMark":"#60271e","cyan":"#00e8c6","tkK":"#c74ded","tkS":"#96e072","tkN":"#f39c12","tkT":"#ffe66d","tkF":"#ffe66d","tkC":"#87888f","termBg":"#23262e","termFg":"#cccccc","ansi":["#000000","#ee5d43","#96e072","#ffe66d","#7cb7ff","#ff00aa","#00e8c6","#e5e5e5","#666666","#ee5d43","#96e072","#ffe66d","#7cb7ff","#ff00aa","#00e8c6","#e5e5e5"]},
+  {"id":"apprentice","name":"Apprentice","isDark":true,"bg":"#262626","panel":"#1c1c1c","panelLow":"#212121","panel2":"#303030","hover":"#373737","sel":"#3f3f3f","border":"#343434","edge":"#444444","edgeHover":"#585858","stripe":"#444444","well":"#111111","text":"#bcbcbc","text2":"#aaaaaa","strong":"#d7d7d7","soft":"#aaaaaa","muted":"#979797","faint":"#858585","run":"#87af87","wait":"#ffffaf","fail":"#c97776","hot":"#ff8700","merged":"#8a8ab2","draft":"#979797","done":"#5fafaf","accent":"#87afd7","onAccent":"#111111","ask":"#87afd7","claude":"#ff8700","diffAdded":"#96b396","diffRemoved":"#c58a8a","diffAddedMark":"#213721","diffRemovedMark":"#542121","cyan":"#68b8b8","tkK":"#87afd7","tkS":"#87af87","tkN":"#ff8700","tkT":"#8787af","tkF":"#ffffaf","tkC":"#717171","termBg":"#262626","termFg":"#bcbcbc","ansi":["#1c1c1c","#af5f5f","#5f875f","#87875f","#5f87af","#5f5f87","#5f8787","#6c6c6c","#444444","#ff8700","#87af87","#ffffaf","#87afd7","#8787af","#5fafaf","#ffffff"]},
+  {"id":"aura","name":"Aura","isDark":true,"bg":"#15141b","panel":"#110f18","panelLow":"#131119","panel2":"#22202a","hover":"#2e2b38","sel":"#3b334b","border":"#2d2b38","edge":"#3b334b","edgeHover":"#525156","stripe":"#3b334b","well":"#09080c","text":"#edecee","text2":"#cdccce","strong":"#f1f0f1","soft":"#cdccce","muted":"#adacae","faint":"#777777","run":"#61ffca","wait":"#ffca85","fail":"#ff6767","hot":"#ff9976","merged":"#a277ff","draft":"#adacae","done":"#82e2ff","accent":"#a277ff","onAccent":"#09080c","ask":"#f694ff","claude":"#ff9976","diffAdded":"#88fad4","diffRemoved":"#fa8c8d","diffAddedMark":"#173931","diffRemovedMark":"#5e1c1e","cyan":"#61ffca","tkK":"#a277ff","tkS":"#61ffca","tkN":"#61ffca","tkT":"#82e2ff","tkF":"#ffca85","tkC":"#6d6d6d","termBg":"#15141b","termFg":"#cdccce","ansi":["#2e2b38","#ff6767","#61ffca","#ffca85","#a277ff","#61ffca","#a277ff","#cdccce","#2d2d2d","#ffca85","#a277ff","#ffca85","#a277ff","#61ffca","#61ffca","#edecee"]},
+  {"id":"ayu-dark","name":"Ayu Dark","isDark":true,"bg":"#10141c","panel":"#0d1017","panelLow":"#0e1219","panel2":"#161a24","hover":"#1e242f","sel":"#2c3341","border":"#1f242f","edge":"#2a2d33","edgeHover":"#3e4044","stripe":"#2a2d33","well":"#0a0c12","text":"#bfbdb6","text2":"#ababaa","strong":"#cccac5","soft":"#ababaa","muted":"#898d96","faint":"#6d778d","run":"#70bf56","wait":"#e6b450","fail":"#f06b73","hot":"#ff8f40","merged":"#d0a1ff","draft":"#898d96","done":"#93e2c8","accent":"#e6b450","onAccent":"#0a0c12","ask":"#59c2ff","claude":"#ff8f40","diffAdded":"#86be71","diffRemoved":"#e28286","diffAddedMark":"#1e361d","diffRemovedMark":"#561e24","cyan":"#95e6cb","tkK":"#ff8f40","tkS":"#aad94c","tkN":"#d2a6ff","tkT":"#59c2ff","tkF":"#ffb454","tkC":"#5a6673","termBg":"#0d1017","termFg":"#bfbdb6","ansi":["#1b1f29","#f06b73","#70bf56","#fdb04c","#4fbfff","#d0a1ff","#93e2c8","#c7c7c7","#686868","#f07178","#aad94c","#ffb454","#59c2ff","#d2a6ff","#95e6cb","#ffffff"]},
+  {"id":"ayu-mirage","name":"Ayu Mirage","isDark":true,"bg":"#242936","panel":"#1f2430","panelLow":"#212633","panel2":"#282e3b","hover":"#2d3445","sel":"#374054","border":"#343a48","edge":"#3f434c","edgeHover":"#53565d","stripe":"#3f434c","well":"#181c26","text":"#cccac2","text2":"#b6b7b5","strong":"#d6d5ce","soft":"#b6b7b5","muted":"#979ca3","faint":"#7e899b","run":"#87d96c","wait":"#ffcc66","fail":"#ff6666","hot":"#ffa659","merged":"#ddbbff","draft":"#979ca3","done":"#93e2c8","accent":"#ffcc66","onAccent":"#181c26","ask":"#73d0ff","claude":"#ffa659","diffAdded":"#9ad584","diffRemoved":"#f18280","diffAddedMark":"#2b442e","diffRemovedMark":"#66262a","cyan":"#95e6cb","tkK":"#ffa659","tkS":"#d5ff80","tkN":"#dfbfff","tkT":"#73d0ff","tkF":"#ffcd66","tkC":"#6e7c8f","termBg":"#1f2430","termFg":"#cccac2","ansi":["#171b24","#f28273","#87d96c","#fcca60","#6acdff","#ddbbff","#93e2c8","#c7c7c7","#686868","#f28779","#d5ff80","#ffcd66","#73d0ff","#dfbfff","#95e6cb","#ffffff"]},
+  {"id":"carbonfox","name":"Carbonfox","isDark":true,"bg":"#161616","panel":"#0c0c0c","panelLow":"#111111","panel2":"#252525","hover":"#2f2f2f","sel":"#3f3f40","border":"#282828","edge":"#353535","edgeHover":"#535353","stripe":"#353535","well":"#090909","text":"#f2f4f8","text2":"#b6b8bb","strong":"#f7f8fb","soft":"#b6b8bb","muted":"#a5a6a9","faint":"#777879","run":"#25be6a","wait":"#08bdba","fail":"#ee5396","hot":"#ff91c1","merged":"#be95ff","draft":"#a5a6a9","done":"#3ddbd9","accent":"#78a9ff","onAccent":"#090909","ask":"#78a9ff","claude":"#ff91c1","diffAdded":"#5ecd92","diffRemoved":"#ef80b1","diffAddedMark":"#123a24","diffRemovedMark":"#5c1c37","cyan":"#52bdff","tkK":"#c8a5ff","tkS":"#25be6a","tkN":"#3ddbd9","tkT":"#08bdba","tkF":"#8cb6ff","tkC":"#6e6f70","termBg":"#161616","termFg":"#f2f4f8","ansi":["#282828","#ee5396","#25be6a","#08bdba","#78a9ff","#be95ff","#33b1ff","#dfdfe0","#484848","#f16da6","#46c880","#2dc7c4","#8cb6ff","#c8a5ff","#52bdff","#e4e4e5"]},
+  {"id":"catppuccin-frappe","name":"Catppuccin Frapp\u00e9","isDark":true,"bg":"#303446","panel":"#292c3c","panelLow":"#2c3041","panel2":"#414559","hover":"#454a5f","sel":"#4b5166","border":"#44495d","edge":"#51576d","edgeHover":"#626880","stripe":"#51576d","well":"#232634","text":"#c6d0f5","text2":"#bac5e8","strong":"#d1d9f7","soft":"#b5bfe2","muted":"#a5adce","faint":"#949cbb","run":"#a6d189","wait":"#e5c890","fail":"#e78284","hot":"#ef9f76","merged":"#ca9ee6","draft":"#a5adce","done":"#81c8be","accent":"#8caaee","onAccent":"#232634","ask":"#babbf1","claude":"#ef9f76","diffAdded":"#afd1a7","diffRemoved":"#de98a4","diffAddedMark":"#3e5738","diffRemovedMark":"#6a2c33","cyan":"#71d6cb","tkK":"#ca9ee6","tkS":"#a6d189","tkN":"#ef9f76","tkT":"#e5c890","tkF":"#8caaee","tkC":"#949cbb","termBg":"#303446","termFg":"#c6d0f5","ansi":["#51576d","#e78284","#a6d189","#e5c890","#8caaee","#f4b8e4","#81c8be","#a5adce","#626880","#e67172","#8ec772","#d9ba73","#7b9ef0","#f2a4db","#5abfb5","#b5bfe2"]},
+  {"id":"catppuccin-macchiato","name":"Catppuccin Macchiato","isDark":true,"bg":"#24273a","panel":"#1e2030","panelLow":"#212335","panel2":"#363a4f","hover":"#40445a","sel":"#494d64","border":"#3a3e53","edge":"#494d64","edgeHover":"#5b6078","stripe":"#494d64","well":"#181926","text":"#cad3f5","text2":"#b8c0e0","strong":"#d5dcf7","soft":"#b8c0e0","muted":"#a5adcb","faint":"#939ab7","run":"#a6da95","wait":"#eed49f","fail":"#ed8796","hot":"#f5a97f","merged":"#c6a0f6","draft":"#a5adcb","done":"#8bd5ca","accent":"#8aadf4","onAccent":"#181926","ask":"#b7bdf8","claude":"#f5a97f","diffAdded":"#b0d8b0","diffRemoved":"#e39cb1","diffAddedMark":"#355f2e","diffRemovedMark":"#652635","cyan":"#6ad2c6","tkK":"#c6a0f6","tkS":"#a6da95","tkN":"#f5a97f","tkT":"#eed49f","tkF":"#8aadf4","tkC":"#939ab7","termBg":"#24273a","termFg":"#cad3f5","ansi":["#494d64","#ed8796","#a6da95","#eed49f","#8aadf4","#f5bde6","#8bd5ca","#a5adcb","#5b6078","#ec7486","#8ccf7f","#e1c682","#78a1f6","#f2a9dd","#63cbc0","#b8c0e0"]},
+  {"id":"catppuccin-mocha","name":"Catppuccin Mocha","isDark":true,"bg":"#1e1e2e","panel":"#181825","panelLow":"#1b1b29","panel2":"#313244","hover":"#3b3d4f","sel":"#45475a","border":"#353648","edge":"#45475a","edgeHover":"#585b70","stripe":"#45475a","well":"#11111b","text":"#cdd6f4","text2":"#bac2de","strong":"#d7def6","soft":"#bac2de","muted":"#a6adc8","faint":"#9399b2","run":"#a6e3a1","wait":"#f9e2af","fail":"#f38ba8","hot":"#fab387","merged":"#cba6f7","draft":"#a6adc8","done":"#94e2d5","accent":"#89b4fa","onAccent":"#11111b","ask":"#b4befe","claude":"#fab387","diffAdded":"#b1dfb8","diffRemoved":"#e8a0bd","diffAddedMark":"#2a6329","diffRemovedMark":"#632339","cyan":"#6bd7ca","tkK":"#cba6f7","tkS":"#a6e3a1","tkN":"#fab387","tkT":"#f9e2af","tkF":"#89b4fa","tkC":"#9399b2","termBg":"#1e1e2e","termFg":"#cdd6f4","ansi":["#45475a","#f38ba8","#a6e3a1","#f9e2af","#89b4fa","#f5c2e7","#94e2d5","#a6adc8","#585b70","#f37799","#89d88b","#ebd391","#74a8fc","#f2aede","#6bd7ca","#bac2de"]},
+  {"id":"cobalt2","name":"Cobalt2","isDark":true,"bg":"#193549","panel":"#15232d","panelLow":"#172b3a","panel2":"#1c3d54","hover":"#1f4662","sel":"#114b80","border":"#1f4662","edge":"#355166","edgeHover":"#437da3","stripe":"#355166","well":"#0d1b27","text":"#ffffff","text2":"#c3d3e4","strong":"#ffffff","soft":"#c3d3e4","muted":"#aaaaaa","faint":"#929292","run":"#3ad900","wait":"#ffc600","fail":"#ff668e","hot":"#ff7200","merged":"#fb94ff","draft":"#aaaaaa","done":"#80fcff","accent":"#ffc600","onAccent":"#0d1b27","ask":"#3093ff","claude":"#ff7200","diffAdded":"#71e447","diffRemoved":"#ff91ae","diffAddedMark":"#1b4523","diffRemovedMark":"#61253c","cyan":"#80fcff","tkK":"#ff9d00","tkS":"#a5ff90","tkN":"#ff628c","tkT":"#80ffbb","tkF":"#ffc600","tkC":"#0088ff","termBg":"#122738","termFg":"#ffffff","ansi":["#000000","#ff628c","#3ad900","#ffc600","#0088ff","#fb94ff","#80fcff","#ffffff","#0050a4","#ff628c","#3ad900","#ffc600","#0088ff","#fb94ff","#80fcff","#ffffff"]},
+  {"id":"cyberdream","name":"Cyberdream","isDark":true,"bg":"#16181a","panel":"#1e2124","panelLow":"#1a1d20","panel2":"#292c31","hover":"#32353b","sel":"#3c4048","border":"#292c31","edge":"#3c4048","edgeHover":"#4f535a","stripe":"#3c4048","well":"#111314","text":"#ffffff","text2":"#dee0e5","strong":"#ffffff","soft":"#dee0e5","muted":"#b0b5c0","faint":"#7b8496","run":"#5eff6c","wait":"#f1ff5e","fail":"#ff6e5e","hot":"#ffbd5e","merged":"#bd5eff","draft":"#b0b5c0","done":"#5ef1ff","accent":"#5ea1ff","onAccent":"#111314","ask":"#5ea1ff","claude":"#ffbd5e","diffAdded":"#8bff95","diffRemoved":"#ff978b","diffAddedMark":"#1e4a23","diffRemovedMark":"#632822","cyan":"#5ef1ff","tkK":"#ffbd5e","tkS":"#5eff6c","tkN":"#ffbd5e","tkT":"#bd5eff","tkF":"#5ea1ff","tkC":"#7b8496","termBg":"#16181a","termFg":"#ffffff","ansi":["#2d3136","#ff6e5e","#5eff6c","#f1ff5e","#5ea1ff","#bd5eff","#5ef1ff","#ffffff","#3c4048","#ff6e5e","#5eff6c","#f1ff5e","#5ea1ff","#bd5eff","#5ef1ff","#ffffff"]},
+  {"id":"doom-one","name":"Doom One","isDark":true,"bg":"#282c34","panel":"#21242b","panelLow":"#24282f","panel2":"#30333b","hover":"#363940","sel":"#3e4047","border":"#191b20","edge":"#3f444a","edgeHover":"#5b6268","stripe":"#3f444a","well":"#15171b","text":"#bbc2cf","text2":"#a9b0bc","strong":"#c9ced9","soft":"#a9b0bc","muted":"#9ca0a4","faint":"#858c90","run":"#98be65","wait":"#ecbe7b","fail":"#ff6c6b","hot":"#da8548","merged":"#c678dd","draft":"#9ca0a4","done":"#46d9ff","accent":"#51afef","onAccent":"#15171b","ask":"#a9a1e1","claude":"#da8548","diffAdded":"#a2bf83","diffRemoved":"#ec8487","diffAddedMark":"#303e25","diffRemovedMark":"#652425","cyan":"#61deff","tkK":"#51afef","tkS":"#98be65","tkN":"#da8548","tkT":"#ecbe7b","tkF":"#c678dd","tkC":"#70777d","termBg":"#282c34","termFg":"#bbc2cf","ansi":["#1b2229","#ff6c6b","#98be65","#ecbe7b","#51afef","#c678dd","#46d9ff","#bbc2cf","#73797e","#ff8281","#a7c77c","#eec78e","#6bbbf1","#ce8ce2","#61deff","#dfdfdf"]},
+  {"id":"dracula","name":"Dracula","isDark":true,"bg":"#282a36","panel":"#21222c","panelLow":"#242631","panel2":"#343746","hover":"#3b3e4f","sel":"#44475a","border":"#393b4c","edge":"#44475a","edgeHover":"#6272a4","stripe":"#44475a","well":"#191a21","text":"#f8f8f2","text2":"#d7dbe1","strong":"#ffffff","soft":"#d7dbe1","muted":"#b0b8cd","faint":"#7788bb","run":"#50fa7b","wait":"#f1fa8c","fail":"#ff5555","hot":"#ffb86c","merged":"#ff79c6","draft":"#b0b8cd","done":"#8be9fd","accent":"#bd93f9","onAccent":"#191a21","ask":"#bd93f9","claude":"#ffb86c","diffAdded":"#7ff99c","diffRemoved":"#fd8381","diffAddedMark":"#214630","diffRemovedMark":"#672427","cyan":"#a4ffff","tkK":"#ff79c6","tkS":"#f1fa8c","tkN":"#bd93f9","tkT":"#8be9fd","tkF":"#50fa7b","tkC":"#6272a4","termBg":"#282a36","termFg":"#f8f8f2","ansi":["#21222c","#ff5555","#50fa7b","#f1fa8c","#bd93f9","#ff79c6","#8be9fd","#f8f8f2","#6272a4","#ff6e6e","#69ff94","#ffffa5","#d6acff","#ff92df","#a4ffff","#ffffff"]},
+  {"id":"duskfox","name":"Duskfox","isDark":true,"bg":"#232136","panel":"#191726","panelLow":"#1e1c2d","panel2":"#2d2a45","hover":"#373354","sel":"#433c59","border":"#343050","edge":"#413d64","edgeHover":"#4b4673","stripe":"#413d64","well":"#14121e","text":"#e0def4","text2":"#cdcbe0","strong":"#e6e5f6","soft":"#cdcbe0","muted":"#a7a5bb","faint":"#847f9f","run":"#a3be8c","wait":"#f6c177","fail":"#eb6f92","hot":"#ea9a97","merged":"#c4a7e7","draft":"#a7a5bb","done":"#9ccfd8","accent":"#569fba","onAccent":"#14121e","ask":"#569fba","claude":"#ea9a97","diffAdded":"#b4c7a9","diffRemoved":"#e88ead","diffAddedMark":"#35482b","diffRemovedMark":"#632239","cyan":"#a6dae3","tkK":"#ccb1ed","tkS":"#a3be8c","tkN":"#ea9a97","tkT":"#f6c177","tkF":"#65b1cd","tkC":"#817c9c","termBg":"#232136","termFg":"#e0def4","ansi":["#393552","#eb6f92","#a3be8c","#f6c177","#569fba","#c4a7e7","#9ccfd8","#e0def4","#47407d","#f083a2","#b1d196","#f9cb8c","#65b1cd","#ccb1ed","#a6dae3","#e2e0f7"]},
+  {"id":"everforest-dark","name":"Everforest Dark","isDark":true,"bg":"#2d353b","panel":"#232a2e","panelLow":"#282f34","panel2":"#343f44","hover":"#3d484d","sel":"#3f4d46","border":"#3d484d","edge":"#4f585e","edgeHover":"#7a8478","stripe":"#4f585e","well":"#1e2326","text":"#d3c6aa","text2":"#bbbba8","strong":"#e5ddcc","soft":"#b8b8a5","muted":"#9da9a0","faint":"#89978d","run":"#a7c080","wait":"#dbbc7f","fail":"#e67e80","hot":"#e69875","merged":"#d699b6","draft":"#9da9a0","done":"#83c092","accent":"#a7c080","onAccent":"#1e2326","ask":"#7fbbb3","claude":"#e69875","diffAdded":"#b3c28c","diffRemoved":"#e1928c","diffAddedMark":"#42542e","diffRemovedMark":"#682a2d","cyan":"#8ac899","tkK":"#e67e80","tkS":"#83c092","tkN":"#d699b6","tkT":"#dbbc7f","tkF":"#a7c080","tkC":"#859289","termBg":"#2d353b","termFg":"#d3c6aa","ansi":["#475258","#e67e80","#a7c080","#dbbc7f","#7fbbb3","#d699b6","#83c092","#d3c6aa","#475258","#e67e80","#a7c080","#dbbc7f","#7fbbb3","#d699b6","#83c092","#d3c6aa"]},
+  {"id":"flexoki-dark","name":"Flexoki Dark","isDark":true,"bg":"#100f0f","panel":"#1c1b1a","panelLow":"#171615","panel2":"#282726","hover":"#343331","sel":"#403e3c","border":"#2e2d2c","edge":"#403e3c","edgeHover":"#575653","stripe":"#403e3c","well":"#0c0c0c","text":"#cecdc3","text2":"#b7b5ac","strong":"#e6e4d9","soft":"#b7b5ac","muted":"#878580","faint":"#757470","run":"#879a39","wait":"#d0a215","fail":"#de594b","hot":"#ec8b49","merged":"#8b7ec8","draft":"#878580","done":"#3aa99f","accent":"#3aa99f","onAccent":"#0c0c0c","ask":"#ce5d97","claude":"#ec8b49","diffAdded":"#9ba860","diffRemoved":"#da796d","diffAddedMark":"#2b3115","diffRemovedMark":"#4f1f1a","cyan":"#4fbbb0","tkK":"#879a39","tkS":"#3aa99f","tkN":"#8b7ec8","tkT":"#d0a215","tkF":"#da702c","tkC":"#696864","termBg":"#100f0f","termFg":"#cecdc3","ansi":["#403e3c","#af3029","#66800b","#ad8301","#205ea6","#a02f6f","#24837b","#878580","#6f6e69","#d14d41","#879a39","#d0a215","#4385be","#ce5d97","#3aa99f","#cecdc3"]},
+  {"id":"github-dark","name":"GitHub Dark","isDark":true,"bg":"#0d1117","panel":"#151b23","panelLow":"#11171e","panel2":"#212830","hover":"#2a313c","sel":"#323942","border":"#2f3742","edge":"#3d444d","edgeHover":"#656c76","stripe":"#3d444d","well":"#010409","text":"#f0f6fc","text2":"#d1d7e0","strong":"#ffffff","soft":"#d1d7e0","muted":"#9198a1","faint":"#6e7680","run":"#3fb950","wait":"#d29922","fail":"#f85149","hot":"#db6d28","merged":"#ab7df8","draft":"#9198a1","done":"#39c5cf","accent":"#4493f8","onAccent":"#010409","ask":"#db61a2","claude":"#db6d28","diffAdded":"#71ca80","diffRemoved":"#f67f7b","diffAddedMark":"#144c20","diffRemovedMark":"#5c1c1b","cyan":"#56d4dd","tkK":"#ff7b72","tkS":"#a5d6ff","tkN":"#79c0ff","tkT":"#ffa657","tkF":"#d2a8ff","tkC":"#9198a1","termBg":"#0d1117","termFg":"#f0f6fc","ansi":["#656c76","#ff7b72","#3fb950","#d29922","#58a6ff","#be8fff","#39c5cf","#d1d7e0","#9198a1","#ffa198","#56d364","#e3b341","#79c0ff","#d2a8ff","#56d4dd","#f0f6fc"]},
+  {"id":"github-dark-dimmed","name":"GitHub Dark Dimmed","isDark":true,"bg":"#212830","panel":"#151b23","panelLow":"#1a2129","panel2":"#2a313c","hover":"#2f3742","sel":"#3d444d","border":"#353c44","edge":"#3d444d","edgeHover":"#656c76","stripe":"#3d444d","well":"#151b23","text":"#d1d7e0","text2":"#b7bdc8","strong":"#dadfe6","soft":"#b7bdc8","muted":"#9198a1","faint":"#7f8791","run":"#57ab5a","wait":"#c69026","fail":"#f15e55","hot":"#d77537","merged":"#a279ee","draft":"#9198a1","done":"#39c5cf","accent":"#4b90eb","onAccent":"#151b23","ask":"#cb639a","claude":"#d77537","diffAdded":"#79b780","diffRemoved":"#e8807c","diffAddedMark":"#1f432a","diffRemovedMark":"#642828","cyan":"#56d4dd","tkK":"#f47067","tkS":"#96d0ff","tkN":"#6cb6ff","tkT":"#f69d50","tkF":"#dcbdfb","tkC":"#9198a1","termBg":"#212830","termFg":"#d1d7e0","ansi":["#656c76","#f47067","#57ab5a","#c69026","#539bf5","#b083f0","#39c5cf","#b7bdc8","#9198a1","#ff938a","#6bc46d","#daaa3f","#6cb6ff","#dcbdfb","#56d4dd","#d1d7e0"]},
+  {"id":"github-dark-high-contrast","name":"GitHub Dark High Contrast","isDark":true,"bg":"#010409","panel":"#151b23","panelLow":"#0c1117","panel2":"#212830","hover":"#2f3742","sel":"#3d444d","border":"#3d444d","edge":"#656c76","edgeHover":"#b7bdc8","stripe":"#656c76","well":"#000000","text":"#ffffff","text2":"#d1d7e0","strong":"#ffffff","soft":"#d1d7e0","muted":"#b7bdc8","faint":"#9198a1","run":"#2bd853","wait":"#f0b72f","fail":"#ff9492","hot":"#fe9a2d","merged":"#d3abff","draft":"#b7bdc8","done":"#39c5cf","accent":"#74b9ff","onAccent":"#000000","ask":"#74b9ff","claude":"#fe9a2d","diffAdded":"#66e383","diffRemoved":"#ffb2b1","diffAddedMark":"#165b26","diffRemovedMark":"#5c1d1c","cyan":"#56d4dd","tkK":"#ff9492","tkS":"#addcff","tkN":"#91cbff","tkT":"#ffb757","tkF":"#dbb7ff","tkC":"#9198a1","termBg":"#010409","termFg":"#ffffff","ansi":["#9198a1","#ff9492","#28d751","#f0b72f","#71b7ff","#cb9eff","#39c5cf","#d1d7e0","#b7bdc8","#ffb1af","#4ae168","#f7c843","#91cbff","#dbb7ff","#56d4dd","#f0f6fc"]},
+  {"id":"gruvbox-dark","name":"Gruvbox Dark","isDark":true,"bg":"#282828","panel":"#1d2021","panelLow":"#222424","panel2":"#32302f","hover":"#3c3836","sel":"#504945","border":"#3c3836","edge":"#504945","edgeHover":"#665c54","stripe":"#504945","well":"#141616","text":"#ebdbb2","text2":"#d5c4a1","strong":"#fbf1c7","soft":"#d5c4a1","muted":"#a89984","faint":"#928374","run":"#b8bb26","wait":"#fabd2f","fail":"#ff523d","hot":"#fe8019","merged":"#d3869b","draft":"#a89984","done":"#8ec07c","accent":"#83a598","onAccent":"#141616","ask":"#83a598","claude":"#fe8019","diffAdded":"#c6c44d","diffRemoved":"#f9785e","diffAddedMark":"#3c3e1b","diffRemovedMark":"#642821","cyan":"#96c984","tkK":"#fb4934","tkS":"#b8bb26","tkN":"#d3869b","tkT":"#fabd2f","tkF":"#8ec07c","tkC":"#928374","termBg":"#282828","termFg":"#ebdbb2","ansi":["#3c3836","#cc241d","#98971a","#d79921","#458588","#b16286","#689d6a","#a89984","#928374","#fb4934","#b8bb26","#fabd2f","#83a598","#d3869b","#8ec07c","#ebdbb2"]},
+  {"id":"gruvbox-material-dark","name":"Gruvbox Material Dark","isDark":true,"bg":"#282828","panel":"#1b1b1b","panelLow":"#212121","panel2":"#32302f","hover":"#3c3836","sel":"#45403d","border":"#3c3836","edge":"#5a524c","edgeHover":"#7c6f64","stripe":"#5a524c","well":"#141617","text":"#d4be98","text2":"#beac8e","strong":"#ddc7a1","soft":"#beac8e","muted":"#a89984","faint":"#928374","run":"#a9b665","wait":"#d8a657","fail":"#ea6962","hot":"#e78a4e","merged":"#d3869b","draft":"#a89984","done":"#89b482","accent":"#7daea3","onAccent":"#141617","ask":"#7daea3","claude":"#e78a4e","diffAdded":"#b5b873","diffRemoved":"#e48171","diffAddedMark":"#424a23","diffRemovedMark":"#632623","cyan":"#8db986","tkK":"#ea6962","tkS":"#89b482","tkN":"#d3869b","tkT":"#d8a657","tkF":"#a9b665","tkC":"#928374","termBg":"#282828","termFg":"#d4be98","ansi":["#5a524c","#ea6962","#a9b665","#d8a657","#7daea3","#d3869b","#89b482","#d4be98","#5a524c","#ea6962","#a9b665","#d8a657","#7daea3","#d3869b","#89b482","#d4be98"]},
+  {"id":"halcyon","name":"Halcyon","isDark":true,"bg":"#1d2433","panel":"#171c28","panelLow":"#1a202d","panel2":"#212a3b","hover":"#262f43","sel":"#2b354c","border":"#2f3b54","edge":"#414b61","edgeHover":"#535f78","stripe":"#414b61","well":"#0a0d11","text":"#a2aabc","text2":"#8f9ec3","strong":"#b5bbc9","soft":"#8f9ec3","muted":"#8391b4","faint":"#7683a0","run":"#bae67e","wait":"#ffd580","fail":"#ef6b73","hot":"#ffae57","merged":"#c3a6ff","draft":"#8391b4","done":"#5ccfe6","accent":"#ffcc66","onAccent":"#0a0d11","ask":"#d7dce2","claude":"#ffae57","diffAdded":"#b3d58f","diffRemoved":"#d97d87","diffAddedMark":"#2c3a21","diffRemovedMark":"#5f1f25","cyan":"#5ccfe6","tkK":"#ffae57","tkS":"#bae67e","tkN":"#c3a6ff","tkT":"#ffd580","tkF":"#ffd580","tkC":"#66728f","termBg":"#171c28","termFg":"#a2aabc","ansi":["#2f3b54","#ef6b73","#bae67e","#ffcc66","#5ccfe6","#c3a6ff","#5ccfe6","#a2aabc","#444a5e","#ef6b73","#bae67e","#ffcc66","#5ccfe6","#c3a6ff","#5ccfe6","#a2aabc"]},
+  {"id":"horizon","name":"Horizon","isDark":true,"bg":"#1c1e26","panel":"#16161c","panelLow":"#191a21","panel2":"#232530","hover":"#2e303e","sel":"#3c3e52","border":"#2e303e","edge":"#3c3e52","edgeHover":"#545772","stripe":"#3c3e52","well":"#0c0c12","text":"#d5d8da","text2":"#bdc0c3","strong":"#dde0e1","soft":"#bdc0c3","muted":"#9ea0a4","faint":"#7c7e83","run":"#29d398","wait":"#fac29a","fail":"#f43e5c","hot":"#f09483","merged":"#b877db","draft":"#9ea0a4","done":"#59e1e3","accent":"#e95378","onAccent":"#0c0c12","ask":"#ee64ac","claude":"#f09483","diffAdded":"#59d4aa","diffRemoved":"#eb697f","diffAddedMark":"#143830","diffRemovedMark":"#5b1b29","cyan":"#6be4e6","tkK":"#a96ec9","tkS":"#e4a88a","tkN":"#db887a","tkT":"#e4b28f","tkF":"#24a2ad","tkC":"#696a70","termBg":"#1c1e26","termFg":"#d5d8da","ansi":["#000000","#e95678","#29d398","#fab795","#26bbd9","#ee64ac","#59e1e3","#e5e5e5","#666666","#ec6a88","#3fdaa4","#fbc3a7","#3fc4de","#f075b5","#6be4e6","#e5e5e5"]},
+  {"id":"houston","name":"Houston","isDark":true,"bg":"#17191e","panel":"#23262d","panelLow":"#1e2026","panel2":"#2a2d34","hover":"#343841","sel":"#2d4860","border":"#343841","edge":"#444852","edgeHover":"#545864","stripe":"#444852","well":"#121418","text":"#eef0f9","text2":"#bfc1c9","strong":"#f5f6fb","soft":"#bfc1c9","muted":"#a3a5ac","faint":"#858b98","run":"#23d18b","wait":"#ffd493","fail":"#f4587e","hot":"#ff8551","merged":"#cc75f4","draft":"#a3a5ac","done":"#00daef","accent":"#4bf3c8","onAccent":"#121418","ask":"#54b9ff","claude":"#ff8551","diffAdded":"#5cdaaa","diffRemoved":"#f283a0","diffAddedMark":"#1a4d3b","diffRemovedMark":"#632133","cyan":"#00daef","tkK":"#54b9ff","tkS":"#ffd493","tkN":"#ffd493","tkT":"#acafff","tkF":"#00daef","tkC":"#909299","termBg":"#23262d","termFg":"#cccccc","ansi":["#17191e","#dc3657","#23d18b","#ffc368","#2b7eca","#ad5dca","#24c0cf","#eef0f9","#545864","#f4587e","#4bf3c8","#ffd493","#54b9ff","#cc75f4","#00daef","#fafafa"]},
+  {"id":"iceberg-dark","name":"Iceberg Dark","isDark":true,"bg":"#161821","panel":"#0f1117","panelLow":"#12141c","panel2":"#1e2132","hover":"#272c42","sel":"#2a3158","border":"#242940","edge":"#343a59","edgeHover":"#444b71","stripe":"#343a59","well":"#0a0b0f","text":"#c6c8d1","text2":"#afb1ba","strong":"#d1d3da","soft":"#afb1ba","muted":"#9a9ca5","faint":"#737992","run":"#b4be82","wait":"#e2a478","fail":"#e27878","hot":"#e28e78","merged":"#a093c7","draft":"#9a9ca5","done":"#89b8c2","accent":"#84a0c6","onAccent":"#0a0b0f","ask":"#84a0c6","claude":"#e28e78","diffAdded":"#b9c198","diffRemoved":"#da8e91","diffAddedMark":"#32381f","diffRemovedMark":"#5e1f21","cyan":"#95c4ce","tkK":"#84a0c6","tkS":"#89b8c2","tkN":"#a093c7","tkT":"#84a0c6","tkF":"#a3adcb","tkC":"#6b7089","termBg":"#161821","termFg":"#c6c8d1","ansi":["#1e2132","#e27878","#b4be82","#e2a478","#84a0c6","#a093c7","#89b8c2","#c6c8d1","#6b7089","#e98989","#c0ca8e","#e9b189","#91acd1","#ada0d3","#95c4ce","#d2d4de"]},
+  {"id":"kanagawa","name":"Kanagawa","isDark":true,"bg":"#1f1f28","panel":"#1a1a22","panelLow":"#1c1c25","panel2":"#2a2a37","hover":"#363646","sel":"#414154","border":"#363646","edge":"#45455a","edgeHover":"#54546d","stripe":"#45455a","well":"#16161d","text":"#dcd7ba","text2":"#c8c093","strong":"#e3dfc8","soft":"#c8c093","muted":"#a19c80","faint":"#818077","run":"#98bb6c","wait":"#e6c384","fail":"#ff5d62","hot":"#ffa066","merged":"#957fb8","draft":"#a19c80","done":"#7aa89f","accent":"#7e9cd8","onAccent":"#16161d","ask":"#d27e99","claude":"#ffa066","diffAdded":"#abc382","diffRemoved":"#f57f7b","diffAddedMark":"#2f3a27","diffRemovedMark":"#5f2227","cyan":"#8ab9af","tkK":"#957fb8","tkS":"#98bb6c","tkN":"#d27e99","tkT":"#7aa89f","tkF":"#7e9cd8","tkC":"#727169","termBg":"#1f1f28","termFg":"#dcd7ba","ansi":["#16161d","#c34043","#76946a","#c0a36e","#7e9cd8","#957fb8","#6a9589","#c8c093","#727169","#e82424","#98bb6c","#e6c384","#7fb4ca","#938aa9","#7aa89f","#dcd7ba"]},
+  {"id":"kanagawa-dragon","name":"Kanagawa Dragon","isDark":true,"bg":"#181616","panel":"#0d0c0c","panelLow":"#121111","panel2":"#282727","hover":"#31302f","sel":"#393836","border":"#2b2a2a","edge":"#4e4b48","edgeHover":"#625e5a","stripe":"#4e4b48","well":"#0d0c0c","text":"#c5c9c5","text2":"#b7b9b3","strong":"#d1d4d1","soft":"#b7b9b3","muted":"#999c92","faint":"#737c73","run":"#8a9a7b","wait":"#c4b28a","fail":"#c4746e","hot":"#b6927b","merged":"#938aa9","draft":"#999c92","done":"#7aa89f","accent":"#8ba4b0","onAccent":"#0d0c0c","ask":"#7fb4ca","claude":"#b6927b","diffAdded":"#9ba790","diffRemoved":"#c48c86","diffAddedMark":"#262f1c","diffRemovedMark":"#491f1c","cyan":"#7daba2","tkK":"#8992a7","tkS":"#8a9a7b","tkN":"#a292a3","tkT":"#8ea4a2","tkF":"#8ba4b0","tkC":"#737c73","termBg":"#181616","termFg":"#c5c9c5","ansi":["#0d0c0c","#c4746e","#8a9a7b","#c4b28a","#8ba4b0","#a292a3","#8ea4a2","#c8c093","#a6a69c","#e46876","#87a987","#e6c384","#7fb4ca","#938aa9","#7aa89f","#c5c9c5"]},
+  {"id":"kimbie-dark","name":"Kimbie Dark","isDark":true,"bg":"#221a0f","panel":"#2c2110","panelLow":"#281e10","panel2":"#362712","hover":"#463016","sel":"#4f3518","border":"#40301d","edge":"#51412c","edgeHover":"#6e583b","stripe":"#51412c","well":"#131510","text":"#d3af86","text2":"#c0a07a","strong":"#dcbf9e","soft":"#bc9c77","muted":"#a98b69","faint":"#8e785d","run":"#889b4a","wait":"#f79a32","fail":"#f24f69","hot":"#f06431","merged":"#c792ea","draft":"#a98b69","done":"#8ab1b0","accent":"#f79a32","onAccent":"#131510","ask":"#3c7ec6","claude":"#f06431","diffAdded":"#9da15b","diffRemoved":"#e96a71","diffAddedMark":"#2d3419","diffRemovedMark":"#562026","cyan":"#6bbab2","tkK":"#9d6b6e","tkS":"#889b4a","tkN":"#f79a32","tkT":"#f06431","tkF":"#8ab1b0","tkC":"#a57a4c","termBg":"#221a0f","termFg":"#d3af86","ansi":["#473928","#c87e5a","#879a6b","#e4b581","#5d90cd","#c792ea","#6bbab2","#d3af86","#7d6f48","#c87e5a","#879a6b","#e4b581","#5d90cd","#c792ea","#6bbab2","#f2cca8"]},
+  {"id":"material-darker","name":"Material Darker","isDark":true,"bg":"#212121","panel":"#1b1b1b","panelLow":"#1e1e1e","panel2":"#2b2b2b","hover":"#353535","sel":"#424242","border":"#2f2f2f","edge":"#3a3c3c","edgeHover":"#4e5252","stripe":"#3a3c3c","well":"#121212","text":"#eeffff","text2":"#c5d3d3","strong":"#fcffff","soft":"#c5d3d3","muted":"#98a2a2","faint":"#818181","run":"#c3e88d","wait":"#ffcb6b","fail":"#ff5370","hot":"#f78c6c","merged":"#c792ea","draft":"#98a2a2","done":"#89ddff","accent":"#80cbc4","onAccent":"#121212","ask":"#82aaff","claude":"#f78c6c","diffAdded":"#cfeead","diffRemoved":"#fa8398","diffAddedMark":"#333f23","diffRemovedMark":"#64202c","cyan":"#89ddff","tkK":"#89ddff","tkS":"#c3e88d","tkN":"#f78c6c","tkT":"#ffcb6b","tkF":"#82aaff","tkC":"#6d6d6d","termBg":"#212121","termFg":"#eeffff","ansi":["#000000","#f07178","#c3e88d","#ffcb6b","#82aaff","#c792ea","#89ddff","#ffffff","#545454","#f07178","#c3e88d","#ffcb6b","#82aaff","#c792ea","#89ddff","#ffffff"]},
+  {"id":"material-ocean","name":"Material Ocean","isDark":true,"bg":"#0f111a","panel":"#0a0c12","panelLow":"#0c0e16","panel2":"#1a1c25","hover":"#242732","sel":"#2e334a","border":"#1e2028","edge":"#2a2d38","edgeHover":"#3f414f","stripe":"#2a2d38","well":"#08090e","text":"#babed8","text2":"#a3a8c2","strong":"#cfd2e4","soft":"#a3a8c2","muted":"#8186a2","faint":"#6d7491","run":"#c3e88d","wait":"#ffcb6b","fail":"#ff5370","hot":"#f78c6c","merged":"#c792ea","draft":"#8186a2","done":"#89ddff","accent":"#80cbc4","onAccent":"#08090e","ask":"#82aaff","claude":"#f78c6c","diffAdded":"#c0dca2","diffRemoved":"#ec718d","diffAddedMark":"#2b3720","diffRemovedMark":"#5f1c2a","cyan":"#89ddff","tkK":"#89ddff","tkS":"#c3e88d","tkN":"#f78c6c","tkT":"#ffcb6b","tkF":"#82aaff","tkC":"#5c6274","termBg":"#0f111a","termFg":"#babed8","ansi":["#000000","#f07178","#c3e88d","#ffcb6b","#82aaff","#c792ea","#89ddff","#ffffff","#464b5d","#f07178","#c3e88d","#ffcb6b","#82aaff","#c792ea","#89ddff","#ffffff"]},
+  {"id":"material-palenight","name":"Material Palenight","isDark":true,"bg":"#292d3e","panel":"#212532","panelLow":"#252937","panel2":"#303444","hover":"#363a4a","sel":"#3b415c","border":"#363a4a","edge":"#43475a","edgeHover":"#575b6f","stripe":"#43475a","well":"#171922","text":"#babed8","text2":"#a9aecb","strong":"#d6d8e8","soft":"#a9aecb","muted":"#9196b7","faint":"#838bb3","run":"#c3e88d","wait":"#ffcb6b","fail":"#ff5d76","hot":"#f78c6c","merged":"#c792ea","draft":"#9196b7","done":"#89ddff","accent":"#80cbc4","onAccent":"#171922","ask":"#82aaff","claude":"#f78c6c","diffAdded":"#c0dca2","diffRemoved":"#ec7891","diffAddedMark":"#37442e","diffRemovedMark":"#662432","cyan":"#89ddff","tkK":"#89ddff","tkS":"#c3e88d","tkN":"#f78c6c","tkT":"#ffcb6b","tkF":"#82aaff","tkC":"#6e769d","termBg":"#292d3e","termFg":"#babed8","ansi":["#000000","#f07178","#c3e88d","#ffcb6b","#82aaff","#c792ea","#89ddff","#ffffff","#676e95","#f07178","#c3e88d","#ffcb6b","#82aaff","#c792ea","#89ddff","#ffffff"]},
+  {"id":"melange-dark","name":"Melange Dark","isDark":true,"bg":"#292522","panel":"#34302c","panelLow":"#2f2b28","panel2":"#393430","hover":"#403a36","sel":"#46413d","border":"#3f3b37","edge":"#4a4541","edgeHover":"#5c5651","stripe":"#4a4541","well":"#201d1b","text":"#ece1d7","text2":"#d3c9bf","strong":"#f0e7df","soft":"#d3c9bf","muted":"#c1a78e","faint":"#94826f","run":"#80a282","wait":"#ebc06d","fail":"#dd806e","hot":"#e49b5d","merged":"#bc88b8","draft":"#c1a78e","done":"#89b3b6","accent":"#e49b5d","onAccent":"#201d1b","ask":"#7f91b2","claude":"#e49b5d","diffAdded":"#9eb49a","diffRemoved":"#e19b8b","diffAddedMark":"#2c3f29","diffRemovedMark":"#582e25","cyan":"#8cb7ba","tkK":"#e49b5d","tkS":"#a3a9ce","tkN":"#cf9bc2","tkT":"#7b9695","tkF":"#ebc06d","tkC":"#c1a78e","termBg":"#292522","termFg":"#ece1d7","ansi":["#34302c","#bd8183","#78997a","#e49b5d","#7f91b2","#b380b0","#7b9695","#c1a78e","#867462","#d47766","#85b695","#ebc06d","#a3a9ce","#cf9bc2","#89b3b6","#ece1d7"]},
+  {"id":"monokai","name":"Monokai","isDark":true,"bg":"#272822","panel":"#1e1f1c","panelLow":"#22231f","panel2":"#34352f","hover":"#3e3d32","sel":"#464741","border":"#393b32","edge":"#4d4d47","edgeHover":"#62625c","stripe":"#4d4d47","well":"#0f100e","text":"#f8f8f2","text2":"#ccccc7","strong":"#fcfcfa","soft":"#ccccc7","muted":"#ababa5","faint":"#8b8771","run":"#a6e22e","wait":"#e6db74","fail":"#ff487f","hot":"#fd971f","merged":"#ae81ff","draft":"#ababa5","done":"#66d9ef","accent":"#66d9ef","onAccent":"#0f100e","ask":"#819aff","claude":"#fd971f","diffAdded":"#bde865","diffRemoved":"#fd799f","diffAddedMark":"#2d3915","diffRemovedMark":"#5f1e31","cyan":"#66d9ef","tkK":"#f92672","tkS":"#e6db74","tkN":"#ae81ff","tkT":"#a6e22e","tkF":"#a6e22e","tkC":"#88846f","termBg":"#272822","termFg":"#f8f8f2","ansi":["#333333","#c4265e","#86b42b","#b3b42b","#6a7ec8","#8c6bc8","#56adbc","#e3e3dd","#666666","#f92672","#a6e22e","#e2e22e","#819aff","#ae81ff","#66d9ef","#f8f8f2"]},
+  {"id":"moonfly","name":"Moonfly","isDark":true,"bg":"#080808","panel":"#121212","panelLow":"#0e0e0e","panel2":"#212121","hover":"#292929","sel":"#323437","border":"#1c1c1c","edge":"#2e2e2e","edgeHover":"#444444","stripe":"#2e2e2e","well":"#040404","text":"#c6c6c6","text2":"#b2b2b2","strong":"#d1d1d1","soft":"#b2b2b2","muted":"#9e9e9e","faint":"#808080","run":"#8cc85f","wait":"#e3c78a","fail":"#ff5d5d","hot":"#de935f","merged":"#cf87e8","draft":"#9e9e9e","done":"#79dac8","accent":"#80a0ff","onAccent":"#040404","ask":"#80a0ff","claude":"#de935f","diffAdded":"#9cc77c","diffRemoved":"#ef7a7a","diffAddedMark":"#2d4818","diffRemovedMark":"#5e1a1a","cyan":"#85dc85","tkK":"#cf87e8","tkS":"#c6c684","tkN":"#de935f","tkT":"#36c692","tkF":"#74b2ff","tkC":"#949494","termBg":"#080808","termFg":"#c6c6c6","ansi":["#323437","#ff5d5d","#8cc85f","#e3c78a","#80a0ff","#cf87e8","#79dac8","#c6c6c6","#949494","#ff5189","#36c692","#c6c684","#74b2ff","#ae81ff","#85dc85","#e4e4e4"]},
+  {"id":"moonlight","name":"Moonlight","isDark":true,"bg":"#222436","panel":"#1e2030","panelLow":"#202233","panel2":"#2f334d","hover":"#383c56","sel":"#40445f","border":"#333755","edge":"#444a73","edgeHover":"#606792","stripe":"#444a73","well":"#191a2a","text":"#c8d3f5","text2":"#a9b8e8","strong":"#d3dcf7","soft":"#a9b8e8","muted":"#979bb6","faint":"#7a82ae","run":"#c3e88d","wait":"#ffc777","fail":"#ff5370","hot":"#ff966c","merged":"#c4a2ff","draft":"#979bb6","done":"#78dbff","accent":"#7cafff","onAccent":"#191a2a","ask":"#fca7ea","claude":"#ff966c","diffAdded":"#c4e2aa","diffRemoved":"#f07795","diffAddedMark":"#3c4b33","diffRemovedMark":"#672436","cyan":"#78dbff","tkK":"#78dbff","tkS":"#c3e88d","tkN":"#ff966c","tkT":"#ffc777","tkF":"#7cafff","tkC":"#7a88cf","termBg":"#1e2030","termFg":"#d5def8","ansi":["#000000","#ff757f","#c3e88d","#ffc777","#7cafff","#fca7ea","#78dbff","#c8d3f5","#828bb8","#ff757f","#c3e88d","#ffc777","#7cafff","#fca7ea","#78dbff","#c8d3f5"]},
+  {"id":"night-owl","name":"Night Owl","isDark":true,"bg":"#011627","panel":"#01111d","panelLow":"#011322","panel2":"#0b253a","hover":"#122d42","sel":"#1d3b53","border":"#122d42","edge":"#1d3b53","edgeHover":"#304a5f","stripe":"#1d3b53","well":"#010d17","text":"#d6deeb","text2":"#acbed1","strong":"#dee5ef","soft":"#acbed1","muted":"#89a4bb","faint":"#5f7e97","run":"#22da6e","wait":"#ffeb95","fail":"#ef5350","hot":"#f78c6c","merged":"#c792ea","draft":"#89a4bb","done":"#7fdbca","accent":"#82aaff","onAccent":"#010d17","ask":"#82aaff","claude":"#f78c6c","diffAdded":"#54db91","diffRemoved":"#e87a7b","diffAddedMark":"#0c3f2d","diffRemovedMark":"#5b1f22","cyan":"#7fdbca","tkK":"#c792ea","tkS":"#ecc48d","tkN":"#f78c6c","tkT":"#ffcb8b","tkF":"#82aaff","tkC":"#637777","termBg":"#011627","termFg":"#d6deeb","ansi":["#1b2e3f","#ef5350","#22da6e","#c5e478","#82aaff","#c792ea","#21c7a8","#ffffff","#575656","#ef5350","#22da6e","#ffeb95","#82aaff","#c792ea","#7fdbca","#ffffff"]},
+  {"id":"nightfly","name":"Nightfly","isDark":true,"bg":"#011627","panel":"#092236","panelLow":"#051d2f","panel2":"#0e293f","hover":"#163249","sel":"#1d3b53","border":"#122c41","edge":"#1d3b53","edgeHover":"#334e65","stripe":"#1d3b53","well":"#01111e","text":"#c3ccdc","text2":"#a1aab8","strong":"#cfd6e3","soft":"#a1aab8","muted":"#8995a6","faint":"#768799","run":"#a1cd5e","wait":"#e3d18a","fail":"#fc514e","hot":"#f78c6c","merged":"#c792ea","draft":"#8995a6","done":"#7fdbca","accent":"#82aaff","onAccent":"#01111e","ask":"#82aaff","claude":"#f78c6c","diffAdded":"#abcd81","diffRemoved":"#ec7376","diffAddedMark":"#2f4a26","diffRemovedMark":"#5c2025","cyan":"#85dc85","tkK":"#c792ea","tkS":"#ecc48d","tkN":"#f78c6c","tkT":"#21c7a8","tkF":"#82aaff","tkC":"#7c8f8f","termBg":"#011627","termFg":"#c3ccdc","ansi":["#1d3b53","#fc514e","#a1cd5e","#e3d18a","#82aaff","#c792ea","#7fdbca","#c3ccdc","#7c8f8f","#ff5874","#21c7a8","#ecc48d","#87bcff","#ae81ff","#85dc85","#d6deeb"]},
+  {"id":"nightfox","name":"Nightfox","isDark":true,"bg":"#192330","panel":"#131a24","panelLow":"#161e29","panel2":"#212e3f","hover":"#29394f","sel":"#32455f","border":"#27364a","edge":"#31455e","edgeHover":"#39506d","stripe":"#31455e","well":"#0f141c","text":"#cdcecf","text2":"#b1b2b3","strong":"#d7d8d9","soft":"#aeafb0","muted":"#9099a5","faint":"#758394","run":"#81b29a","wait":"#dbc074","fail":"#dd617d","hot":"#f4a261","merged":"#9d79d6","draft":"#9099a5","done":"#63cdcf","accent":"#719cd6","onAccent":"#0f141c","ask":"#719cd6","claude":"#f4a261","diffAdded":"#96baa9","diffRemoved":"#d98094","diffAddedMark":"#1f3834","diffRemovedMark":"#582132","cyan":"#7ad5d6","tkK":"#baa1e2","tkS":"#81b29a","tkN":"#f4a261","tkT":"#dbc074","tkF":"#86abdc","tkC":"#738091","termBg":"#192330","termFg":"#cdcecf","ansi":["#393b44","#c94f6d","#81b29a","#dbc074","#719cd6","#9d79d6","#63cdcf","#dfdfe0","#575860","#d16983","#8ebaa4","#e0c989","#86abdc","#baa1e2","#7ad5d6","#e4e4e5"]},
+  {"id":"noctis","name":"Noctis","isDark":true,"bg":"#052529","panel":"#041d20","panelLow":"#042124","panel2":"#062e32","hover":"#073940","sel":"#0a464d","border":"#153438","edge":"#1f3e42","edgeHover":"#345255","stripe":"#1f3e42","well":"#03191b","text":"#b2cacd","text2":"#a5b5b5","strong":"#c1d5d7","soft":"#a5b5b5","muted":"#929ea0","faint":"#5d888e","run":"#49e9a6","wait":"#e4b781","fail":"#e66533","hot":"#e69533","merged":"#8276ff","draft":"#929ea0","done":"#49d6e9","accent":"#40d4e7","onAccent":"#03191b","ask":"#49ace9","claude":"#e69533","diffAdded":"#66e0b1","diffRemoved":"#d7815e","diffAddedMark":"#104135","diffRemovedMark":"#533221","cyan":"#60dbeb","tkK":"#df769b","tkS":"#49e9a6","tkN":"#7162ed","tkT":"#d67e5c","tkF":"#16a3b6","tkC":"#5b858b","termBg":"#03191b","termFg":"#b2cacd","ansi":["#324a4d","#e66533","#49e9a6","#e4b781","#49ace9","#df769b","#49d6e9","#b2cacd","#47686c","#e97749","#60ebb1","#e69533","#60b6eb","#e798b3","#60dbeb","#c1d4d7"]},
+  {"id":"nord","name":"Nord","isDark":true,"bg":"#2e3440","panel":"#272c36","panelLow":"#2a303b","panel2":"#3b4252","hover":"#434c5e","sel":"#4c566a","border":"#3f4758","edge":"#4c566a","edgeHover":"#616e88","stripe":"#4c566a","well":"#1d2129","text":"#d8dee9","text2":"#c6ccda","strong":"#eceff4","soft":"#b9c0cd","muted":"#a0a8b6","faint":"#8694af","run":"#a3be8c","wait":"#ebcb8b","fail":"#e28189","hot":"#d48b73","merged":"#b891b0","draft":"#a0a8b6","done":"#8fbcbb","accent":"#88c0d0","onAccent":"#1d2129","ask":"#81a1c1","claude":"#d48b73","diffAdded":"#b2c7a6","diffRemoved":"#df9ba4","diffAddedMark":"#354434","diffRemovedMark":"#672a32","cyan":"#a7d5d3","tkK":"#81a1c1","tkS":"#a3be8c","tkN":"#b48ead","tkT":"#8fbcbb","tkF":"#88c0d0","tkC":"#717f99","termBg":"#2e3440","termFg":"#d8dee9","ansi":["#3b4252","#bf616a","#a3be8c","#ebcb8b","#81a1c1","#b48ead","#88c0d0","#e5e9f0","#4c566a","#bf616a","#a3be8c","#ebcb8b","#81a1c1","#b48ead","#8fbcbb","#eceff4"]},
+  {"id":"nordic","name":"Nordic","isDark":true,"bg":"#242933","panel":"#1e222a","panelLow":"#21252e","panel2":"#2e3440","hover":"#353b49","sel":"#3b4252","border":"#323845","edge":"#434c5e","edgeHover":"#4c566a","stripe":"#434c5e","well":"#111419","text":"#c0c8d8","text2":"#acb3c3","strong":"#cdd3e0","soft":"#acb3c3","muted":"#9198a7","faint":"#7789a2","run":"#a3be8c","wait":"#ebcb8b","fail":"#d5747d","hot":"#d08770","merged":"#b48ead","draft":"#9198a7","done":"#8fbcbb","accent":"#81a1c1","onAccent":"#111419","ask":"#678ab5","claude":"#d08770","diffAdded":"#abc1a1","diffRemoved":"#cf8c96","diffAddedMark":"#2b3828","diffRemovedMark":"#5a232a","cyan":"#9fc6c5","tkK":"#d08770","tkS":"#a3be8c","tkN":"#be9db8","tkT":"#ebcb8b","tkF":"#88c0d0","tkC":"#697489","termBg":"#242933","termFg":"#c0c8d8","ansi":["#191d24","#bf616a","#a3be8c","#ebcb8b","#5e81ac","#b48ead","#8fbcbb","#c0c8d8","#3b4252","#c5727a","#b1c89d","#efd49f","#88c0d0","#be9db8","#9fc6c5","#d8dee9"]},
+  {"id":"oceanic-next","name":"Oceanic Next","isDark":true,"bg":"#1b2b34","panel":"#17252d","panelLow":"#192830","panel2":"#25343e","hover":"#2b3a44","sel":"#34434d","border":"#343d46","edge":"#3d4a55","edgeHover":"#4f5b66","stripe":"#3d4a55","well":"#121d23","text":"#cdd3de","text2":"#b6bbc6","strong":"#d8dee9","soft":"#b6bbc6","muted":"#979fab","faint":"#7b8a95","run":"#99c794","wait":"#fac863","fail":"#ef6269","hot":"#f99157","merged":"#c594c5","draft":"#979fab","done":"#5fb3b3","accent":"#6699cc","onAccent":"#121d23","ask":"#6699cc","claude":"#f99157","diffAdded":"#a8caa9","diffRemoved":"#e5828a","diffAddedMark":"#264530","diffRemovedMark":"#63262c","cyan":"#68bcbb","tkK":"#c594c5","tkS":"#99c794","tkN":"#f99157","tkT":"#fac863","tkF":"#6699cc","tkC":"#677681","termBg":"#1b2b34","termFg":"#c0c5ce","ansi":["#36444e","#ec5f67","#99c794","#fac863","#6699cc","#c594c5","#5fb3b3","#ffffff","#65737e","#ec5f67","#99c794","#fac863","#6699cc","#c594c5","#5fb3b3","#ffffff"]},
+  {"id":"one-dark","name":"One Dark","isDark":true,"bg":"#282c34","panel":"#21252b","panelLow":"#24282f","panel2":"#2f333d","hover":"#353b45","sel":"#3e4451","border":"#343a45","edge":"#3e4451","edgeHover":"#5c6370","stripe":"#3e4451","well":"#181a1f","text":"#b4bcc9","text2":"#aab2c2","strong":"#d7dae0","soft":"#9da5b4","muted":"#9198a5","faint":"#858b95","run":"#98c379","wait":"#e5c07b","fail":"#e47078","hot":"#d19a66","merged":"#c678dd","draft":"#9198a5","done":"#56b6c2","accent":"#61afef","onAccent":"#181a1f","ask":"#61afef","claude":"#d19a66","diffAdded":"#a0c18f","diffRemoved":"#d7858f","diffAddedMark":"#344b2a","diffRemovedMark":"#65252c","cyan":"#4cd1e0","tkK":"#c678dd","tkS":"#98c379","tkN":"#d19a66","tkT":"#e5c07b","tkF":"#61afef","tkC":"#7f848e","termBg":"#282c34","termFg":"#abb2bf","ansi":["#3f4451","#e05561","#8cc265","#d18f52","#4aa5f0","#c162de","#42b3c2","#d7dae0","#4f5666","#ff616e","#a5e075","#f0a45d","#4dc4ff","#de73ff","#4cd1e0","#e6e6e6"]},
+  {"id":"one-half-dark","name":"One Half Dark","isDark":true,"bg":"#282c34","panel":"#22252c","panelLow":"#252830","panel2":"#313640","hover":"#3a404c","sel":"#474e5d","border":"#3c4047","edge":"#474a52","edgeHover":"#5a5e65","stripe":"#474a52","well":"#171a1e","text":"#dcdfe4","text2":"#c5c8cd","strong":"#e3e5e9","soft":"#c5c8cd","muted":"#919baa","faint":"#848b99","run":"#98c379","wait":"#e5c07b","fail":"#e47078","hot":"#e39678","merged":"#c678dd","draft":"#919baa","done":"#56b6c2","accent":"#61afef","onAccent":"#171a1e","ask":"#61afef","claude":"#e39678","diffAdded":"#abcb97","diffRemoved":"#e28f96","diffAddedMark":"#304129","diffRemovedMark":"#64252c","cyan":"#6fcedb","tkK":"#c678dd","tkS":"#98c379","tkN":"#e5c07b","tkT":"#e5c07b","tkF":"#61afef","tkC":"#6f7784","termBg":"#282c34","termFg":"#dcdfe4","ansi":["#474e5d","#e06c75","#98c379","#e5c07b","#61afef","#c678dd","#56b6c2","#dcdfe4","#5d677a","#e06c75","#98c379","#e5c07b","#61afef","#c678dd","#56b6c2","#dcdfe4"]},
+  {"id":"oxocarbon","name":"Oxocarbon","isDark":true,"bg":"#161616","panel":"#121212","panelLow":"#141414","panel2":"#262626","hover":"#303030","sel":"#393939","border":"#2a2a2a","edge":"#393939","edgeHover":"#525252","stripe":"#393939","well":"#131313","text":"#d0d0d0","text2":"#b8b8b8","strong":"#f2f2f2","soft":"#b8b8b8","muted":"#989898","faint":"#787878","run":"#42be65","wait":"#ffab91","fail":"#ee5396","hot":"#ff6f00","merged":"#be95ff","draft":"#989898","done":"#08bdba","accent":"#78a9ff","onAccent":"#131313","ask":"#78a9ff","claude":"#ff6f00","diffAdded":"#6ac383","diffRemoved":"#e676a6","diffAddedMark":"#1b3c25","diffRemovedMark":"#5c203a","cyan":"#08bdba","tkK":"#78a9ff","tkS":"#be95ff","tkN":"#82cfff","tkT":"#78a9ff","tkF":"#ff7eb6","tkC":"#656565","termBg":"#161616","termFg":"#d0d0d0","ansi":["#262626","#33b1ff","#be95ff","#42be65","#78a9ff","#82cfff","#3ddbd9","#f2f2f2","#525252","#33b1ff","#be95ff","#42be65","#78a9ff","#82cfff","#08bdba","#ffffff"]},
+  {"id":"railscasts","name":"Railscasts","isDark":true,"bg":"#282828","panel":"#222222","panelLow":"#242424","panel2":"#323232","hover":"#3b3b3a","sel":"#464645","border":"#393938","edge":"#484747","edgeHover":"#5d5c5a","stripe":"#484747","well":"#161616","text":"#e6e1dc","text2":"#cdc9c5","strong":"#ebe7e3","soft":"#cdc9c5","muted":"#adaaa6","faint":"#8a8682","run":"#a5c261","wait":"#ffc66d","fail":"#f2604e","hot":"#cf7b36","merged":"#b6b3eb","draft":"#adaaa6","done":"#519f50","accent":"#cf7b36","onAccent":"#161616","ask":"#82a7e2","claude":"#cf7b36","diffAdded":"#b7cb83","diffRemoved":"#ef8476","diffAddedMark":"#323a21","diffRemovedMark":"#5b2721","cyan":"#78c775","tkK":"#cc7833","tkS":"#a5c261","tkN":"#a5c261","tkT":"#ffffff","tkF":"#ffc66d","tkC":"#bc9458","termBg":"#282828","termFg":"#e6e1dc","ansi":["#404040","#da4939","#a5c261","#ffc66d","#6d9cbe","#b6b3eb","#519f50","#e6e1dc","#5a647e","#da4939","#a5c261","#ffc66d","#6d9cbe","#b6b3eb","#519f50","#f9f7f3"]},
+  {"id":"rose-pine","name":"Ros\u00e9 Pine","isDark":true,"bg":"#191724","panel":"#1f1d2e","panelLow":"#1c1a2a","panel2":"#26233a","hover":"#302d44","sel":"#403d52","border":"#302d43","edge":"#403d52","edgeHover":"#524f67","stripe":"#403d52","well":"#14121c","text":"#e0def4","text2":"#b6b3ce","strong":"#e6e5f6","soft":"#b6b3ce","muted":"#908caa","faint":"#7b7793","run":"#9ccfd8","wait":"#f6c177","fail":"#eb6f92","hot":"#ebbcba","merged":"#c4a7e7","draft":"#908caa","done":"#4d8fab","accent":"#c4a7e7","onAccent":"#14121c","ask":"#d6b0d3","claude":"#ebbcba","diffAdded":"#afd3e0","diffRemoved":"#e88ead","diffAddedMark":"#253a45","diffRemovedMark":"#5f2137","cyan":"#ebbcba","tkK":"#3a7d98","tkS":"#f6c177","tkN":"#f6c177","tkT":"#9ccfd8","tkF":"#ebbcba","tkC":"#6e6a86","termBg":"#191724","termFg":"#e0def4","ansi":["#26233a","#eb6f92","#31748f","#f6c177","#9ccfd8","#c4a7e7","#ebbcba","#e0def4","#908caa","#eb6f92","#31748f","#f6c177","#9ccfd8","#c4a7e7","#ebbcba","#e0def4"]},
+  {"id":"rose-pine-moon","name":"Ros\u00e9 Pine Moon","isDark":true,"bg":"#232136","panel":"#2a273f","panelLow":"#27243b","panel2":"#393552","hover":"#44415a","sel":"#56526e","border":"#3f3b56","edge":"#44415a","edgeHover":"#56526e","stripe":"#44415a","well":"#191724","text":"#e0def4","text2":"#ccc9e3","strong":"#e6e5f6","soft":"#b6b3ce","muted":"#908caa","faint":"#837f9c","run":"#9ccfd8","wait":"#f6c177","fail":"#eb6f92","hot":"#ea9a97","merged":"#c4a7e7","draft":"#908caa","done":"#4a9bbc","accent":"#c4a7e7","onAccent":"#191724","ask":"#d5a1c3","claude":"#ea9a97","diffAdded":"#afd3e0","diffRemoved":"#e88ead","diffAddedMark":"#293f4d","diffRemovedMark":"#66243c","cyan":"#ffbab7","tkK":"#3e8fb0","tkS":"#f6c177","tkN":"#f6c177","tkT":"#9ccfd8","tkF":"#ea9a97","tkC":"#75718d","termBg":"#232136","termFg":"#e0def4","ansi":["#393552","#eb6f92","#3e8fb0","#f6c177","#9ccfd8","#c4a7e7","#ea9a97","#e0def4","#908caa","#eb6f92","#3e8fb0","#f6c177","#9ccfd8","#c4a7e7","#ea9a97","#e0def4"]},
+  {"id":"selenized-dark","name":"Selenized Dark","isDark":true,"bg":"#103c48","panel":"#0e343f","panelLow":"#0f3843","panel2":"#14424f","hover":"#184956","sel":"#1f4f5d","border":"#1c4d5a","edge":"#2d5b69","edgeHover":"#496d78","stripe":"#2d5b69","well":"#0b2a32","text":"#b7c6c6","text2":"#aabdbf","strong":"#cad8d9","soft":"#99abad","muted":"#98aaac","faint":"#849ba2","run":"#75b938","wait":"#dbb32d","fail":"#ff776c","hot":"#ed8649","merged":"#b58ef1","draft":"#98aaac","done":"#41c7b9","accent":"#5aa3ff","onAccent":"#0b2a32","ask":"#4a99fb","claude":"#ed8649","diffAdded":"#87bd60","diffRemoved":"#eb8d85","diffAddedMark":"#254d31","diffRemovedMark":"#613130","cyan":"#53d6c7","tkK":"#75b938","tkS":"#41c7b9","tkN":"#41c7b9","tkT":"#4695f7","tkF":"#4695f7","tkC":"#72898f","termBg":"#103c48","termFg":"#adbcbc","ansi":["#184956","#fa5750","#75b938","#dbb32d","#4695f7","#f275be","#41c7b9","#72898f","#2d5b69","#ff665c","#84c747","#ebc13d","#58a3ff","#ff84cd","#53d6c7","#cad8d9"]},
+  {"id":"seti","name":"Seti","isDark":true,"bg":"#0e1112","panel":"#15191b","panelLow":"#121517","panel2":"#1f2326","hover":"#242c2f","sel":"#293c44","border":"#212425","edge":"#2f3232","edgeHover":"#424545","stripe":"#2f3232","well":"#090b0d","text":"#babebd","text2":"#aaaaaa","strong":"#d4d7d6","soft":"#aaaaaa","muted":"#868a8a","faint":"#69777b","run":"#8dc149","wait":"#cbcb41","fail":"#df5154","hot":"#e37933","merged":"#a074c4","draft":"#868a8a","done":"#9ac4d7","accent":"#519aba","onAccent":"#090b0d","ask":"#519aba","claude":"#e37933","diffAdded":"#9ac069","diffRemoved":"#d57071","diffAddedMark":"#243217","diffRemovedMark":"#531b1d","cyan":"#8ec43d","tkK":"#8dc149","tkS":"#9ac4d7","tkN":"#a074c4","tkT":"#a074c4","tkF":"#cbcb41","tkC":"#5b696d","termBg":"#0e1112","termFg":"#cacecd","ansi":["#323232","#c22832","#8ec43d","#e0c64f","#43a5d5","#8b57b5","#8ec43d","#eeeeee","#3f3f3f","#c22832","#8ec43d","#e0c64f","#43a5d5","#8b57b5","#8ec43d","#ffffff"]},
+  {"id":"shades-of-purple","name":"Shades of Purple","isDark":true,"bg":"#2d2b55","panel":"#222244","panelLow":"#27264c","panel2":"#373466","hover":"#3f3d74","sel":"#494685","border":"#3b396d","edge":"#494685","edgeHover":"#7770b7","stripe":"#494685","well":"#1e1e3f","text":"#ffffff","text2":"#d2ccf4","strong":"#ffffff","soft":"#d2ccf4","muted":"#a599e9","faint":"#9086ce","run":"#3ad900","wait":"#fad000","fail":"#f16e6b","hot":"#ff9d00","merged":"#bb79ff","draft":"#a599e9","done":"#80fcff","accent":"#fad000","onAccent":"#1e1e3f","ask":"#fb94ff","claude":"#ff9d00","diffAdded":"#71e447","diffRemoved":"#f59794","diffAddedMark":"#274534","diffRemovedMark":"#682835","cyan":"#80fcff","tkK":"#ff9d00","tkS":"#a5ff90","tkN":"#ff628c","tkT":"#80ffbb","tkF":"#fad000","tkC":"#b362ff","termBg":"#1e1e3f","termFg":"#ffffff","ansi":["#000000","#ec3a37","#3ad900","#fad000","#7857fe","#ff2c70","#80fcff","#ffffff","#5c5c61","#ec3a37","#3ad900","#fad000","#6943ff","#fb94ff","#80fcff","#ffffff"]},
+  {"id":"snazzy","name":"Snazzy","isDark":true,"bg":"#282a36","panel":"#222430","panelLow":"#252733","panel2":"#32343f","hover":"#3e404a","sel":"#54555e","border":"#3a3c46","edge":"#44464f","edgeHover":"#585a61","stripe":"#44464f","well":"#1b1c25","text":"#eff0eb","text2":"#d5d6d3","strong":"#f5f6f3","soft":"#d5d6d3","muted":"#b3b5b5","faint":"#888a8b","run":"#5af78e","wait":"#f3f99d","fail":"#ff5c57","hot":"#f9ab7a","merged":"#ff6ac1","draft":"#b3b5b5","done":"#9aedfe","accent":"#57c7ff","onAccent":"#1b1c25","ask":"#57c7ff","claude":"#f9ab7a","diffAdded":"#84f5a8","diffRemoved":"#fb8580","diffAddedMark":"#244937","diffRemovedMark":"#682729","cyan":"#9aedfe","tkK":"#ff6ac1","tkS":"#5af78e","tkN":"#5af78e","tkT":"#9aedfe","tkF":"#57c7ff","tkC":"#747576","termBg":"#282a36","termFg":"#eff0eb","ansi":["#44464f","#ff5c57","#5af78e","#f3f99d","#57c7ff","#ff6ac1","#9aedfe","#f1f1f0","#686868","#ff5c57","#5af78e","#f3f99d","#57c7ff","#ff6ac1","#9aedfe","#eff0eb"]},
+  {"id":"solarized-dark","name":"Solarized Dark","isDark":true,"bg":"#002b36","panel":"#00212b","panelLow":"#002630","panel2":"#073642","hover":"#053e4c","sel":"#044757","border":"#16404b","edge":"#234a54","edgeHover":"#586e75","stripe":"#234a54","well":"#00181e","text":"#a9b9b9","text2":"#a1b0b0","strong":"#eee8d5","soft":"#93a1a1","muted":"#839496","faint":"#738990","run":"#859900","wait":"#b58900","fail":"#fb524a","hot":"#e96637","merged":"#8087dc","draft":"#839496","done":"#2aa198","accent":"#3295dc","onAccent":"#00181e","ask":"#e64992","claude":"#e96637","diffAdded":"#8fa234","diffRemoved":"#e46f69","diffAddedMark":"#20361b","diffRemovedMark":"#4f2424","cyan":"#a1b0b0","tkK":"#859900","tkS":"#2aa198","tkN":"#da3e88","tkT":"#b58900","tkF":"#268bd2","tkC":"#5e757c","termBg":"#002b36","termFg":"#839496","ansi":["#073642","#dc322f","#859900","#b58900","#268bd2","#d33682","#2aa198","#eee8d5","#465b62","#cb4b16","#586e75","#657b83","#839496","#6c71c4","#93a1a1","#fdf6e3"]},
+  {"id":"sonokai","name":"Sonokai","isDark":true,"bg":"#2c2e34","panel":"#222327","panelLow":"#27282d","panel2":"#33353f","hover":"#3b3e48","sel":"#414550","border":"#3b3e48","edge":"#595f6f","edgeHover":"#7f8490","stripe":"#595f6f","well":"#181819","text":"#e2e2e3","text2":"#c6c8cc","strong":"#e8e8e9","soft":"#c6c8cc","muted":"#a5a8b0","faint":"#888d99","run":"#9ed072","wait":"#e7c664","fail":"#fc5d7c","hot":"#f39660","merged":"#b39df3","draft":"#a5a8b0","done":"#76cce0","accent":"#76cce0","onAccent":"#181819","ask":"#d87db8","claude":"#f39660","diffAdded":"#b1d592","diffRemoved":"#f58299","diffAddedMark":"#374c25","diffRemovedMark":"#662331","cyan":"#fa9d66","tkK":"#fc5d7c","tkS":"#e7c664","tkN":"#b39df3","tkT":"#76cce0","tkF":"#9ed072","tkC":"#7f8490","termBg":"#2c2e34","termFg":"#e2e2e3","ansi":["#181819","#fc5d7c","#9ed072","#e7c664","#76cce0","#b39df3","#f39660","#e2e2e3","#7f8490","#fc5d7c","#9ed072","#e7c664","#76cce0","#b39df3","#f39660","#e2e2e3"]},
+  {"id":"spacegray","name":"Spacegray","isDark":true,"bg":"#2b303b","panel":"#232830","panelLow":"#272c35","panel2":"#303741","hover":"#343d46","sel":"#3b454f","border":"#39414c","edge":"#444e59","edgeHover":"#4f5b66","stripe":"#444e59","well":"#1c1f26","text":"#c0c5ce","text2":"#acb2bf","strong":"#eff1f5","soft":"#a7adba","muted":"#979fab","faint":"#82919d","run":"#a3be8c","wait":"#ebcb8b","fail":"#dd7c84","hot":"#d08770","merged":"#b48ead","draft":"#979fab","done":"#96b5b4","accent":"#8fa1b3","onAccent":"#1c1f26","ask":"#dfe1e8","claude":"#d08770","diffAdded":"#abc09e","diffRemoved":"#d59099","diffAddedMark":"#344231","diffRemovedMark":"#662830","cyan":"#98b8b7","tkK":"#b48ead","tkS":"#a3be8c","tkN":"#d08770","tkT":"#ebcb8b","tkF":"#8fa1b3","tkC":"#6e7c87","termBg":"#2b303b","termFg":"#c0c5ce","ansi":["#343d46","#bf616a","#a3be8c","#ebcb8b","#8fa1b3","#b48ead","#96b5b4","#c0c5ce","#65737e","#bf616a","#a3be8c","#ebcb8b","#8fa1b3","#b48ead","#96b5b4","#eff1f5"]},
+  {"id":"srcery","name":"Srcery","isDark":true,"bg":"#121110","panel":"#1c1b19","panelLow":"#181715","panel2":"#262522","hover":"#312f2c","sel":"#3b3935","border":"#312f2c","edge":"#3b3935","edgeHover":"#504d47","stripe":"#3b3935","well":"#0e0d0c","text":"#fce8c3","text2":"#c5b088","strong":"#fdedcf","soft":"#c5b088","muted":"#ab977a","faint":"#917e6b","run":"#519f50","wait":"#fbb829","fail":"#f8392f","hot":"#ff8700","merged":"#ff5c8f","draft":"#ab977a","done":"#0aaeb3","accent":"#68a8e4","onAccent":"#0e0d0c","ask":"#68a8e4","claude":"#ff8700","diffAdded":"#81b370","diffRemoved":"#f96a58","diffAddedMark":"#193217","diffRemovedMark":"#501b18","cyan":"#2be4d0","tkK":"#ef2f27","tkS":"#98bc37","tkN":"#ff5c8f","tkT":"#68a8e4","tkF":"#fbb829","tkC":"#917e6b","termBg":"#121110","termFg":"#fce8c3","ansi":["#3b3935","#ef2f27","#519f50","#fbb829","#2c78bf","#e02c6d","#0aaeb3","#c5b088","#917e6b","#f75341","#98bc37","#fed06e","#68a8e4","#ff5c8f","#2be4d0","#fce8c3"]},
+  {"id":"synthwave-84","name":"SynthWave '84","isDark":true,"bg":"#262335","panel":"#241b2f","panelLow":"#251f32","panel2":"#34294f","hover":"#3c2e59","sel":"#463465","border":"#323457","edge":"#3d4373","edgeHover":"#495495","stripe":"#3d4373","well":"#0c0b10","text":"#ffffff","text2":"#d4d3d7","strong":"#ffffff","soft":"#d4d3d7","muted":"#a8a7ae","faint":"#888690","run":"#72f1b8","wait":"#fede5d","fail":"#ff4852","hot":"#ff8b39","merged":"#c46ace","draft":"#a8a7ae","done":"#03edf9","accent":"#ff7edb","onAccent":"#0c0b10","ask":"#ff7edb","claude":"#ff8b39","diffAdded":"#99f5cc","diffRemoved":"#ff7b82","diffAddedMark":"#1d4938","diffRemovedMark":"#611c22","cyan":"#03edf9","tkK":"#fede5d","tkS":"#ff8b39","tkN":"#f97e72","tkT":"#fe4450","tkF":"#36f9f6","tkC":"#848bbd","termBg":"#262335","termFg":"#ffffff","ansi":["#000000","#fe4450","#72f1b8","#f3e70f","#03edf9","#ff7edb","#03edf9","#e5e5e5","#666666","#fe4450","#72f1b8","#fede5d","#03edf9","#ff7edb","#03edf9","#e5e5e5"]},
+  {"id":"tender","name":"Tender","isDark":true,"bg":"#282828","panel":"#202020","panelLow":"#242424","panel2":"#323232","hover":"#3b3b3b","sel":"#2f4955","border":"#363636","edge":"#444444","edgeHover":"#666666","stripe":"#444444","well":"#111111","text":"#eeeeee","text2":"#bbbbbb","strong":"#f5f5f5","soft":"#bbbbbb","muted":"#999999","faint":"#878787","run":"#c9d05c","wait":"#ffc24b","fail":"#ff4f62","hot":"#fa7d4f","merged":"#d3b987","draft":"#999999","done":"#73cef4","accent":"#73cef4","onAccent":"#111111","ask":"#b3deef","claude":"#fa7d4f","diffAdded":"#d3d885","diffRemoved":"#fa7c89","diffAddedMark":"#383a1d","diffRemovedMark":"#632027","cyan":"#73cef4","tkK":"#c9d05c","tkS":"#d3b987","tkN":"#ffc24b","tkT":"#73cef4","tkF":"#b3deef","tkC":"#737373","termBg":"#282828","termFg":"#eeeeee","ansi":["#444444","#f43753","#c9d05c","#ffc24b","#b3deef","#d3b987","#73cef4","#eeeeee","#1d1d1d","#f43753","#c9d05c","#ffc24b","#b3deef","#d3b987","#73cef4","#ffffff"]},
+  {"id":"terafox","name":"Terafox","isDark":true,"bg":"#152528","panel":"#0f1c1e","panelLow":"#122023","panel2":"#1d3337","hover":"#254147","sel":"#314d50","border":"#233d42","edge":"#29484f","edgeHover":"#2d4f56","stripe":"#29484f","well":"#0c1617","text":"#e6eaea","text2":"#cbd9d8","strong":"#ebeeee","soft":"#cbd9d8","muted":"#a7afb0","faint":"#728490","run":"#7aa4a1","wait":"#fdb292","fail":"#e85c51","hot":"#ff8349","merged":"#c47191","draft":"#a7afb0","done":"#a1cdd8","accent":"#5a93aa","onAccent":"#0c1617","ask":"#5a93aa","claude":"#ff8349","diffAdded":"#98b8b5","diffRemoved":"#e7847c","diffAddedMark":"#1c3737","diffRemovedMark":"#542521","cyan":"#afd4de","tkK":"#b97490","tkS":"#7aa4a1","tkN":"#ff8349","tkT":"#fda47f","tkF":"#73a3b7","tkC":"#6d7f8b","termBg":"#152528","termFg":"#e6eaea","ansi":["#2f3239","#e85c51","#7aa4a1","#fda47f","#5a93aa","#ad5c7c","#a1cdd8","#ebebeb","#4e5157","#eb746b","#8eb2af","#fdb292","#73a3b7","#b97490","#afd4de","#eeeeee"]},
+  {"id":"tokyo-night","name":"Tokyo Night","isDark":true,"bg":"#1a1b26","panel":"#16161e","panelLow":"#181822","panel2":"#242738","hover":"#292e42","sel":"#343a55","border":"#30364e","edge":"#3b4261","edgeHover":"#545c7e","stripe":"#3b4261","well":"#0c0e14","text":"#c0caf5","text2":"#a9b1d6","strong":"#cdd5f7","soft":"#a9b1d6","muted":"#868db4","faint":"#737aa2","run":"#9ece6a","wait":"#e0af68","fail":"#f7768e","hot":"#ff9e64","merged":"#bb9af7","draft":"#868db4","done":"#73daca","accent":"#7aa2f7","onAccent":"#0c0e14","ask":"#9d7cd8","claude":"#ff9e64","diffAdded":"#a8cd91","diffRemoved":"#e88eab","diffAddedMark":"#293820","diffRemovedMark":"#5b202e","cyan":"#a4daff","tkK":"#bb9af7","tkS":"#9ece6a","tkN":"#ff9e64","tkT":"#2ac3de","tkF":"#7aa2f7","tkC":"#5d6791","termBg":"#1a1b26","termFg":"#c0caf5","ansi":["#15161e","#f7768e","#9ece6a","#e0af68","#7aa2f7","#bb9af7","#7dcfff","#a9b1d6","#414868","#ff899d","#9fe044","#faba4a","#8db0ff","#c7a9ff","#a4daff","#c0caf5"]},
+  {"id":"tokyo-night-moon","name":"Tokyo Night Moon","isDark":true,"bg":"#222436","panel":"#1e2030","panelLow":"#202233","panel2":"#2f334d","hover":"#363c58","sel":"#3b4261","border":"#353b57","edge":"#444a73","edgeHover":"#545c7e","stripe":"#444a73","well":"#0f1019","text":"#c8d3f5","text2":"#a9b3da","strong":"#d3dcf7","soft":"#a9b3da","muted":"#9099c4","faint":"#7b82aa","run":"#c3e88d","wait":"#ffc777","fail":"#ff757f","hot":"#ff966c","merged":"#c099ff","draft":"#9099c4","done":"#86e1fc","accent":"#82aaff","onAccent":"#0f1019","ask":"#fca7ea","claude":"#ff966c","diffAdded":"#c4e2aa","diffRemoved":"#f08fa0","diffAddedMark":"#2f3a28","diffRemovedMark":"#62212a","cyan":"#b2ebff","tkK":"#c099ff","tkS":"#c3e88d","tkN":"#ff966c","tkT":"#65bcff","tkF":"#82aaff","tkC":"#636da6","termBg":"#222436","termFg":"#c8d3f5","ansi":["#1b1d2b","#ff757f","#c3e88d","#ffc777","#82aaff","#c099ff","#86e1fc","#828bb8","#444a73","#ff8d94","#c7fb6d","#ffd8ab","#9ab8ff","#caabff","#b2ebff","#c8d3f5"]},
+  {"id":"tokyo-night-storm","name":"Tokyo Night Storm","isDark":true,"bg":"#24283b","panel":"#1f2335","panelLow":"#212538","panel2":"#292e42","hover":"#2e344b","sel":"#363d59","border":"#323852","edge":"#3b4261","edgeHover":"#545c7e","stripe":"#3b4261","well":"#1b1e2d","text":"#c0caf5","text2":"#a9b1d6","strong":"#cdd5f7","soft":"#a9b1d6","muted":"#939bc1","faint":"#7e86ae","run":"#9ece6a","wait":"#e0af68","fail":"#f7768e","hot":"#ff9e64","merged":"#bb9af7","draft":"#939bc1","done":"#73daca","accent":"#7aa2f7","onAccent":"#1b1e2d","ask":"#9d7cd8","claude":"#ff9e64","diffAdded":"#a8cd91","diffRemoved":"#e88eab","diffAddedMark":"#354533","diffRemovedMark":"#67273a","cyan":"#a4daff","tkK":"#bb9af7","tkS":"#9ece6a","tkN":"#ff9e64","tkT":"#2ac3de","tkF":"#7aa2f7","tkC":"#68729d","termBg":"#24283b","termFg":"#c0caf5","ansi":["#1d202f","#f7768e","#9ece6a","#e0af68","#7aa2f7","#bb9af7","#7dcfff","#a9b1d6","#414868","#ff899d","#9fe044","#faba4a","#8db0ff","#c7a9ff","#a4daff","#c0caf5"]},
+  {"id":"tomorrow-night","name":"Tomorrow Night","isDark":true,"bg":"#1d1f21","panel":"#191a1c","panelLow":"#1b1c1e","panel2":"#282a2e","hover":"#303338","sel":"#373b41","border":"#333536","edge":"#3d3f40","edgeHover":"#515354","stripe":"#3d3f40","well":"#0f1011","text":"#c5c8c6","text2":"#adb0af","strong":"#d1d3d1","soft":"#adb0af","muted":"#969896","faint":"#7d7f7e","run":"#b5bd68","wait":"#f0c674","fail":"#cf6868","hot":"#de935f","merged":"#b294bb","draft":"#969896","done":"#8abeb7","accent":"#81a2be","onAccent":"#0f1011","ask":"#5180bf","claude":"#de935f","diffAdded":"#b9c082","diffRemoved":"#cc8382","diffAddedMark":"#3a3e1e","diffRemovedMark":"#5f2021","cyan":"#8abeb7","tkK":"#b294bb","tkS":"#b5bd68","tkN":"#de935f","tkT":"#f0c674","tkF":"#81a2be","tkC":"#969896","termBg":"#1d1f21","termFg":"#c5c8c6","ansi":["#000000","#cc6666","#b5bd68","#f0c674","#81a2be","#b294bb","#8abeb7","#ffffff","#000000","#cc6666","#b5bd68","#f0c674","#81a2be","#b294bb","#8abeb7","#ffffff"]},
+  {"id":"tomorrow-night-blue","name":"Tomorrow Night Blue","isDark":true,"bg":"#002451","panel":"#001c40","panelLow":"#002048","panel2":"#002a5d","hover":"#00346e","sel":"#003f8e","border":"#203a67","edge":"#404f7d","edgeHover":"#667c97","stripe":"#404f7d","well":"#001733","text":"#ffffff","text2":"#dee3e8","strong":"#ffffff","soft":"#dee3e8","muted":"#b3bdcb","faint":"#7285b7","run":"#b8f171","wait":"#ffe580","fail":"#ff7882","hot":"#ffc58f","merged":"#d778ff","draft":"#b3bdcb","done":"#78ffff","accent":"#bbdaff","onAccent":"#001733","ask":"#80baff","claude":"#ffc58f","diffAdded":"#ccf599","diffRemoved":"#ff9ea5","diffAddedMark":"#2e5035","diffRemovedMark":"#5c2436","cyan":"#78ffff","tkK":"#ebbbff","tkS":"#d1f1a9","tkN":"#ffc58f","tkT":"#ffeead","tkF":"#bbdaff","tkC":"#7285b7","termBg":"#002451","termFg":"#ffffff","ansi":["#111111","#ff9da4","#d1f1a9","#ffeead","#bbdaff","#ebbbff","#99ffff","#cccccc","#333333","#ff7882","#b8f171","#ffe580","#80baff","#d778ff","#78ffff","#ffffff"]},
+  {"id":"tomorrow-night-eighties","name":"Tomorrow Night Eighties","isDark":true,"bg":"#2d2d2d","panel":"#262626","panelLow":"#292929","panel2":"#393939","hover":"#404040","sel":"#474747","border":"#434343","edge":"#4d4d4d","edgeHover":"#616161","stripe":"#4d4d4d","well":"#1b1b1b","text":"#cccccc","text2":"#b6b6b6","strong":"#d6d6d6","soft":"#b6b6b6","muted":"#999999","faint":"#8c8c8c","run":"#99cc99","wait":"#ffcc66","fail":"#f2777a","hot":"#f99157","merged":"#cc99cc","draft":"#999999","done":"#66cccc","accent":"#6699cc","onAccent":"#1b1b1b","ask":"#6699cc","claude":"#f99157","diffAdded":"#a7cca7","diffRemoved":"#e78f91","diffAddedMark":"#2a512a","diffRemovedMark":"#672628","cyan":"#66cccc","tkK":"#cc99cc","tkS":"#99cc99","tkN":"#f99157","tkT":"#ffcc66","tkF":"#6699cc","tkC":"#999999","termBg":"#2d2d2d","termFg":"#cccccc","ansi":["#000000","#f2777a","#99cc99","#ffcc66","#6699cc","#cc99cc","#66cccc","#ffffff","#000000","#f2777a","#99cc99","#ffcc66","#6699cc","#cc99cc","#66cccc","#ffffff"]},
+  {"id":"vague","name":"Vague","isDark":true,"bg":"#141415","panel":"#1c1c24","panelLow":"#18181d","panel2":"#252530","hover":"#2c2e34","sel":"#333738","border":"#282932","edge":"#333738","edgeHover":"#4a4c59","stripe":"#333738","well":"#101011","text":"#cdcdcd","text2":"#b5b5b5","strong":"#d7d7d7","soft":"#b5b5b5","muted":"#969696","faint":"#74758e","run":"#7fa563","wait":"#f3be7c","fail":"#d8647e","hot":"#e0a363","merged":"#bb9dbd","draft":"#969696","done":"#b4d4cf","accent":"#6e94b2","onAccent":"#101011","ask":"#7e98e8","claude":"#e0a363","diffAdded":"#95b081","diffRemoved":"#d58194","diffAddedMark":"#27351d","diffRemovedMark":"#551f2c","cyan":"#bebeda","tkK":"#6e94b2","tkS":"#e8b589","tkN":"#e0a363","tkT":"#9bb4bc","tkF":"#c48282","tkC":"#676780","termBg":"#141415","termFg":"#cdcdcd","ansi":["#252530","#d8647e","#7fa563","#f3be7c","#6e94b2","#bb9dbd","#aeaed1","#cdcdcd","#606079","#e08398","#99b782","#f5cb96","#8ba9c1","#c9b1ca","#bebeda","#d7d7d7"]},
+  {"id":"vesper","name":"Vesper","isDark":true,"bg":"#101010","panel":"#161616","panelLow":"#131313","panel2":"#1c1c1c","hover":"#282828","sel":"#333333","border":"#232323","edge":"#282828","edgeHover":"#3b3b3b","stripe":"#282828","well":"#060606","text":"#ffffff","text2":"#cfcfcf","strong":"#ffffff","soft":"#cfcfcf","muted":"#a0a0a0","faint":"#7e7e7e","run":"#99ffe4","wait":"#ffc799","fail":"#ff8080","hot":"#ff7300","merged":"#b9aeda","draft":"#a0a0a0","done":"#a3cbd8","accent":"#ffc799","onAccent":"#060606","ask":"#e29eca","claude":"#ff7300","diffAdded":"#b6ffec","diffRemoved":"#ffa4a4","diffAddedMark":"#1b3931","diffRemovedMark":"#5e1d1d","cyan":"#f591b2","tkK":"#a0a0a0","tkS":"#99ffe4","tkN":"#ffc799","tkT":"#ffc799","tkF":"#ffc799","tkC":"#656565","termBg":"#101010","termFg":"#ffffff","ansi":["#282828","#f5a191","#90b99f","#e6b99d","#aca1cf","#e29eca","#ea83a5","#a0a0a0","#7e7e7e","#ff8080","#99ffe4","#ffc799","#b9aeda","#ecaad6","#f591b2","#ffffff"]},
+  {"id":"vitesse-dark","name":"Vitesse Dark","isDark":true,"bg":"#121212","panel":"#181818","panelLow":"#151515","panel2":"#1b1b1b","hover":"#252525","sel":"#2c2c2c","border":"#212120","edge":"#2a2a28","edgeHover":"#3d3c3a","stripe":"#2a2a28","well":"#0e0e0e","text":"#cecabe","text2":"#bfbaaa","strong":"#d8d5cb","soft":"#bfbaaa","muted":"#858480","faint":"#6b7a6b","run":"#4d9375","wait":"#e6cc77","fail":"#cb7676","hot":"#d4976c","merged":"#b392f0","draft":"#858480","done":"#5eaab5","accent":"#4d9375","onAccent":"#0e0e0e","ask":"#fdaeb7","claude":"#d4976c","diffAdded":"#71a289","diffRemoved":"#cc8e8a","diffAddedMark":"#183026","diffRemovedMark":"#491e1e","cyan":"#5eaab5","tkK":"#4d9375","tkS":"#c98a7d","tkN":"#4c9a91","tkT":"#5da994","tkF":"#80a665","tkC":"#687668","termBg":"#121212","termFg":"#cecabe","ansi":["#393a34","#cb7676","#4d9375","#e6cc77","#6394bf","#d9739f","#5eaab5","#dbd7ca","#777777","#cb7676","#4d9375","#e6cc77","#6394bf","#d9739f","#5eaab5","#ffffff"]},
+  {"id":"vs-code-dark","name":"VS Code Dark","isDark":true,"bg":"#1f1f1f","panel":"#181818","panelLow":"#1b1b1b","panel2":"#313131","hover":"#37373d","sel":"#04395e","border":"#2c2c2c","edge":"#3c3c3c","edgeHover":"#4f4f4f","stripe":"#3c3c3c","well":"#131313","text":"#cccccc","text2":"#b6b6b6","strong":"#e6e6e6","soft":"#b6b6b6","muted":"#9d9d9d","faint":"#868686","run":"#2ea043","wait":"#cca700","fail":"#f85149","hot":"#d18616","merged":"#b180d7","draft":"#9d9d9d","done":"#4ec9b0","accent":"#248ae7","onAccent":"#131313","ask":"#59a4f9","claude":"#d18616","diffAdded":"#5aac69","diffRemoved":"#ec736e","diffAddedMark":"#1b4623","diffRemovedMark":"#642320","cyan":"#29b8db","tkK":"#c586c0","tkS":"#ce9178","tkN":"#b5cea8","tkT":"#4ec9b0","tkF":"#dcdcaa","tkC":"#6a9955","termBg":"#1f1f1f","termFg":"#cccccc","ansi":["#000000","#cd3131","#0dbc79","#e5e510","#2472c8","#bc3fbc","#11a8cd","#e5e5e5","#666666","#f14c4c","#23d18b","#f5f543","#3b8eea","#d670d6","#29b8db","#e5e5e5"]},
+  {"id":"xcode-dark","name":"Xcode Dark","isDark":true,"bg":"#292a30","panel":"#2f3037","panelLow":"#2c2d34","panel2":"#393b44","hover":"#414453","sel":"#4a5261","border":"#3e454f","edge":"#4b5562","edgeHover":"#616a74","stripe":"#4b5562","well":"#202125","text":"#dfdfe0","text2":"#c7c7c9","strong":"#e5e5e6","soft":"#c7c7c9","muted":"#a8a9ab","faint":"#7f8c98","run":"#84b360","wait":"#d9c97c","fail":"#ff8170","hot":"#ffa14f","merged":"#b281eb","draft":"#a8a9ab","done":"#6bdfff","accent":"#4eb0cc","onAccent":"#202125","ask":"#ff7ab2","claude":"#ffa14f","diffAdded":"#9dbf84","diffRemoved":"#f69b8f","diffAddedMark":"#3a522b","diffRemovedMark":"#6a302a","cyan":"#dabaff","tkK":"#ff7ab2","tkS":"#ff8170","tkN":"#d9c97c","tkT":"#dabaff","tkF":"#b281eb","tkC":"#7f8c98","termBg":"#292a30","termFg":"#dfdfe0","ansi":["#414453","#ff8170","#78c2b3","#d9c97c","#4eb0cc","#ff7ab2","#b281eb","#dfdfe0","#7f8c98","#ff8170","#acf2e4","#ffa14f","#6bdfff","#ff7ab2","#dabaff","#dfdfe0"]},
+  {"id":"zenbones-dark","name":"Zenbones Dark","isDark":true,"bg":"#1c1917","panel":"#231f1d","panelLow":"#201c1a","panel2":"#272321","hover":"#302b29","sel":"#3d4042","border":"#302b29","edge":"#403833","edgeHover":"#5c534f","stripe":"#403833","well":"#171210","text":"#b4bdc3","text2":"#a5adb2","strong":"#c3cacf","soft":"#979fa4","muted":"#868c91","faint":"#807974","run":"#819b69","wait":"#b77e64","fail":"#de6e7c","hot":"#d68c67","merged":"#b279a7","draft":"#868c91","done":"#65b8c1","accent":"#6099c0","onAccent":"#171210","ask":"#6099c0","claude":"#d68c67","diffAdded":"#8fa582","diffRemoved":"#d28490","diffAddedMark":"#2d361d","diffRemovedMark":"#582126","cyan":"#65b8c1","tkK":"#b4bdc3","tkS":"#868c91","tkN":"#868c91","tkT":"#a1938c","tkF":"#b4bdc3","tkC":"#726a66","termBg":"#1c1917","termFg":"#b4bdc3","ansi":["#302b29","#de6e7c","#819b69","#b77e64","#6099c0","#b279a7","#66a5ad","#b4bdc3","#403833","#e8838f","#8bae68","#d68c67","#61abda","#cf86c1","#65b8c1","#888f94"]},
+  {"id":"alabaster","name":"Alabaster","isDark":false,"bg":"#f7f7f7","panel":"#f0f0f0","panelLow":"#f3f3f3","panel2":"#eeeeee","hover":"#e6e6e6","sel":"#dddddd","border":"#e1e1e1","edge":"#d4d4d4","edgeHover":"#bcbcbc","stripe":"#d4d4d4","well":"#ffffff","text":"#000000","text2":"#202020","strong":"#000000","soft":"#202020","muted":"#474747","faint":"#777777","run":"#337b10","wait":"#856900","fail":"#aa3731","hot":"#a75700","merged":"#7a3e9d","draft":"#474747","done":"#00749f","accent":"#325cc0","onAccent":"#ffffff","ask":"#cb2dcc","claude":"#a75700","diffAdded":"#30780b","diffRemoved":"#aa3731","diffAddedMark":"#caf4b5","diffRemovedMark":"#f7cecc","cyan":"#00688e","tkK":"#000000","tkS":"#448c27","tkN":"#7a3e9d","tkT":"#325cc0","tkF":"#325cc0","tkC":"#aa3731","termBg":"#f7f7f7","termFg":"#000000","ansi":["#000000","#aa3731","#448c27","#cb9000","#325cc0","#7a3e9d","#0083b2","#bbbbbb","#777777","#f05050","#60cb00","#ffbc5d","#007acc","#e64ce6","#00aacb","#ffffff"]},
+  {"id":"ayu-light","name":"Ayu Light","isDark":false,"bg":"#fcfcfc","panel":"#f4f6f7","panelLow":"#f8f9f9","panel2":"#f0f1f3","hover":"#e8eaed","sel":"#dfe3e6","border":"#e4e7ea","edge":"#d4d5d7","edgeHover":"#b4b6b9","stripe":"#d4d5d7","well":"#ffffff","text":"#595d62","text2":"#5f646b","strong":"#4a4e52","soft":"#61676e","muted":"#686f77","faint":"#717d8c","run":"#377f00","wait":"#956700","fail":"#cd373c","hot":"#b35500","merged":"#875daf","draft":"#686f77","done":"#007f60","accent":"#a06100","onAccent":"#ffffff","ask":"#0c81c7","claude":"#b35500","diffAdded":"#347800","diffRemoved":"#c52f36","diffAddedMark":"#d0f4b4","diffRemovedMark":"#facecf","cyan":"#007256","tkK":"#cd6301","tkS":"#688d00","tkN":"#986fc1","tkT":"#0089c5","tkF":"#ac7700","tkC":"#8c8c8f","termBg":"#f8f9fa","termFg":"#5c6166","ansi":["#000000","#f06b6c","#6cbf43","#e7a100","#21a1e2","#a176cb","#4abc96","#c7c7c7","#686868","#f07171","#86b300","#eba400","#22a4e6","#a37acc","#4cbf99","#d1d1d1"]},
+  {"id":"catppuccin-latte","name":"Catppuccin Latte","isDark":false,"bg":"#eff1f5","panel":"#e6e9ef","panelLow":"#eaedf2","panel2":"#ffffff","hover":"#dcdfe7","sel":"#d3d6df","border":"#c6cad4","edge":"#acb0be","edgeHover":"#9ca0b0","stripe":"#acb0be","well":"#f9f9fb","text":"#4c4f69","text2":"#585b72","strong":"#3d3f54","soft":"#5c5f77","muted":"#66697f","faint":"#717487","run":"#1e7800","wait":"#945b00","fail":"#cf0837","hot":"#b54300","merged":"#8636ed","draft":"#66697f","done":"#007379","accent":"#145ceb","onAccent":"#ffffff","ask":"#596ade","claude":"#b54300","diffAdded":"#1d7500","diffRemoved":"#c90034","diffAddedMark":"#c0f0b2","diffRemovedMark":"#f6c3d0","cyan":"#00676c","tkK":"#8839ef","tkS":"#298b0b","tkN":"#d04f00","tkT":"#ac6a00","tkF":"#1e66f5","tkC":"#7c7f93","termBg":"#eff1f5","termFg":"#4c4f69","ansi":["#5c5f77","#d20f39","#40a02b","#df8e1d","#1e66f5","#ea76cb","#179299","#acb0be","#6c6f85","#de293e","#49af3d","#eea02d","#456eff","#fe85d8","#2d9fa8","#bcc0cc"]},
+  {"id":"dawnfox","name":"Dawnfox","isDark":false,"bg":"#faf4ed","panel":"#f3ede6","panelLow":"#f6f0e9","panel2":"#fefcfa","hover":"#ebdfe4","sel":"#d0d8d8","border":"#e2dfdf","edge":"#cfcfd4","edgeHover":"#a8a3b3","stripe":"#cfcfd4","well":"#fcfaf6","text":"#575279","text2":"#5e5782","strong":"#464261","soft":"#625c87","muted":"#6a6774","faint":"#797586","run":"#4d7260","wait":"#975e00","fail":"#a15269","hot":"#a3553e","merged":"#796096","draft":"#6a6774","done":"#286983","accent":"#286983","onAccent":"#ffffff","ask":"#b15a88","claude":"#a3553e","diffAdded":"#4a6e5d","diffRemoved":"#9d4f66","diffAddedMark":"#b9f0d2","diffRemovedMark":"#f4cad3","cyan":"#24646f","tkK":"#816b9a","tkS":"#5e8471","tkN":"#b66561","tkT":"#ad6e00","tkF":"#295e73","tkC":"#898496","termBg":"#faf4ed","termFg":"#575279","ansi":["#575279","#b4637a","#618774","#ea9d34","#286983","#907aa9","#56949f","#e5e9f0","#5f5695","#c26d85","#629f81","#eea846","#2d81a3","#9a80b9","#5ca7b4","#e6ebf3"]},
+  {"id":"dayfox","name":"Dayfox","isDark":false,"bg":"#f6f2ee","panel":"#ede7e1","panelLow":"#f1ece7","panel2":"#fcfbfa","hover":"#e4dcd4","sel":"#cddad8","border":"#dbdbd7","edge":"#c8cac7","edgeHover":"#aab0ad","stripe":"#c8cac7","well":"#fbf8f6","text":"#3d2b5a","text2":"#643f61","strong":"#312248","soft":"#643f61","muted":"#824d5b","faint":"#7d746d","run":"#396847","wait":"#7e5c1e","fail":"#a5222f","hot":"#a45000","merged":"#6e33ce","draft":"#824d5b","done":"#1e7278","accent":"#2848a9","onAccent":"#ffffff","ask":"#2848a9","claude":"#a45000","diffAdded":"#396847","diffRemoved":"#a5222f","diffAddedMark":"#b6eec5","diffRemovedMark":"#f5b8bd","cyan":"#0b676e","tkK":"#5e2baf","tkS":"#396847","tkN":"#955f61","tkT":"#ac5402","tkF":"#223d90","tkC":"#837a72","termBg":"#f6f2ee","termFg":"#3d2b5a","ansi":["#352c24","#a5222f","#396847","#ac5402","#2848a9","#6e33ce","#287980","#f2e9e1","#534c45","#b3434e","#577f63","#b86e28","#4863b6","#8452d5","#488d93","#f4ece6"]},
+  {"id":"everforest-light","name":"Everforest Light","isDark":false,"bg":"#fdf6e3","panel":"#f4f0d9","panelLow":"#f8f3de","panel2":"#fffdf8","hover":"#e6e2cc","sel":"#e1e4bd","border":"#e0dcc7","edge":"#bdc3af","edgeHover":"#a6b0a0","stripe":"#bdc3af","well":"#fffbef","text":"#525e66","text2":"#586664","strong":"#374044","soft":"#677674","muted":"#647275","faint":"#707b6e","run":"#647300","wait":"#8e6400","fail":"#ce2a30","hot":"#ae5100","merged":"#b13f90","draft":"#647275","done":"#007b57","accent":"#647300","onAccent":"#ffffff","ask":"#2080af","claude":"#ae5100","diffAdded":"#606e00","diffRemoved":"#c7212a","diffAddedMark":"#ebf1ab","diffRemovedMark":"#fac9c2","cyan":"#00714f","tkK":"#e34141","tkS":"#098e65","tkN":"#c552a3","tkT":"#a47400","tkF":"#758500","tkC":"#808b7e","termBg":"#fdf6e3","termFg":"#5c6a72","ansi":["#5c6a72","#f85552","#8da101","#dfa000","#3a94c5","#df69ba","#35a77c","#e6e2cc","#5c6a72","#f85552","#8da101","#dfa000","#3a94c5","#df69ba","#35a77c","#e6e2cc"]},
+  {"id":"flexoki-light","name":"Flexoki Light","isDark":false,"bg":"#fffcf0","panel":"#f2f0e5","panelLow":"#f8f5ea","panel2":"#e6e4d9","hover":"#dad8ce","sel":"#cecdc3","border":"#e0ded3","edge":"#cecdc3","edgeHover":"#b7b5ac","stripe":"#cecdc3","well":"#fffef8","text":"#100f0f","text2":"#403e3c","strong":"#0d0c0c","soft":"#403e3c","muted":"#6f6e69","faint":"#7d7c73","run":"#5d7500","wait":"#896700","fail":"#af3029","hot":"#b54c0a","merged":"#5e409d","draft":"#6f6e69","done":"#157972","accent":"#157972","onAccent":"#ffffff","ask":"#a02f6f","claude":"#b54c0a","diffAdded":"#5a7100","diffRemoved":"#af3029","diffAddedMark":"#e6f2b0","diffRemovedMark":"#f7cbc5","cyan":"#00615b","tkK":"#66800b","tkS":"#24837b","tkN":"#5e409d","tkT":"#9e7700","tkF":"#bc5215","tkC":"#8a8880","termBg":"#fffcf0","termFg":"#100f0f","ansi":["#100f0f","#d14d41","#879a39","#d0a215","#4385be","#ce5d97","#3aa99f","#dad8ce","#6f6e69","#af3029","#66800b","#ad8301","#205ea6","#a02f6f","#24837b","#f2f0e5"]},
+  {"id":"github-light","name":"GitHub Light","isDark":false,"bg":"#ffffff","panel":"#f6f8fa","panelLow":"#fafbfc","panel2":"#eff2f5","hover":"#e6eaef","sel":"#dae0e7","border":"#d1d9e0","edge":"#c8d1da","edgeHover":"#818b98","stripe":"#c8d1da","well":"#f6f8fa","text":"#1f2328","text2":"#393f46","strong":"#191c20","soft":"#393f46","muted":"#59636e","faint":"#707a87","run":"#1a7f37","wait":"#9a6700","fail":"#d1242f","hot":"#bc4c00","merged":"#8250df","draft":"#59636e","done":"#1b7c83","accent":"#0969da","onAccent":"#ffffff","ask":"#bf3989","claude":"#bc4c00","diffAdded":"#06752e","diffRemoved":"#c71527","diffAddedMark":"#b1f0c5","diffRemovedMark":"#f6b8bd","cyan":"#006d74","tkK":"#cf222e","tkS":"#0a3069","tkN":"#0550ae","tkT":"#953800","tkF":"#6639ba","tkC":"#59636e","termBg":"#ffffff","termFg":"#1f2328","ansi":["#1f2328","#cf222e","#116329","#4d2d00","#0969da","#8250df","#1b7c83","#59636e","#393f46","#a40e26","#1a7f37","#633c01","#218bff","#a475f9","#3192aa","#818b98"]},
+  {"id":"gruvbox-light","name":"Gruvbox Light","isDark":false,"bg":"#fbf1c7","panel":"#f2e5bc","panelLow":"#f6eac1","panel2":"#fcfbed","hover":"#e6d5ae","sel":"#d5c4a1","border":"#d5c4a1","edge":"#bdae93","edgeHover":"#a89984","stripe":"#bdae93","well":"#f9f5d7","text":"#3c3836","text2":"#504945","strong":"#282828","soft":"#504945","muted":"#665c54","faint":"#7c6f64","run":"#6d6800","wait":"#8f5a00","fail":"#9d0006","hot":"#af3a03","merged":"#8f3f71","draft":"#665c54","done":"#38714f","accent":"#076678","onAccent":"#ffffff","ask":"#076678","claude":"#af3a03","diffAdded":"#6a6500","diffRemoved":"#9d0006","diffAddedMark":"#efea9d","diffRemovedMark":"#f1c1ad","cyan":"#295c2d","tkK":"#9d0006","tkS":"#79740e","tkN":"#8f3f71","tkT":"#a66900","tkF":"#427b58","tkC":"#8e7f71","termBg":"#fbf1c7","termFg":"#3c3836","ansi":["#ebdbb2","#cc241d","#98971a","#d79921","#458588","#b16286","#689d6a","#7c6f64","#928374","#9d0006","#79740e","#b57614","#076678","#8f3f71","#427b58","#3c3836"]},
+  {"id":"gruvbox-material-light","name":"Gruvbox Material Light","isDark":false,"bg":"#fbf1c7","panel":"#f2e5bc","panelLow":"#f6eac1","panel2":"#fcfbed","hover":"#e5d5ad","sel":"#ddccab","border":"#ddccab","edge":"#c3b398","edgeHover":"#a89984","stripe":"#c3b398","well":"#f9f5d7","text":"#654735","text2":"#685244","strong":"#4f3829","soft":"#715b4d","muted":"#766558","faint":"#817264","run":"#606b20","wait":"#915900","fail":"#b23d3e","hot":"#a44d00","merged":"#8a5577","draft":"#766558","done":"#426f53","accent":"#426c76","onAccent":"#ffffff","ask":"#45707a","claude":"#a44d00","diffAdded":"#5e681d","diffRemoved":"#af3a3c","diffAddedMark":"#e6eda0","diffRemovedMark":"#f4c5b1","cyan":"#336045","tkK":"#c14a4a","tkS":"#4c7a5d","tkN":"#945e80","tkT":"#a96800","tkF":"#6c782e","tkC":"#8e7f71","termBg":"#fbf1c7","termFg":"#654735","ansi":["#654735","#c14a4a","#6c782e","#b47109","#45707a","#945e80","#4c7a5d","#ddccab","#654735","#c14a4a","#6c782e","#b47109","#45707a","#945e80","#4c7a5d","#ddccab"]},
+  {"id":"iceberg-light","name":"Iceberg Light","isDark":false,"bg":"#e8e9ec","panel":"#dcdfe7","panelLow":"#e1e4e9","panel2":"#f8f8f9","hover":"#d1d6e2","sel":"#c0c7d9","border":"#cbcfda","edge":"#b5bbcc","edgeHover":"#9fa7bd","stripe":"#b5bbcc","well":"#f3f4f6","text":"#33374c","text2":"#4b4e61","strong":"#292c3d","soft":"#4b4e61","muted":"#606374","faint":"#696f88","run":"#476c18","wait":"#9b4c04","fail":"#ad3460","hot":"#a4423b","merged":"#6f50ab","draft":"#606374","done":"#21688a","accent":"#2d539e","onAccent":"#ffffff","ask":"#2d539e","claude":"#a4423b","diffAdded":"#476c18","diffRemoved":"#ad3460","diffAddedMark":"#d1ecb1","diffRemovedMark":"#efc3d4","cyan":"#095879","tkK":"#2d539e","tkS":"#35799c","tkN":"#7759b4","tkT":"#2d539e","tkF":"#505695","tkC":"#777c96","termBg":"#e8e9ec","termFg":"#33374c","ansi":["#dcdfe7","#cc517a","#668e3d","#c57339","#2d539e","#7759b4","#3f83a6","#33374c","#8389a3","#cc3768","#598030","#b6662d","#22478e","#6845ad","#327698","#262a3f"]},
+  {"id":"kanagawa-lotus","name":"Kanagawa Lotus","isDark":false,"bg":"#f2ecbc","panel":"#e5ddb0","panelLow":"#ebe4b5","panel2":"#fbf9eb","hover":"#d5cea3","sel":"#c9cbd1","border":"#d5cea3","edge":"#d2ceaa","edgeHover":"#bbb79d","stripe":"#d2ceaa","well":"#f8f5da","text":"#4e4d5d","text2":"#55545f","strong":"#43436c","soft":"#5a5963","muted":"#686662","faint":"#727169","run":"#4f672d","wait":"#715d39","fail":"#b32a42","hot":"#954d00","merged":"#624c83","draft":"#686662","done":"#456661","accent":"#456091","onAccent":"#ffffff","ask":"#ac5473","claude":"#954d00","diffAdded":"#4f672d","diffRemoved":"#b32a42","diffAddedMark":"#d6eca3","diffRemovedMark":"#f3c2b8","cyan":"#3a5b56","tkK":"#624c83","tkS":"#5f783e","tkN":"#ac5473","tkT":"#567771","tkF":"#4d699b","tkC":"#7c7b73","termBg":"#f2ecbc","termFg":"#545464","ansi":["#1f1f28","#c84053","#6f894e","#77713f","#4d699b","#b35b79","#597b75","#545464","#8a8980","#d7474b","#6e915f","#836f4a","#6693bf","#624c83","#5e857a","#43436c"]},
+  {"id":"light-owl","name":"Light Owl","isDark":false,"bg":"#fbfbfb","panel":"#f5f5f5","panelLow":"#f8f8f8","panel2":"#f0f0f0","hover":"#e0e7ea","sel":"#d3e8f8","border":"#d9d9d9","edge":"#ccccd1","edgeHover":"#b6b5bd","stripe":"#ccccd1","well":"#ffffff","text":"#403f53","text2":"#585769","strong":"#333242","soft":"#585769","muted":"#6f6e7d","faint":"#717a97","run":"#007f5c","wait":"#8b6b00","fail":"#d22f30","hot":"#af5700","merged":"#994cc3","draft":"#6f6e7d","done":"#007c81","accent":"#3e6bca","onAccent":"#ffffff","ask":"#4876d6","claude":"#af5700","diffAdded":"#007857","diffRemoved":"#ca2629","diffAddedMark":"#b4f4e2","diffRemovedMark":"#fbcdcd","cyan":"#00726b","tkK":"#994cc3","tkS":"#c56462","tkN":"#aa0982","tkT":"#111111","tkF":"#4876d6","tkC":"#828ba9","termBg":"#f6f6f6","termFg":"#403f53","ansi":["#403f53","#de3d3b","#08916a","#e0af02","#288ed7","#d6438a","#2aa298","#93a1a1","#403f53","#de3d3b","#08916a","#daaa01","#288ed7","#d6438a","#2aa298","#93a1a1"]},
+  {"id":"melange-light","name":"Melange Light","isDark":false,"bg":"#f1f1f1","panel":"#ede9e6","panelLow":"#efedeb","panel2":"#e9e1db","hover":"#d9d3ce","sel":"#cec7c2","border":"#d9d7d6","edge":"#cecbc9","edgeHover":"#bab4b1","stripe":"#cecbc9","well":"#fbfbfb","text":"#54433a","text2":"#634f44","strong":"#43362e","soft":"#695549","muted":"#735d51","faint":"#8c6f5d","run":"#47724c","wait":"#8d5f00","fail":"#bf0021","hot":"#a75000","merged":"#925090","draft":"#735d51","done":"#4c6e6f","accent":"#a75000","onAccent":"#ffffff","ask":"#5d759f","claude":"#a75000","diffAdded":"#47724c","diffRemoved":"#bf0021","diffAddedMark":"#b8f1be","diffRemovedMark":"#f6c3cc","cyan":"#37595a","tkK":"#bc5c00","tkS":"#465aa4","tkN":"#904180","tkT":"#5c8080","tkF":"#a06d00","tkC":"#7d6658","termBg":"#f1f1f1","termFg":"#54433a","ansi":["#e9e1db","#c77b8b","#6e9b72","#bc5c00","#7892bd","#be79bb","#739797","#7d6658","#a98a78","#bf0021","#3a684a","#a06d00","#465aa4","#904180","#3d6568","#54433a"]},
+  {"id":"noctis-lux","name":"Noctis Lux","isDark":false,"bg":"#fef8ec","panel":"#f9f1e1","panelLow":"#fbf4e6","panel2":"#f2edde","hover":"#d2f3f9","sel":"#b6e1e7","border":"#e5e8de","edge":"#d5ded6","edgeHover":"#b4c9c4","stripe":"#d5ded6","well":"#fffcf7","text":"#005661","text2":"#1c676f","strong":"#00454e","soft":"#216b73","muted":"#666359","faint":"#667e7f","run":"#007e48","wait":"#826b00","fail":"#c83b00","hot":"#9f5e00","merged":"#5842ff","draft":"#666359","done":"#007889","accent":"#007889","onAccent":"#ffffff","ask":"#007dcd","claude":"#9f5e00","diffAdded":"#007744","diffRemoved":"#be3800","diffAddedMark":"#b4f3d4","diffRemovedMark":"#faccb6","cyan":"#006877","tkK":"#e33c7b","tkS":"#009153","tkN":"#5842ff","tkT":"#b3694d","tkF":"#008b9d","tkC":"#758e8e","termBg":"#f6edda","termFg":"#005661","ansi":["#003b42","#e34e1c","#00b368","#f49725","#0094f0","#ff5792","#00bdd6","#8ca6a6","#004d57","#ff4000","#00d17a","#ff8c00","#0fa3ff","#ff6b9f","#00cbe6","#bbc3c4"]},
+  {"id":"one-half-light","name":"One Half Light","isDark":false,"bg":"#fafafa","panel":"#f0f0f0","panelLow":"#f5f5f5","panel2":"#ebecec","hover":"#e5e5e5","sel":"#d7e0fd","border":"#e3e3e4","edge":"#d7d7d9","edgeHover":"#c0c0c3","stripe":"#d7d7d9","well":"#ffffff","text":"#383a42","text2":"#4f525e","strong":"#2d2e35","soft":"#4f525e","muted":"#696a70","faint":"#7a7a80","run":"#297c2b","wait":"#926300","fail":"#c5392f","hot":"#ae5200","merged":"#a626a4","draft":"#696a70","done":"#00778d","accent":"#0073a5","onAccent":"#ffffff","ask":"#5455b0","claude":"#ae5200","diffAdded":"#257928","diffRemoved":"#c2352c","diffAddedMark":"#b7f4b9","diffRemovedMark":"#facecb","cyan":"#006c81","tkK":"#a626a4","tkS":"#3d8e3d","tkN":"#a97300","tkT":"#a97300","tkF":"#0184bc","tkC":"#88888e","termBg":"#fafafa","termFg":"#383a42","ansi":["#383a42","#e45649","#50a14f","#c18401","#0184bc","#a626a4","#0997b3","#d4d4d4","#383a42","#e45649","#50a14f","#c18401","#0184bc","#a626a4","#0997b3","#d4d4d4"]},
+  {"id":"one-light","name":"One Light","isDark":false,"bg":"#fafafa","panel":"#eaeaeb","panelLow":"#f1f1f2","panel2":"#f2f2f2","hover":"#e1e1e2","sel":"#d9d9db","border":"#dbdbdc","edge":"#d1d2d3","edgeHover":"#babbbd","stripe":"#d1d2d3","well":"#ffffff","text":"#383a42","text2":"#51535d","strong":"#2d2e35","soft":"#51535d","muted":"#696c77","faint":"#7a7a80","run":"#257827","wait":"#8d6000","fail":"#c1352c","hot":"#a94f00","merged":"#a626a4","draft":"#696c77","done":"#006fa0","accent":"#2b61d8","onAccent":"#ffffff","ask":"#3d74ee","claude":"#a94f00","diffAdded":"#257827","diffRemoved":"#c1352c","diffAddedMark":"#b7f4b8","diffRemovedMark":"#f9cdca","cyan":"#006491","tkK":"#a626a4","tkS":"#398a39","tkN":"#986801","tkT":"#a46f00","tkF":"#3c73ed","tkC":"#83848a","termBg":"#fafafa","termFg":"#383a42","ansi":["#383a42","#e45649","#50a14f","#c18401","#4078f2","#a626a4","#0184bc","#696c77","#a0a1a7","#e45649","#50a14f","#c18401","#4078f2","#a626a4","#0184bc","#a0a1a7"]},
+  {"id":"quiet-light","name":"Quiet Light","isDark":false,"bg":"#f5f5f5","panel":"#ededf5","panelLow":"#f1f1f5","panel2":"#ffffff","hover":"#e0e0e0","sel":"#c4d9b1","border":"#dbdfe4","edge":"#c9d0d9","edgeHover":"#adafb7","stripe":"#c9d0d9","well":"#ffffff","text":"#333333","text2":"#54494b","strong":"#1a1a1a","soft":"#54494b","muted":"#646464","faint":"#777777","run":"#327a0e","wait":"#7d6a00","fail":"#ca2d2e","hot":"#9a5c25","merged":"#7a3e9d","draft":"#646464","done":"#007491","accent":"#705697","onAccent":"#ffffff","ask":"#4b69c6","claude":"#9a5c25","diffAdded":"#30780b","diffRemoved":"#c72a2c","diffAddedMark":"#caf4b5","diffRemovedMark":"#facccd","cyan":"#00627b","tkK":"#4b69c6","tkS":"#448c27","tkN":"#9c5d27","tkT":"#7a3e9d","tkF":"#aa3731","tkC":"#878787","termBg":"#f5f5f5","termFg":"#333333","ansi":["#000000","#cd3131","#107c10","#949800","#0451a5","#bc05bc","#0598bc","#555555","#666666","#f14c4c","#14ce14","#b5ba00","#3b8eea","#d670d6","#29b8db","#a5a5a5"]},
+  {"id":"rose-pine-dawn","name":"Ros\u00e9 Pine Dawn","isDark":false,"bg":"#faf4ed","panel":"#f2e9e1","panelLow":"#f6eee6","panel2":"#fffaf3","hover":"#dfdad9","sel":"#cecacd","border":"#dfdad9","edge":"#cecacd","edgeHover":"#9893a5","stripe":"#cecacd","well":"#fffaf3","text":"#464261","text2":"#56516f","strong":"#38354e","soft":"#625e7d","muted":"#726e8c","faint":"#797586","run":"#33717c","wait":"#945d00","fail":"#9f5068","hot":"#a0551a","merged":"#75608d","draft":"#726e8c","done":"#0d556e","accent":"#286983","onAccent":"#ffffff","ask":"#5c7296","claude":"#a0551a","diffAdded":"#316f7a","diffRemoved":"#9d4f67","diffAddedMark":"#b8e8ed","diffRemovedMark":"#f6cbd2","cyan":"#8a3d3c","tkK":"#0d556e","tkS":"#ab6c00","tkN":"#ab6c00","tkT":"#45838e","tkF":"#b4635f","tkC":"#878294","termBg":"#faf4ed","termFg":"#464261","ansi":["#f2e9e1","#b4637a","#286983","#ea9d34","#56949f","#907aa9","#d7827e","#464261","#797593","#b4637a","#286983","#ea9d34","#56949f","#907aa9","#d7827e","#464261"]},
+  {"id":"selenized-light","name":"Selenized Light","isDark":false,"bg":"#fbf3db","panel":"#f5edd5","panelLow":"#f8efd8","panel2":"#fefbf4","hover":"#ece3cc","sel":"#e4dbc4","border":"#e1d8c1","edge":"#d5cdb6","edgeHover":"#b9b8a9","stripe":"#d5cdb6","well":"#fdf9ed","text":"#495c61","text2":"#536265","strong":"#3a4d53","soft":"#647577","muted":"#5f7175","faint":"#707875","run":"#3b7800","wait":"#836700","fail":"#d01e2c","hot":"#b04d00","merged":"#7c56b9","draft":"#5f7175","done":"#00786d","accent":"#006ac7","onAccent":"#ffffff","ask":"#0072d4","claude":"#b04d00","diffAdded":"#387300","diffRemoved":"#c91126","diffAddedMark":"#d2f0aa","diffRemovedMark":"#f9c5c1","cyan":"#006c63","tkK":"#458b00","tkS":"#008b7f","tkN":"#008b7f","tkT":"#0072d4","tkF":"#0072d4","tkC":"#808885","termBg":"#fbf3db","termFg":"#53676d","ansi":["#ece3cc","#d2212d","#489100","#ad8900","#0072d4","#ca4898","#009c8f","#909995","#d5cdb6","#cc1729","#428b00","#a78300","#006dce","#c44392","#00978a","#3a4d53"]},
+  {"id":"solarized-light","name":"Solarized Light","isDark":false,"bg":"#fdf6e3","panel":"#eee8d5","panelLow":"#f5eedb","panel2":"#fefcf7","hover":"#e3dcc8","sel":"#d4ceba","border":"#ddd6c1","edge":"#bec1b6","edgeHover":"#93a1a1","stripe":"#bec1b6","well":"#fef9eb","text":"#3f535a","text2":"#455a61","strong":"#073642","soft":"#586e75","muted":"#586e75","faint":"#657b83","run":"#606e00","wait":"#836200","fail":"#cb1c20","hot":"#b93d00","merged":"#5c5fb1","draft":"#586e75","done":"#00746d","accent":"#006cac","onAccent":"#ffffff","ask":"#d33682","claude":"#b93d00","diffAdded":"#5f6c00","diffRemoved":"#c7161c","diffAddedMark":"#eaefa9","diffRemovedMark":"#f9c6be","cyan":"#00625c","tkK":"#6f8000","tkS":"#00877f","tkN":"#d33682","tkT":"#987300","tkF":"#0e7dc4","tkC":"#788686","termBg":"#fdf6e3","termFg":"#5f747b","ansi":["#073642","#dc322f","#859900","#b58900","#268bd2","#d33682","#2aa198","#eee8d5","#002b36","#cb4b16","#586e75","#657b83","#839496","#6c71c4","#93a1a1","#b7b9b0"]},
+  {"id":"tokyo-night-day","name":"Tokyo Night Day","isDark":false,"bg":"#e1e2e7","panel":"#d0d5e3","panelLow":"#d8dbe5","panel2":"#f4f4f6","hover":"#c4c8da","sel":"#b7c1e3","border":"#c4c8da","edge":"#a8aecb","edgeHover":"#848cb5","stripe":"#a8aecb","well":"#eaebee","text":"#1c419e","text2":"#3d4b86","strong":"#192b56","soft":"#5666a3","muted":"#4b5a96","faint":"#626991","run":"#476428","wait":"#755628","fail":"#b80045","hot":"#8f4900","merged":"#7240b5","draft":"#4b5a96","done":"#006856","accent":"#0058bc","onAccent":"#ffffff","ask":"#8a43e0","claude":"#8f4900","diffAdded":"#476428","diffRemoved":"#b80045","diffAddedMark":"#cae6ae","diffRemovedMark":"#eab6cc","cyan":"#005573","tkK":"#8a44e1","tkS":"#587539","tkN":"#a75600","tkT":"#017788","tkF":"#1669d3","tkC":"#6d749c","termBg":"#e1e2e7","termFg":"#3760bf","ansi":["#b4b5b9","#f52a65","#587539","#8c6c3e","#2e7de9","#9854f1","#007197","#6172b0","#a1a6c5","#ff4774","#5c8524","#a27629","#358aff","#a463ff","#007ea8","#3760bf"]},
+  {"id":"tomorrow","name":"Tomorrow","isDark":false,"bg":"#ffffff","panel":"#efefef","panelLow":"#f6f6f6","panel2":"#f6f6f6","hover":"#e4e4e4","sel":"#d6d6d6","border":"#e4e4e4","edge":"#d8d8d8","edgeHover":"#c1c1c0","stripe":"#d8d8d8","well":"#fafafa","text":"#4d4d4c","text2":"#5d5d5c","strong":"#3e3e3d","soft":"#5d5d5c","muted":"#6d6d6c","faint":"#7a7b78","run":"#5e7400","wait":"#866700","fail":"#c82829","hot":"#a65700","merged":"#8758a6","draft":"#6d6d6c","done":"#0e777e","accent":"#3f6daa","onAccent":"#ffffff","ask":"#4271ae","claude":"#a65700","diffAdded":"#5a6f00","diffRemoved":"#c42426","diffAddedMark":"#e5f1b1","diffRemovedMark":"#f6c8c8","cyan":"#00666c","tkK":"#8959a8","tkS":"#6c8600","tkN":"#c06400","tkT":"#9a7800","tkF":"#4271ae","tkC":"#878885","termBg":"#ffffff","termFg":"#4d4d4c","ansi":["#000000","#c82829","#718c00","#eab700","#4271ae","#8959a8","#3e999f","#d1d1d1","#000000","#c82829","#718c00","#eab700","#4271ae","#8959a8","#3e999f","#d1d1d1"]},
+  {"id":"vitesse-light","name":"Vitesse Light","isDark":false,"bg":"#ffffff","panel":"#f7f7f7","panelLow":"#fbfbfb","panel2":"#f4f4f4","hover":"#ebebeb","sel":"#e3e3e3","border":"#e9e9e9","edge":"#dbdcda","edgeHover":"#c4c4c2","stripe":"#dbdcda","well":"#fcfcfc","text":"#393a34","text2":"#4e4f47","strong":"#2e2e2a","soft":"#4e4f47","muted":"#61615d","faint":"#737f73","run":"#1e754f","wait":"#846f00","fail":"#ab5959","hot":"#bc4f00","merged":"#6f42c1","draft":"#61615d","done":"#007c8c","accent":"#1c6b48","onAccent":"#ffffff","ask":"#296aa3","claude":"#bc4f00","diffAdded":"#1e754f","diffRemoved":"#a15151","diffAddedMark":"#b5f2d7","diffRemovedMark":"#f5cccc","cyan":"#006f7e","tkK":"#1e754f","tkS":"#b56959","tkN":"#2f798a","tkT":"#2e8f82","tkF":"#59873a","tkC":"#849084","termBg":"#ffffff","termFg":"#393a34","ansi":["#121212","#ab5959","#1e754f","#bda437","#296aa3","#a13865","#2993a3","#dbd7ca","#aaaaaa","#ab5959","#1e754f","#bda437","#296aa3","#a13865","#2993a3","#dddddd"]},
+  {"id":"vs-code-light","name":"VS Code Light","isDark":false,"bg":"#ffffff","panel":"#f8f8f8","panelLow":"#fbfbfb","panel2":"#f3f3f3","hover":"#ededed","sel":"#e4e4e4","border":"#e5e5e5","edge":"#cecece","edgeHover":"#bababa","stripe":"#cecece","well":"#fdfdfd","text":"#3b3b3b","text2":"#4f4f4f","strong":"#1e1e1e","soft":"#4f4f4f","muted":"#616161","faint":"#6e7681","run":"#2f812b","wait":"#956900","fail":"#d72e2c","hot":"#b7531d","merged":"#652d90","draft":"#616161","done":"#207a94","accent":"#005fb8","onAccent":"#ffffff","ask":"#0063d3","claude":"#b7531d","diffAdded":"#257822","diffRemoved":"#cb1f21","diffAddedMark":"#b9f3b6","diffRemovedMark":"#fac6c5","cyan":"#006d89","tkK":"#af00db","tkS":"#a31515","tkN":"#098658","tkT":"#267f99","tkF":"#795e26","tkC":"#008000","termBg":"#ffffff","termFg":"#3b3b3b","ansi":["#000000","#cd3131","#107c10","#949800","#0451a5","#bc05bc","#0598bc","#555555","#666666","#f14c4c","#14ce14","#b5ba00","#3b8eea","#d670d6","#29b8db","#a5a5a5"]},
+  {"id":"xcode-light","name":"Xcode Light","isDark":false,"bg":"#ffffff","panel":"#f4f4f4","panelLow":"#f9f9f9","panel2":"#ecf5ff","hover":"#daecfe","sel":"#b4d8fd","border":"#e5e5e5","edge":"#d7d7d7","edgeHover":"#bababa","stripe":"#d7d7d7","well":"#fcfcfc","text":"#262626","text2":"#424242","strong":"#1e1e1e","soft":"#424242","muted":"#676767","faint":"#6f7d8a","run":"#297f00","wait":"#767100","fail":"#d12f1b","hot":"#a55d00","merged":"#804fb8","draft":"#676767","done":"#36787f","accent":"#0f68a0","onAccent":"#ffffff","ask":"#272ad8","claude":"#a55d00","diffAdded":"#267700","diffRemoved":"#c82410","diffAddedMark":"#c7f2b2","diffRemovedMark":"#f9c7c1","cyan":"#7342aa","tkK":"#ad3da4","tkS":"#d12f1b","tkN":"#272ad8","tkT":"#4b21b0","tkF":"#804fb8","tkC":"#7f8d9a","termBg":"#ffffff","termFg":"#262626","ansi":["#b4d8fd","#d12f1b","#3e8087","#78492a","#0f68a0","#ad3da4","#804fb8","#262626","#8a99a6","#d12f1b","#23575c","#78492a","#0b4f79","#ad3da4","#4b21b0","#262626"]},
+  {"id":"zenbones-light","name":"Zenbones Light","isDark":false,"bg":"#f0edec","panel":"#e9e4e2","panelLow":"#ece8e7","panel2":"#fcfbfb","hover":"#ddd6d3","sel":"#cbd9e3","border":"#dad3cf","edge":"#cdc2bc","edgeHover":"#bbaba3","stripe":"#cdc2bc","well":"#f8f6f5","text":"#2c363c","text2":"#44525b","strong":"#232b30","soft":"#44525b","muted":"#5e6f7b","faint":"#7b706d","run":"#4f6c31","wait":"#944927","fail":"#a8334c","hot":"#803d1c","merged":"#88507d","draft":"#5e6f7b","done":"#266f77","accent":"#286486","onAccent":"#ffffff","ask":"#1d5573","claude":"#803d1c","diffAdded":"#4f6c31","diffRemoved":"#a8334c","diffAddedMark":"#d2edb2","diffRemovedMark":"#f3c0ca","cyan":"#0c666f","tkK":"#2c363c","tkS":"#556570","tkN":"#556570","tkT":"#6a5549","tkF":"#2c363c","tkC":"#8a7f7c","termBg":"#f0edec","termFg":"#2c363c","ansi":["#dad3cf","#a8334c","#4f6c31","#944927","#286486","#88507d","#3b8992","#2c363c","#cfc1ba","#94253e","#3f5a22","#803d1c","#1d5573","#7b3b70","#2b747c","#4f5e68"]},
 ];
-
 const THEME_BY_ID = Object.fromEntries(THEMES.map(t => [t.id, t]));
 
 const SPINNER_STYLES = [
@@ -295,6 +141,7 @@ function applyTheme(id, previewOnly) {
   const t = resolveTheme(id ?? S.theme);
   const root = document.documentElement;
   const st = root.style;
+  const isDef = t.id === 'default';
   const vars = {
     '--bg': t.bg,
     '--panel': t.panel,
@@ -302,6 +149,7 @@ function applyTheme(id, previewOnly) {
     '--panel2': t.panel2,
     '--hover': t.hover,
     '--sel': t.sel,
+    '--press': `color-mix(in srgb, ${t.strong} 4.5%, ${t.hover})`,
     '--border': t.border,
     '--edge': t.edge,
     '--edge-hover': t.edgeHover,
@@ -326,14 +174,27 @@ function applyTheme(id, previewOnly) {
     '--claude': t.claude,
     '--diff-added': t.diffAdded,
     '--diff-removed': t.diffRemoved,
+    '--diff-added-mark': t.diffAddedMark,
+    '--diff-removed-mark': t.diffRemovedMark,
+    '--tk-k': t.tkK,
+    '--tk-s': t.tkS,
+    '--tk-n': t.tkN,
+    '--tk-t': t.tkT,
+    '--tk-f': t.tkF,
+    '--tk-c': t.tkC,
     '--ring': `color-mix(in srgb, ${t.accent} ${t.isDark ? 22 : 28}%, transparent)`,
-    '--wash': t.isDark ? '#ffffff12' : `color-mix(in srgb, ${t.text} 8%, transparent)`,
-    '--wash-dark': '#00000024',
-    '--popup-scrim': t.isDark ? 'rgba(0,0,0,.42)' : `color-mix(in srgb, ${t.text} 16%, transparent)`,
-    '--modal-scrim': t.isDark ? 'rgba(5,6,8,.62)' : `color-mix(in srgb, ${t.text} 28%, transparent)`,
-    '--lightbox-scrim': t.isDark ? 'rgba(5,6,8,.86)' : 'rgba(17,17,27,.83)',
-    '--shadow': t.isDark ? 'rgba(0,0,0,.5)' : `color-mix(in srgb, ${t.text} 16%, transparent)`,
-    '--scroll-edge': t.isDark ? 'rgba(0,0,0,.38)' : `color-mix(in srgb, ${t.text} 14%, transparent)`,
+    '--wash': isDef ? '#ffffff12' : (t.isDark ? '#ffffff12' : `color-mix(in srgb, ${t.text} 8%, transparent)`),
+    '--wash-dark': isDef ? '#00000021' : '#00000024',
+    '--popup-scrim': isDef ? '#00000052' : (t.isDark ? `color-mix(in srgb, ${t.well} 42%, transparent)` : `color-mix(in srgb, ${t.text} 16%, transparent)`),
+    '--modal-scrim': isDef ? '#05060894' : (t.isDark ? `color-mix(in srgb, ${t.well} 62%, transparent)` : `color-mix(in srgb, ${t.text} 28%, transparent)`),
+    '--lightbox-scrim': isDef ? '#050608d9' : (t.isDark ? `color-mix(in srgb, ${t.well} 86%, transparent)` : `color-mix(in srgb, color-mix(in srgb, ${t.strong} 20%, #000) 83%, transparent)`),
+    '--shadow': isDef ? '#00000080' : (t.isDark ? 'rgba(0,0,0,.45)' : `color-mix(in srgb, ${t.text} 16%, transparent)`),
+    '--scroll-edge': isDef ? '#00000066' : (t.isDark ? 'rgba(0,0,0,.38)' : `color-mix(in srgb, ${t.text} 14%, transparent)`),
+    '--modal-ring': isDef ? 'rgba(0,0,0,.55)' : (t.isDark ? 'rgba(0,0,0,.50)' : `color-mix(in srgb, ${t.text} 14%, transparent)`),
+    '--modal-shadow': isDef ? 'rgba(0,0,0,.60)' : (t.isDark ? 'rgba(0,0,0,.55)' : `color-mix(in srgb, ${t.text} 20%, transparent)`),
+    '--popup-ring': isDef ? 'rgba(0,0,0,.50)' : (t.isDark ? 'rgba(0,0,0,.45)' : `color-mix(in srgb, ${t.text} 12%, transparent)`),
+    '--popup-shadow': isDef ? 'rgba(0,0,0,.55)' : (t.isDark ? 'rgba(0,0,0,.50)' : `color-mix(in srgb, ${t.text} 16%, transparent)`),
+    '--float-shadow': isDef ? 'rgba(0,0,0,.50)' : (t.isDark ? 'rgba(0,0,0,.45)' : `color-mix(in srgb, ${t.text} 14%, transparent)`),
   };
   for (const [k, v] of Object.entries(vars)) st.setProperty(k, v);
   root.dataset.theme = t.id;
@@ -366,69 +227,195 @@ function applyWorkingIndicator() {
 }
 
 function renderSpinnerGlyph(style) {
-  if (style === 'pulse-bars') return '<span class="spv spv-bars"><i></i><i></i><i></i></span>';
-  if (style === 'neural-matrix') return '<span class="spv spv-matrix">' + '<i></i>'.repeat(9) + '</span>';
-  if (style === 'quad-stepper') return '<span class="spv spv-quad"><i></i><i></i><i></i><i></i></span>';
-  if (style === 'braille-trace') return '<span class="spv spv-braille"><i></i><i></i><i></i><i></i><i></i><i></i></span>';
-  if (style === 'breathing-core') return '<span class="spv spv-core"><i></i></span>';
-  if (style === 'log-tail') return '<span class="spv spv-log"><i></i><i></i><i></i></span>';
+  if (window.ChasmMotion && typeof window.ChasmMotion.workingGlyph === 'function') {
+    return window.ChasmMotion.workingGlyph(style, '', '');
+  }
   return '<span class="spv spv-arc"></span>';
 }
 
-// ---------- live theme picker (#themedlg / #themeBody) ----------
-const TP = { open: false, q: '', idx: 0, prevTheme: 'default', list: [] };
+// ---------- live 2-column theme picker (#themedlg / #themeBody) ----------
+// Matches crates/chasm-app/src/theme_picker.rs
+const TP = { open: false, q: '', kind: 'all', idx: 0, prevTheme: 'default', list: [] };
+const TP_KINDS = ['all', 'dark', 'light'];
 
-function tpFiltered() {
-  const q = TP.q.trim().toLowerCase();
-  return q ? THEMES.filter(t => t.name.toLowerCase().includes(q) || t.id.includes(q) || (t.isDark ? 'dark' : 'light').includes(q)) : THEMES;
+function tpMatchQuery(t, q) {
+  if (!q) return true;
+  const words = q.replace(/[-_]/g, ' ').toLowerCase().split(/\s+/).filter(Boolean);
+  const hay = (t.name + ' ' + t.id.replace(/[-_]/g, ' ') + ' ' + t.id.replace(/[-_]/g, '') + ' ' + (t.isDark ? 'dark' : 'light'))
+    .toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '');
+  return words.every(w => hay.includes(w.normalize('NFD').replace(/[\u0300-\u036f]/g, '')));
+}
+
+function tpFoundAll() {
+  const q = TP.q.trim();
+  return q ? THEMES.filter(t => tpMatchQuery(t, q)) : THEMES;
 }
 
 function tpSwatch(t) {
   return `<span class="tpsw" style="background:${t.bg};border-color:${t.edge}">`
-    + `<i style="background:${t.panel}"></i>`
     + `<i style="background:${t.accent}"></i>`
-    + `<i style="background:${t.run}"></i>`
-    + `<i style="background:${t.wait}"></i>`
-    + `<i style="background:${t.fail}"></i>`
+    + `<i style="background:${t.tkK}"></i>`
+    + `<i style="background:${t.tkF}"></i>`
+    + `<i style="background:${t.tkS}"></i>`
+    + `<i style="background:${t.tkT}"></i>`
     + `</span>`;
 }
 
+function tpRenderKinds(found) {
+  const el = $('tpKinds');
+  if (!el) return;
+  const counts = {
+    all: found.length,
+    dark: found.filter(t => t.isDark).length,
+    light: found.filter(t => !t.isDark).length,
+  };
+  const labels = { all: 'All', dark: 'Dark', light: 'Light' };
+  el.innerHTML = TP_KINDS.map(k =>
+    `<button type="button" class="tp-kind${TP.kind === k ? ' on' : ''}" data-tp-kind="${k}">${labels[k]}<span>${counts[k]}</span></button>`
+  ).join('');
+}
+
+function tpRenderSample(t) {
+  const el = $('tpSample');
+  if (!el) return;
+  if (!t) { el.innerHTML = ''; return; }
+  const ansi = t.ansi || [];
+  const ansiRow = slice => `<div class="tp-ansi-row">${slice.map(c => `<i style="background:${c}"></i>`).join('')}</div>`;
+  const checkSvg = '<svg viewBox="0 0 16 16" width="11" height="11" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M3.5 8.5 6.5 11.5 12.5 5"/></svg>';
+  const sevDot = (c, cls = '') => `<span class="tp-sdot ${cls}" style="background:${c}"></span>`;
+  el.innerHTML = `
+    <div class="tp-shead">
+      <div class="tp-smeta">
+        <div class="tp-sname">${esc(t.name)}</div>
+        <div class="tp-ssub">${t.isDark ? 'Dark' : 'Light'} · built in</div>
+      </div>
+      <button type="button" class="btn pri tp-use" data-tp-keep="1" title="Saves ui.theme: ${esc(t.id)}">Use theme</button>
+    </div>
+    <div class="tp-app">
+      <div class="tp-side">
+        <div class="tp-proj cur"><span class="tp-pbadge">W</span><span>webshop</span></div>
+        <div class="tp-card on">
+          <div class="tp-ch"><span class="tp-br">retries</span><span class="tp-pr ok">#207</span><span class="tp-ds"><i class="a">+23</i><i class="d">-4</i></span></div>
+          <div class="tp-row sel"><span class="tp-n">1</span>${window.ChasmMotion ? window.ChasmMotion.workingGlyph('spinner', 'sm', '') : ''}<span class="tp-rt">Back off retries</span><span class="tp-age run">2m</span></div>
+        </div>
+        <div class="tp-card">
+          <div class="tp-ch"><span class="tp-br">login-form</span><span class="tp-pr fail">#204</span></div>
+          <div class="tp-row"><span class="tp-n">2</span>${sevDot('var(--wait)')}<span class="tp-rt attn">Fix the login form</span><span class="tp-age wait">5m</span></div>
+          <div class="tp-row"><span class="tp-n">3</span>${sevDot('var(--ask)')}<span class="tp-rt attn">Add passkeys</span><span class="tp-age ask">8m</span></div>
+        </div>
+        <div class="tp-card">
+          <div class="tp-ch"><span class="tp-br">search</span><span class="tp-ds"><i class="a">+118</i><i class="d">-40</i></span></div>
+          <div class="tp-row"><span class="tp-n">4</span>${sevDot('var(--fail)')}<span class="tp-rt attn">Rank results by sales</span><span class="tp-age">1h</span></div>
+        </div>
+        <div class="tp-proj"><span class="tp-pbadge">D</span><span>docs-site</span></div>
+        <div class="tp-card">
+          <div class="tp-ch"><span class="tp-br">setup-guide</span><span class="tp-pr merged">#58</span></div>
+          <div class="tp-row"><span class="tp-n">5</span>${sevDot('var(--done)')}<span class="tp-rt attn">Rewrite setup guide</span><span class="tp-age">3h</span></div>
+        </div>
+        <div class="tp-card">
+          <div class="tp-ch"><span class="tp-br">main</span></div>
+          <div class="tp-row"><span class="tp-n">6</span>${sevDot('var(--muted)')}<span class="tp-rt">Check links weekly</span><span class="tp-age">2d</span></div>
+        </div>
+      </div>
+      <div class="tp-main">
+        <div class="tp-chat">
+          <div class="tp-ubub-wrap"><div class="tp-ubub">Back off between retries</div></div>
+          <div class="tp-prose"><code>client.rs</code> waits longer each time, as <span class="tp-lnk">the docs</span> advise:</div>
+          <pre class="tp-code"><span class="tk-k">pub fn</span> <span class="tk-f">next</span>(&amp;<span class="tk-k">mut</span> self) -&gt; <span class="tk-t">Option</span>&lt;<span class="tk-t">Duration</span>&gt; {
+    <span class="tk-k">if</span> self.tries &gt;= <span class="tk-n">MAX</span> { <span class="tk-k">return</span> <span class="tk-t">None</span> } <span class="tk-c">// give up</span>
+    <span class="tk-f">info!</span>(<span class="tk-s">"try {} of {MAX}\\n"</span>, self.tries);
+    <span class="tk-t">Some</span>(<span class="tk-t">Duration</span>::<span class="tk-f">from_millis</span>(<span class="tk-n">250</span> * self.tries))
+}</pre>
+          <div class="tp-diff">
+            <div class="tp-dh"><span class="tp-dchev">▾</span><span class="mono">client.rs</span><span class="tp-dpath mono">src/</span><span class="tp-ds"><i class="a">+2</i><i class="d">-1</i></span></div>
+            <div class="tp-dbody mono">
+              <div class="tp-dl"><span>41</span><i> </i><span>while let Err(e) = send(&amp;req).await {</span></div>
+              <div class="tp-dl rem"><span>42</span><i>-</i><span>    sleep(<mark>SECOND</mark>).await;</span></div>
+              <div class="tp-dl add"><span>42</span><i>+</i><span>    let wait = <mark>retry.next().ok_or(e)?</mark>;</span></div>
+              <div class="tp-dl add"><span>43</span><i>+</i><span>    sleep(<mark>wait</mark>).await;</span></div>
+              <div class="tp-dl"><span>44</span><i> </i><span>}</span></div>
+            </div>
+          </div>
+        </div>
+        <div class="tp-comp">
+          <div class="tp-cbox"><span>And stop after </span><span class="tp-csel">30 seconds</span><span class="tp-csend">${checkSvg}</span></div>
+        </div>
+        <div class="tp-term" style="background:${t.termBg};color:${t.termFg}">
+          <div class="tp-tlines mono">
+            <div><span style="color:${ansi[4] || t.accent}">~/webshop </span><span style="color:${ansi[5] || t.merged}">$ </span><span>cargo test</span></div>
+            <div><span>test result: </span><span style="color:${ansi[2] || t.run}">ok</span><span>. 42 passed</span></div>
+          </div>
+          <div class="tp-ansi">${ansiRow(ansi.slice(0, 8))}${ansiRow(ansi.slice(8, 16))}</div>
+        </div>
+      </div>
+    </div>`;
+}
+
 function tpRenderList() {
-  TP.list = tpFiltered();
+  const found = tpFoundAll();
+  tpRenderKinds(found);
+  TP.list = TP.kind === 'all' ? found : found.filter(t => TP.kind === 'dark' ? t.isDark : !t.isDark);
   if (TP.idx >= TP.list.length) TP.idx = Math.max(0, TP.list.length - 1);
   const el = $('tpList');
   if (!el) return;
   if (!TP.list.length) {
-    el.innerHTML = `<div class="empty">No theme matches “${esc(TP.q)}”.</div>`;
+    el.innerHTML = `<div class="tp-empty">No theme matches.</div>`;
+    tpRenderSample(null);
     return;
   }
+  const activeId = resolveTheme(TP.prevTheme).id;
   const dark = TP.list.filter(t => t.isDark);
   const light = TP.list.filter(t => !t.isDark);
+  const checkSvg = '<svg class="tp-chk" viewBox="0 0 16 16" width="12" height="12" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M3.5 8.5 6.5 11.5 12.5 5"/></svg>';
   let i = 0;
   const row = t => {
-    const k = i++, cur = t.id === TP.prevTheme, sel = k === TP.idx;
-    return `<div class="prow tprow ${sel ? 'sel' : ''}" data-tp-i="${k}" data-tp-id="${t.id}">`
+    const k = i++, cur = t.id === activeId, sel = k === TP.idx;
+    return `<div class="tprow${sel ? ' sel' : ''}" data-tp-i="${k}" data-tp-id="${t.id}">`
       + tpSwatch(t)
-      + `<div class="sbody"><div class="stitle"><b>${esc(t.name)}</b><span class="pp">${esc(t.id)}</span></div></div>`
-      + (cur ? '<span class="tag cur">current</span>' : '')
-      + `<span class="tag c">${t.isDark ? 'Dark' : 'Light'}</span>`
+      + `<span class="tp-label">${esc(t.name)}</span>`
+      + (cur ? checkSvg : '')
       + `</div>`;
   };
-  el.innerHTML = (dark.length ? `<div class="sec">Dark <span class="n">${dark.length}</span></div>` + dark.map(row).join('') : '')
-    + (light.length ? `<div class="sec">Light <span class="n">${light.length}</span></div>` + light.map(row).join('') : '');
-  const active = el.querySelector('.prow.sel');
+  el.innerHTML = (dark.length ? `<div class="tp-sec">Dark</div>` + dark.map(row).join('') : '')
+    + (light.length ? `<div class="tp-sec">Light</div>` + light.map(row).join('') : '');
+  const active = el.querySelector('.tprow.sel');
   if (active) active.scrollIntoView({ block: 'nearest' });
+  tpRenderSample(TP.list[TP.idx]);
 }
 
 function tpPreview(idx) {
-  if (idx < 0 || idx >= TP.list.length) return;
+  if (!TP.list.length) return;
+  idx = Math.max(0, Math.min(TP.list.length - 1, idx));
   TP.idx = idx;
   const t = TP.list[idx];
   applyTheme(t.id, true);
   const el = $('tpList');
-  if (el) el.querySelectorAll('.prow').forEach(r => r.classList.toggle('sel', +r.dataset.tpI === idx));
-  const cur = el && el.querySelector('.prow.sel');
-  if (cur) cur.scrollIntoView({ block: 'nearest' });
+  if (el) {
+    el.querySelectorAll('.tprow').forEach(r => r.classList.toggle('sel', +r.dataset.tpI === idx));
+    const cur = el.querySelector('.tprow.sel');
+    if (cur) cur.scrollIntoView({ block: 'nearest' });
+  }
+  tpRenderSample(t);
+}
+
+function tpStep(by) {
+  if (!TP.list.length) return;
+  const n = TP.list.length;
+  const next = Math.abs(by) === 1
+    ? ((TP.idx + by) % n + n) % n
+    : Math.max(0, Math.min(n - 1, TP.idx + by));
+  tpPreview(next);
+}
+
+function tpSetKind(kind) {
+  if (TP.kind === kind) return;
+  const wasId = TP.list[TP.idx]?.id;
+  TP.kind = kind;
+  tpRenderList();
+  const keepIdx = wasId ? TP.list.findIndex(t => t.id === wasId) : -1;
+  TP.idx = keepIdx >= 0 ? keepIdx : 0;
+  tpRenderList();
+  if (TP.list[TP.idx]) applyTheme(TP.list[TP.idx].id, true);
 }
 
 function tpClose(save) {
@@ -438,8 +425,8 @@ function tpClose(save) {
   if (save && TP.list[TP.idx]) {
     const id = TP.list[TP.idx].id;
     applyTheme(id, false);
-    if (typeof cfgWrite === 'function' && CFG.R && CFG.R.ok && !S.offline) cfgWrite('ui.theme', id);
-    else if (typeof renderSettings === 'function') renderSettings();
+    if (typeof cfgWrite === 'function' && typeof CFG !== 'undefined' && CFG.R && CFG.R.ok && !S.offline) cfgWrite('ui.theme', id);
+    else if (typeof renderSettings === 'function' && ST.on) renderSettings();
     toast('Theme set', TP.list[TP.idx].name);
   } else {
     applyTheme(TP.prevTheme, false);
@@ -448,27 +435,38 @@ function tpClose(save) {
 }
 
 function openThemePicker() {
-  closeMenu();
+  if (typeof closeMenu === 'function') closeMenu();
   TP.open = true;
   TP.prevTheme = S.theme || 'default';
   TP.q = '';
+  TP.kind = 'all';
   const activeId = resolveTheme(TP.prevTheme).id;
   TP.list = THEMES;
   TP.idx = Math.max(0, THEMES.findIndex(t => t.id === activeId));
-  $('themeBody').innerHTML = `<div class="pin"><span class="pic">${mi('<circle cx="8" cy="8" r="5.5"/><path d="M8 2.5a5.5 5.5 0 0 1 0 11z" fill="currentColor" stroke="none"/>', 14)}</span>`
-    + `<input id="tpQ" placeholder="Preview a theme…" autocomplete="off" spellcheck="false"></div>`
-    + `<div class="plist" id="tpList"></div>`
-    + `<div class="pfoot"><span class="kh"><kbd>↑</kbd><kbd>↓</kbd>preview</span><span class="kh"><kbd>↵</kbd>save</span><span class="kh end"><kbd>esc</kbd>cancel</span></div>`;
-  $('themedlg').classList.add('on');
+  const dlg = $('themedlg');
+  const body = $('themeBody');
+  body.className = 'modal tp-modal';
+  body.innerHTML = `<div class="tp-head">`
+    + `<span class="pic"><svg class="mi" viewBox="0 0 16 16" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><circle cx="7" cy="7" r="4.5"/><path d="M10.5 10.5 14 14"/></svg></span>`
+    + `<input id="tpQ" placeholder="Select a theme" autocomplete="off" spellcheck="false">`
+    + `<div class="tp-kinds" id="tpKinds"></div>`
+    + `</div>`
+    + `<div class="tp-body"><div class="tp-list" id="tpList"></div><div class="tp-sample" id="tpSample"></div></div>`;
+  dlg.classList.add('on', 'tp-scrim');
   tpRenderList();
+  if (window.ChasmMotion) window.ChasmMotion.attachScrollEdges($('tpList'), { left: false, right: false, zIndex: 22 });
   const inp = $('tpQ');
   inp.value = '';
   inp.focus();
   inp.oninput = () => {
+    const wasId = TP.list[TP.idx]?.id;
     TP.q = inp.value;
-    TP.idx = 0;
+    const found = tpFoundAll();
+    const list = TP.kind === 'all' ? found : found.filter(t => TP.kind === 'dark' ? t.isDark : !t.isDark);
+    const keepIdx = wasId ? list.findIndex(t => t.id === wasId) : -1;
+    TP.idx = keepIdx >= 0 ? keepIdx : 0;
     tpRenderList();
-    if (TP.list[0]) applyTheme(TP.list[0].id, true);
+    if (TP.list[TP.idx]) applyTheme(TP.list[TP.idx].id, true);
   };
 }
 
@@ -484,22 +482,32 @@ function stepTheme(dir) {
   return t;
 }
 
-document.addEventListener('mouseover', e => {
-  if (!TP.open) return;
-  const r = e.target.closest('#tpList .prow');
-  if (r && +r.dataset.tpI !== TP.idx) tpPreview(+r.dataset.tpI);
-});
 document.addEventListener('click', e => {
   if (!TP.open) return;
   if (e.target === $('themedlg')) return tpClose(false);
-  const r = e.target.closest('#tpList .prow');
-  if (r) { TP.idx = +r.dataset.tpI; tpClose(true); }
+  const k = e.target.closest('[data-tp-kind]');
+  if (k) { tpSetKind(k.dataset.tpKind); $('tpQ')?.focus(); return; }
+  const keep = e.target.closest('[data-tp-keep]');
+  if (keep) return tpClose(true);
+  const r = e.target.closest('#tpList .tprow');
+  if (r) {
+    tpPreview(+r.dataset.tpI);
+    if (e.detail >= 2) tpClose(true);
+  }
 });
 document.addEventListener('keydown', e => {
   if (!TP.open) return;
   if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); return tpClose(false); }
-  if (e.key === 'ArrowDown') { e.preventDefault(); e.stopPropagation(); return tpPreview(Math.min(TP.list.length - 1, TP.idx + 1)); }
-  if (e.key === 'ArrowUp') { e.preventDefault(); e.stopPropagation(); return tpPreview(Math.max(0, TP.idx - 1)); }
+  if (e.key === 'ArrowDown') { e.preventDefault(); e.stopPropagation(); return tpStep(1); }
+  if (e.key === 'ArrowUp') { e.preventDefault(); e.stopPropagation(); return tpStep(-1); }
+  if (e.key === 'PageDown') { e.preventDefault(); e.stopPropagation(); return tpStep(10); }
+  if (e.key === 'PageUp') { e.preventDefault(); e.stopPropagation(); return tpStep(-10); }
+  if (e.key === 'Tab') {
+    e.preventDefault(); e.stopPropagation();
+    const idx = TP_KINDS.indexOf(TP.kind);
+    tpSetKind(TP_KINDS[(idx + (e.shiftKey ? 2 : 1)) % 3]);
+    return;
+  }
   if (e.key === 'Enter') { e.preventDefault(); e.stopPropagation(); return tpClose(true); }
 }, true);
 

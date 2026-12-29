@@ -57,7 +57,8 @@ function resTip() {
   const host = `<section class="machine ${pressureState()}"><div class="rr"><span class="n">${S.pressure ? mi(MI.warn, 12) + ' Memory pressure ' + pressureState() : 'This Mac'}</span><span class="mono">${hostUsed().toFixed(1)} of ${HOST.ramGb} GB</span></div>
     ${memoryBar([[Math.min(m.total, used), 'strong'], [used - m.total, 'host'], [capacity - used, 'wash']])}
     <div class="rr sub">${memorySwatch('strong')}<span class="n">Chasm uses ${share < 1 ? '&lt;1' : Math.round(share)}%</span>${S.pressure ? idle.length ? idleText(idle) : '' : 'Memory pressure normal'}</div></section>`;
-  return (S.pressure ? host + usage + work : usage + work + host) + '<footer>Click to open Processes</footer>';
+  return (S.pressure ? host + usage + work : usage + work + host)
+    + '<footer class="rtip-foot"><span>Click to open Processes</span><span class="rtip-keys"><kbd>⌥</kbd><kbd>⌘</kbd><kbd>P</kbd></span></footer>';
 }
 
 function desktopMemory(m) {

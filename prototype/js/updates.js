@@ -1,9 +1,9 @@
 // ---------- auto-update & what's new ----------
-// Renders update / release-notes sheets into #updatedlg / #updateBody, drives a
-// simulated check -> download -> ready flow in S.update, and exposes
-// renderUpdateStatus() for the status bar.
+// Matches crates/chasm-app/src/updates/mod.rs & status_bar.rs update_item().
 
 let updTimer = null;
+
+const UPDATE_ICON_SVG = '<svg class="mi" viewBox="0 0 16 16" width="12" height="12" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><circle cx="8" cy="8" r="6.25"/><path d="M8 11V5.2M5.6 7.4 8 5l2.4 2.4"/></svg>';
 
 function updNotes() {
   return typeof RELEASE_NOTES !== 'undefined'
@@ -14,15 +14,27 @@ function updNotes() {
 function renderUpdateStatus() {
   const u = S.update;
   if (!u || !u.state) return '';
+  const ver = u.version || updNotes().available;
+  const spin = window.ChasmMotion ? window.ChasmMotion.workingGlyph('spinner', 'sm upd-spin-svg', '') : '<span class="upd-spin"></span>';
+  if (u.state === 'restarting') {
+    return `<span class="upd-item t-accent">${spin}<span>Restarting…</span></span>`;
+  }
+  if (u.state === 'newer_installed') {
+    return `<button class="upd-item t-accent opens" data-updact="openReady" title="Chasm ${esc(ver)} is installed. Click to restart into it">${UPDATE_ICON_SVG}<span>New version ready · Restart</span></button>`;
+  }
   if (u.state === 'checking') {
-    return `<span class="upd-status"><span class="upd-spin"></span><span>Checking…</span></span>`;
+    return `<span class="upd-item t-quiet">${spin}<span>Checking for updates…</span></span>`;
   }
   if (u.state === 'downloading') {
-    const pct = Math.max(0, Math.min(100, Math.round(u.progress || 0)));
-    return `<span class="upd-status" title="Downloading update (${pct}%)"><span class="upd-prog"><i style="width:${pct}%"></i></span><span>${pct}%</span></span>`;
+    const pct = Math.max(0, Math.min(100, Math.floor(u.progress || 0)));
+    return `<button class="upd-item t-quiet opens" data-updact="openReady" title="Downloading Chasm ${esc(ver)} in the background"><span class="upd-prog"><i style="width:${pct}%"></i></span><span>Downloading ${esc(ver)} · ${pct}%</span></button>`;
   }
-  if (u.state === 'ready') {
-    return `<span class="upd-status ready"><button data-updact="openReady" title="Restart to apply update">Update ready</button></span>`;
+  if (u.state === 'ready' || u.state === 'available') {
+    const tone = u.seen ? 't-seen' : 't-accent';
+    const tip = u.state === 'ready'
+      ? `Chasm ${ver} is ready. Click for what's new`
+      : `Chasm ${ver} is available. Click for what's new`;
+    return `<button class="upd-item ${tone} opens" data-updact="openReady" title="${esc(tip)}">${UPDATE_ICON_SVG}<span>Update ${esc(ver)}</span></button>`;
   }
   return '';
 }
@@ -52,7 +64,7 @@ function closeUpdateSheet() {
 }
 
 function openUpdateSheet(mode = 'available') {
-  closeMenu();
+  if (typeof closeMenu === 'function') closeMenu();
   const rn = updNotes();
   const body = $('updateBody');
   if (!body) return;
@@ -99,9 +111,9 @@ function checkForUpdates() {
       if (S.update.progress >= 100) {
         clearInterval(updTimer);
         updTimer = null;
-        S.update = { state: 'ready', version: rn.available };
+        S.update = { state: 'ready', version: rn.available, seen: false };
         syncUpdateStatusBar();
-        toast(`Update ready (v${rn.available})`, 'Click "Update ready" in the status bar to restart.');
+        toast(`Update ${rn.available} is ready`, 'Click the status bar item for what\'s new');
       } else {
         syncUpdateStatusBar();
       }
@@ -118,17 +130,23 @@ document.addEventListener('click', e => {
   const b = e.target.closest('[data-updmodal]');
   if (!b) return;
   const act = b.dataset.updmodal;
-  if (act === 'close' || act === 'later') return closeUpdateSheet();
+  if (act === 'later') {
+    if (S.update) { S.update.seen = true; syncUpdateStatusBar(); }
+    return closeUpdateSheet();
+  }
+  if (act === 'close') return closeUpdateSheet();
   if (act === 'whatsNew') return openUpdateSheet('whats-new');
   if (act === 'restart') {
     const rn = updNotes();
-    S.update = null;
+    S.update = { state: 'restarting', version: rn.available };
     syncUpdateStatusBar();
     $('updateBody').innerHTML = `<h2>Restarting to update…</h2>`
       + `<div class="upd-check"><span class="upd-spin"></span><span>Installing v${esc(rn.available)} and reattaching live sessions…</span></div>`;
     setTimeout(() => {
+      S.update = null;
+      syncUpdateStatusBar();
       openUpdateSheet('installed');
-      toast(`Updated to v${rn.available}`, 'Live sessions stayed running and reattached.');
+      toast(`Updated to ${rn.available}`, 'Live sessions stayed running and reattached.');
     }, 650);
   }
 });
