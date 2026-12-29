@@ -13,12 +13,19 @@ import { capture, captureBytes, must, output, pipeline, run, type Options as Run
 import { basename, dirname, pairs, quote } from "./text";
 
 const HANDLE = "routed.env";
+const MIRROR_MARK = "__chasm_mirror__=";
+// The Linux worker suspends after 15 idle minutes and only rroute jobs count
+// as activity; route one control call through rroute every 10 minutes.
+const KEEPALIVE_MS = 10 * 60 * 1000;
 const routeCheck = `${root}/scripts/route-check`;
 
 /** Where a routed demo runs. */
 interface Worker {
   host: string;
   fixture: string;
+  mirror: string;
+  touched: number;
+  state: string;
 }
 
 /** In this checkout's git directory once it has routed a demo, for reap. */
@@ -36,16 +43,99 @@ function onWorker(worker: Worker, argv: string[]): [string[], RunOptions] {
   ];
 }
 
+const shQuote = (text: string) => `'${text.replaceAll("'", "'\\''")}'`;
+
+/** The command that runs `argv` straight over SSH in this checkout's mirror
+ * on the worker, skipping rroute's mirror sync and slot wait. */
+function onWorkerDirect(worker: Worker, argv: string[]): [string[], RunOptions] {
+  const cmd = `cd ${shQuote(worker.mirror)} && RROUTE_SIDE=remote exec ${argv.map(shQuote).join(" ")}`;
+  return [
+    ["ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=5", "-T", "--", worker.host, cmd],
+    { cwd: root, stdin: "null" },
+  ];
+}
+
 const hasHandle = (state: string) => state !== "" && isFile(`${state}/${HANDLE}`);
+
+function writeHandle(state: string, { host, fixture, mirror, touched }: Worker): void {
+  const lines = [`host=${host}`, `fixture=${fixture}`, `root=${root}`];
+  if (mirror) lines.push(`mirror=${mirror}`);
+  if (touched > 0) lines.push(`touched=${touched}`);
+  const mask = process.umask(0o077);
+  mkdirSync(state, { recursive: true });
+  writeFileSync(`${state}/${HANDLE}`, `${lines.join("\n")}\n`);
+  process.umask(mask);
+}
 
 function load(state: string): Worker {
   const handle = new Map(pairs(readFileSync(`${state}/${HANDLE}`, "utf8")));
-  const [host = "", fixture = "", owner = ""] = ["host", "fixture", "root"].map((key) => handle.get(key));
+  const [host = "", fixture = "", owner = "", mirror = "", touched = ""] =
+    ["host", "fixture", "root", "mirror", "touched"].map((key) => handle.get(key));
   if (!/^\/tmp\/chasm-routed-[0-9a-f]{16}\/fixture$/.test(fixture) || !host || host.startsWith("-")) {
     die(`${state}/${HANDLE} names no routed demo`);
   }
+  if (mirror && (!mirror.startsWith("/") || /[\r\n]/.test(mirror))) {
+    die(`${state}/${HANDLE} has an invalid mirror path`);
+  }
   if (owner !== root) die(`${state} is a demo of ${owner}; use its scripts/demo-app`);
-  return { host, fixture };
+  return { host, fixture, mirror, touched: Number(touched) || 0, state };
+}
+
+function needsRoute(worker: Worker): boolean {
+  return !worker.mirror || Date.now() - worker.touched >= KEEPALIVE_MS;
+}
+
+function touch(worker: Worker): void {
+  worker.touched = Date.now();
+  if (hasHandle(worker.state)) writeHandle(worker.state, worker);
+}
+
+/** Wakes the worker if it is asleep, or ends the script with why it can't be
+ * reached. */
+async function wakeWorker(worker: Worker): Promise<void> {
+  const { status, out: why } = await capture(
+    [routeCheck, "gate-status"],
+    { cwd: root, env: { ...env, RROUTE: "1", RROUTE_HOST: worker.host } },
+  );
+  if (status !== 0) {
+    die(`cannot reach ${worker.host}: ${why || `route-check gate-status exited ${status}`}`);
+  }
+}
+
+/** Runs a control command on the worker, straight over SSH when its mirror is
+ * known and rroute activity is recent, falling back to rroute to refresh idle
+ * activity or wake a sleeping worker. */
+async function runControl(worker: Worker, argv: string[]): Promise<void> {
+  if (needsRoute(worker)) {
+    await must(...onWorker(worker, argv));
+    touch(worker);
+    return;
+  }
+  const status = await run(...onWorkerDirect(worker, argv));
+  if (status === 0) return;
+  if (status === 255) {
+    await wakeWorker(worker);
+    await must(...onWorker(worker, argv));
+    touch(worker);
+    return;
+  }
+  exit(status);
+}
+
+async function captureControl(worker: Worker, argv: string[]): Promise<{ status: number; bytes: Buffer }> {
+  if (needsRoute(worker)) {
+    const result = await captureBytes(...onWorker(worker, argv));
+    if (result.status === 0) touch(worker);
+    return result;
+  }
+  const result = await captureBytes(...onWorkerDirect(worker, argv));
+  if (result.status === 255) {
+    await wakeWorker(worker);
+    const retry = await captureBytes(...onWorker(worker, argv));
+    if (retry.status === 0) touch(worker);
+    return retry;
+  }
+  return result;
 }
 
 /** The arguments as given, for the worker: --state names the fixture
@@ -84,7 +174,7 @@ export async function route(options: Options): Promise<boolean> {
 
 async function dispatch(options: Options, worker: Worker): Promise<void> {
   const { command, args, state } = options;
-  const there = (...argv: string[]) => must(...onWorker(worker, ["scripts/demo-app", ...argv]));
+  const there = (...argv: string[]) => runControl(worker, ["scripts/demo-app", ...argv]);
   switch (command) {
     case "shot":
       return shot(options, worker);
@@ -131,11 +221,9 @@ async function newHandle(state: string): Promise<Worker | undefined> {
   const host = await output([routeCheck, "host"]);
   if (!host) die("no Linux worker is configured");
   const fixture = `/tmp/chasm-routed-${randomBytes(8).toString("hex")}/fixture`;
-  const mask = process.umask(0o077);
-  mkdirSync(state, { recursive: true });
-  writeFileSync(`${state}/${HANDLE}`, `host=${host}\nfixture=${fixture}\nroot=${root}\n`);
-  process.umask(mask);
-  return { host, fixture };
+  const worker: Worker = { host, fixture, mirror: "", touched: 0, state };
+  writeHandle(state, worker);
+  return worker;
 }
 
 /** Starts the demo on the worker and ends the script with its status, or
@@ -149,7 +237,10 @@ async function up(options: Options): Promise<false> {
   let args = forwarded(options, worker);
   if (args[0] !== "up") args = ["up", ...args];
   say(`routed to ${worker.host}, where the demo runs until down --state ${state}`);
-  const [argv, runOptions] = onWorker(worker, ["env", ...demoVars(), "scripts/demo-app", ...args, "--detach"]);
+  const [argv, runOptions] = onWorker(worker, [
+    "sh", "-c", `printf '${MIRROR_MARK}%s\\n' "$PWD"; exec env "$@"`, "routed-up",
+    ...demoVars(), "scripts/demo-app", ...args, "--detach",
+  ]);
   // Not forced, so that scripts/routed.py waits for a busy worker. It never
   // runs the demo here.
   runOptions.env = {
@@ -160,13 +251,23 @@ async function up(options: Options): Promise<false> {
   // are, a line at a time.
   const here = Buffer.from(`--state ${quote(state)}`).toString("latin1");
   let partial = "";
+  let sawMirror = false;
   const { status } = await captureBytes(argv, runOptions, (chunk) => {
     const lines = (partial + Buffer.from(chunk).toString("latin1")).split("\n");
     partial = lines.pop()!;
     for (const line of lines) {
+      if (!sawMirror && line.startsWith(MIRROR_MARK)) {
+        sawMirror = true;
+        worker.mirror = line.slice(MIRROR_MARK.length);
+        continue;
+      }
       write(1, Buffer.from(`${line.replaceAll("\0", "").replaceAll(`--state ${worker.fixture}`, () => here)}\n`, "latin1"));
     }
   });
+  if (status === 0 || worker.mirror) {
+    worker.touched = Date.now();
+    writeHandle(state, worker);
+  }
   if (status !== 0) say(`if it left anything there: scripts/demo-app down --state ${state}`);
   exit(status);
 }
@@ -184,8 +285,9 @@ async function shot({ args, size, scale }: Options, worker: Worker): Promise<voi
     line="$(scripts/demo-app shot --state "$@" "$t/shot.png")"
     printf "%s\\n" "\${line##* }"
     base64 -w0 "$t/shot.png"`;
-  const [argv, runOptions] = onWorker(worker, ["bash", "-c", script, "routed-shot", worker.fixture, ...sizes]);
-  const { status, bytes } = await captureBytes(argv, runOptions);
+  const { status, bytes } = await captureControl(
+    worker, ["bash", "-c", script, "routed-shot", worker.fixture, ...sizes],
+  );
   if (status !== 0) exit(status);
   const line = bytes.indexOf("\n");
   if (line < 0) die("no shot came back");
@@ -208,8 +310,9 @@ async function film({ args }: Options, worker: Worker): Promise<void> {
     trap "rm -rf \\"\\$t\\"" EXIT
     scripts/demo-app film --state "$1" "$t/film" "\${@:2}" >/dev/null
     tar -C "$t/film" -cf - . | base64 -w0`;
-  const [argv, runOptions] = onWorker(worker, ["bash", "-c", script, "routed-film", worker.fixture, ...how]);
-  const { status, bytes } = await captureBytes(argv, runOptions);
+  const { status, bytes } = await captureControl(
+    worker, ["bash", "-c", script, "routed-film", worker.fixture, ...how],
+  );
   if (status !== 0) exit(status);
   mkdirSync(dir, { recursive: true });
   await must(["tar", "-C", dir, "-xf", "-"], { stdin: Buffer.from(bytes.toString("latin1"), "base64") });
@@ -232,10 +335,18 @@ async function upload(
     names.push(name);
     tarred.push("-C", logical(dirname(file)), name);
   }
-  const copied = await pipeline(
+  const send = () => pipeline(
     [["tar", "--format", "ustar", "-cf", "-", ...tarred], { env: { ...env, COPYFILE_DISABLE: "1" } }],
-    [["ssh", "-o", "BatchMode=yes", worker.host, `umask 077 && mkdir -p '${dir}' && tar -C '${dir}' -xf -`]],
+    [[
+      "ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=5", "-T", "--", worker.host,
+      `umask 077 && mkdir -p '${dir}' && tar -C '${dir}' -xf -`,
+    ]],
   );
+  let copied = await send();
+  if (copied === 255) {
+    await wakeWorker(worker);
+    copied = await send();
+  }
   if (copied !== 0) die(`cannot copy the files to ${worker.host}`);
   const copies = names.map((name) => `${dir}/${name}`);
   const first = command === "drop" ? args.slice(0, 2) : command === "paste" && asText ? ["--as-text"] : [];

@@ -7,7 +7,7 @@ import {
   writeFileSync,
 } from "node:fs";
 import { join } from "node:path";
-import { build } from "./build";
+import { appBinDir, build, coreBinDir } from "./build";
 import { CHASM_BINS, OWNER_FILE, reap, STAGE_MARK, teardown } from "./cleanup";
 import { chdir, demoApp, env, linux, root, self, uid } from "./env";
 import { dataRoot, home, isDirectory, isEmpty, isFile, isolation, linuxFixtureCommand, load, physical } from "./fixture";
@@ -40,7 +40,8 @@ function isExecutable(path: string): boolean {
  * demo_linux.py says. A clone where the file system can; replaced by a
  * rename, so a running copy is left alone. */
 async function stage(fixture: string, channel: string, { headless, binaries }: Options): Promise<void> {
-  const built = binaries || `${root}/target/debug`;
+  const coreDir = binaries || coreBinDir;
+  const appDir = binaries || appBinDir;
   const bin = `${fixture}/bin`;
   const dir = linux ? `/var/tmp/chasm-${channel}` : bin;
   mkdirSync(bin, { recursive: true });
@@ -50,6 +51,7 @@ async function stage(fixture: string, channel: string, { headless, binaries }: O
   };
   for (const name of [...CHASM_BINS, "chasm"]) {
     if (linux && headless && name === "chasm-app") continue;
+    const built = name === "chasm-app" ? appDir : coreDir;
     const [from, copy] = [`${built}/${name}`, `${dir}/.${name}.new`];
     if (!isExecutable(from)) {
       if (linux) die(`missing ${from}`);
@@ -65,9 +67,9 @@ async function stage(fixture: string, channel: string, { headless, binaries }: O
   // stays. Only the app where it was built finds the helper built with it.
   if (linux && !headless) {
     // Beside given binaries, whose build may be gone.
-    const beside = `${built}/chasm-webkit`;
+    const beside = `${appDir}/chasm-webkit`;
     const helper = binaries ? { status: isExecutable(beside) ? 0 : 1, out: beside } :
-      await capture([`${built}/chasm-app`, "--print-webkit-helper"], { stderr: "null" });
+      await capture([`${appDir}/chasm-app`, "--print-webkit-helper"], { stderr: "null" });
     if (helper.status === 0) {
       await must(["cp", "--reflink=auto", helper.out, `${dir}/.chasm-webkit.new`]);
       await must(["mv", "-f", `${dir}/.chasm-webkit.new`, `${dir}/chasm-webkit`]);
@@ -179,7 +181,7 @@ async function detach({ detach, control, given, state }: Options): Promise<never
 async function claim(fixture: string, { scenario, state, binaries }: Options): Promise<void> {
   const channel = await channelOf(fixture);
   // Checked before exporting it, so the cleanup leaves the other alone.
-  const status = await run([`${binaries || `${root}/target/debug`}/chasm`, "ctl", "status"], {
+  const status = await run([`${binaries || coreBinDir}/chasm`, "ctl", "status"], {
     env: { ...env, CHASM_CHANNEL: channel }, stdout: "null", stderr: "null",
   });
   if (status === 0) die(`channel ${channel} is in use`);

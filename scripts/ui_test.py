@@ -8,6 +8,7 @@ import shutil
 import signal
 import subprocess
 import tempfile
+import time
 import unittest
 from unittest.mock import patch
 
@@ -342,6 +343,81 @@ exit 125
         self.assertEqual((result.returncode, len(called)), (125, 1))
         self.assertRegex(result.stderr, "can't be reached: .*nothing ran on this machine\\. --local with another")
         self.assertNotIn("RROUTE=0", result.stderr)
+
+    @unittest.skipUnless(os.uname().sysname == "Darwin", "demos route from macOS")
+    def test_routed_control_uses_direct_ssh_with_keepalive_and_wake(self):
+        demo = self.demo_checkout()
+        for name in ("route-check", "routed.py"):
+            shutil.copy(ui.SCRIPTS / name, demo.parent)
+        checkout = demo.parent.parent
+        tools = self.out / "tools"
+        tools.mkdir()
+        calls, ssh_status, rroute_answers = self.out / "calls", self.out / "ssh-status", self.out / "rroute-answers"
+        (tools / "ssh").write_text("""#!/bin/bash
+if [[ "$1" == -G ]]; then echo "hostname $2"; exit 0; fi
+echo "ssh $*" >>"$CALLS"
+exit "$(cat "$SSH_STATUS")"
+""")
+        (tools / "rroute").write_text("""#!/bin/bash
+echo "rroute $*" >>"$CALLS"
+n=$(grep -c '^rroute ' "$CALLS")
+answer=$(sed -n "${n}p" "$ANSWERS")
+case $answer in '' | [0-9]*) exit "${answer:-0}" ;; esac
+echo "rroute: $answer" >&2
+exit 125
+""")
+        for name in ("ssh", "rroute"):
+            (tools / name).chmod(0o700)
+        base = {k: v for k, v in os.environ.items() if k not in ("RROUTE", "RROUTE_SIDE", "RROUTE_HOST")}
+        base.update(
+            HOME=str(self.out), PATH=f"{tools}:{bun_path()}", CALLS=str(calls),
+            SSH_STATUS=str(ssh_status), ANSWERS=str(rroute_answers),
+            RROUTE_WAKE_RELAY="", RROUTE_CLIENT_STATE=str(self.out / "client"),
+        )
+        state = self.out / "state"
+        state.mkdir()
+        fixture = "/tmp/chasm-routed-0123456789abcdef/fixture"
+        handle = state / "routed.env"
+
+        def write_handle(touched):
+            handle.write_text(f"host=worker\nfixture={fixture}\nroot={checkout}\nmirror=/remote/mirror\ntouched={touched}\n")
+
+        def run_ctl(*args, ssh_rc=0, answers=()):
+            calls.write_text("")
+            ssh_status.write_text(f"{ssh_rc}\n")
+            rroute_answers.write_text("".join(f"{a}\n" for a in answers))
+            result = subprocess.run([demo, *args, "--state", state], env=base, capture_output=True, text=True, timeout=30)
+            return result, calls.read_text().splitlines()
+
+        # Fresh handle: control calls go straight over SSH, never touching rroute.
+        now_ms = int(time.time() * 1000)
+        write_handle(now_ms)
+        result, called = run_ctl("front")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(len(called), 1)
+        self.assertTrue(called[0].startswith("ssh ") and "/remote/mirror" in called[0], called)
+
+        # Stale handle (>= 10 min): routes through rroute to refresh idle activity and updates touched.
+        write_handle(now_ms - 11 * 60 * 1000)
+        result, called = run_ctl("front", answers=["0"])
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(len(called), 1)
+        self.assertTrue(called[0].startswith("rroute exec "), called)
+        self.assertGreater(int(dict(line.split("=", 1) for line in handle.read_text().splitlines())["touched"]), now_ms - 60_000)
+
+        # Asleep worker (SSH exits 255): wakes via gate-status and retries via rroute.
+        write_handle(now_ms)
+        result, called = run_ctl("front", ssh_rc=255, answers=["1", "0", "0"])
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual([c.split()[0] for c in called], ["ssh", "rroute", "rroute", "rroute"])
+        self.assertIn("machine wake", called[2])
+        self.assertTrue(called[3].startswith("rroute exec "), called)
+
+        # Unreachable worker (SSH exits 255 and wake fails): fails clearly.
+        write_handle(now_ms)
+        result, called = run_ctl("front", ssh_rc=255, answers=["1", '"worker" is unreachable'])
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("cannot reach worker: worker is unreachable", result.stderr)
 
     @unittest.skipUnless(os.uname().sysname == "Darwin", "Linux has demo_linux.py for it")
     def test_demo_reap_passes_odd_leftovers(self):

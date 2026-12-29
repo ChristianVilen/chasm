@@ -171,6 +171,23 @@ export async function must(argv: string[], options: Options = {}): Promise<void>
   if (status !== 0) exit(status);
 }
 
+/** Runs each command in parallel and returns the first non-zero status. */
+export async function runAll(commands: [string[], Options?][]): Promise<number> {
+  return foreground(async () => {
+    const children = commands.map(([argv, options = {}]) => spawn(argv, options, options.stdout));
+    const results = await Promise.all(children.map(ended));
+    const failed = results.find((r) => r.status !== 0);
+    const signal = results.find((r) => r.signal !== null)?.signal ?? null;
+    return { result: failed?.status ?? 0, signal };
+  });
+}
+
+/** Runs each command in parallel, exiting with the first failure's status. */
+export async function mustAll(commands: [string[], Options?][]): Promise<void> {
+  const status = await runAll(commands);
+  if (status !== 0) exit(status);
+}
+
 /** Runs `argv` and returns its status and what it wrote to stdout. With
  * `each`, that gets the output as it comes instead. */
 export async function captureBytes(

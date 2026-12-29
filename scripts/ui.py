@@ -301,7 +301,7 @@ def exercise(ui, module):
             with ui.step("up"):
                 launcher = subprocess.Popen(
                     [DEMO, "up", "--state", ui.state, "--control", "--foreground", "--no-build",
-                     *demo],
+                     "--binaries", str(Path.cwd() / "target/debug"), *demo],
                     start_new_session=True, stdout=log, stderr=subprocess.STDOUT)
                 deadline = time.monotonic() + 60
                 while b"chasm-app: ready on channel" not in os.pread(log.fileno(), 1048576, 0):
