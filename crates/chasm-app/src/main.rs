@@ -244,8 +244,13 @@ fn run_shell(links: Vec<String>) -> Result<()> {
         || launch.is_none_or(|l| l.window)
         || !app_window::may_start_windowless(&paths.channel);
     let open_shell = move |cx: &mut App| -> gpui::Task<Result<_>> {
-        // First, so a banner click that launched the app reaches it.
-        chasm_ui::notify::init(cx);
+        // First, so a banner click that launched the app reaches it. Under dev
+        // control, use the stand-in so macOS never prompts on the user's screen.
+        if controlled {
+            chasm_ui::notify::init_stand_in(cx, chasm_ui::notify::Status::Unavailable);
+        } else {
+            chasm_ui::notify::init(cx);
+        }
         #[cfg(feature = "demo-capture")]
         launch_demo::hold_still();
         chasm_ui::theme::init(cx);

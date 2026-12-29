@@ -22,6 +22,9 @@
 #[cfg(target_os = "linux")]
 mod activation;
 mod content;
+mod offer;
+#[cfg(test)]
+mod offer_tests;
 mod policy;
 #[cfg(test)]
 mod server_tests;
@@ -48,10 +51,12 @@ use gpui::{
 };
 use policy::{Banner, Policy, SoundGate};
 
+use crate::chat::banner_offer::{BannerOffer, OfferCause};
 use crate::hosts::{HostChange, HostHandle, HostId, HostRegistry, Hosted, ServerId};
 use crate::shell::{Root, Shell};
 use crate::sync::{AttentionEdge, AttentionEdges, Lease};
 use crate::workspace::{AutomationKey, RunKey, Selection};
+use offer::OfferTracker;
 
 actions!(notifications, [EnableBanners, DisableBanners]);
 
@@ -321,6 +326,15 @@ impl Click {
     }
 }
 
+/// One open shell window followed by the notifier.
+struct AttachedWindow {
+    window: WindowHandle<Root>,
+    /// Following which hosts `window` has and whether it is active.
+    _shell_watch: Vec<Subscription>,
+    /// Following what each host's view in `window` shows.
+    host_watch: Vec<(EntityId, Subscription)>,
+}
+
 pub struct Notifier {
     hosts: BTreeMap<HostId, Followed>,
     channel: String,
@@ -333,15 +347,13 @@ pub struct Notifier {
     /// The system hasn't said yet whether it takes the banners the user
     /// turned on: what is told until then would be lost.
     opting_in: bool,
+    /// One-time offer to turn on notification banners.
+    offer: OfferTracker,
     sound_gate: SoundGate,
     /// The count last put on the Dock.
     badge: Option<usize>,
-    /// The shell's window, while one is open.
-    shell: Option<WindowHandle<Root>>,
-    /// Following which hosts [`Self::shell`] has and whether it's active.
-    shell_watch: Vec<Subscription>,
-    /// Following what each host's view in the window shows.
-    host_watch: Vec<(EntityId, Subscription)>,
+    /// The shell's open windows.
+    windows: Vec<AttachedWindow>,
     /// A clicked banner, until the views can show what it is for.
     click: Option<Click>,
     /// A banner was clicked before the window was there to bring forward.
@@ -359,6 +371,7 @@ impl Notifier {
         let registry = HostRegistry::global(cx);
         let enabled_file = paths.data_dir.join(ENABLED_FILE);
         let enabled = cfg!(unix) && enabled_file.exists();
+        let offer = OfferTracker::load(paths.data_dir.clone(), enabled);
         let channel = paths.channel.to_string();
         let notifier = cx.new(|cx| {
             cx.subscribe(
@@ -384,11 +397,10 @@ impl Notifier {
                 enabled,
                 opt_ins: 0,
                 opting_in: enabled,
+                offer,
                 sound_gate: SoundGate::default(),
                 badge: None,
-                shell: None,
-                shell_watch: Vec::new(),
-                host_watch: Vec::new(),
+                windows: Vec::new(),
                 click: None,
                 raise: None,
             }
@@ -406,8 +418,11 @@ impl Notifier {
         notifier.update(cx, |this, cx| {
             this.set_menus(cx);
             this.update_badge(cx);
+            this.publish_offer(cx);
             if this.enabled {
                 this.restore(cx);
+            } else if notify::status(cx).is_none() {
+                this.refresh(cx);
             }
         });
     }
@@ -430,6 +445,7 @@ impl Notifier {
             self.dismiss(id, leaf, cx);
         }
         self.click.take_if(|click| &click.target.host == id);
+        self.offer.unfollow_host(id);
         self.update_badge(cx);
     }
 
@@ -484,84 +500,134 @@ impl Notifier {
         Self::global(cx).read(cx).badge
     }
 
-    /// Gives the notifier the main window: what it shows suppresses
+    /// Gives the notifier a shell window: what it shows suppresses
     /// banners, and clicks open their agent there.
     pub fn attach(window: WindowHandle<Root>, cx: &mut App) {
         let notifier = Self::global(cx);
         let raise = notifier.update(cx, |this, _| {
-            this.shell = Some(window);
+            if !this
+                .windows
+                .iter()
+                .any(|w| w.window.window_id() == window.window_id())
+            {
+                this.windows.push(AttachedWindow {
+                    window,
+                    _shell_watch: Vec::new(),
+                    host_watch: Vec::new(),
+                });
+            }
             std::mem::take(&mut this.raise)
         });
         if let Some(token) = raise {
             Self::raise_window(window, token, cx);
         }
+        let window_id = window.window_id();
         // Permission may have changed in System Settings meanwhile.
         let watch = window
             .update(cx, |root, window, cx| {
                 // What the window shows, and whether it's key, changes
-                // what the Dock counts.
+                // what the Dock counts and whether a banner offer commits.
                 let shells = root.shells().cloned().collect();
                 let root = cx.entity();
                 notifier.update(cx, |this, cx| {
-                    this.watch_hosts(shells, cx);
+                    this.watch_hosts(window_id, shells, cx);
                     vec![
-                        cx.observe(&root, |this, root, cx| {
+                        cx.observe(&root, move |this, root, cx| {
                             let root = root.read(cx);
                             this.click.take_if(|click| {
                                 click.awaited && root.active_host() != &click.target.host
                             });
                             let shells = root.shells().cloned().collect();
-                            if this.watch_hosts(shells, cx) {
+                            if this.watch_hosts(window_id, shells, cx) {
                                 this.update_badge(cx);
                             }
+                            this.check_offer(cx);
                         }),
                         cx.observe_window_activation(window, |this, window, cx| {
                             if window.is_window_active() {
                                 this.refresh(cx);
                                 this.dismiss_stale(cx);
+                                this.check_offer(cx);
                             }
                         }),
                     ]
                 })
             })
             .unwrap_or_default();
-        notifier.update(cx, |this, _| this.shell_watch = watch);
         notifier.update(cx, |this, cx| {
+            if let Some(entry) = this
+                .windows
+                .iter_mut()
+                .find(|w| w.window.window_id() == window_id)
+            {
+                entry._shell_watch = watch;
+            }
             this.update_badge(cx);
+            this.check_offer(cx);
+            this.publish_offer(cx);
             this.route_click(cx);
         });
     }
 
-    /// Follows what `shells`, one for each host in the window, show.
+    /// Follows what `shells`, one for each host in `window_id`, show.
     /// Returns whether they are others than before.
-    fn watch_hosts(&mut self, shells: Vec<Entity<Shell>>, cx: &mut Context<Self>) -> bool {
-        let watched = self.host_watch.iter().map(|(id, _)| *id);
+    fn watch_hosts(
+        &mut self,
+        window_id: WindowId,
+        shells: Vec<Entity<Shell>>,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let Some(entry) = self
+            .windows
+            .iter_mut()
+            .find(|w| w.window.window_id() == window_id)
+        else {
+            return false;
+        };
+        let watched = entry.host_watch.iter().map(|(id, _)| *id);
         if watched.eq(shells.iter().map(Entity::entity_id)) {
             return false;
         }
-        self.host_watch = (shells.iter())
+        entry.host_watch = (shells.iter())
             .map(|shell| {
-                let watch = cx.observe(shell, |this, _, cx| this.update_badge(cx));
+                let watch = cx.observe(shell, |this, _, cx| {
+                    this.update_badge(cx);
+                    this.check_offer(cx);
+                });
                 (shell.entity_id(), watch)
             })
             .collect();
         true
     }
 
-    /// Lets go of the main window once it closed: what it showed is no
-    /// longer seen, and a click opens a new one.
+    /// Lets go of a window once it closed: what it showed is no longer
+    /// seen, and if none remain a click opens a new one.
     pub fn window_closed(id: WindowId, cx: &mut App) {
         let Some(notifier) = cx.try_global::<GlobalNotifier>().map(|g| g.0.clone()) else {
             return;
         };
         notifier.update(cx, |this, cx| {
-            if this.shell.is_some_and(|shell| shell.window_id() == id) {
-                this.shell = None;
-                this.shell_watch.clear();
-                this.host_watch.clear();
+            let before = this.windows.len();
+            this.windows.retain(|w| w.window.window_id() != id);
+            if this.windows.len() != before {
                 this.update_badge(cx);
             }
         });
+    }
+
+    /// The active attached shell window, or the most recently attached one.
+    fn primary_window(&self, cx: &App) -> Option<WindowHandle<Root>> {
+        self.windows
+            .iter()
+            .rev()
+            .find(|w| {
+                w.window
+                    .read(cx)
+                    .ok()
+                    .is_some_and(|root| root.shell().read(cx).window_active())
+            })
+            .or_else(|| self.windows.last())
+            .map(|w| w.window)
     }
 
     /// Shows banners as on or off in the app menu and Settings.
@@ -570,12 +636,18 @@ impl Notifier {
         cx.notify();
     }
 
-    /// Reads the permission again, then tells Settings.
+    /// Reads the permission again, then tells Settings and updates the
+    /// one-time offer.
     fn refresh(&self, cx: &mut Context<Self>) {
         let read = notify::refresh(cx);
         cx.spawn(async move |this, cx| {
             read.await;
-            this.update(cx, |_, cx| cx.notify()).ok();
+            this.update(cx, |this, cx| {
+                this.check_offer(cx);
+                this.publish_offer(cx);
+                cx.notify();
+            })
+            .ok();
         })
         .detach();
     }
@@ -593,8 +665,10 @@ impl Notifier {
             host.timer = None;
         }
         host.follow_muted(cx);
+        self.settle_waited_offer(id, cx);
         self.expect_notices(id, cx);
         self.update_badge(cx);
+        self.check_offer(cx);
         self.route_click(cx);
     }
 
@@ -629,7 +703,7 @@ impl Notifier {
     /// and what a muted project has, passes for told, and so does a missing
     /// folder that paused another automation of the project before.
     fn tell_notices(&mut self, id: &HostId, cx: &mut Context<Self>) {
-        let visible = visible_leaves(self.shell, id, cx);
+        let visible = visible_leaves(&self.windows, id, cx);
         let opting_in = self.opting_in;
         let Some(host) = self.hosts.get_mut(id) else {
             return;
@@ -733,7 +807,7 @@ impl Notifier {
         let Some(rows) = self.hosts.get(id).and_then(|host| host.rows(cx)) else {
             return false;
         };
-        let visible = visible_leaves(self.shell, id, cx);
+        let visible = visible_leaves(&self.windows, id, cx);
         if !self.banners(cx)
             || policy::muted(rows, run)
             || visible.contains(&run)
@@ -803,10 +877,10 @@ impl Notifier {
     /// Puts the count on the Dock, leaving out what the user has seen and
     /// the servers not connected, and takes back the banners gone stale.
     fn update_badge(&mut self, cx: &mut App) {
-        let shell = self.shell;
+        let windows = &self.windows;
         let count = (self.hosts.iter_mut())
             .map(|(id, host)| {
-                let visible = visible_leaves(shell, id, cx);
+                let visible = visible_leaves(windows, id, cx);
                 host.rows(cx).map_or(0, |rows| {
                     let seen = |leaf| visible.contains(&leaf);
                     (host.seen).count(rows.values(), |id| seen(Selection::Agent(id)))
@@ -826,11 +900,12 @@ impl Notifier {
     /// Takes back the banners whose agent or shell the user looks at in
     /// the active window, or whose agent no longer waits on their cause.
     fn dismiss_stale(&mut self, cx: &mut App) {
-        let (shell, active) = (self.shell, self.window_active(cx));
+        let active = self.window_active(cx);
+        let windows = &self.windows;
         let mut stale = Vec::new();
         for (id, host) in &mut self.hosts {
             let seen = if active {
-                visible_leaves(shell, id, cx)
+                visible_leaves(windows, id, cx)
             } else {
                 Vec::new()
             };
@@ -859,15 +934,19 @@ impl Notifier {
         self.enabled && notify::opted_in(cx)
     }
 
-    /// Whether the window is key, as its own activation events last told
-    /// [`Shell`], so what it shows is what the user looks at. Asking the
+    /// Whether any attached window is key, as its own activation events last
+    /// told [`Shell`], so what it shows is what the user looks at. Asking the
     /// platform for the active window panics on Wayland while a window is
     /// still being created, which is when a shell's first notification
     /// reaches the badge.
     fn window_active(&self, cx: &App) -> bool {
-        self.shell
-            .and_then(|root| root.read(cx).ok())
-            .is_some_and(|root| root.shell().read(cx).window_active())
+        self.windows.iter().any(|entry| {
+            entry
+                .window
+                .read(cx)
+                .ok()
+                .is_some_and(|root| root.shell().read(cx).window_active())
+        })
     }
 
     /// Plays `sound` unless one played within [`policy::SOUND_GAP`].
@@ -951,7 +1030,8 @@ impl Notifier {
             eprintln!("chasm-app: no alert for terminal {terminal}: its project is muted");
             return;
         }
-        let shown = visible_leaves(self.shell, host, cx).contains(&Selection::Terminal(terminal));
+        let shown =
+            visible_leaves(&self.windows, host, cx).contains(&Selection::Terminal(terminal));
         if !(shown && self.window_active(cx))
             && let Some(sound) = self.sounds(cx).and_then(|sounds| sounds.shell.clone())
         {
@@ -1020,7 +1100,7 @@ impl Notifier {
     }
 
     fn post_due(&mut self, id: &HostId, cx: &mut Context<Self>) {
-        let visible = visible_leaves(self.shell, id, cx);
+        let visible = visible_leaves(&self.windows, id, cx);
         let now = cx.background_executor().now();
         let Some(host) = self.hosts.get_mut(id) else {
             return;
@@ -1033,6 +1113,15 @@ impl Notifier {
         let banners = (host.policy).due(now, rows, |id| visible.contains(&Selection::Agent(id)));
         let handle = host.handle.clone();
         let window_active = self.window_active(cx);
+        let scope = self.scope(cx);
+        if !window_active && !self.enabled && self.can_offer(cx) {
+            let now_ms = crate::sidebar::now_ms();
+            for banner in banners.iter().filter(|b| b.in_scope(scope)) {
+                let cause = offer::cause_of(&banner.reason, banner.cause_ms, now_ms);
+                self.offer
+                    .note_away_alert(id.clone(), banner.session, cause);
+            }
+        }
         let sound = self
             .sounds(cx)
             .and_then(|sounds| policy::burst_sound(&banners, sounds, window_active))
@@ -1046,7 +1135,6 @@ impl Notifier {
         }
         // The banner says what the session's peek tells: the start of its
         // reply, or the call an approval waits on.
-        let scope = self.scope(cx);
         let this = cx.entity().downgrade();
         for banner in (banners.into_iter()).filter(|b| !b.visible && b.in_scope(scope)) {
             let what = FetchReq::Peek {
@@ -1092,7 +1180,7 @@ impl Notifier {
         };
         if row.disposition.is_some()
             || row.effective_attention.as_ref().map(|a| &a.cause_id) != Some(&banner.cause_id)
-            || visible_leaves(self.shell, id, cx).contains(&agent)
+            || visible_leaves(&self.windows, id, cx).contains(&agent)
             || policy::muted(rows, agent)
         {
             return;
@@ -1188,7 +1276,7 @@ impl Notifier {
     }
 
     fn forward(&mut self, token: Option<String>, cx: &mut Context<Self>) {
-        if let Some(shell) = self.shell {
+        if let Some(shell) = self.primary_window(cx) {
             Self::raise_window(shell, token, cx);
         } else {
             // The window comes up, attaches and is raised with the token.
@@ -1204,7 +1292,7 @@ impl Notifier {
     /// host's views can show it. A server that hasn't told yet what it runs
     /// shows meanwhile; the click is over once the user leaves it.
     fn route_click(&mut self, cx: &mut Context<Self>) {
-        let (Some(shell), Some(click)) = (self.shell, &self.click) else {
+        let (Some(shell), Some(click)) = (self.primary_window(cx), &self.click) else {
             return;
         };
         if !click.shows_host() && !self.can_route_click(cx) {
@@ -1251,7 +1339,10 @@ impl Notifier {
     /// system's permission request follows; elsewhere the toggle or
     /// command that asked is intent enough.
     fn ask_to_enable(&mut self, cx: &mut Context<Self>) {
-        let Some(shell) = self.shell.filter(|_| cfg!(target_os = "macos")) else {
+        let Some(shell) = self
+            .primary_window(cx)
+            .filter(|_| cfg!(target_os = "macos"))
+        else {
             self.set_enabled(true, cx);
             return;
         };
@@ -1301,6 +1392,10 @@ impl Notifier {
     }
 
     fn set_enabled(&mut self, enabled: bool, cx: &mut Context<Self>) {
+        self.set_enabled_inner(enabled, false, cx);
+    }
+
+    fn set_enabled_inner(&mut self, enabled: bool, from_offer: bool, cx: &mut Context<Self>) {
         if let Err(e) = self.store(enabled) {
             eprintln!(
                 "chasm-app: can't store the banner choice in {}: {e}",
@@ -1309,6 +1404,12 @@ impl Notifier {
             self.say("The banner choice couldn't be saved for next time.", cx);
         }
         self.enabled = enabled;
+        if enabled && !from_offer {
+            self.offer.retire();
+        } else if !enabled {
+            self.offer.set_asking(false);
+        }
+        self.publish_offer(cx);
         self.set_menus(cx);
         if enabled {
             self.opt_ins += 1;
@@ -1328,16 +1429,40 @@ impl Notifier {
                         return;
                     }
                     let said = match result {
-                        Ok(Status::Authorized { alerts: true, .. }) => return,
+                        Ok(Status::Authorized { alerts: true, .. }) => {
+                            if from_offer {
+                                this.offer.retire();
+                                this.publish_offer(cx);
+                                this.toast("Notification banners are on.", cx);
+                            }
+                            return;
+                        }
                         Ok(_) if cfg!(target_os = "linux") => {
+                            if from_offer {
+                                this.offer.retire();
+                                this.publish_offer(cx);
+                            }
                             "Desktop notifications are unavailable."
                         }
-                        Ok(Status::Unavailable) => "Banners need Chasm to run as an app bundle.",
+                        Ok(Status::Unavailable) => {
+                            if from_offer {
+                                this.offer.retire();
+                                this.publish_offer(cx);
+                            }
+                            "Banners need Chasm to run as an app bundle."
+                        }
                         Ok(_) => {
+                            if from_offer {
+                                this.offer.retire();
+                                this.publish_offer(cx);
+                            }
                             this.say_denied(cx);
                             return;
                         }
                         Err(_) => {
+                            if from_offer {
+                                this.offer.set_asking(false);
+                            }
                             // Posting stays off; so do the menu and the
                             // next launch.
                             if let Err(e) = this.store(false) {
@@ -1347,6 +1472,7 @@ impl Notifier {
                                 );
                             }
                             this.enabled = false;
+                            this.publish_offer(cx);
                             this.set_menus(cx);
                             if cfg!(target_os = "linux") {
                                 "Couldn't enable desktop notifications."
@@ -1369,6 +1495,272 @@ impl Notifier {
             }
             eprintln!("chasm-app: banners turned off");
         }
+    }
+
+    /// Whether the system can show banners and banners are currently off.
+    fn can_offer(&self, cx: &App) -> bool {
+        cfg!(unix) && !self.enabled && offer::status_allows_offer(notify::status(cx))
+    }
+
+    /// Publishes the current offer (or `None`) to every chat view.
+    fn publish_offer(&self, cx: &mut App) {
+        let offer = self.offer.visible_offer(self.enabled, notify::status(cx));
+        cx.set_global(BannerOffer {
+            offer,
+            accept: Self::accept_offer,
+            decline: Self::decline_offer,
+            freeze_wait: Self::freeze_offer_wait,
+        });
+    }
+
+    /// Commits a pending away candidate to the first matching chat the user
+    /// opens in an active window.
+    fn check_offer(&mut self, cx: &mut Context<Self>) {
+        if !self.window_active(cx) || !self.can_offer(cx) {
+            return;
+        }
+        let open = open_chats(&self.windows, cx);
+        if open.is_empty() {
+            return;
+        }
+        let valid = |host: &HostId, session: SessionId| {
+            let Some(rows) = self.hosts.get(host).and_then(|h| h.rows(cx)) else {
+                return true;
+            };
+            matches!(
+                rows.get(&Key::Session { id: session }),
+                Some(Row::Session(s))
+                    if s.disposition.is_none()
+                        && !policy::muted(rows, Selection::Agent(session))
+            )
+        };
+        if self.offer.try_commit(&open, valid) {
+            self.publish_offer(cx);
+        }
+    }
+
+    /// Freezes the wait duration of a committed `Waited` offer once the
+    /// index shows its open request is gone.
+    fn settle_waited_offer(&mut self, id: &HostId, cx: &mut Context<Self>) {
+        let (session, since_ms) = match self.offer.state() {
+            offer::OfferState::Offered(c) if &c.host == id => match c.cause {
+                OfferCause::Waited {
+                    since_ms,
+                    waited_ms: None,
+                } => (c.session, since_ms),
+                _ => return,
+            },
+            _ => return,
+        };
+        let Some(rows) = self.hosts.get(id).and_then(|h| h.rows(cx)) else {
+            return;
+        };
+        let Some(Row::Session(s)) = rows.get(&Key::Session { id: session }) else {
+            return;
+        };
+        let still_waiting = s.open_request.is_some()
+            || !s.open_request_ids.is_empty()
+            || s.effective_attention
+                .as_ref()
+                .is_some_and(|a| offer::is_waiting_reason(&a.reason));
+        if !still_waiting {
+            let waited = crate::sidebar::now_ms().saturating_sub(since_ms).max(0) as u64;
+            if self.offer.freeze_wait(id, session, waited) {
+                self.publish_offer(cx);
+            }
+        }
+    }
+
+    fn accept_offer(cx: &mut App) {
+        if let Some(notifier) = Self::try_global(cx) {
+            notifier.update(cx, |this, cx| this.on_accept_offer(cx));
+        }
+    }
+
+    fn decline_offer(cx: &mut App) {
+        if let Some(notifier) = Self::try_global(cx) {
+            notifier.update(cx, |this, cx| this.on_decline_offer(cx));
+        }
+    }
+
+    fn freeze_offer_wait(host: &HostId, session: SessionId, waited_ms: u64, cx: &mut App) {
+        if let Some(notifier) = Self::try_global(cx) {
+            notifier.update(cx, |this, cx| {
+                if this.offer.freeze_wait(host, session, waited_ms) {
+                    this.publish_offer(cx);
+                }
+            });
+        }
+    }
+
+    /// Accepts the banner offer directly, skipping `ask_to_enable`'s dialog.
+    fn on_accept_offer(&mut self, cx: &mut Context<Self>) {
+        if !matches!(self.offer.state(), offer::OfferState::Offered(_)) || self.offer.is_asking() {
+            return;
+        }
+        if notify::status(cx) == Some(Status::NotDetermined) {
+            self.offer.set_asking(true);
+            self.publish_offer(cx);
+        }
+        self.set_enabled_inner(true, true, cx);
+    }
+
+    /// Declines the banner offer permanently and confirms in a toast.
+    fn on_decline_offer(&mut self, cx: &mut Context<Self>) {
+        if self.offer.is_asking() {
+            return;
+        }
+        if self.offer.retire() {
+            self.publish_offer(cx);
+            self.toast("You can turn on notification banners in Settings.", cx);
+        }
+    }
+
+    /// Dev-control interface for demos and tests (`notifications ...`).
+    pub(crate) fn control(args: &[&str], cx: &mut App) -> anyhow::Result<String> {
+        use anyhow::{Context as _, bail};
+        const USAGE: &str = "usage: notifications state | \
+            status unavailable|not-determined|denied|authorized | \
+            hold-auth on|off | answer-auth allow|deny | \
+            offer finished|needed|waited SECS|waited-open SECS|clear|reset";
+
+        let notifier = Self::try_global(cx).context("the app has no notifier")?;
+        match args {
+            ["state"] => {}
+            ["status", which] => {
+                let status = match *which {
+                    "unavailable" => Status::Unavailable,
+                    "not-determined" => Status::NotDetermined,
+                    "denied" => Status::Denied,
+                    "authorized" => Status::Authorized {
+                        alerts: true,
+                        badges: true,
+                    },
+                    _ => bail!(USAGE),
+                };
+                if !notify::set_stand_in_status(cx, status) {
+                    bail!("notifications stand-in is not active");
+                }
+                notifier.update(cx, |this, cx| {
+                    this.check_offer(cx);
+                    this.publish_offer(cx);
+                    cx.notify();
+                });
+            }
+            ["hold-auth", which @ ("on" | "off")] => {
+                if !notify::set_stand_in_hold_auth(cx, *which == "on") {
+                    bail!("notifications stand-in is not active");
+                }
+            }
+            ["answer-auth", which @ ("allow" | "deny")] => {
+                let status = if *which == "allow" {
+                    Status::Authorized {
+                        alerts: true,
+                        badges: true,
+                    }
+                } else {
+                    Status::Denied
+                };
+                if !notify::answer_stand_in_auth(cx, status) {
+                    bail!("no held authorization request to answer");
+                }
+            }
+            ["offer", rest @ ..] => match rest {
+                ["clear"] => {
+                    notifier.update(cx, |this, cx| {
+                        this.offer.retire();
+                        this.publish_offer(cx);
+                    });
+                }
+                ["reset"] => {
+                    notifier.update(cx, |this, cx| {
+                        this.set_enabled(false, cx);
+                        this.offer.reset();
+                        this.publish_offer(cx);
+                    });
+                }
+                ["finished"] | ["needed"] | ["waited", _] | ["waited-open", _] => {
+                    if notify::status(cx) == Some(Status::Unavailable) {
+                        notify::set_stand_in_status(cx, Status::NotDetermined);
+                    }
+                    let cause = match rest {
+                        ["finished"] => OfferCause::Finished,
+                        ["needed"] => OfferCause::NeededYou,
+                        ["waited", secs] => {
+                            let secs: u64 = secs.parse().context("expected seconds")?;
+                            let ms = secs.saturating_mul(1000);
+                            let since_ms = crate::sidebar::now_ms().saturating_sub(ms as i64);
+                            OfferCause::Waited {
+                                since_ms,
+                                waited_ms: Some(ms),
+                            }
+                        }
+                        ["waited-open", secs] => {
+                            let secs: u64 = secs.parse().context("expected seconds")?;
+                            let ms = secs.saturating_mul(1000);
+                            let since_ms = crate::sidebar::now_ms().saturating_sub(ms as i64);
+                            OfferCause::Waited {
+                                since_ms,
+                                waited_ms: None,
+                            }
+                        }
+                        _ => unreachable!(),
+                    };
+                    notifier.update(cx, |this, cx| -> anyhow::Result<()> {
+                        let (host, session) = open_chats_any(&this.windows, cx)
+                            .into_iter()
+                            .next()
+                            .context("no chat open")?;
+                        if this.enabled {
+                            this.set_enabled(false, cx);
+                        }
+                        this.offer.force_offer(host, session, cause);
+                        this.publish_offer(cx);
+                        Ok(())
+                    })?;
+                }
+                _ => bail!(USAGE),
+            },
+            _ => bail!(USAGE),
+        }
+        Ok(notifier.read(cx).describe(cx))
+    }
+
+    fn describe(&self, cx: &App) -> String {
+        let status = match notify::status(cx) {
+            None => "unknown",
+            Some(Status::Unavailable) => "unavailable",
+            Some(Status::NotDetermined) => "not-determined",
+            Some(Status::Denied) => "denied",
+            Some(Status::Authorized { alerts: false, .. }) => "alerts-off",
+            Some(Status::Authorized { alerts: true, .. }) => "authorized",
+        };
+        let offer = match self.offer.state() {
+            offer::OfferState::Idle { candidates } if candidates.is_empty() => "idle".to_owned(),
+            offer::OfferState::Idle { candidates } => {
+                format!("waiting({})", candidates.len())
+            }
+            offer::OfferState::Offered(c) => {
+                let kind = match c.cause {
+                    OfferCause::Finished => "finished",
+                    OfferCause::NeededYou => "needed",
+                    OfferCause::Waited {
+                        waited_ms: None, ..
+                    } => "waited-open",
+                    OfferCause::Waited {
+                        waited_ms: Some(_), ..
+                    } => "waited",
+                };
+                format!("offered:{kind}:{}", c.session)
+            }
+            offer::OfferState::Retired => "retired".to_owned(),
+        };
+        format!(
+            "enabled={} status={status} offer={offer} asking={} stand_in_asking={}",
+            self.enabled,
+            self.offer.is_asking(),
+            notify::stand_in_asking(cx)
+        )
     }
 
     /// Takes up a stored choice at launch. Asking can show the permission
@@ -1407,7 +1799,7 @@ impl Notifier {
     }
 
     fn say(&self, text: &'static str, cx: &mut App) {
-        if let Some(shell) = self.shell {
+        if let Some(shell) = self.primary_window(cx) {
             shell
                 .update(cx, |root, _, cx| {
                     (root.active_shell().clone()).update(cx, |shell, cx| shell.say(text, cx))
@@ -1416,9 +1808,20 @@ impl Notifier {
         }
     }
 
+    fn toast(&self, text: &'static str, cx: &mut App) {
+        if let Some(shell) = self.primary_window(cx) {
+            shell
+                .update(cx, |root, _, cx| {
+                    (root.active_shell().clone())
+                        .update(cx, |shell, cx| shell.toast_banners(text, cx))
+                })
+                .ok();
+        }
+    }
+
     /// Says macOS refuses banners, with a way to System Settings.
     fn say_denied(&self, cx: &mut App) {
-        if let Some(shell) = self.shell {
+        if let Some(shell) = self.primary_window(cx) {
             shell
                 .update(cx, |root, _, cx| {
                     (root.active_shell().clone())
@@ -1436,12 +1839,74 @@ fn workspace_sounds(view: (&View, bool)) -> Option<&NotificationSounds> {
     Some(&view.config.as_ref()?.notification_sounds)
 }
 
-/// The agents and shells of `host` the window shows now.
-fn visible_leaves(shell: Option<WindowHandle<Root>>, host: &HostId, cx: &App) -> Vec<Selection> {
-    (shell.and_then(|root| root.read(cx).ok()))
-        .and_then(|root| root.shell_for(host))
-        .map(|shell| shell.read(cx).visible_leaves())
-        .unwrap_or_default()
+/// The agents and shells of `host` any attached window shows now.
+fn visible_leaves(windows: &[AttachedWindow], host: &HostId, cx: &App) -> Vec<Selection> {
+    let mut leaves = Vec::new();
+    for entry in windows {
+        let Some(root) = entry.window.read(cx).ok() else {
+            continue;
+        };
+        let Some(shell) = root.shell_for(host) else {
+            continue;
+        };
+        for leaf in shell.read(cx).visible_leaves() {
+            if !leaves.contains(&leaf) {
+                leaves.push(leaf);
+            }
+        }
+    }
+    leaves
+}
+
+/// Open agent chats visible in active windows, focused chat first.
+fn open_chats(windows: &[AttachedWindow], cx: &App) -> Vec<(HostId, SessionId)> {
+    let mut out = Vec::new();
+    for entry in windows.iter().rev() {
+        let Some(root) = entry.window.read(cx).ok() else {
+            continue;
+        };
+        let active_shell = root.active_shell().read(cx);
+        if !active_shell.window_active() {
+            continue;
+        }
+        if let Some(session) = active_shell.chat_in_view() {
+            let pair = (root.active_host().clone(), session);
+            if !out.contains(&pair) {
+                out.push(pair);
+            }
+        }
+        for shell in root.shells() {
+            let shell = shell.read(cx);
+            let host = shell.host_id().clone();
+            for leaf in shell.visible_leaves() {
+                if let Selection::Agent(session) = leaf {
+                    let pair = (host.clone(), session);
+                    if !out.contains(&pair) {
+                        out.push(pair);
+                    }
+                }
+            }
+        }
+    }
+    out
+}
+
+/// Open agent chats across all attached windows regardless of active state
+/// (for dev-control demos in hidden windows).
+fn open_chats_any(windows: &[AttachedWindow], cx: &App) -> Vec<(HostId, SessionId)> {
+    let mut out = Vec::new();
+    for entry in windows.iter().rev() {
+        let Some(root) = entry.window.read(cx).ok() else {
+            continue;
+        };
+        if let Some(session) = root.active_shell().read(cx).chat_in_view() {
+            let pair = (root.active_host().clone(), session);
+            if !out.contains(&pair) {
+                out.push(pair);
+            }
+        }
+    }
+    out
 }
 
 /// What a banner calls `host`, and what tells its threads from other hosts'.

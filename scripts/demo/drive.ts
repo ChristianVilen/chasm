@@ -27,6 +27,7 @@ const ARGUMENTS: Record<Driving, [number, number]> = {
   windows: [0, 0],
   update: [1, Infinity],
   relaunch: [1, Infinity],
+  notifications: [1, Infinity],
   refer: [1, Infinity],
   keys: [1, Infinity],
   shot: [1, 1],
@@ -102,6 +103,7 @@ export async function drive(command: Driving, options: Options): Promise<void> {
       return ask(`refer ${args.join(" ")}`);
     case "update":
     case "relaunch":
+    case "notifications":
       return control(`${command} ${args.join(" ")}`);
     case "drag":
     case "release":

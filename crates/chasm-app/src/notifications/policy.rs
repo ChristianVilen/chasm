@@ -49,6 +49,7 @@ pub const SOUND_GAP: Duration = Duration::from_secs(1);
 pub struct Banner {
     pub session: SessionId,
     pub cause_id: String,
+    pub cause_ms: i64,
     pub reason: AttentionReason,
     pub rank: AttentionRank,
     /// The window shows the session's agent.
@@ -197,6 +198,7 @@ impl Policy {
                 Some(Banner {
                     session,
                     cause_id: cause.cause_id.clone(),
+                    cause_ms: cause.cause_ms,
                     reason: cause.reason.clone(),
                     rank: cause.rank,
                     visible: visible(session),
@@ -643,6 +645,7 @@ mod tests {
         Banner {
             session,
             cause_id: session.to_string(),
+            cause_ms: 1,
             reason: AttentionReason::TurnCompleted {},
             rank,
             visible,

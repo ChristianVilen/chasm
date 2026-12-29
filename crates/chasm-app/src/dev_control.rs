@@ -857,6 +857,11 @@ async fn run(line: &str, window: AnyWindowHandle, cx: &mut AsyncApp) -> Result<S
             drawn(window, cx).await?;
             Ok(state)
         }
+        (Some("notifications"), args) => {
+            let state = cx.update(|cx| crate::notifications::Notifier::control(args, cx))?;
+            drawn(window, cx).await?;
+            Ok(state)
+        }
         (Some("mark"), text) if !text.is_empty() => {
             eprintln!("chasm-app: mark {}", text.join(" "));
             Ok(String::new())
@@ -869,7 +874,7 @@ async fn run(line: &str, window: AnyWindowHandle, cx: &mut AsyncApp) -> Result<S
              keys KEY..., badge, move X Y, click X Y [right|double|triple], wait-id ID, click-id ID, \
              scroll X Y DX DY COUNT INTERVAL_MS, type INTERVAL_MS KEY..., \
              moves INTERVAL_MS X Y [X Y]..., paste PATH|text:TEXT, paste-as-text PATH|text:TEXT, drop X Y PATH..., \
-             mark TEXT, update ARGS..., relaunch ARGS..., info"
+             mark TEXT, update ARGS..., relaunch ARGS..., notifications ARGS..., info"
         ),
     }
 }

@@ -152,6 +152,7 @@ impl Fixture {
         let banner = Banner {
             session: id(n),
             cause_id: cause(n),
+            cause_ms: 1,
             rank: reason.rank(),
             reason,
             visible: false,

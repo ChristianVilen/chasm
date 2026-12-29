@@ -100,6 +100,16 @@ pub(super) struct ToastStack {
 }
 
 impl Shell {
+    #[cfg(test)]
+    pub(crate) fn active_toasts(&self) -> Vec<String> {
+        self.toasts
+            .toasts
+            .iter()
+            .filter(|t| t.leaving.is_none())
+            .map(|t| t.text.to_string())
+            .collect()
+    }
+
     /// Says `text` in a toast, with a button doing `action`.
     pub(super) fn toast(
         &mut self,

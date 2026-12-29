@@ -128,7 +128,7 @@ In **Bypass permissions** mode, agents run commands and edit files without askin
 
 ## Notifications
 
-Chasm marks an agent in the sidebar when it finishes a turn or is waiting for your approval or input. To get system notifications too, turn on **Notification banners** in **Settings → Notifications**. You can [show banners only when an agent needs you](/configuration/#notification-banners) or [mute a project](/worktrees/#mute-a-project). A worker that reports to the agent that started it [doesn't notify you when it finishes](/coordinating-agents/#when-youre-notified). An [automation](/automations/#results-and-notifications) notifies you when a run finds something, leaves changes, needs you or fails.
+Chasm marks an agent in the sidebar when it finishes a turn or is waiting for your approval or input. The first time an agent finishes or needs you while another app is in front, Chasm offers to turn on system notification banners in that chat; you can also turn **Notification banners** on or off in **Settings → Notifications**. You can [show banners only when an agent needs you](/configuration/#notification-banners) or [mute a project](/worktrees/#mute-a-project). A worker that reports to the agent that started it [doesn't notify you when it finishes](/coordinating-agents/#when-youre-notified). An [automation](/automations/#results-and-notifications) notifies you when a run finds something, leaves changes, needs you or fails.
 
 ## Scheduling agents
 

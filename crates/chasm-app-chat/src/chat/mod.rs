@@ -25,6 +25,7 @@ pub use away::Departure;
 mod asked;
 mod async_questions;
 pub mod attachments;
+pub mod banner_offer;
 mod blank;
 pub mod browser_note;
 mod commands;
@@ -416,6 +417,9 @@ pub struct ChatView {
     landing: HashMap<chasm_model::ItemId, std::time::Instant>,
     /// When this view was made.
     opened: std::time::Instant,
+    /// When the banner offer card first appeared in this view, for its
+    /// rise-in animation.
+    banner_offer_landed: Cell<Option<Instant>>,
     /// Whether the composer's button slot showed Stop when last drawn, and
     /// since when.
     swapped: std::cell::Cell<Option<(bool, std::time::Instant)>>,
@@ -870,6 +874,8 @@ impl ChatView {
             .detach();
         // The agent pane's width is every chat's.
         cx.observe_global::<PaneWidth>(|_, cx| cx.notify()).detach();
+        cx.observe_global::<banner_offer::BannerOffer>(|_, cx| cx.notify())
+            .detach();
         style::observe_theme_colors(cx).detach();
         let files = crate::files::FileIndex::global(cx);
         cx.observe(&files, |this, _, cx| {
@@ -1088,6 +1094,7 @@ impl ChatView {
             glyphs: HashMap::new(),
             landing: HashMap::new(),
             opened: cx.background_executor().now(),
+            banner_offer_landed: Cell::new(None),
             swapped: std::cell::Cell::new(None),
             markup: Rc::new(style::chat_markup(true, zoom)),
             markup_plain: Rc::new(style::chat_markup(false, zoom)),

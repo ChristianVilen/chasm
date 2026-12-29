@@ -72,6 +72,11 @@ impl Shell {
         self.hint(text, cx);
     }
 
+    /// Says `text` in a toast without an action.
+    pub(crate) fn toast_banners(&mut self, text: &'static str, cx: &mut Context<Self>) {
+        self.toast(text, None, cx);
+    }
+
     /// Says macOS refuses banners, with a button to System Settings.
     pub(crate) fn say_banners_denied(&mut self, cx: &mut Context<Self>) {
         self.toast(

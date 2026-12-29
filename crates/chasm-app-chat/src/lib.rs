@@ -1,7 +1,8 @@
 //! The chat: a session's transcript, its composer and what an agent asks
 //! for, with the pickers and menus it shares with the views around it. It
 //! knows nothing of the shell that holds it. What only the app can do, the
-//! app installs: [`chat::AnswerStore`] and [`chat::device_call::DeviceMoments`].
+//! app installs: [`chat::AnswerStore`], [`chat::banner_offer::BannerOffer`]
+//! and [`chat::device_call::DeviceMoments`].
 
 use chasm_app_base::{
     control, desktop, display_blob, fmt, folder_dialog, icons, image_clipboard, image_stage,

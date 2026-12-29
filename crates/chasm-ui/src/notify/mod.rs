@@ -350,6 +350,127 @@ pub fn badge_label(cx: &App) -> Option<String> {
     cx.global::<Notifications>().native.badge_label()
 }
 
+type AuthDone = Box<dyn FnOnce(Result<bool, String>) + Send>;
+
+/// A stand-in notification backend for dev-controlled demos and tests, so
+/// the real macOS permission dialog or desktop notification service is
+/// never touched.
+struct StandIn {
+    status: std::sync::Mutex<Status>,
+    badge: std::sync::Mutex<Option<String>>,
+    hold_auth: std::sync::Mutex<bool>,
+    pending_auth: std::sync::Mutex<Option<AuthDone>>,
+}
+
+struct GlobalStandIn(Rc<StandIn>);
+
+impl Global for GlobalStandIn {}
+
+impl Native for StandIn {
+    fn supported(&self) -> bool {
+        *self.status.lock().unwrap() != Status::Unavailable
+    }
+
+    fn listen(&self, _: ClickSender) {}
+    fn post(&self, _: &str, _: &Content) {}
+    fn dismiss(&self, _: &str) {}
+
+    fn request_authorization(&self, done: Box<dyn FnOnce(Result<bool, String>) + Send>) {
+        if *self.hold_auth.lock().unwrap() {
+            *self.pending_auth.lock().unwrap() = Some(done);
+            return;
+        }
+        let mut status = self.status.lock().unwrap();
+        let granted = match *status {
+            Status::NotDetermined => {
+                *status = Status::Authorized {
+                    alerts: true,
+                    badges: true,
+                };
+                true
+            }
+            Status::Authorized { alerts, .. } => alerts,
+            Status::Denied | Status::Unavailable => false,
+        };
+        drop(status);
+        done(Ok(granted));
+    }
+
+    fn status(&self, done: Box<dyn FnOnce(Status) + Send>) {
+        let status = *self.status.lock().unwrap();
+        done(status);
+    }
+
+    fn set_badge_label(&self, label: Option<&str>) {
+        *self.badge.lock().unwrap() = label.map(str::to_owned);
+    }
+
+    fn badge_label(&self) -> Option<String> {
+        self.badge.lock().unwrap().clone()
+    }
+}
+
+/// Like [`init`], with an in-memory stand-in starting at `status` that
+/// never prompts the operating system.
+pub fn init_stand_in(cx: &mut App, status: Status) {
+    let stand_in = Rc::new(StandIn {
+        status: std::sync::Mutex::new(status),
+        badge: std::sync::Mutex::new(None),
+        hold_auth: std::sync::Mutex::new(false),
+        pending_auth: std::sync::Mutex::new(None),
+    });
+    cx.set_global(GlobalStandIn(stand_in.clone()));
+    install(stand_in, cx);
+    let state = cx.global_mut::<Notifications>();
+    state.reads += 1;
+    state.status = Some(status);
+}
+
+/// Updates the stand-in's permission status, if [`init_stand_in`] was used.
+pub fn set_stand_in_status(cx: &mut App, status: Status) -> bool {
+    let Some(stand_in) = cx.try_global::<GlobalStandIn>().map(|g| g.0.clone()) else {
+        return false;
+    };
+    *stand_in.status.lock().unwrap() = status;
+    let state = cx.global_mut::<Notifications>();
+    state.reads += 1;
+    state.status = Some(status);
+    true
+}
+
+/// Makes the stand-in hold authorization requests open until
+/// [`answer_stand_in_auth`] resolves them (or resolve them immediately when
+/// `hold` is false).
+pub fn set_stand_in_hold_auth(cx: &App, hold: bool) -> bool {
+    let Some(stand_in) = cx.try_global::<GlobalStandIn>().map(|g| g.0.clone()) else {
+        return false;
+    };
+    *stand_in.hold_auth.lock().unwrap() = hold;
+    true
+}
+
+/// Resolves a held authorization request on the stand-in with `status`.
+pub fn answer_stand_in_auth(cx: &mut App, status: Status) -> bool {
+    let Some(stand_in) = cx.try_global::<GlobalStandIn>().map(|g| g.0.clone()) else {
+        return false;
+    };
+    *stand_in.status.lock().unwrap() = status;
+    let done = stand_in.pending_auth.lock().unwrap().take();
+    if let Some(done) = done {
+        let granted = matches!(status, Status::Authorized { alerts: true, .. });
+        done(Ok(granted));
+        true
+    } else {
+        false
+    }
+}
+
+/// Whether the stand-in currently holds an open authorization request.
+pub fn stand_in_asking(cx: &App) -> bool {
+    cx.try_global::<GlobalStandIn>()
+        .is_some_and(|g| g.0.pending_auth.lock().unwrap().is_some())
+}
+
 /// What a system made by [`init_for_tests`] was given.
 #[cfg(feature = "test-support")]
 #[derive(Default)]

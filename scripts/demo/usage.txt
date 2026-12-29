@@ -25,6 +25,7 @@ Usage:
   scripts/demo-app close|reopen|windows --state DIR
   scripts/demo-app update --state DIR ARG...
   scripts/demo-app relaunch --state DIR state|fake PHASE
+  scripts/demo-app notifications --state DIR ARG...
   scripts/demo-app browser --state DIR URL|picker SESSION [right|down|left|up]
   scripts/demo-app page --state DIR SESSION -- COMMAND [ARG...]
   scripts/demo-app cli --state DIR SESSION|none PATH -- ARG...
@@ -382,6 +383,11 @@ permission:
   relaunch     Read what the app does about an install that replaced it, or
                show it as `updating`, `held`, `failed` or `idle` with
                `relaunch fake PHASE`. Nothing restarts.
+  notifications
+               Read or drive the notification stand-in and banner offer:
+               `state`, `status unavailable|not-determined|denied|authorized`,
+               `hold-auth on|off`, `answer-auth allow|deny`, or
+               `offer finished|needed|waited SECS|waited-open SECS|clear|reset`.
   browser      Ask, as an agent's `chasm browser open` does, to show the
                local page URL beside chat SESSION, split on the given side.
                Use picker instead of URL for the server list in a fresh split.

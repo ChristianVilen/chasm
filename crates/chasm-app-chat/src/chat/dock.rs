@@ -497,7 +497,7 @@ impl ChatView {
         &self,
         unsent: Option<AnyElement>,
         window: &Window,
-        cx: &Context<Self>,
+        cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
         let live = self.live_ref(cx)?;
         let can_act = self.hub.read(cx).state().can_act();
@@ -548,7 +548,10 @@ impl ChatView {
         let goal = self.goal_strip(state, cx);
         let agents = self.subagent_dock(cx);
         let rest = [agents, tasks, goal, strip, prompts];
-        if cards.is_empty() && rest.iter().all(Option::is_none) {
+        let requests_clear = state.open_requests.is_empty() && self.secret.is_none();
+        let offer_blocked = !requests_clear || leaving.is_some();
+        let offer = self.banner_offer_card(offer_blocked, requests_clear, cx);
+        if cards.is_empty() && rest.iter().all(Option::is_none) && offer.is_none() {
             return None;
         }
         Some(
@@ -571,7 +574,8 @@ impl ChatView {
                     // GPUI measures scroll extent from direct children. Give each
                     // card its own row so later requests can scroll into view.
                     .children(cards)
-                    .children(rest.into_iter().flatten().map(|row| dock_row().child(row))),
+                    .children(rest.into_iter().flatten().map(|row| dock_row().child(row)))
+                    .children(offer),
             )
             .tracked_by(&self.approval_keys.scroll)
             .into_any_element(),
@@ -3060,7 +3064,7 @@ fn heading_part(part: Heading, mcp: Option<String>, tone: Rgba) -> AnyElement {
 /// What an approval asks of a tool `approval_text` knows nothing about.
 pub(super) const GENERIC_VERB: &str = "to run?";
 
-fn dock_row() -> Div {
+pub(super) fn dock_row() -> Div {
     div()
         .flex_none()
         .w_full()
