@@ -854,14 +854,19 @@ impl ChatView {
 
     /// The effort the pill shows: the latest choice, even while the agent
     /// still reports the one its running turn began with, else the one
-    /// reported, else the one the agent starts with, when known.
+    /// reported, else the one the agent starts with, when known. One the
+    /// next turn's model doesn't take isn't shown.
     fn effort_in_force(&self, cx: &gpui::App) -> Option<String> {
+        let harness = self.facts.as_ref()?.harness;
+        let model = self.next_model(cx);
+        let takes = |e: &str| !model.is_some_and(|m| m.refuses_effort(harness, e));
         let reported = self.live_ref(cx).and_then(|l| l.state.effort.clone());
         let chosen = (self.facts.as_ref())
             .and_then(|f| f.effort.clone())
             .or_else(|| Hand::shown(self.handed.effort.as_ref(), reported.as_ref()));
         let reported = reported.or_else(|| self.reported.effort());
-        shown(&SettingView::of(reported, chosen), self.default_effort(cx))
+        let view = SettingView::of(reported.filter(|e| takes(e)), chosen.filter(|e| takes(e)));
+        shown(&view, self.default_effort(cx).filter(|e| takes(e)))
     }
 
     pub(super) fn step_effort(&mut self, step: isize, window: &Window, cx: &mut Context<Self>) {

@@ -1310,6 +1310,13 @@ fn give_choices(shared: &Arc<Shared>, session: &str) -> Result<(), String> {
             .is_some_and(|s| s.tier != chasm_model::STANDARD);
     let own = settings_choices(shared, session, run, &live)?;
     let mut db = shared.db();
+    // The settings' model is given where none is chosen.
+    let on = (own.iter().find(|(setting, ..)| *setting == "model"))
+        .map(|(_, model, _)| model.as_str())
+        .or(live.model.as_deref());
+    if drop_refused_effort(&db, session, &live.models, on).map_err(|e| e.to_string())? {
+        given(shared, session);
+    }
     if pending_choices(&db, session, &run_id, &own)?.is_empty()
         && (!paid
             || db
@@ -1384,8 +1391,9 @@ type SettingsChoice = (&'static str, String, String);
 /// The model and effort the harness's settings name, for a run whose agent
 /// doesn't follow them itself ([`HarnessDriver::ignores_settings`]): they
 /// are given to it where the user chose none. Empty until the run lists its
-/// models, and during a turn. The effort is named for its model, as a switch
-/// to another can change it, and only where that model takes it.
+/// models, and during a turn. The effort is named for its model and the
+/// action that chose it, as each switch can change it, and only where that
+/// model takes it.
 ///
 /// [`HarnessDriver::ignores_settings`]: crate::harness::HarnessDriver::ignores_settings
 fn settings_choices(
@@ -1397,16 +1405,17 @@ fn settings_choices(
     if live.ready_session(run).is_none() || !matches!(live.turn, TurnState::Idle {}) {
         return Ok(Vec::new());
     }
-    let (harness, cwd, chosen) = shared
+    let (harness, cwd, chosen, action) = shared
         .db()
         .query_row(
-            "SELECT harness, cwd, model FROM sessions WHERE session_id = ?1",
+            "SELECT harness, cwd, model, model_action FROM sessions WHERE session_id = ?1",
             [session],
             |r| {
                 Ok((
                     crate::harness::column(r, 0)?,
                     r.get::<_, String>(1)?,
                     r.get::<_, Option<String>>(2)?,
+                    r.get::<_, Option<String>>(3)?,
                 ))
             },
         )
@@ -1429,10 +1438,52 @@ fn settings_choices(
     if let (Some(effort), Some(on)) = (&set.effort, on)
         && on.efforts.iter().any(|e| e == effort.value())
     {
-        let named = format!("settings:{}", on.id);
+        let named = match action {
+            Some(action) => format!("settings:{}:{action}", on.id),
+            None => format!("settings:{}", on.id),
+        };
         own.push(("effort", effort.value().to_owned(), named));
     }
     Ok(own)
+}
+
+/// Drops the effort chosen for `session` if the model its next turn runs
+/// on, the one chosen or else `on`, is known by `models` not to take it;
+/// whether it did. An effort chosen before its agent listed its models, or
+/// for another model, would be refused, and isn't the session's.
+pub(crate) fn drop_refused_effort(
+    db: &Connection,
+    session: &str,
+    models: &[chasm_model::ModelOption],
+    on: Option<&str>,
+) -> rusqlite::Result<bool> {
+    let row = db
+        .query_row(
+            "SELECT harness, model, effort FROM sessions \
+             WHERE session_id = ?1 AND effort IS NOT NULL",
+            [session],
+            |r| {
+                Ok((
+                    crate::harness::column(r, 0)?,
+                    r.get::<_, Option<String>>(1)?,
+                    r.get::<_, String>(2)?,
+                ))
+            },
+        )
+        .optional()?;
+    let Some((harness, chosen, effort)) = row else {
+        return Ok(false);
+    };
+    let refused = (chosen.as_deref().or(on))
+        .and_then(|on| chasm_model::ModelOption::find(models, on))
+        .is_some_and(|on| on.refuses_effort(harness, &effort));
+    if refused {
+        db.execute(
+            "UPDATE sessions SET effort = NULL, effort_action = NULL WHERE session_id = ?1",
+            [session],
+        )?;
+    }
+    Ok(refused)
 }
 
 /// The last `/clear` given to `run` of an agent that opens a new session

@@ -383,6 +383,14 @@ impl ModelOption {
         self.speeds.iter().any(|t| t.id == tier)
     }
 
+    /// Whether it is known not to take `effort`. OpenCode lists efforts for
+    /// the selected model only, which it marks as the default: another's
+    /// aren't known.
+    pub fn refuses_effort(&self, harness: crate::Harness, effort: &str) -> bool {
+        let known = harness != crate::Harness::OpenCode || self.default || !self.efforts.is_empty();
+        known && !self.efforts.iter().any(|e| e == effort)
+    }
+
     /// The model `id` is among `models` ([`find`](Self::find)), else the
     /// one the agent marks its default.
     pub fn speed_model<'a>(models: &'a [Self], id: Option<&str>) -> Option<&'a Self> {

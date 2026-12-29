@@ -326,6 +326,11 @@ impl Picking {
         }))
     }
 
+    /// The models known for the session; empty while none are.
+    pub(crate) fn models(&self) -> &[ModelOption] {
+        &self.models
+    }
+
     fn known(&self) -> Known<'_> {
         Known {
             harness: self.harness,

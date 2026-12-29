@@ -456,6 +456,13 @@ pub(super) fn decide(
                     [&id],
                 )?;
             }
+            if changed > 0 {
+                let models = match &kind {
+                    Prep::Pick(Some(picking)) if live.models.is_empty() => picking.models(),
+                    _ => &live.models,
+                };
+                crate::scheduler::drop_refused_effort(tx, &id, models, None)?;
+            }
             if changed > 0 && matches!(harness, Harness::Claude | Harness::Codex) {
                 let choice = speed_selection(tx, &id)?;
                 if let Some(tier) = choice.tier

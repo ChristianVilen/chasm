@@ -679,28 +679,29 @@ impl<D: Dialect> AcpMapper<D> {
     fn config_options(&mut self, options: &Value, out: &mut Vec<CanonicalEvent>) {
         self.learn_model_names(options, &Value::Null);
         let models = self.dialect.config_models(options);
-        let full_list = !models.is_empty();
-        if full_list {
+        if !models.is_empty() {
             self.lists_models = true;
             out.push(CanonicalEvent::Models { models });
         }
         let option = model_option(options);
+        let complete = option.is_some();
         if let Some(model) = option.filter(|o| self.model_option.as_deref() != Some(*o)) {
             self.model_option = Some(model.to_owned());
             self.set_model(model, true, out);
         }
-        self.mode_and_effort(options, full_list, out);
+        self.mode_and_effort(options, complete, out);
     }
 
     /// Reports the `mode` and `thought_level` config options' values
     /// where they changed, the mode in chasm's words
-    /// ([`chasm_model::AgentMode`]).
-    fn mode_and_effort(&mut self, options: &Value, full_list: bool, out: &mut Vec<CanonicalEvent>) {
+    /// ([`chasm_model::AgentMode`]). `complete` options, which name the
+    /// model, lack an effort only if that model takes none.
+    fn mode_and_effort(&mut self, options: &Value, complete: bool, out: &mut Vec<CanonicalEvent>) {
         if let Some(mode) = option_value(options, "mode") {
             self.set_mode(mode, out);
         }
         let effort = option_value(options, self.dialect.effort_id());
-        if (effort.is_some() || full_list) && self.effort.as_deref() != effort {
+        if (effort.is_some() || complete) && self.effort.as_deref() != effort {
             self.effort = effort.map(str::to_owned);
             out.push(CanonicalEvent::Effort {
                 effort: self.effort.clone(),

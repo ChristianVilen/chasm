@@ -1142,6 +1142,15 @@ impl Actor {
                                 let cwd = entry.cwd.clone();
                                 self.catalog(&cwd);
                             }
+                            // The effort it starts with goes with its model.
+                            let entry = &self.sessions[&session];
+                            if entry.chosen.model != current.2.model
+                                && !matches!(entry.facts.status, SessionStatus::New {})
+                            {
+                                let effort = self.start_defaults(session).and_then(|d| d.effort);
+                                let entry = self.sessions.get_mut(&session).expect("tracked");
+                                entry.start_effort = effort;
+                            }
                             self.publish_session(session);
                         }
                         Ok(_) => {}

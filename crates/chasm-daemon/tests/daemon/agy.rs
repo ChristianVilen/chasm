@@ -1071,6 +1071,75 @@ fn a_model_and_effort_chosen_before_the_first_prompt_are_given_in_order() {
     );
 }
 
+/// An effort picked before agy listed its models isn't given to a model
+/// without levels, which agy would refuse, nor kept as the session's; and
+/// the level agy opened the session at is gone with its model.
+#[test]
+fn an_effort_the_chosen_model_does_not_offer_is_dropped() {
+    const PLAIN: &str = "gemini-pro-orchestrator-neon";
+    let mut script = String::new();
+    for line in scripts("choose-model")[0].lines() {
+        let mut step: Value = serde_json::from_str(line).unwrap();
+        // The answer to the level, and its request.
+        if step["msg"]["id"] == 4 {
+            continue;
+        }
+        if let Some(listed) = step["msg"]["result"]["models"]["availableModels"].as_array_mut() {
+            listed.push(serde_json::json!({"modelId": PLAIN, "name": "Orchestrator (Neon)"}));
+        } else {
+            let msg = &mut step["msg"];
+            for at in ["/result/configOptions", "/params/update/configOptions"] {
+                if let Some(options) = msg.pointer_mut(at).and_then(Value::as_array_mut) {
+                    options.retain(|o| o["id"] != "thought_level");
+                    options[0]["currentValue"] = PLAIN.into();
+                }
+            }
+            for at in ["/msg/params/value", "/match/params/value"] {
+                if let Some(value) = step.pointer_mut(at) {
+                    *value = PLAIN.into();
+                }
+            }
+        }
+        script.push_str(&format!("{step}\n"));
+    }
+    let live = Live::agy(&[script]);
+    agy_settings(&live, "Gemini 4 Neon (Low)");
+    let mut app = App::new(&live);
+    let index = app.subscribe(Topic::Index {});
+    let session = new_session(&live, &mut app, false);
+    let id = session.to_string();
+    for action in [
+        Action::SetEffort {
+            session,
+            effort: "high".into(),
+            picked: false,
+        },
+        Action::SetModel {
+            session,
+            model: PLAIN.into(),
+            picked: false,
+        },
+    ] {
+        let set = app.act(action);
+        assert!(matches!(set, ActResult::Done { .. }), "{set:?}");
+    }
+    app.wait("the pick, kept while no list is known", |app| {
+        app.summary(index, session)
+            .is_some_and(|s| s.model.as_deref() == Some(PLAIN) && s.effort.is_some())
+    });
+    send(&mut app, session, "Hi.");
+    wait_turn(&live, &id, RunSeq(1), 1);
+    assert_eq!(
+        options_set(&live, &id, "1"),
+        [("model".to_owned(), PLAIN.to_owned())]
+    );
+    assert_eq!(live.live_state(&id).effort, None);
+    app.wait("no effort", |app| {
+        app.summary(index, session)
+            .is_some_and(|s| s.effort.is_none())
+    });
+}
+
 /// agy's own settings: its terminal UI's last pick.
 fn agy_settings(live: &Live, model: &str) {
     let dir = live.env.home.path().join(".gemini/antigravity-cli");
