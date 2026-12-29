@@ -24,7 +24,7 @@
 mod words;
 
 use std::cell::OnceCell;
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::ops::Range;
 use std::rc::Rc;
 
@@ -43,11 +43,13 @@ use serde_json::Value;
 
 use super::ChatView;
 use super::model::{RowKey, edit_path};
-use super::output::CopyOf;
+use super::output::{CopyOf, Copying};
 use super::rows::{Well, text_control};
 use super::turn_changes::{LazyPatch, Shows};
 use super::ui;
-use crate::file_actions::{FileMenuRequested, FileTarget, copy_path_button, file_button};
+use crate::file_actions::{
+    FileDiff, FileMenuRequested, FileTarget, TurnFileDiff, copy_path_button, file_button,
+};
 use crate::icons::Icon;
 use crate::style;
 use crate::style::Typed as _;
@@ -1128,7 +1130,7 @@ impl ChatView {
     pub(super) fn file_target(
         &self,
         path: &str,
-        diff: Option<String>,
+        diff: Option<FileDiff>,
         cx: &App,
     ) -> Option<FileTarget> {
         let cwd = &self.facts.as_ref()?.cwd;
@@ -1173,56 +1175,195 @@ impl ChatView {
         }))
     }
 
-    /// The card's unified diff, restricted to `only` if given. Without
-    /// a cumulative diff, each edit applies to what the last one left.
-    fn copy_diff(&self, turn: TurnId, members: &[ItemId], only: Option<&str>, cx: &App) -> String {
-        let rows = self.member_rows(members, cx);
-        let git_card = self.turn_card_files(turn, cx);
-        let mut out = String::new();
-        let mut matched_git: HashSet<String> = HashSet::new();
+    /// The files listed by a turn's card, merging tool edits with the turn's
+    /// frozen git snapshot in card order and deduplicating aliases/renames.
+    fn card_entries<'a>(
+        &self,
+        rows: &'a [TimelineRow],
+        git_card: Option<(ActionId, WorktreeRef, Vec<ChangedFile>)>,
+    ) -> Vec<CardEntry<'a>> {
         let cwd = self.facts.as_ref().map(|f| f.cwd.as_str()).unwrap_or("");
-        for (path, edits) in by_file(&rows) {
+        let mut entries: Vec<CardEntry<'_>> = Vec::new();
+        let mut matched_git: HashMap<String, usize> = HashMap::new();
+        for (path, edits) in by_file(rows) {
             let matched = git_card.as_ref().and_then(|(prompt, worktree, files)| {
                 let rel = worktree_rel(&worktree.path, cwd, path)?;
                 let gf = find_git_file(files, &rel)?;
-                Some((*prompt, gf))
+                Some((*prompt, worktree.clone(), gf.clone()))
             });
-            if let Some((_, gf)) = matched {
-                matched_git.insert(gf.path.clone());
-            }
-            if only.is_some_and(|only| only != path) {
-                continue;
-            }
-            if let Some((prompt, gf)) = matched
-                && let Some(FilePatch::Hunks { hunks, .. }) =
-                    self.cached_file_patch(prompt, &gf.path)
+            if let Some((_, _, ref gf)) = matched
+                && let Some(&existing) = matched_git.get(&gf.path)
             {
-                unified_hunks(gf, hunks, &mut out);
+                // Another raw tool path resolved to the same git file (e.g.
+                // `./a.rs` and `/w/a.rs`, or old/new name across a rename).
+                entries[existing].edits.extend(edits);
                 continue;
             }
-            let path = self.relative(path).trim_start_matches('/');
-            for edit in edits {
-                unified_edit(&edit, path, self.harness(), &mut out);
+            if let Some((_, _, ref gf)) = matched {
+                matched_git.insert(gf.path.clone(), entries.len());
             }
+            let display_path = match &matched {
+                Some((_, worktree, gf)) if gf.old_path.is_some() => {
+                    format!("{}/{}", worktree.path.trim_end_matches('/'), gf.path)
+                }
+                _ => path.to_owned(),
+            };
+            entries.push(CardEntry {
+                path: display_path,
+                edits,
+                git: matched,
+            });
         }
         if let Some((prompt, worktree, files)) = git_card {
             let root = worktree.path.trim_end_matches('/');
             for gf in files {
-                if matched_git.contains(&gf.path) {
+                if matched_git.contains_key(&gf.path) {
                     continue;
                 }
-                let abs = format!("{root}/{}", gf.path);
-                if only.is_some_and(|only| only != abs) {
-                    continue;
+                let path = format!("{root}/{}", gf.path);
+                entries.push(CardEntry {
+                    path,
+                    edits: Vec::new(),
+                    git: Some((prompt, worktree.clone(), gf)),
+                });
+            }
+        }
+        entries
+    }
+
+    /// Starts copying the unified diff of every file in `turn`'s card,
+    /// fetching any unloaded git file patches on demand.
+    fn start_copy_diff(&mut self, turn: TurnId, members: &[ItemId], cx: &mut Context<Self>) {
+        let rows = self.member_rows(members, cx);
+        let git_card = self.turn_card_files(turn, cx);
+        let entries = self.card_entries(&rows, git_card);
+        let mut to_fetch = Vec::new();
+        let mut loading = false;
+        for entry in &entries {
+            let Some((prompt, worktree, gf)) = &entry.git else {
+                continue;
+            };
+            match self.file_patch_state(*prompt, &gf.path) {
+                Some(LazyPatch::Ready(FilePatch::Hunks { .. })) => {}
+                Some(LazyPatch::Ready(_)) => {
+                    return self.copy_failed(CopyOf::Diff(turn), cx);
                 }
-                if let Some(FilePatch::Hunks { hunks, .. }) =
-                    self.cached_file_patch(prompt, &gf.path)
-                {
-                    unified_hunks(&gf, hunks, &mut out);
+                Some(LazyPatch::Loading) => {
+                    loading = true;
+                }
+                None | Some(LazyPatch::Failed) => {
+                    to_fetch.push((*prompt, worktree.clone(), gf.clone()));
                 }
             }
         }
-        out
+        for (prompt, worktree, gf) in to_fetch {
+            self.fetch_file_patch(prompt, &worktree, &gf, cx);
+            loading = true;
+        }
+        if loading {
+            self.copy = Some((CopyOf::Diff(turn), Copying::LoadingDiff(members.to_vec())));
+            self.copy_timer = None;
+            cx.notify();
+            return;
+        }
+        match self.assemble_diff(turn, members, cx) {
+            DiffCopy::Ready(diff) => self.copied(CopyOf::Diff(turn), diff, cx),
+            DiffCopy::Unavailable => self.copy_failed(CopyOf::Diff(turn), cx),
+            DiffCopy::Pending => {}
+        }
+    }
+
+    /// Finishes a card's "Copy diff" that was waiting on git file patches.
+    pub(super) fn finish_diff_copy(&mut self, cx: &mut Context<Self>) {
+        let Some((CopyOf::Diff(turn), Copying::LoadingDiff(members))) = &self.copy else {
+            return;
+        };
+        let (turn, members) = (*turn, members.clone());
+        match self.assemble_diff(turn, &members, cx) {
+            DiffCopy::Pending => {}
+            DiffCopy::Ready(diff) => self.copied(CopyOf::Diff(turn), diff, cx),
+            DiffCopy::Unavailable => self.copy_failed(CopyOf::Diff(turn), cx),
+        }
+    }
+
+    /// Assembles the unified diff of every file in `turn`'s card once all of
+    /// its git patches have settled.
+    fn assemble_diff(&self, turn: TurnId, members: &[ItemId], cx: &App) -> DiffCopy {
+        let rows = self.member_rows(members, cx);
+        let git_card = self.turn_card_files(turn, cx);
+        let entries = self.card_entries(&rows, git_card);
+        if entries.is_empty() {
+            return DiffCopy::Unavailable;
+        }
+        let mut out = String::new();
+        let mut pending = false;
+        for entry in &entries {
+            if let Some((prompt, _, gf)) = &entry.git {
+                match self.file_patch_state(*prompt, &gf.path) {
+                    Some(LazyPatch::Ready(FilePatch::Hunks { hunks, .. })) => {
+                        unified_hunks(gf, hunks, &mut out);
+                    }
+                    Some(LazyPatch::Loading) | None => pending = true,
+                    Some(LazyPatch::Ready(_)) | Some(LazyPatch::Failed) => {
+                        return DiffCopy::Unavailable;
+                    }
+                }
+            } else {
+                let path = self.relative(&entry.path).trim_start_matches('/');
+                for edit in &entry.edits {
+                    unified_edit(edit, path, self.harness(), &mut out);
+                }
+            }
+        }
+        if pending {
+            DiffCopy::Pending
+        } else {
+            DiffCopy::Ready(out)
+        }
+    }
+
+    /// The diff offered by a file row's right-click "Copy diff" menu item:
+    /// ready if already available, deferred to a `ChangedFile` fetch if not
+    /// yet loaded, or `None` (disabled, matching the Changes panel) if already
+    /// known to have no text diff.
+    fn file_menu_diff(
+        &self,
+        turn: TurnId,
+        members: &[ItemId],
+        only: &str,
+        cx: &App,
+    ) -> Option<FileDiff> {
+        let rows = self.member_rows(members, cx);
+        let git_card = self.turn_card_files(turn, cx);
+        let entries = self.card_entries(&rows, git_card);
+        let entry = entries.into_iter().find(|e| e.path == only)?;
+        if let Some((prompt, worktree, gf)) = entry.git {
+            match self.file_patch_state(prompt, &gf.path) {
+                Some(LazyPatch::Ready(FilePatch::Hunks { hunks, .. })) => {
+                    let mut out = String::new();
+                    unified_hunks(&gf, hunks, &mut out);
+                    Some(FileDiff::Ready(out))
+                }
+                Some(LazyPatch::Ready(_)) => None,
+                None | Some(LazyPatch::Loading | LazyPatch::Failed) => {
+                    Some(FileDiff::Turn(Box::new(TurnFileDiff {
+                        worktree,
+                        session: self.session,
+                        prompt,
+                        path: gf.path,
+                        old_path: gf.old_path,
+                        status: gf.status,
+                    })))
+                }
+            }
+        } else {
+            let mut out = String::new();
+            let path = self.relative(&entry.path).trim_start_matches('/');
+            for edit in &entry.edits {
+                unified_edit(edit, path, self.harness(), &mut out);
+            }
+            (!out.is_empty()).then_some(FileDiff::Ready(out))
+        }
     }
 
     /// The files a turn edited (`.cf`): how many and the lines changed,
@@ -1245,73 +1386,30 @@ impl ChatView {
 
         let rows = self.member_rows(members, cx);
         let git_card = self.turn_card_files(turn, cx);
-        let cwd = self
-            .facts
-            .as_ref()
-            .map(|f| f.cwd.clone())
-            .unwrap_or_default();
         // The files' diff rows are paragraphs of the row's selection.
         let mut next = 0;
-        let mut card_files: Vec<CardFile<'_>> = Vec::new();
-        let mut matched_git: HashMap<String, usize> = HashMap::new();
-        for (path, edits) in by_file(&rows) {
-            let matched = git_card.as_ref().and_then(|(prompt, worktree, files)| {
-                let rel = worktree_rel(&worktree.path, &cwd, path)?;
-                let gf = find_git_file(files, &rel)?;
-                Some((*prompt, worktree.clone(), gf.clone()))
-            });
-            if let Some((_, _, ref gf)) = matched
-                && let Some(&existing) = matched_git.get(&gf.path)
-            {
-                // Another raw tool path resolved to the same git file (e.g.
-                // `./a.rs` and `/w/a.rs`, or old/new name across a rename).
-                card_files[existing].edits.extend(edits);
-                continue;
-            }
-            let counts = match &matched {
-                Some((_, _, gf)) => {
-                    matched_git.insert(gf.path.clone(), card_files.len());
-                    gf.lines
+        let card_files: Vec<CardFile<'_>> = self
+            .card_entries(&rows, git_card)
+            .into_iter()
+            .map(|entry| {
+                let counts = match &entry.git {
+                    Some((_, _, gf)) => gf
+                        .lines
                         .map(|(a, d)| (a as usize, d as usize))
-                        .unwrap_or_default()
-                }
-                None => edits.iter().fold((0, 0), |(a, d), e| {
-                    let (added, removed) = self.diffs.counts(e).unwrap_or_default();
-                    (a + added, d + removed)
-                }),
-            };
-            let display_path = match &matched {
-                Some((_, worktree, gf)) if gf.old_path.is_some() => {
-                    format!("{}/{}", worktree.path.trim_end_matches('/'), gf.path)
-                }
-                _ => path.to_owned(),
-            };
-            card_files.push(CardFile {
-                path: display_path,
-                edits,
-                git: matched,
-                counts,
-            });
-        }
-        if let Some((prompt, worktree, files)) = git_card {
-            let root = worktree.path.trim_end_matches('/');
-            for gf in files {
-                if matched_git.contains_key(&gf.path) {
-                    continue;
-                }
-                let path = format!("{root}/{}", gf.path);
-                let counts = gf
-                    .lines
-                    .map(|(a, d)| (a as usize, d as usize))
-                    .unwrap_or_default();
-                card_files.push(CardFile {
-                    path,
-                    edits: Vec::new(),
-                    git: Some((prompt, worktree.clone(), gf)),
+                        .unwrap_or_default(),
+                    None => entry.edits.iter().fold((0, 0), |(a, d), e| {
+                        let (added, removed) = self.diffs.counts(e).unwrap_or_default();
+                        (a + added, d + removed)
+                    }),
+                };
+                CardFile {
+                    path: entry.path,
+                    edits: entry.edits,
+                    git: entry.git,
                     counts,
-                });
-            }
-        }
+                }
+            })
+            .collect();
         let total = (card_files.iter()).fold((0, 0), |(a, d), f| (a + f.counts.0, d + f.counts.1));
         let copied = members.to_vec();
         let n = card_files.len();
@@ -1349,8 +1447,7 @@ impl ChatView {
                         "Copy diff",
                         CopyOf::Diff(turn),
                         move |this, cx| {
-                            let diff = this.copy_diff(turn, &copied, None, cx);
-                            this.copied(CopyOf::Diff(turn), diff, cx);
+                            this.start_copy_diff(turn, &copied, cx);
                         },
                         cx,
                     )),
@@ -1420,14 +1517,15 @@ impl ChatView {
             card = card.child(
                 div()
                     .id(("file", i))
+                    .debug_selector(move || format!("card-file-{i}"))
                     .group(group.clone())
                     .child(Hover::probe(group))
                     .on_mouse_down(
                         MouseButton::Right,
                         cx.listener(move |this, event: &MouseDownEvent, _, cx| {
                             cx.stop_propagation();
-                            let diff = this.copy_diff(turn, &menu_members, Some(&menu_path), cx);
-                            if let Some(mut file) = this.file_target(&menu_path, Some(diff), cx) {
+                            let diff = this.file_menu_diff(turn, &menu_members, &menu_path, cx);
+                            if let Some(mut file) = this.file_target(&menu_path, diff, cx) {
                                 file.line = menu_line;
                                 file.turn = menu_turn;
                                 let at = event.position;
@@ -1594,6 +1692,18 @@ impl ChatView {
     }
 }
 
+struct CardEntry<'a> {
+    path: String,
+    edits: Vec<Edit<'a>>,
+    git: Option<(ActionId, WorktreeRef, ChangedFile)>,
+}
+
+enum DiffCopy {
+    Pending,
+    Ready(String),
+    Unavailable,
+}
+
 fn diff_note(text: &str) -> AnyElement {
     div()
         .px(style::space::S10)
@@ -1605,14 +1715,31 @@ fn diff_note(text: &str) -> AnyElement {
 }
 
 fn unified_hunks(file: &ChangedFile, hunks: &[chasm_model::Hunk], out: &mut String) {
-    match file.status {
-        'A' => out.push_str(&format!("--- /dev/null\n+++ b/{}\n", file.path)),
-        'D' => out.push_str(&format!("--- a/{}\n+++ /dev/null\n", file.path)),
+    unified_patch(
+        file.status,
+        &file.path,
+        file.old_path.as_deref(),
+        hunks,
+        out,
+    );
+}
+
+/// Formats git `hunks` for one file as a unified diff.
+pub fn unified_patch(
+    status: char,
+    path: &str,
+    old_path: Option<&str>,
+    hunks: &[chasm_model::Hunk],
+    out: &mut String,
+) {
+    match status {
+        'A' => out.push_str(&format!("--- /dev/null\n+++ b/{path}\n")),
+        'D' => out.push_str(&format!("--- a/{path}\n+++ /dev/null\n")),
         'R' | 'C' => {
-            let old = file.old_path.as_deref().unwrap_or(&file.path);
-            out.push_str(&format!("--- a/{old}\n+++ b/{}\n", file.path));
+            let old = old_path.unwrap_or(path);
+            out.push_str(&format!("--- a/{old}\n+++ b/{path}\n"));
         }
-        _ => out.push_str(&format!("--- a/{}\n+++ b/{}\n", file.path, file.path)),
+        _ => out.push_str(&format!("--- a/{path}\n+++ b/{path}\n")),
     }
     for hunk in hunks {
         let count = |sign| {

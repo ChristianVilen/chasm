@@ -63,9 +63,17 @@ impl ChatView {
         let copying = self.copying(&of);
         let (glyph, label, color) = match copying {
             None => (Some(Icon::Copy), label, style::muted()),
-            Some(Copying::Loading(_)) => (None, "Loading…", style::muted()),
+            Some(Copying::Loading(_)) | Some(Copying::LoadingDiff(_)) => {
+                (None, "Loading…", style::muted())
+            }
             Some(Copying::Copied) => (Some(Icon::Check), "Copied", style::run()),
-            Some(Copying::Failed) => (None, "Couldn't load the output", style::fail()),
+            Some(Copying::Failed) => {
+                let msg = match of {
+                    CopyOf::Diff(_) => "Couldn't copy diff",
+                    _ => "Couldn't load the output",
+                };
+                (None, msg, style::fail())
+            }
         };
         let tip = match of {
             CopyOf::Output(_) => "Copy the whole output",

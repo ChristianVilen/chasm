@@ -769,11 +769,15 @@ impl Shell {
                             }
                         }
                         menu::Pick::CopyDiff(diff) => {
-                            cx.write_clipboard(
-                                gpui::ClipboardKind::Standard,
-                                ClipboardItem::new_string(diff),
-                            );
-                            this.hint("Copied diff", cx);
+                            let host = match &target {
+                                Some(MenuTarget::File(file)) => Some(file.host.clone()),
+                                Some(MenuTarget::Image {
+                                    source: crate::file_actions::ImageSource::Named(file),
+                                    ..
+                                }) => Some(file.host.clone()),
+                                _ => None,
+                            };
+                            this.copy_file_diff(host, diff, cx);
                         }
                         menu::Pick::CopyImage(path) => this.copy_image(path, cx),
                         menu::Pick::Terminal(pick) => {
@@ -1300,6 +1304,134 @@ mod tests {
                     )))
                 });
             }
+        }
+    }
+
+    #[gpui::test]
+    fn copy_file_diff_fetches_turn_patch_on_click_and_hints_when_unavailable(
+        cx: &mut TestAppContext,
+    ) {
+        let (shell, mut cx) = mount(cx);
+        let cx = &mut cx;
+        let hub = cx.update(|_, cx| SyncHub::global(cx));
+        let worktree = WorktreeRef {
+            project: ProjectId("p".into()),
+            path: "/w".into(),
+        };
+        let session: chasm_model::SessionId = "00000000000000000000000002".parse().unwrap();
+        let prompt: chasm_model::ActionId = "00000000000000000000000001".parse().unwrap();
+        let deferred = || {
+            crate::file_actions::FileDiff::Turn(Box::new(crate::file_actions::TurnFileDiff {
+                worktree: worktree.clone(),
+                session,
+                prompt,
+                path: "shell.rs".into(),
+                old_path: None,
+                status: 'M',
+            }))
+        };
+
+        // Hunks: copies formatted unified diff and hints "Copied diff".
+        shell.update(cx, |shell, cx| {
+            shell.copy_file_diff(None, deferred(), cx);
+        });
+        let req = hub.read_with(cx, |hub, _| {
+            hub.asked()
+                .iter()
+                .rev()
+                .find_map(|(id, req)| match req {
+                    chasm_protocol::FetchReq::ChangedFile { path, .. } if path == "shell.rs" => {
+                        Some(*id)
+                    }
+                    _ => None,
+                })
+                .expect("ChangedFile fetched")
+        });
+        hub.update(cx, |hub, cx| {
+            hub.answer(
+                req,
+                Ok(chasm_protocol::FetchBody::ChangedFile {
+                    patch: chasm_protocol::FilePatch::Hunks {
+                        hunks: vec![chasm_model::Hunk {
+                            old_start: 1,
+                            new_start: 1,
+                            lines: vec!["-a".into(), "+b".into()],
+                        }],
+                        within: Vec::new(),
+                        truncated: false,
+                        ends: None,
+                        ids: Default::default(),
+                    },
+                }),
+                cx,
+            );
+        });
+        cx.run_until_parked_with_frame();
+        assert_eq!(
+            cx.read(|cx| cx
+                .read_clipboard(gpui::ClipboardKind::Standard)
+                .and_then(|c| c.text())),
+            Some("--- a/shell.rs\n+++ b/shell.rs\n@@ -1,1 +1,1 @@\n-a\n+b\n".into())
+        );
+        assert_eq!(
+            shell.read_with(cx, |s, _| s.hint.as_ref().map(|(h, _)| h.to_string())),
+            Some("Copied diff".into())
+        );
+
+        // Unavailable patches (binary, too large, gone): leave clipboard intact and hint.
+        for (body, expected_hint) in [
+            (
+                Ok(chasm_protocol::FetchBody::ChangedFile {
+                    patch: chasm_protocol::FilePatch::Binary {},
+                }),
+                "Binary file: no diff to copy",
+            ),
+            (
+                Ok(chasm_protocol::FetchBody::ChangedFile {
+                    patch: chasm_protocol::FilePatch::TooLarge {},
+                }),
+                "Diff too large to copy",
+            ),
+            (
+                Err(chasm_protocol::FetchError::NotFound {}),
+                "Couldn't copy diff",
+            ),
+        ] {
+            cx.update(|_, cx| {
+                cx.write_clipboard(
+                    gpui::ClipboardKind::Standard,
+                    ClipboardItem::new_string("keep".into()),
+                );
+            });
+            let before = hub.read_with(cx, |hub, _| hub.asked().len());
+            shell.update(cx, |shell, cx| {
+                shell.copy_file_diff(None, deferred(), cx);
+            });
+            let req = hub.read_with(cx, |hub, _| {
+                hub.asked()[before..]
+                    .iter()
+                    .find_map(|(id, req)| match req {
+                        chasm_protocol::FetchReq::ChangedFile { path, .. }
+                            if path == "shell.rs" =>
+                        {
+                            Some(*id)
+                        }
+                        _ => None,
+                    })
+                    .expect("ChangedFile fetched")
+            });
+            hub.update(cx, |hub, cx| hub.answer(req, body, cx));
+            cx.run_until_parked_with_frame();
+            assert_eq!(
+                cx.read(|cx| cx
+                    .read_clipboard(gpui::ClipboardKind::Standard)
+                    .and_then(|c| c.text())),
+                Some("keep".into())
+            );
+            assert_eq!(
+                shell.read_with(cx, |s, _| s.hint.as_ref().map(|(h, _)| h.to_string())),
+                Some(expected_hint.into())
+            );
         }
     }
 }

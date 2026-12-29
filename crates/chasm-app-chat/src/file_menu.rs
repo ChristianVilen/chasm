@@ -5,7 +5,7 @@ use chasm_protocol::WorktreeRef;
 use chasm_ui::menu::MenuItem;
 use gpui::{SharedString, prelude::*};
 
-use crate::file_actions::{Discards, FileTarget, ImageSource};
+use crate::file_actions::{Discards, FileDiff, FileTarget, ImageSource};
 
 /// Where a worktree opens outside Chasm.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -19,7 +19,7 @@ pub enum OpenIn {
 pub enum FilePick {
     Copy(String),
     /// Copies a changed file's diff.
-    CopyDiff(String),
+    CopyDiff(FileDiff),
     /// Copies the image file at that path.
     CopyImage(std::path::PathBuf),
     OpenIn(OpenIn),
@@ -109,7 +109,11 @@ pub fn file_menu(file: &FileTarget, editor_blocked: Option<String>) -> Vec<MenuI
     if file.changed {
         items.push(match &file.diff {
             Some(diff) => item("Copy diff", None, FilePick::CopyDiff(diff.clone())),
-            None => disabled("Copy diff", None, FilePick::CopyDiff(String::new())),
+            None => disabled(
+                "Copy diff",
+                None,
+                FilePick::CopyDiff(FileDiff::Ready(String::new())),
+            ),
         });
     }
     items.push(separator());

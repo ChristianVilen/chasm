@@ -427,7 +427,9 @@ impl ChangesView {
         let root = &self.worktree.as_ref()?.path;
         let path = &self.files().get(index)?.path;
         let diff = match self.patches.get(path) {
-            Some(Patch::Ready { prepared, .. }) => Some(prepared.unified(path)),
+            Some(Patch::Ready { prepared, .. }) => {
+                Some(crate::file_actions::FileDiff::Ready(prepared.unified(path)))
+            }
             _ => None,
         };
         let host = self.hub.read(cx).host().clone();

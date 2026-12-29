@@ -271,32 +271,7 @@ impl ChatView {
             .get(&prompt)
             .is_some_and(|a| a.patches.contains_key(&file.path));
         if need_fetch {
-            let answer = self.turn_changes.0.entry(prompt).or_default();
-            answer.patches.insert(file.path.clone(), LazyPatch::Loading);
-            let session = self.session;
-            let path = file.path.clone();
-            let what = FetchReq::ChangedFile {
-                worktree: worktree.clone(),
-                scope: ChangeScope::Turn { session, prompt },
-                path: path.clone(),
-                old_path: file.old_path.clone(),
-                ignore_whitespace: false,
-            };
-            let me = cx.weak_entity();
-            self.hub.update(cx, |hub, _| {
-                hub.fetch_then(what, me, move |chat: &mut Self, _, body, cx| {
-                    let Some(answer) = chat.turn_changes.0.get_mut(&prompt) else {
-                        return;
-                    };
-                    let state = match body {
-                        Ok(FetchBody::ChangedFile { patch }) => LazyPatch::Ready(patch),
-                        _ => LazyPatch::Failed,
-                    };
-                    answer.patches.insert(path, state);
-                    answer.patch_rev = answer.patch_rev.wrapping_add(1);
-                    chat.invalidate(cx);
-                })
-            });
+            self.fetch_file_patch(prompt, worktree, file, cx);
         }
         self.turn_changes
             .0
@@ -305,13 +280,49 @@ impl ChatView {
             .expect("inserted above")
     }
 
-    /// Returns an already-loaded patch for `path` in `prompt`, without
+    /// Starts a `FetchReq::ChangedFile` for `file` in `prompt`, replacing any
+    /// previous failed state, and settles any pending card diff copy once it
+    /// arrives.
+    pub(super) fn fetch_file_patch(
+        &mut self,
+        prompt: ActionId,
+        worktree: &WorktreeRef,
+        file: &ChangedFile,
+        cx: &mut Context<Self>,
+    ) {
+        let answer = self.turn_changes.0.entry(prompt).or_default();
+        answer.patches.insert(file.path.clone(), LazyPatch::Loading);
+        let session = self.session;
+        let path = file.path.clone();
+        let what = FetchReq::ChangedFile {
+            worktree: worktree.clone(),
+            scope: ChangeScope::Turn { session, prompt },
+            path: path.clone(),
+            old_path: file.old_path.clone(),
+            ignore_whitespace: false,
+        };
+        let me = cx.weak_entity();
+        self.hub.update(cx, |hub, _| {
+            hub.fetch_then(what, me, move |chat: &mut Self, _, body, cx| {
+                let Some(answer) = chat.turn_changes.0.get_mut(&prompt) else {
+                    return;
+                };
+                let state = match body {
+                    Ok(FetchBody::ChangedFile { patch }) => LazyPatch::Ready(patch),
+                    _ => LazyPatch::Failed,
+                };
+                answer.patches.insert(path, state);
+                answer.patch_rev = answer.patch_rev.wrapping_add(1);
+                chat.finish_diff_copy(cx);
+                chat.invalidate(cx);
+            })
+        });
+    }
+
+    /// Returns the current lazy patch state for `path` in `prompt`, without
     /// triggering a fetch.
-    pub(super) fn cached_file_patch(&self, prompt: ActionId, path: &str) -> Option<&FilePatch> {
-        match self.turn_changes.0.get(&prompt)?.patches.get(path)? {
-            LazyPatch::Ready(patch) => Some(patch),
-            _ => None,
-        }
+    pub(super) fn file_patch_state(&self, prompt: ActionId, path: &str) -> Option<&LazyPatch> {
+        self.turn_changes.0.get(&prompt)?.patches.get(path)
     }
 
     /// The changes of `turn`, if the panel can show them as far as known,
@@ -387,6 +398,7 @@ impl ChatView {
                         return;
                     }
                 }
+                chat.finish_diff_copy(cx);
                 chat.invalidate(cx);
             })
         });

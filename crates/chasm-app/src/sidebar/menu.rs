@@ -208,7 +208,7 @@ pub enum Pick {
     /// Sends the comment in the changes panel by itself.
     SendOnly(crate::changes::OnlyThis),
     /// Puts a diff on the clipboard.
-    CopyDiff(String),
+    CopyDiff(crate::file_actions::FileDiff),
     OpenDiff,
     /// Puts a commit's message on the clipboard.
     CopyMessage(String),

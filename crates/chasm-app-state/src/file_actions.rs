@@ -28,6 +28,27 @@ pub struct Discards {
     pub blocked: Option<String>,
 }
 
+/// A turn snapshot file whose patch is fetched on demand when "Copy diff" is
+/// clicked.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub struct TurnFileDiff {
+    pub worktree: WorktreeRef,
+    pub session: chasm_model::SessionId,
+    pub prompt: chasm_model::ActionId,
+    pub path: String,
+    pub old_path: Option<String>,
+    pub status: char,
+}
+
+/// How a changed file's diff is obtained when "Copy diff" is picked.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub enum FileDiff {
+    /// Already formatted as a unified diff.
+    Ready(String),
+    /// Loaded on demand from a turn's git snapshot when "Copy diff" is clicked.
+    Turn(Box<TurnFileDiff>),
+}
+
 /// A changed or linked file, as its menu acts on it.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct FileTarget {
@@ -38,8 +59,8 @@ pub struct FileTarget {
     /// Relative to `root`, `/`-separated, as git and agents name it; the
     /// whole path for a file outside the worktree.
     pub path: String,
-    /// Its changes as a unified diff, when they are at hand.
-    pub diff: Option<String>,
+    /// Its changes as a unified diff, or how to load them when picked.
+    pub diff: Option<FileDiff>,
     /// It is a changed file, whose menu offers its diff.
     pub changed: bool,
     /// The latest turn with a verified change to this linked path.
@@ -59,13 +80,13 @@ impl FileTarget {
     /// The local file at `path`, absolute or relative to `cwd`, in the worktree
     /// at `root`.
     #[cfg(any(test, feature = "test-support"))]
-    pub fn at(root: &str, cwd: &str, path: &str, diff: Option<String>) -> Self {
+    pub fn at(root: &str, cwd: &str, path: &str, diff: Option<FileDiff>) -> Self {
         Self::at_on(HostId::Local, root, cwd, path, diff)
     }
 
     /// The file at `path`, absolute or relative to `cwd`, in the worktree
     /// at `root` on `host`. Only local hosts check whether the path exists.
-    pub fn at_on(host: HostId, root: &str, cwd: &str, path: &str, diff: Option<String>) -> Self {
+    pub fn at_on(host: HostId, root: &str, cwd: &str, path: &str, diff: Option<FileDiff>) -> Self {
         let root = root.trim_end_matches('/');
         let absolute = match path.starts_with('/') {
             true => path.to_owned(),

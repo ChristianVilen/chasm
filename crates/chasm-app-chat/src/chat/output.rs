@@ -216,6 +216,8 @@ pub(super) enum CopyOf {
 pub(super) enum Copying {
     /// The whole output, at this `full`, is being read to be copied.
     Loading(SpoolPos),
+    /// A turn's file patches are being fetched to copy its files card's diff.
+    LoadingDiff(Vec<ItemId>),
     Copied,
     Failed,
 }

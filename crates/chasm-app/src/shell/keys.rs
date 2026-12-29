@@ -2468,6 +2468,86 @@ impl Shell {
         });
     }
 
+    /// Puts a changed file's unified diff on the clipboard, fetching it from
+    /// its turn snapshot on demand when not yet loaded.
+    pub(super) fn copy_file_diff(
+        &mut self,
+        host: Option<crate::hosts::HostId>,
+        diff: crate::file_actions::FileDiff,
+        cx: &mut Context<Self>,
+    ) {
+        match diff {
+            crate::file_actions::FileDiff::Ready(diff) => {
+                cx.write_clipboard(
+                    gpui::ClipboardKind::Standard,
+                    gpui::ClipboardItem::new_string(diff),
+                );
+                self.hint("Copied diff", cx);
+            }
+            crate::file_actions::FileDiff::Turn(turn) => {
+                let crate::file_actions::TurnFileDiff {
+                    worktree,
+                    session,
+                    prompt,
+                    path,
+                    old_path,
+                    status,
+                } = *turn;
+                let what = chasm_protocol::FetchReq::ChangedFile {
+                    worktree,
+                    scope: chasm_protocol::ChangeScope::Turn { session, prompt },
+                    path: path.clone(),
+                    old_path: old_path.clone(),
+                    ignore_whitespace: false,
+                };
+                let hub = host
+                    .as_ref()
+                    .and_then(|h| self.hub_of(h, cx))
+                    .unwrap_or_else(|| self.hub.clone());
+                let me = cx.weak_entity();
+                hub.update(cx, |hub, _| {
+                    hub.fetch_then(what, me, move |shell, _, body, cx| match body {
+                        Ok(chasm_protocol::FetchBody::ChangedFile {
+                            patch: chasm_protocol::FilePatch::Hunks { hunks, .. },
+                        }) => {
+                            let mut out = String::new();
+                            chasm_app_chat::chat::diff::unified_patch(
+                                status,
+                                &path,
+                                old_path.as_deref(),
+                                &hunks,
+                                &mut out,
+                            );
+                            cx.write_clipboard(
+                                gpui::ClipboardKind::Standard,
+                                gpui::ClipboardItem::new_string(out),
+                            );
+                            shell.hint("Copied diff", cx);
+                        }
+                        Ok(chasm_protocol::FetchBody::ChangedFile {
+                            patch: chasm_protocol::FilePatch::Binary {},
+                        }) => {
+                            shell.hint("Binary file: no diff to copy", cx);
+                        }
+                        Ok(chasm_protocol::FetchBody::ChangedFile {
+                            patch: chasm_protocol::FilePatch::TooLarge {},
+                        }) => {
+                            shell.hint("Diff too large to copy", cx);
+                        }
+                        Ok(chasm_protocol::FetchBody::ChangedFile {
+                            patch: chasm_protocol::FilePatch::Unchanged {},
+                        }) => {
+                            shell.hint("No content changes to copy", cx);
+                        }
+                        _ => {
+                            shell.hint("Couldn't copy diff", cx);
+                        }
+                    })
+                });
+            }
+        }
+    }
+
     /// Puts the pixels of the image file at `path` on the clipboard and
     /// says so, or why not.
     pub(super) fn copy_image(&mut self, path: std::path::PathBuf, cx: &mut Context<Self>) {
