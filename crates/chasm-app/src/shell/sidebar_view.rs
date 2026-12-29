@@ -1490,7 +1490,6 @@ impl Render for SidebarView {
             inputs.width,
             inputs.order.sort,
             rest,
-            cx,
         )
         // The rest of a double click on a button that takes its row away
         // would land on whatever moved under the pointer.

@@ -897,6 +897,13 @@ pub mod motion {
     /// A sidebar row's tint, in the colour of the status a working agent
     /// just reached, decaying to nothing (`beat .6s ease-out`).
     pub const TINT: Duration = Duration::from_millis(600);
+    /// A count beside the sidebar's search field springing open as it comes,
+    /// its number rolling into the next, the glow of one that rose, and
+    /// folding away as it goes.
+    pub const COUNT: Duration = Duration::from_millis(460);
+    pub const COUNT_ROLL: Duration = Duration::from_millis(260);
+    pub const COUNT_GLOW: Duration = Duration::from_millis(900);
+    pub const COUNT_LEAVE: Duration = Duration::from_millis(220);
     /// A prompt the user just sent rising into the transcript
     /// (`arrive 150ms ease-out`), and how far it rises, in points.
     pub const LAND: Duration = Duration::from_millis(150);

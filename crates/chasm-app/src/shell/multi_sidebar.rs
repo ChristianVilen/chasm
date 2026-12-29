@@ -1065,7 +1065,6 @@ impl Render for MultiSidebar {
             width,
             sort,
             top_info.6,
-            cx,
         )
         .child(
             chasm_ui::scroll_edges::scroll_edges("multi-sidebar-view-edges", &self.list)

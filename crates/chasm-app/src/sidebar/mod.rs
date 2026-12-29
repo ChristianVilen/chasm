@@ -24,6 +24,7 @@ pub mod peek;
 pub mod pr_card;
 pub mod project_icon;
 pub(crate) mod sample;
+mod search_row;
 pub mod snooze_time;
 pub(crate) mod stats;
 pub(crate) mod upstream;
@@ -1256,7 +1257,6 @@ pub fn render_multi(
     width: f32,
     sort: SidebarSort,
     rest: Rest,
-    cx: &gpui::App,
 ) -> Stateful<Div> {
     div()
         .id("sidebar")
@@ -1269,7 +1269,13 @@ pub fn render_multi(
         .border_r_1()
         .border_color(style::border())
         .child(top_row(top, focused, rest, &on_event))
-        .child(search_row(attention, width, &on_event, cx))
+        .child(search_row::SearchRow::new(
+            attention,
+            width,
+            top.profile,
+            rest,
+            &on_event,
+        ))
         .child(list)
         .children(undo)
         .child(footer(archived, sort, rest, &on_event))
@@ -1288,7 +1294,6 @@ pub fn render(
     width: f32,
     sort: SidebarSort,
     rest: Rest,
-    cx: &gpui::App,
 ) -> Stateful<Div> {
     render_multi(
         &focus.attention,
@@ -1301,146 +1306,7 @@ pub fn render(
         width,
         sort,
         rest,
-        cx,
     )
-}
-
-/// The search field and, beside it, the attention counts. The counts take
-/// their room from the field's width, so the list under the row stays in
-/// place as they come, change and go.
-fn search_row(attention: &focus::Summary, width: f32, on_event: &OnEvent, cx: &gpui::App) -> Div {
-    const MARGIN: f32 = 8.;
-    const GAP: f32 = 6.;
-    let counts = [
-        (AttentionRank::NeedsYou, attention.needs_you),
-        (AttentionRank::FinishedUnread, attention.unread),
-    ];
-    let shown = || counts.into_iter().filter(|(_, n)| *n > 0);
-    let taken: f32 = shown().map(|(_, n)| GAP + count_width(n)).sum();
-    // The key goes to the first that shows, as next-attention does.
-    let first = shown().next().map(|(rank, _)| rank);
-    div()
-        .flex_none()
-        .mt(style::r(10.))
-        .mx(style::r(MARGIN))
-        .mb(style::r(8.))
-        .h(style::r(SEARCH_ROW))
-        .flex()
-        .items_center()
-        .gap(style::r(GAP))
-        .child(search_field(width - 2. * MARGIN - taken, on_event, cx))
-        .children(shown().map(|(rank, n)| attention_count(rank, n, first == Some(rank), on_event)))
-}
-
-/// The height of the search field and of the counts beside it.
-const SEARCH_ROW: f32 = 30.;
-
-/// What looks like a search field: it opens the search of past sessions,
-/// as ⌘K does, which is where the typing goes. In `room` design px too
-/// narrow for all of it, it leaves out the key, then shortens its words.
-fn search_field(room: f32, on_event: &OnEvent, cx: &gpui::App) -> Stateful<Div> {
-    // About what its borders, sides, glyph, gap and words take.
-    const WORDS: f32 = 140.;
-    // The gap before the key, its cap and about what its characters take.
-    let key = crate::keymap::shortcut(Cmd::Search, cx)
-        .filter(|key| room >= WORDS + 8. + 15. + 5. * key.chars().count() as f32);
-    let on_search = on_event.clone();
-    div()
-        .id("sidebar-search")
-        .group("sidebar-search")
-        .flex_1()
-        .min_w_0()
-        .h_full()
-        .pl(style::r(9.))
-        .pr(style::r(6.))
-        .flex()
-        .items_center()
-        .gap(style::r(8.))
-        .rounded(style::radius::R7)
-        .border_1()
-        .border_color(style::border())
-        .bg(style::bg())
-        .ty(style::ty::UI)
-        .text_color(style::faint())
-        .cursor_text()
-        .hover(|s| s.border_color(style::edge()))
-        .on_click(move |_: &ClickEvent, window, cx| on_search(SidebarEvent::Search, window, cx))
-        .child(icon(Icon::Search, style::icon::I13).text_color(style::faint()))
-        .child(div().flex_1().min_w_0().truncate().child(if room >= WORDS {
-            "Search sessions"
-        } else {
-            "Search"
-        }))
-        .children(key.map(|key| crate::chat::ui::kbd(key, crate::chat::ui::Cap::Outline)))
-}
-
-/// About how wide an [`attention_count`] of `n` is, in design px.
-fn count_width(n: usize) -> f32 {
-    // Its borders, sides, glyph and gap, then its digits.
-    2. + 14. + 12. + 5. + 7.5 * n.to_string().len() as f32
-}
-
-/// How many of the profile's agents need the user, or finished a turn the
-/// user hasn't read: a button to the next such agent. With `key`, its
-/// tooltip shows next-attention's.
-fn attention_count(rank: AttentionRank, n: usize, key: bool, on_event: &OnEvent) -> Stateful<Div> {
-    let needs = rank == AttentionRank::NeedsYou;
-    let (id, glyph, tone, tip) = if needs {
-        let agents = if n == 1 { "agent is" } else { "agents are" };
-        (
-            "attention-needs-you",
-            Icon::StatusApproval,
-            style::wait(),
-            format!("{n} {agents} waiting on an approval, an answer or a failure"),
-        )
-    } else {
-        let agents = if n == 1 { "agent" } else { "agents" };
-        (
-            "attention-done",
-            Icon::StatusDone,
-            style::done(),
-            format!("{n} {agents} finished a turn you haven't read"),
-        )
-    };
-    let tip = format!("{tip}. Click for the next one");
-    let on_click = on_event.clone();
-    div()
-        .id(id)
-        .children(crate::dev_control::maybe_target(|| id))
-        .relative()
-        .flex_none()
-        .h_full()
-        .px(style::r(7.))
-        .flex()
-        .items_center()
-        .gap(style::r(5.))
-        .rounded(style::radius::R7)
-        .border_1()
-        .ty(style::ty::LABEL)
-        .font_weight(FontWeight::SEMIBOLD)
-        .cursor_pointer()
-        .map(|d| match needs {
-            true => d
-                .border_color(style::alpha(style::wait(), 0.3))
-                .bg(style::alpha(style::wait(), 0.14))
-                .text_color(style::wait())
-                .hover(|s| s.bg(style::alpha(style::wait(), 0.24)))
-                .active(|s| s.bg(style::alpha(style::wait(), 0.3))),
-            false => d
-                .border_color(style::border())
-                .text_color(style::text())
-                .hover(|s| s.bg(style::hover()))
-                .active(|s| s.bg(style::press())),
-        })
-        .tooltip_beside(move |_, cx| match key {
-            true => crate::tooltip::command(tip.clone(), Cmd::NextAttention, cx),
-            false => crate::tooltip::text(tip.clone(), cx),
-        })
-        .on_click(move |_: &ClickEvent, window, cx| {
-            on_click(SidebarEvent::NextAttention(rank), window, cx)
-        })
-        .child(icon(glyph, style::icon::I12).text_color(tone))
-        .child(SharedString::from(n.to_string()))
 }
 
 /// The sidebar's foot: History, which browses past sessions,
