@@ -1,7 +1,8 @@
 # Checks behind scripts/script-test are skipped by the merge gate when the
-# branch changes nothing outside crates/ and docs/. Those behind
-# scripts/other-platform are skipped by it for a merge into another branch
-# than main.
+# branch changes nothing outside crates/ and docs/. Checks behind
+# scripts/manifest-check are skipped when no manifest, script, LICENSE or
+# binary entry point changes. Those behind scripts/other-platform are skipped
+# by it for a merge into another branch than main.
 
 [[check]]
 name = "format-check"
@@ -10,16 +11,16 @@ command = ["cargo", "fmt", "--all", "--", "--check"]
 
 [[check]]
 name = "no-gpui"
-command = ["scripts/check-no-gpui"]
+command = ["scripts/manifest-check", "scripts/check-no-gpui"]
 
 # Selections of packages share their dependencies' builds.
 [[check]]
 name = "shared-features"
-command = ["scripts/check-features", "--locked"]
+command = ["scripts/manifest-check", "scripts/check-features", "--locked"]
 
 [[check]]
 name = "bundle-files"
-command = ["scripts/check-bundle", "--locked"]
+command = ["scripts/manifest-check", "scripts/check-bundle", "--locked"]
 
 [[check]]
 name = "fixed-copy"
@@ -147,8 +148,14 @@ name = "test-all"
 mode = "nextest"
 command = ["scripts/nextest", "--target-dir", "target/test", "--lib", "--bins", "--tests", "--locked", "--no-fail-fast", "--status-level", "fail"]
 
+# Tests only the GPUI packages this checkout changes; see scripts/test-changed.
 [[check]]
 name = "test-app"
+mode = "nextest"
+command = ["scripts/test-changed", "--app"]
+
+[[check]]
+name = "test-app-all"
 mode = "nextest"
 command = ["scripts/with-gpui-packages", "scripts/nextest", "--target-dir", "target/test-app", "--lib", "--bins", "--tests", "--locked", "--no-fail-fast", "--status-level", "fail"]
 
@@ -242,29 +249,30 @@ checks = ["format-check", "readonly"]
 
 [[group]]
 name = "app"
-checks = ["clippy-app", "clippy-app-plain", "test-app"]
+checks = ["clippy-app", "clippy-app-plain", "test-app-all"]
 
 # The Linux app route also lints the AppKit code.
 [[group]]
 name = "remote-app"
-checks = ["clippy-app", "clippy-app-plain", "clippy-darwin-app", "test-app"]
+checks = ["clippy-app", "clippy-app-plain", "clippy-darwin-app", "test-app-all"]
 
-# scripts/merge-gate's groups. `gate` is `check` and `app` at once, so one
-# half's tests run while the other half builds. `gate-app` is for a branch
-# that changes only GPUI crates: no default member can depend on one (the
-# `no-gpui` check), so linting the default members again finds nothing.
+# scripts/merge-gate's groups. `gate` is `check` and the app's lints and
+# changed-crate tests at once, so one half's tests run while the other half
+# builds. `gate-app` is for a branch that changes only GPUI crates: no default
+# member can depend on one (the `no-gpui` check), so linting the default
+# members again finds nothing.
 [[group]]
 name = "gate"
-checks = ["check", "app"]
+checks = ["check", "clippy-app", "clippy-app-plain", "test-app"]
 
 [[group]]
 name = "gate-app"
-checks = ["readonly", "app"]
+checks = ["readonly", "clippy-app", "clippy-app-plain", "test-app"]
 
 [[group]]
 name = "remote-gate"
-checks = ["remote-check", "remote-app"]
+checks = ["remote-check", "clippy-app", "clippy-app-plain", "clippy-darwin-app", "test-app"]
 
 [[group]]
 name = "remote-gate-app"
-checks = ["readonly", "shellcheck", "check-windows", "windows-cc", "remote-app"]
+checks = ["readonly", "shellcheck", "check-windows", "windows-cc", "clippy-app", "clippy-app-plain", "clippy-darwin-app", "test-app"]

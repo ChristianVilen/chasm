@@ -86,6 +86,13 @@ def test_fixture_selection() -> None:
         "-E", "test(repos::tests)", "--", "--ignored",
     ]
 
+    # with_shared_features selects the matching check-features crate.
+    assert nextest.with_shared_features(["-p", "chasm-daemon"]) == ["-p", "chasm-check-features", "-p", "chasm-daemon"]
+    assert nextest.with_shared_features(["-p", "chasm-app-chat"]) == ["-p", "chasm-app-check-features", "-p", "chasm-app-chat"]
+    assert nextest.with_shared_features(["-p", "chasm-app-check-features", "-p", "chasm-app-chat"]) == [
+        "-p", "chasm-app-check-features", "-p", "chasm-app-chat",
+    ]
+
     # possible_fixtures skips `--lib`-only runs and crates without fixture rules.
     assert not nextest.possible_fixtures(["-p", "chasm-daemon", "--lib"])
     assert not nextest.possible_fixtures(["-p", "chasm-core"])

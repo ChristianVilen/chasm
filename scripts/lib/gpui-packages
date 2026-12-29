@@ -2,6 +2,7 @@ chasm-app
 chasm-app-base
 chasm-app-changes
 chasm-app-chat
+chasm-app-check-features
 chasm-app-state
 chasm-editor
 chasm-markup-view

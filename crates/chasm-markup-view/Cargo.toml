@@ -11,4 +11,5 @@ gpui.workspace = true
 markup = { package = "chasm-markup", path = "../chasm-markup" }
 
 [dev-dependencies]
+chasm-ui = { path = "../chasm-ui", features = ["test-support"] }
 gpui = { workspace = true, features = ["test-support"] }

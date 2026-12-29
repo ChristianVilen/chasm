@@ -111,16 +111,6 @@ gpui = { workspace = true, features = ["test-support"] }
 gpui_platform = { workspace = true, features = ["headless-renderer"] }
 objc2-metal = { version = "0.3.2", default-features = false, features = ["std", "MTLDevice"] }
 
-# No code uses these. They ask for the features that the other GPUI crates'
-# dependencies do, so that testing this crate alone and testing all of them
-# (scripts/lib/gpui-packages) share builds. Only Linux runs the checks.
-[target.'cfg(target_os = "linux")'.dev-dependencies]
-block-buffer = { version = "0.12", features = ["zeroize"] }
-cipher = { version = "0.5", features = ["block-buffer", "block-padding", "stream-wrapper", "zeroize"] }
-pbkdf2 = { version = "0.13", features = ["hmac"] }
-regex = "1"
-rustix = { workspace = true, features = ["pty", "stdio", "termios"] }
-
 # chasm-build embeds the Windows icon and gives the Linux page helper the
 # build ID the other binaries report.
 [build-dependencies]
@@ -132,8 +122,8 @@ chasm-build = { path = "../chasm-build", features = ["windows-icon"] }
 sha2.workspace = true
 
 [package.metadata.cargo-machete]
-# build.rs compiles the native page code with cc. The others only share builds.
-ignored = ["cc", "block-buffer", "cipher", "pbkdf2", "regex"]
+# build.rs compiles the native page code with cc.
+ignored = ["cc"]
 
 [target.'cfg(unix)'.dependencies]
 libc.workspace = true

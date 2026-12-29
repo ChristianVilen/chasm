@@ -199,6 +199,11 @@ unset CHASM_SCRIPTS_UNCHANGED
 if ! grep -qvE '^(crates|docs)/' < <(printf '%s\n' "${changed[@]}"); then
   export CHASM_SCRIPTS_UNCHANGED=1
 fi
+unset CHASM_MANIFESTS_UNCHANGED
+if [[ -n ${CHASM_SCRIPTS_UNCHANGED-} ]] &&
+  ! grep -qE '(^|/)Cargo\.(toml|lock)$|^crates/[^/]+/src/(main\.rs|bin/)' < <(printf '%s\n' "${changed[@]}"); then
+  export CHASM_MANIFESTS_UNCHANGED=1
+fi
 unset CHASM_LINUX_ONLY
 if [[ $target != main ]]; then
   say "leaving the checks for macOS and Windows to the merge into main"

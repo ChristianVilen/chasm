@@ -87,6 +87,8 @@ expect "$repo"$'\nlocal\nauto\n\n\ncaller value\nrun\ncheck' \
   env RROUTE=auto RROUTE_HOST='' CHASM_BLESS='' CHASM_CHANGED_PACKAGES='' "${route[@]}" check
 expect "$repo"$'\nlocal\nunset\nunset\nchasm-protocol\nchasm-worktree\ncaller value\nrun\ncheck' \
   env CHASM_CHANGED_PACKAGES=$'chasm-protocol\nchasm-worktree\n' "${route[@]}" check
+expect "$repo"$'\nlocal\nunset\nunset\nchasm-app-chat\ncaller value\nrun\ngate-app' \
+  env CHASM_CHANGED_PACKAGES=$'chasm-app-chat\n' "${route[@]}" gate-app
 expect "$repo"$'\nlocal\nunset\nunset\nunset\ncaller value\nrun\ncheck-all' "${route[@]}" check-all
 expect "$repo"$'\nlocal\nunset\nunset\nunset\ncaller value\nrun\napp' "${route[@]}" app
 expect "$repo"$'\nlocal\nunset\ncaller value\npkg one\npkg-two' "${route[@]}" check-pkg -- 'pkg one' pkg-two
@@ -105,9 +107,13 @@ lint=$repo/target/clippy$config
 shared=$'\n-p\nchasm-check-features'
 expect "$repo"$'\nlocal\n'"$lint$shared"$'\n-p\npkg one\n--\n-D\nwarnings' \
   scripts/clippy -p 'pkg one' -- -D warnings
-# A selection of packages gets the crate that has them share builds, unless
-# it has a GPUI crate.
+# A selection of packages gets the crate that has them share builds:
+# chasm-check-features for default members, chasm-app-check-features for GPUI
+# crates when building tests (never for plain --bins builds).
 expect "$repo"$'\nlocal\n'"$lint"$'\n-p\npkg\n-p\nchasm-ui' scripts/clippy -p pkg -p chasm-ui
+expect "$repo"$'\nlocal\n'"$lint"$'\n-p\nchasm-app\n--bins' scripts/clippy -p chasm-app --bins
+expect "$repo"$'\nlocal\n'"$lint"$'\n-p\nchasm-app-check-features\n-p\nchasm-app-chat\n--all-targets' \
+  scripts/clippy -p chasm-app-chat --all-targets
 expect "$repo"$'\nunset\n'"$lint" env RROUTE=0 scripts/clippy
 for side in local remote; do
   expect "$repo"$'\n'"$side"$'\n'"$lint" env RROUTE_SIDE=$side scripts/clippy

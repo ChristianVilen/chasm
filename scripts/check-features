@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
-"""Fails if selecting one default member builds a dependency with other
-features than all of them together do, though chasm-check-features is selected
-too. Checks of single packages then stop reusing other checks' builds.
+"""Fails if selecting one default member or one GPUI package builds a
+dependency with other features than its group together does, though its
+shared-features crate is selected too. Checks of single packages then stop
+reusing other checks' builds.
 
 usage: scripts/check-features [CARGO_ARG]...
 """
@@ -14,6 +15,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 SHARED = "chasm-check-features"
+APP_SHARED = "chasm-app-check-features"
 # Only Linux checks single packages.
 TARGET = "x86_64-unknown-linux-gnu"
 
@@ -33,25 +35,41 @@ def built(*packages):
     return {tuple(re.sub(r" \([^|]*\)", "", line).split("|")) for line in lines}
 
 
-def main():
-    members = sorted(line.split()[0] for line in tree("--depth", "0", "--format", "{p}"))
-    every = built()
+def check_group(shared, members, every, skip_self=False):
     with ThreadPoolExecutor(8) as pool:
-        alone = dict(zip(members, pool.map(lambda member: built(SHARED, member), members)))
+        alone = dict(zip(members, pool.map(lambda member: built(shared, member), members)))
     missing = {}
     for member, crates in alone.items():
         for crate, features in crates - every:
+            if skip_self and crate.split()[0] == member:
+                # A GPUI crate tested alone doesn't enable its own `test-support`
+                # feature (only higher crates' dev-deps do); its own test target
+                # compiles with `#[cfg(test)]` regardless.
+                continue
             wanted = [set(f.split(",")) for c, f in every if c == crate]
             closest = min((w - set(features.split(",")) for w in wanted), key=len, default=set())
             missing.setdefault((crate, ",".join(sorted(closest))), []).append(member)
     for (crate, features), selected in sorted(missing.items()):
         print(
-            f"error: crates/{SHARED}/Cargo.toml: add {crate} with the features {features}"
+            f"error: crates/{shared}/Cargo.toml: add {crate} with the features {features}"
             f" (or to [build-dependencies], if it is there already); they go missing with"
             f" -p {selected[0]}",
             file=sys.stderr,
         )
     return bool(missing)
+
+
+def main():
+    members = sorted(line.split()[0] for line in tree("--depth", "0", "--format", "{p}"))
+    gpui = [
+        line.strip()
+        for line in (ROOT / "scripts/lib/gpui-packages").read_text().splitlines()
+        if line.strip()
+    ]
+    real_gpui = [p for p in gpui if p != APP_SHARED]
+    failed = check_group(SHARED, members, built())
+    failed |= check_group(APP_SHARED, real_gpui, built(*gpui), skip_self=True)
+    return failed
 
 
 sys.exit(main())

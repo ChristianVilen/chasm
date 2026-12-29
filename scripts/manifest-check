@@ -1,0 +1,12 @@
+#!/usr/bin/env bash
+# Usage: scripts/manifest-check COMMAND...
+#
+# Runs a check that reads only Cargo manifests, scripts, LICENSE and binary
+# entry points, unless CHASM_MANIFESTS_UNCHANGED is set: the merge gate sets
+# it for a branch that changes none of those.
+set -euo pipefail
+if [[ -n ${CHASM_MANIFESTS_UNCHANGED-} ]]; then
+  echo "skipped: no manifest or script changes"
+  exit 0
+fi
+exec "$@"

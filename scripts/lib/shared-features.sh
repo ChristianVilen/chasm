@@ -1,10 +1,12 @@
 # shellcheck shell=bash
 # shared_features [CARGO_ARG]...: sets `shared` to the arguments that select
-# chasm-check-features too, if the given ones select packages and none of them
-# is a GPUI crate. scripts/nextest.py does the same; that crate's Cargo.toml
-# says why.
+# chasm-check-features for default-member selections, or
+# chasm-app-check-features for GPUI selections that also compile tests
+# (`--all-targets`, `--tests`, `--test`). Plain binary checks such as
+# `clippy-app-plain` (`-p chasm-app --bins`) never select it so the shipped
+# app is checked without test-support features.
 shared_features() {
-  local gpui arg package next='' selects=''
+  local gpui arg package next='' selects='' has_gpui='' has_app_shared='' has_shared='' has_tests=''
   gpui=$(<"$(dirname "${BASH_SOURCE[0]}")/gpui-packages")
   shared=()
   for arg in "$@"; do
@@ -17,13 +19,21 @@ shared_features() {
         -p | --package) next=1 ;;
         --package=*) package=${arg#*=} ;;
         -p*) package=${arg#-p} ;;
+        --all-targets | --tests | --test | --test=*) has_tests=1 ;;
       esac
     fi
     [[ -n $package ]] || continue
     selects=1
-    [[ $package != chasm-check-features ]] || return 0
-    ! grep -qxF -- "$package" <<<"$gpui" || return 0
+    [[ $package != chasm-check-features ]] || has_shared=1
+    [[ $package != chasm-app-check-features ]] || has_app_shared=1
+    ! grep -qxF -- "$package" <<<"$gpui" || has_gpui=1
   done
-  # shellcheck disable=SC2034 # for the caller
-  [[ -z $selects ]] || shared=(-p chasm-check-features)
+  [[ -n $selects ]] || return 0
+  if [[ -n $has_gpui ]]; then
+    # shellcheck disable=SC2034 # for the caller
+    [[ -z $has_tests || -n $has_app_shared ]] || shared=(-p chasm-app-check-features)
+  elif [[ -z $has_shared ]]; then
+    # shellcheck disable=SC2034 # for the caller
+    shared=(-p chasm-check-features)
+  fi
 }

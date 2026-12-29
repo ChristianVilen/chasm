@@ -1,0 +1,94 @@
+# No code uses this crate. It makes single-crate GPUI checks reuse the builds
+# of all GPUI crates together (scripts/lib/gpui-packages), mirroring
+# chasm-check-features for the default members.
+#
+# Cargo gives a dependency the features that the packages selected with `-p`
+# ask of it, together. Without this crate, testing `-p chasm-app-chat` builds
+# gpui, resvg, rustix and other shared crates with fewer features than
+# `test-app` or `clippy-app` do, causing full rebuilds.
+#
+# Only Linux runs the checks that select single GPUI crates, so the
+# dependencies stay Linux-only and never pull Linux libraries into macOS or
+# Windows builds. Nothing depends on this crate, and `clippy-app-plain` never
+# selects it, so it cannot change what the shipped app builds with.
+#
+# scripts/check-features fails when a feature is missing here, and names it.
+[package]
+name = "chasm-app-check-features"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+license.workspace = true
+
+[lib]
+test = false
+doctest = false
+
+[target.'cfg(target_os = "linux")'.dependencies]
+aho-corasick = "1"
+ashpd = { version = "0.14", default-features = false, features = ["async-io", "file_chooser", "inhibit", "open_uri", "secret", "settings", "wayland", "wayland-backend", "wayland-client", "wayland-protocols"] }
+block-buffer = { version = "0.12", features = ["zeroize"] }
+byteorder = "1"
+cipher = { version = "0.5", features = ["block-buffer", "block-padding", "stream-wrapper", "zeroize"] }
+concurrent-queue = "2"
+crypto-common = { version = "0.2", features = ["zeroize"] }
+digest = { version = "0.11", features = ["alloc", "mac", "oid"] }
+event-listener = "5"
+event-listener-strategy = "0.5"
+fearless_simd = "1"
+futures-channel = "0.3"
+futures-core = "0.3"
+futures-lite = { workspace = true, features = ["default", "race"] }
+futures-util = "0.3"
+gpui = { workspace = true, features = ["test-support", "wayland", "x11"] }
+gpui_platform = { workspace = true, features = ["font-kit", "wayland", "x11"] }
+half = { version = "2", features = ["num-traits"] }
+hashbrown = { version = "0.17", default-features = false, features = ["default-hasher", "inline-more"] }
+hybrid-array = { version = "0.4", features = ["zeroize"] }
+image = { workspace = true, features = ["png", "jpeg", "gif", "webp", "tiff", "bmp", "ico", "pnm"] }
+inout = { version = "0.2", features = ["block-padding"] }
+num-traits = { version = "0.2", features = ["i128"] }
+once_cell = "1"
+pbkdf2 = { version = "0.13", features = ["hmac"] }
+percent-encoding = "2"
+phf = { version = "0.14", features = ["macros"] }
+rand = "0.10"
+raw-window-handle = { workspace = true, features = ["alloc", "std"] }
+regex = "1"
+regex-automata = "0.4"
+resvg = { workspace = true, features = ["text", "memmap-fonts", "raster-images", "system-fonts"] }
+rustix = { workspace = true, features = ["event", "net", "pipe", "process", "pty", "shm", "stdio", "system", "termios", "time"] }
+serde_core = { version = "1", default-features = false, features = ["alloc", "rc", "result", "std"] }
+serde_json = { workspace = true, features = ["float_roundtrip", "preserve_order", "raw_value"] }
+sha2 = { workspace = true, features = ["default", "oid"] }
+slab = "0.4"
+smallvec = { version = "1", features = ["const_generics", "const_new", "union", "write"] }
+subtle = { version = "2", features = ["i128"] }
+toml_datetime = { version = "1", features = ["serde"] }
+tracing = { version = "0.1", features = ["log"] }
+uuid = { version = "1", features = ["serde", "sha1", "v4", "v5"] }
+zbus.workspace = true
+zeroize = { version = "1", features = ["zeroize_derive"] }
+
+[build-dependencies]
+chasm-build = { path = "../chasm-build", features = ["windows-icon"] }
+phf_shared = { version = "0.14", default-features = false, features = ["std"] }
+serde_core = { version = "1", default-features = false, features = ["alloc", "result", "std"] }
+syn = { version = "3", features = ["extra-traits", "fold", "full", "visit", "visit-mut"] }
+toml_datetime = { version = "1", features = ["serde"] }
+
+[lints.cargo]
+unused_dependencies = "allow"
+
+[package.metadata.cargo-machete]
+ignored = [
+    "aho-corasick", "ashpd", "block-buffer", "byteorder", "chasm-build",
+    "cipher", "concurrent-queue", "crypto-common", "digest", "event-listener",
+    "event-listener-strategy", "fearless_simd", "futures-channel",
+    "futures-core", "futures-lite", "futures-util", "gpui", "gpui_platform",
+    "half", "hashbrown", "hybrid-array", "image", "inout", "num-traits",
+    "once_cell", "pbkdf2", "percent-encoding", "phf", "phf_shared", "rand",
+    "raw-window-handle", "regex", "regex-automata", "resvg", "rustix", "serde_core",
+    "serde_json", "sha2", "slab", "smallvec", "subtle", "syn",
+    "toml_datetime", "tracing", "uuid", "zbus", "zeroize",
+]

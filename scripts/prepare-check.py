@@ -52,7 +52,7 @@ def run_local(args):
 
     git_root = subprocess.check_output(["git", "rev-parse", "--show-toplevel"])
     root = os.path.realpath(os.fsdecode(git_root.removesuffix(b"\n")))
-    mode = "changed" if kind in ("check", "gate") else kind
+    mode = "changed" if kind in ("check", "gate", "gate-app") else kind
     env = os.environ | prepare(mode, root).get("env", {}) | {"RROUTE_SIDE": "local"}
     if kind in DIRECT:
         argv = [os.path.join(root, "scripts", kind), *args]

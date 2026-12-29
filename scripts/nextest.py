@@ -57,6 +57,7 @@ FIXTURE_SCRIPT = "scripts/build-test-fixture"
 TMP_ROOT = Path("/tmp")
 TMP_PREFIX = "chasm-test-"
 FEATURES_PACKAGE = "chasm-check-features"
+APP_FEATURES_PACKAGE = "chasm-app-check-features"
 # The programs of the agents Chasm runs. Tests bring their own.
 AGENTS = {"claude", "codex", "agy", "pi", "opencode"}
 
@@ -168,10 +169,17 @@ def gpui_packages() -> set[str]:
 
 
 def with_shared_features(args: list[str]) -> list[str]:
-    """`args`, selecting chasm-check-features too if they select packages, none
-    of them a GPUI crate, which build with other features."""
+    """`args`, selecting chasm-check-features for default-member selections or
+    chasm-app-check-features for GPUI-crate selections, so every selection
+    builds shared dependencies with the same features."""
     packages = selected(args)
-    if not packages or packages & (gpui_packages() | {FEATURES_PACKAGE}):
+    if not packages:
+        return args
+    if packages & gpui_packages():
+        if APP_FEATURES_PACKAGE in packages:
+            return args
+        return ["-p", APP_FEATURES_PACKAGE, *args]
+    if FEATURES_PACKAGE in packages:
         return args
     return ["-p", FEATURES_PACKAGE, *args]
 

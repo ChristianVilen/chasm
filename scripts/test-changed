@@ -1,18 +1,51 @@
 #!/usr/bin/env bash
-# Usage: scripts/test-changed [NEXTEST_ARG]...
+# Usage: scripts/test-changed [--app] [NEXTEST_ARG]...
 #
 # Runs the tests of the default members this checkout changes (see
-# scripts/changed-packages), or of every default member after a
-# workspace-wide change. Packages that only depend on a changed one are not
-# tested; `just check-all` runs every test. Extra arguments go to
-# scripts/nextest, which runs the tests in one of the machine's test slots.
+# scripts/changed-packages), or with `--app` the GPUI crates it changes, or
+# every package in that group after a workspace-wide change. Packages that
+# only depend on a changed one are not tested; `just check-all` and
+# `just check-app` run every test. Extra arguments go to scripts/nextest,
+# which runs the tests in one of the machine's test slots.
 set -euo pipefail
 cd "$(dirname "$0")/.."
+
+app=0
+if [[ ${1-} == --app ]]; then
+  app=1
+  shift
+fi
 
 changed=$(scripts/changed-packages)
 if [[ -z $changed ]]; then
   echo "test-changed: no package changed; no tests to run"
   exit 0
+fi
+
+if ((app)); then
+  if [[ $changed == all ]]; then
+    echo "test-changed: testing all GPUI packages" >&2
+    exec scripts/with-gpui-packages scripts/nextest \
+      --target-dir target/test-app --lib --bins --tests --locked \
+      --no-fail-fast --status-level fail "$@"
+  fi
+  gpui=$(<scripts/lib/gpui-packages)
+  args=()
+  matched=()
+  while IFS= read -r package; do
+    if grep -qxF -- "$package" <<<"$gpui"; then
+      args+=(-p "$package")
+      matched+=("$package")
+    fi
+  done <<<"$changed"
+  if ((${#args[@]} == 0)); then
+    echo "test-changed: no GPUI crate changed; no app tests to run"
+    exit 0
+  fi
+  echo "test-changed: testing app ${matched[*]}" >&2
+  exec scripts/nextest \
+    --target-dir target/test-app --lib --bins --tests --locked --no-fail-fast \
+    --status-level fail "${args[@]}" "$@"
 fi
 
 args=()

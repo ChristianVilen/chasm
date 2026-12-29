@@ -60,9 +60,19 @@ The gate runs one checkle group, picked by what the branch changes:
 
 | Changes | Group |
 | --- | --- |
-| Only GPUI crates (`scripts/lib/gpui-packages`) | `gate-app`: the read-only checks, and the GPUI crates' lints and tests |
+| Only GPUI crates (`scripts/lib/gpui-packages`) | `gate-app`: the read-only checks, and the GPUI crates' lints and changed-crate tests |
 | Nothing that a GPUI crate depends on or that both halves share | `check`, as `just check` |
-| Anything else | `gate`: `check` and `app` at once |
+| Anything else | `gate`: `check` and the GPUI crates' lints and changed-crate tests at once |
+
+Both `test` and `test-app` in the gate run tests only for the crates the
+branch changes (or every crate in that group after a workspace-wide change).
+Lints and platform checks still compile all crates, so API and type breaks in
+unchanged dependents fail before merge, while a runtime or behaviour regression
+in an unchanged dependent crate (including `chasm-app` after a core or lower
+GPUI crate change) is caught later by CI or `just check-all` / `just check-app`.
+When no manifest, script, `LICENSE` or binary entry point changes, the gate
+also skips the manifest-only checks (`no-gpui`, `shared-features`,
+`bundle-files`).
 
 A merge into another branch than `main` skips the lints for macOS and the
 type check for Windows. That branch's own merge into `main` runs them on
