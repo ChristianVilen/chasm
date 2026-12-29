@@ -148,7 +148,7 @@ document.addEventListener('click', e => {
         const turns = turnsOf(target), idx = turns[turn - 1];
         const first = idx && idx[0];
         const el = first !== undefined ? $('conv').querySelector(`[data-mi="${first}"]`) : null;
-        if (el) el.scrollIntoView({ block: 'start' });
+        if (el) { el.scrollIntoView({ block: 'start' }); if (typeof flashLandedHit === 'function') flashLandedHit(el); }
       });
     }
   }

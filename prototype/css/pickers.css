@@ -156,3 +156,17 @@ mark { background: none; color: var(--accent); font-weight: 600; border-radius: 
 .lnote:has(.nperr) { height: auto; padding: 0; background: none; }
 .npchg { font-family: var(--ui); }
 .cr.loc .dim { color: var(--faint); }
+
+/* Filterable picker menus (Model, Mode, Effort, Agent) & single-line described effort rows */
+.mfilter { display: flex; align-items: center; gap: 7px; height: 30px; padding: 0 9px; margin: -4px -4px 4px; border-bottom: 1px solid var(--border); color: var(--faint); }
+.mfilter .mi { flex: none; }
+.mfilter-in { flex: 1; min-width: 0; background: none; border: 0; outline: 0; color: var(--text); font: 12px var(--ui); }
+.mfilter-in::placeholder { color: var(--faint); }
+.mfilter-empty { padding: 10px 10px; font-size: 12px; color: var(--faint); text-align: center; }
+.mrow.kb, .hrow.kb { background: var(--hover); }
+.mrow.desc-row { display: flex; align-items: center; gap: 10px; height: 28px; padding: 0 8px; white-space: nowrap; }
+.mrow.desc-row .dl-name { flex: none; width: 76px; font-weight: 500; color: var(--text); text-align: left; }
+.mrow.desc-row .dl-sub { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 12px; color: var(--muted); text-align: left; }
+.mrow.desc-row .r { flex: none; display: inline-flex; align-items: center; gap: 6px; white-space: nowrap; }
+.mrow.desc-row.on .dl-name { color: var(--strong); }
+.hpop-list { display: flex; flex-direction: column; }

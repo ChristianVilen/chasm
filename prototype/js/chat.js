@@ -63,6 +63,12 @@ const MI = {
   unzoom: '<path d="M13.5 6.5h-4v-4M9.5 6.5 14 2M2.5 9.5h4v4M6.5 9.5 2 14"/>',
   clock: '<circle cx="8" cy="8" r="6"/><path d="M8 4.8V8l2.2 1.4"/>',
   loop: '<path d="M12.7 5.4A5.2 5.2 0 1 0 13.2 8"/><path d="M13.2 2.6v3h-3"/>',
+  changes: '<path d="M3.5 2.5h9a1 1 0 0 1 1 1v9a1 1 0 0 1-1 1h-9a1 1 0 0 1-1-1v-9a1 1 0 0 1 1-1zM8 5.25v3M6.5 6.75h3M6.5 10.75h3"/>',
+  device: '<rect x="4" y="1.75" width="8" height="12.5" rx="1.5"/><path d="M7.25 11.75h1.5"/>',
+  plan: '<rect x="3" y="2" width="10" height="12" rx="1.5"/><path d="M5.5 5.5h5M5.5 8.25h5M5.5 11h3"/>',
+  reportBack: '<path d="M6 4.5 2.5 8 6 11.5"/><path d="M2.8 8H10a3.5 3.5 0 0 1 0 7H8.5"/>',
+  maximise: '<path d="M9 2h5v5M14 2 9 7M7 14H2V9m0 5 5-5"/>',
+  issue: '<circle cx="8" cy="8" r="5.5"/><circle cx="8" cy="8" r="1.4" fill="currentColor" stroke="none"/>',
 };
 // streamed markdown with the cursor placed at the end of the last text block, so it follows the text instead of dropping to a new line
 const streaming = html => { const c = '<span class="cursor"></span>', r = /((?:<\/(?:p|li|ul|ol|h2|h3|blockquote)>)+)$/; return r.test(html) ? html.replace(r, c + '$1') : html + c; };
@@ -71,7 +77,28 @@ const CTXMAX = { claude: 200000, codex: 400000, pi: 400000, agy: 1048576 };
 const busy = s => s.state === 'running';
 // A turn waiting on an approval or an answer is still a turn: the composer queues what you write and offers Stop
 const inTurn = s => busy(s) || s.state === 'approval';
-const composerPh = s => inTurn(s) && !lastMsg(s).nativeId ? 'Write a follow-up' : nativePlaceholder(s) || `Message ${s.harness === 'claude' ? 'Claude' : hname(s.harness)}`;
+const composerPh = s => {
+  if (inTurn(s) && !lastMsg(s).nativeId) return 'Write a follow-up';
+  const np = nativePlaceholder(s);
+  if (np) return np;
+  const lead = s.harness === 'claude' ? 'Claude' : hname(s.harness);
+  return s.draft || !s.msgs.length
+    ? `Message ${lead} · /\u00a0commands · @\u00a0files, chats · #\u00a0issues`
+    : `Message ${lead}`;
+};
+function msgClock(s, i, m) {
+  const at = m?.atMs || (Date.now() - Math.max(0, (s.ago || 0) * 60000 + (s.msgs.length - 1 - i) * 42000));
+  const d = new Date(at);
+  return `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`;
+}
+function flashLandedHit(el) {
+  if (!el) return;
+  el.classList.remove('landed-hit');
+  void el.offsetWidth;
+  el.classList.add('landed-hit');
+  clearTimeout(el._hitTimer);
+  el._hitTimer = setTimeout(() => el.classList.remove('landed-hit'), 2050);
+}
 const fmtDur = sec => { sec = Math.max(0, Math.round(sec)); return sec < 60 ? sec + 's' : sec < 3600 ? `${Math.floor(sec / 60)}m ${String(sec % 60).padStart(2, '0')}s` : `${Math.floor(sec / 3600)}h ${String(Math.floor(sec / 60) % 60).padStart(2, '0')}m`; };
 const fmtMs = ms => ms < 60000 ? (ms / 1000).toFixed(1) + 's' : fmtDur(ms / 1000);
 const exitOf = m => m.exit !== undefined ? m.exit : /^exit (\d+)/.test(m.res || '') ? +RegExp.$1 : undefined;
@@ -147,18 +174,58 @@ function parseAgentReport(m) {
 // A diff as the agent's terminal shows it: one line-number column (the new file's, the old file's for removed lines),
 // the sign, then the line highlighted for its file's language. Hunk headers become a gap row between hunks; a diff
 // without one is a new file from line 1.
+function diffWordPair(oldLine, newLine) {
+  const tokRe = /[A-Za-z0-9_]+|\s+|[^\sA-Za-z0-9_]+/g;
+  const a = oldLine.match(tokRe) || [], b = newLine.match(tokRe) || [];
+  let pre = 0;
+  while (pre < a.length && pre < b.length && a[pre] === b[pre]) pre++;
+  let suf = 0;
+  while (suf < a.length - pre && suf < b.length - pre && a[a.length - 1 - suf] === b[b.length - 1 - suf]) suf++;
+  if (pre === 0 && suf === 0) return null;
+  const aStart = a.slice(0, pre).join('').length;
+  const aEnd = oldLine.length - a.slice(a.length - suf).join('').length;
+  const bStart = b.slice(0, pre).join('').length;
+  const bEnd = newLine.length - b.slice(b.length - suf).join('').length;
+  return { oldRange: aEnd > aStart ? [aStart, aEnd] : null, newRange: bEnd > bStart ? [bStart, bEnd] : null };
+}
+function hiliteMarked(text, lang, range, cls) {
+  if (!range || range[0] >= range[1]) return hilite(text, lang) || ' ';
+  const [s, e] = range;
+  return (hilite(text.slice(0, s), lang) + `<span class="${cls}">${hilite(text.slice(s, e), lang)}</span>` + hilite(text.slice(e), lang)) || ' ';
+}
 function dlines(out, path) {
   const lang = (path || '').split('.').pop();
-  let o = 1, n = 1, rows = '';
+  let o = 1, n = 1;
   const fAttr = path ? ` data-file="${esc(path)}"` : '';
+  const items = [];
   out.split('\n').forEach((l, i) => {
     const h = l.match(/^@@ -(\d+)(?:,\d+)? \+(\d+)/);
-    if (h) { o = +h[1]; n = +h[2]; if (i) rows += '<span class="dl gap"><span class="ln">⋯</span></span>'; return; }
+    if (h) { o = +h[1]; n = +h[2]; if (i) items.push({ gap: true }); return; }
     const k = l[0] === '+' ? 'add' : l[0] === '-' ? 'del' : '', no = k === 'del' ? o : n;
     if (k !== 'add') o++; if (k !== 'del') n++;
-    rows += `<span class="dl ${k}"${fAttr} data-line="${no}" title="Open ${esc(path || 'file')} at line ${no}"><span class="ln">${no}</span><span class="sg">${k === 'add' ? '+' : k === 'del' ? '−' : ''}</span>${hilite(l.slice(1), lang) || ' '}</span>`;
+    items.push({ k, no, text: l.slice(1), mark: null });
   });
-  return rows;
+  for (let i = 0; i < items.length;) {
+    if (items[i].k !== 'del') { i++; continue; }
+    const d0 = i;
+    while (i < items.length && items[i].k === 'del') i++;
+    const a0 = i;
+    while (i < items.length && items[i].k === 'add') i++;
+    const pairs = Math.min(a0 - d0, i - a0);
+    for (let p = 0; p < pairs; p++) {
+      const diff = diffWordPair(items[d0 + p].text, items[a0 + p].text);
+      if (diff) {
+        items[d0 + p].mark = diff.oldRange;
+        items[a0 + p].mark = diff.newRange;
+      }
+    }
+  }
+  return items.map(it => {
+    if (it.gap) return '<span class="dl gap"><span class="ln">⋯</span></span>';
+    const cls = it.k === 'add' ? 'dw-add' : it.k === 'del' ? 'dw-del' : '';
+    const html = it.mark ? hiliteMarked(it.text, lang, it.mark, cls) : (hilite(it.text, lang) || ' ');
+    return `<span class="dl ${it.k}"${fAttr} data-line="${it.no}" title="Open ${esc(path || 'file')} at line ${it.no}"><span class="ln">${it.no}</span><span class="sg">${it.k === 'add' ? '+' : it.k === 'del' ? '−' : ''}</span>${html}</span>`;
+  }).join('');
 }
 const ringSvg = (pct, col) => { const r = 5.5, c = 2 * Math.PI * r; return `<svg viewBox="0 0 14 14" width="14" height="14"><circle cx="7" cy="7" r="${r}" fill="none" stroke="var(--edge)" stroke-width="2"/><circle cx="7" cy="7" r="${r}" fill="none" stroke="${col}" stroke-width="2" stroke-linecap="round" stroke-dasharray="${(c * pct).toFixed(2)} ${c.toFixed(2)}" transform="rotate(-90 7 7)"/></svg>`; };
 // verb while running, verb once done, and what is counted
@@ -198,7 +265,11 @@ function toolHtml(m, key) {
   const tl = m.live && m.stream ? printed(m.out).slice(-2) : [];
   const tail = tl.length && !open ? `<div class="ttail">${tl.map(l => `<div>${esc(l)}</div>`).join('')}</div>` : '';
   const more = cut ? `<div class="omore">Earlier output not shown · last 14 of ${lines.length} lines<span class="sp"></span><span class="link" data-full="${key}">Show full output</span></div>` : '';
-  return `<div class="tool ${open ? 'open' : ''}"><div class="thead ${empty ? 'still' : ''}" ${empty ? '' : `data-tool="${key}"`}>${empty ? '<span class="tgap"></span>' : mi(MI.chev, 12, 'tchev')}${slot}<span class="tn">${m.tool}</span><code>${esc(m.arg)}</code>${res}</div>${tail}${more}${n && (!diff || failed(m)) ? `<button class="media-expand" data-output="${esc(m.out)}" title="Open in a larger view">${mi('<path d="M9 2h5v5M14 2 9 7M7 14H2V9m0 5 5-5"/>',13)}</button>` : ''}<pre class="mono">${body}</pre></div>`;
+  const copyCmd = m.tool === 'Bash' && m.arg ? `<button class="tcopy" data-copy-cmd="${esc(m.arg)}" title="Copy command">${mi(MI.copy, 11)}</button>` : '';
+  const wellActs = n && (!diff || failed(m))
+    ? `<div class="well-acts"><button class="well-btn" data-copy-output="${esc(m.out)}" title="Copy output">${mi(MI.copy, 12)}</button><button class="well-btn" data-output="${esc(m.out)}" title="Open in a larger view">${mi(MI.maximise, 12)}</button></div>`
+    : '';
+  return `<div class="tool ${open ? 'open' : ''}" data-tool-key="${esc(key)}"><div class="thead ${empty ? 'still' : ''}" ${empty ? '' : `data-tool="${key}"`}>${empty ? '<span class="tgap"></span>' : mi(MI.chev, 12, 'tchev')}${slot}<span class="tn">${m.tool}</span><code>${esc(m.arg)}</code>${copyCmd}${res}</div>${tail}${more}${wellActs}<pre class="mono">${body}</pre></div>`;
 }
 // The step the agent is running now, as a call with the output it has printed so far.
 const shownLines = (st, now = Date.now()) => Math.floor(Math.min(1, (now - st.t0) / st.ms) * (st.out || '').split('\n').length);
@@ -249,32 +320,45 @@ function todoHtml(s, m, i) {
   const line = ([t, st]) => `<div class="tu ${stc(st)}">${mi(st === 'done' ? MI.check : st === 'now' ? MI.dot : MI.circ, 12)}<span>${esc(t)}</span>${prev && !pm.has(t) ? '<span class="tag">new</span>' : ''}</div>`;
   return `<div class="todo"><div class="th"><span>${prev ? 'Tasks' : 'Planned tasks'}</span><span class="cnt${done === n ? ' all' : ''}">${done}/${n}</span></div>${rows.length ? rows.map(line).join('') : '<div class="tu pend"><span>No changes</span></div>'}</div>`;
 }
-function agentReportCardHtml(s, m, i, rep) {
+function promptActsHtml(s, m, i, canRewind) {
+  if (!canRewind && !m.user) return '';
+  const copyBtn = m.user ? `<button data-copyprompt="${i}" title="Copy prompt">${mi(MI.copy, 12)}</button>` : '';
+  const editBtn = canRewind
+    ? (canRewind === 'busy'
+      ? `<button disabled title="Available when the agent is idle">${mi(MI.pencil, 12)}</button>`
+      : `<button data-act="rewind" data-i="${i}" title="Edit from here: rewind to before this prompt">${mi(MI.pencil, 12)}</button>`)
+    : '';
+  return `<div class="uacts">${copyBtn}${editBtn}<span class="mtime">${msgClock(s, i, m)}</span></div>`;
+}
+function agentReportCardHtml(s, m, i, rep, canRewind) {
   const key = `arep:${s.id}:${i}`, open = !!S.open[key];
   const glyph = rep.outcome === 'failed' ? mi(MI.xcirc, 13, 'f')
-    : rep.outcome === 'needs' ? mi(MI.warn, 13, 'w')
-    : rep.outcome === 'merged' ? mi(MI.pr, 13, 'm')
+    : rep.outcome === 'needs' ? mi(MI.ask, 13, 'w')
+    : rep.outcome === 'merged' ? mi(MI.branch, 13, 'm')
     : rep.outcome === 'stopped' ? mi(MI.xcirc, 13, 'w')
-    : mi(MI.cdone, 13, 'ok');
+    : mi(MI.reportBack, 13, 'ok');
   const fromS = m.fromSession && SESSIONS.find(x => x.id === m.fromSession);
-  const fromLine = m.fromSession ? `<div class="from-ses">Report on <b>${esc(fromS ? fromS.title : m.fromSession)}</b></div>` : '';
-  return `<div class="uwrap arep-wrap" data-mi="${i}">${fromLine}<div class="arep ${rep.outcome}${open ? ' open' : ''}">
-    <div class="arep-h">${glyph}<span class="arep-who"><b>${esc(rep.name)}</b> ${esc(rep.what)}</span><span class="arep-chip">Chasm</span></div>
+  const whoAttr = fromS ? ` data-sel="${fromS.id}" title="Open ${esc(fromS.title)}"` : '';
+  const acts = promptActsHtml(s, m, i, canRewind);
+  return `<div class="uwrap arep-wrap" data-mi="${i}"><div class="ubub-row">${acts}<div class="arep ${rep.outcome}${open ? ' open' : ''}">
+    <div class="arep-h">${glyph}<span class="arep-who${fromS ? ' clickable' : ''}"${whoAttr}><b>${esc(rep.name)}</b> ${esc(rep.what)}</span><span class="arep-chip">Chasm</span></div>
     <div class="arep-b">${open ? `<div class="asst">${md(rep.body)}</div>` : `<div class="arep-gist">${esc(rep.gist)}</div>`}</div>
     <div class="arep-foot"><button data-copen="${key}">${open ? 'Hide report' : 'Read the report'}</button></div>
-  </div></div>`;
+  </div></div></div>`;
 }
 function userHtml(s, m, i, canRewind) {
   if (m.src) return chasmPromptHtml(s, m, i);
   const rep = parseAgentReport(m);
-  if (rep && rep.long) return agentReportCardHtml(s, m, i, rep);
+  if (rep && rep.long) return agentReportCardHtml(s, m, i, rep, canRewind);
   const n = m.user.split('\n').length, long = n > 8 || m.user.length > 600, key = 'u:' + s.id + ':' + i;
   const ut = userText(s, m.user), body = !long ? ut : S.open[key] ? `${ut}<button class="umore" data-copen="${key}">Show less</button>` : `<div class="ufade">${ut}</div><button class="umore" data-copen="${key}">Show more · ${n} lines</button>`;
-  const steer = m.steer ? `<span class="ulab steer">${mi(MI.steer, 11)}Steer${m.read ? '' : '<span class="w">· waiting to be read</span>'}</span>` : '';
+  const steerClock = m.steer && !m.read ? `<span class="steer-clock" title="Waiting to be read">${mi(MI.clock, 14)}</span>` : '';
   const fromS = m.fromSession && SESSIONS.find(x => x.id === m.fromSession);
   const fromName = fromS ? fromS.title : m.fromSession;
-  const fromLine = m.fromSession ? `<span class="ulab from-ses">${rep ? 'Report on' : 'from'} <b>${esc(fromName)}</b></span>` : '';
-  return `<div class="uwrap" data-mi="${i}">${fromLine}${steer}${mediaPaste(m.paste)}${mediaChips(m.attachments)}${m.layout ? `<details><summary>Layout data</summary>${esc(m.layout)}</details>` : ''}${body ? `<div class="user">${body}</div>` : ''}${m.held ? '<span class="ulab held">Sends when the worktree is ready</span>' : ''}${canRewind || m.user ? `<div class="uacts">${m.user ? `<button data-copyprompt="${i}" title="Copy prompt">${mi(MI.copy, 11)}</button>` : ''}${canRewind ? (canRewind === 'busy' ? `<button disabled title="Available when the agent is idle">` : `<button data-act="rewind" data-i="${i}" title="Go back to before this prompt and edit it">`) + `${mi(MI.pencil, 11)}Edit from here</button>` : ''}</div>` : ''}</div>`;
+  const fromLine = m.fromSession ? `<span class="ulab from-ses"${fromS ? ` data-sel="${fromS.id}"` : ''}>${rep ? 'Report on' : 'from'} <b>${esc(fromName)}</b></span>` : '';
+  const acts = promptActsHtml(s, m, i, canRewind);
+  const landCls = m._landAt && Date.now() - m._landAt < 400 ? ' landing' : '';
+  return `<div class="uwrap${landCls}" data-mi="${i}">${fromLine}${mediaPaste(m.paste)}${mediaChips(m.attachments)}${m.layout ? `<details><summary>Layout data</summary>${esc(m.layout)}</details>` : ''}${body ? `<div class="ubub-row">${acts}<div class="user">${steerClock}${body}</div></div>` : ''}${m.held ? '<span class="ulab held">Sends when the worktree is ready</span>' : ''}</div>`;
 }
 function isFailedNote(m) {
   return !!(m && m.note && (m.failedTurn || /^Error\b|^API Error\b|^Signed out$/.test(m.note)));
@@ -294,7 +378,7 @@ function failedNoteHtml(s, m, i) {
   const canRetry = !inTurn(s) && isLastFailedNote(s, i) && compEmpty && !(s.queue || []).length && !s.starting && !s.stopping && !wtOf(s).deleted;
   return `<div class="note f errdiv" data-err-idx="${i}" title="${esc(raw)}"><span class="etxt">${esc(label)}</span><button class="ecpy" data-copyerr="${esc(raw)}" title="Copy error">${mi(MI.copy, 11)}Copy</button>${canRetry ? '<button class="eretry" data-act="retryFailed">Try again</button>' : ''}</div>`;
 }
-function msgHtml(s, m, i, canRewind) {
+function msgHtml(s, m, i, canRewind, latestReplyIdx, workedSecs) {
   if (m.native) return nativeHandoff(s, m.native);
   if (m.reportId) return nativeReport(s, m.reportId);
   const last = i === s.msgs.length - 1;
@@ -302,7 +386,14 @@ function msgHtml(s, m, i, canRewind) {
   if (m.md !== undefined) {
     const live = last && s.pending && !s.steps.length, body = `<div class="asst" data-mi="${i}" ${live ? 'id="stream"' : ''}>${live ? streaming(md(m.md)) : md(m.md)}</div>`;
     if (live || !m.md || s.sub || wtOf(s).deleted) return body;
-    return `<div class="awrap" data-mi="${i}">${body}<div class="macts"><button data-copyreply="${i}">${mi(MI.copy, 11)}Copy</button><button data-act="fork" data-i="${i}" title="Start a new session with the conversation up to here">${mi(MI.fork, 11)}Fork from here</button></div></div>`;
+    const isLatest = i === latestReplyIdx;
+    const devBtn = m.deviceAt ? `<button data-device-moment="${esc(m.deviceAt)}" title="Show the device as this turn left it">${mi(MI.device, 12)}</button>` : '';
+    const worked = workedSecs ? `<span class="mworked">· Worked for ${fmtDur(workedSecs)}</span>` : '';
+    return `<div class="awrap${isLatest ? ' latest' : ''}" data-mi="${i}">${body}<div class="macts"><button data-copyreply="${i}" title="Copy reply">${mi(MI.copy, 12)}</button><button data-act="fork" data-i="${i}" title="Fork from here: start a new session with the conversation up to here">${mi(MI.fork, 12)}</button><button data-quotereply="${i}" title="Quote in reply">${mi(MI.quote, 12)}</button>${devBtn}<span class="mtime">${msgClock(s, i, m)}</span>${worked}</div></div>`;
+  }
+  if (m.planCard) {
+    const key = 'plan:' + s.id + ':' + i, open = S.open[key] !== false;
+    return `<div class="plan-card${open ? ' open' : ''}" data-mi="${i}"><div class="plan-h" data-copen="${key}">${mi(MI.plan, 13)}<b>${esc(m.planCard.title || 'Plan')}</b><span class="sp"></span><span class="plan-st">${esc(m.planCard.status || 'Proposed')}</span>${mi(MI.chev, 11, open ? 'o' : '')}</div>${open ? `<div class="plan-b asst">${md(m.planCard.body || '')}</div>` : ''}</div>`;
   }
   if (m.compact) return `<div class="cdiv">${mi(MI.compact, 12)}Context compacted · ${kTok(m.compact[0])} → ${kTok(m.compact[1])} tokens</div>`;
   // Unify agy and Claude subagents through native.js
@@ -317,13 +408,13 @@ function msgHtml(s, m, i, canRewind) {
     return `<div class="subrow ${open ? 'on' : ''}" data-copen="${key}">${mi(MI.agent, 13)}<span class="role">agent</span><span class="t">${esc(m.sub.title)}</span><span class="d">done in ${fmtMs(m.ms)}</span><span class="open">${open ? 'Close transcript' : `Open transcript${mi(MI.chev, 11)}`}</span></div>`
       + (open ? `<div class="subin">${convHtml(ps)}</div>` : '');
   }
-  if (m.think) { const key = 'think:' + s.id + ':' + i; return `<div class="thought"><div class="h" data-copen="${key}">${mi(MI.chev, 11, S.open[key] ? 'o' : '')}<span>Thought</span></div>${S.open[key] ? `<div class="b">${esc(m.think)}</div>` : ''}</div>`; }
+  if (m.think) { const key = 'think:' + s.id + ':' + i; return `<div class="thought"><div class="h" data-copen="${key}">${mi(MI.chev, 11, S.open[key] ? 'o' : '')}<span>Thought</span></div>${S.open[key] ? `<div class="b asst">${md(m.think)}</div>` : ''}</div>`; }
   if (m.todo) return todoHtml(s, m, i);
   if (m.wake) return wakeSetHtml(s, m);
   if (m.receipt && m.by === 'chasm') return `<div class="receipt chasm">${mi(MI.shieldx, 13, 'no')}<span class="gby">Chasm</span><span class="w">Denied: ${esc(m.why)}</span><span class="mono">${esc(m.cmd)}</span></div>`;
   if (m.receipt) return `<div class="receipt">${m.receipt === 'allowed' ? mi(MI.shield, 13) : mi(MI.shieldx, 13, 'no')}<span class="w">${esc(m.planLabel || (m.receipt === 'allowed' ? 'Allowed' : 'Denied'))}</span><span class="mono">${esc(m.cmd)}</span>${m.feedback ? `<span>${esc(m.feedback)}</span>` : ''}</div>`;
   if (m.answered) return answerHtml(m);
-  if (m.inline) return m.skipped ? '<div class="receipt">Not answered</div>' : questionHtml({ ...m, ask: m.inline }, i);
+  if (m.inline) return questionHtml({ ...m, ask: m.inline }, i);
   if (m.approval || m.form || m.ask) return requestWait(s, m);
   if (m.signin) return `<div class="nbox"><div class="nh">${mi(MI.warn, 13)}agy is signed out</div><div class="nd">The turn didn't start. Run <code>agy</code> in a terminal once to sign in, then try again.</div><div class="btns"><button class="btn" data-act="agyLogin">${mi(MI.term, 13)}Open a terminal running agy</button><button class="btn quiet" data-act="agyRetry">Try again</button></div></div>`;
   // a request chasm doesn't serve is refused on the spot, so the agent never waits on it
@@ -349,7 +440,7 @@ function filesHtml(s, ti, ms) {
   for (const m of ms) if ((m.tool === 'Edit' || m.tool === 'Write') && !failed(m) && !stopped(m)) { const f = by.get(m.arg) || { a: 0, d: 0, outs: [] }; f.a += +((m.res || '').match(/\+(\d+)/) || [0, 0])[1]; f.d += +((m.res || '').match(/−(\d+)/) || [0, 0])[1]; f.outs.push(m.out || ''); by.set(m.arg, f); }
   if (!by.size) return '';
   let A = 0, D = 0; by.forEach(f => { A += f.a; D += f.d; });
-  return `<div class="cf"><div class="cfh"><span>${by.size} changed file${by.size === 1 ? '' : 's'}</span>${cds(A, D)}<span class="sp"></span><button data-act="copydiff">Copy diff</button></div>${[...by].map(([p, f], k) => { const key = `file:${s.id}:${ti}:${k}`, j = p.lastIndexOf('/'); return `<div class="cfr" data-copen="${key}">${mi(MI.chev, 11, S.open[key] ? 'o' : '')}<span class="b">${esc(p.slice(j + 1))}</span><span class="p">${esc(p.slice(0, j + 1))}</span>${cds(f.a, f.d)}</div>${S.open[key] ? `<pre class="mono">${f.outs.map(o => dlines(o, p)).join('')}</pre>` : ''}`; }).join('')}</div>`;
+  return `<div class="cf"><div class="cfh"><span>${by.size} changed file${by.size === 1 ? '' : 's'}</span>${cds(A, D)}<span class="sp"></span><button data-open-turn-changes="${ti}" title="Show this turn's changes in the Changes panel">${mi(MI.changes, 11)}Show changes</button><button data-act="copydiff">Copy diff</button></div>${[...by].map(([p, f], k) => { const key = `file:${s.id}:${ti}:${k}`, j = p.lastIndexOf('/'); return `<div class="cfr" data-copen="${key}" data-local-file="${esc(p)}">${mi(MI.chev, 11, S.open[key] ? 'o' : '')}<span class="b">${esc(p.slice(j + 1))}</span><span class="p">${esc(p.slice(0, j + 1))}</span><span class="cfr-acts"><button data-open-file-diff="${esc(p)}" data-turn="${ti}" title="Open diff in Changes panel">Open diff</button><button data-copy-file-path="${esc(p)}" title="Copy path">Copy path</button></span>${cds(f.a, f.d)}</div>${S.open[key] ? `<pre class="mono">${f.outs.map(o => dlines(o, p)).join('')}</pre>` : ''}`; }).join('')}</div>`;
 }
 // how long the current turn has been running, ticking with the clock
 const turnTime = s => `<span data-since="${s.t0 || Date.now()}" data-fmt="run">${fmtRun((Date.now() - (s.t0 || Date.now())) / 1000)}</span>`;
@@ -369,33 +460,40 @@ function convHtml(s) {
   const turns = turnsOf(s), active = busy(s) || !!lastMsg(s).approval || !!lastMsg(s).ask || !!lastMsg(s).form, w = wtOf(s);
   // chasmd rewinds between turns: while one runs, Edit from here shows dimmed
   const canRewind = !w.deleted && !s.sub && !s.setup && (busy(s) ? 'busy' : 'idle');
+  let latestReplyIdx = -1;
+  for (let i = s.msgs.length - 1; i >= 0; i--) {
+    if (s.msgs[i].md && !(i === s.msgs.length - 1 && s.pending && !s.steps.length)) { latestReplyIdx = i; break; }
+  }
   let nd = s.newAt, h = '';
   // `lv` is the call running now; it joins the run of calls before it
-  const rows = (list, lv) => {
+  const rows = (list, lv, finIdx, workedSecs) => {
     let o = '', run = [];
     const at = i => i === 'L' ? lv : s.msgs[i];
     const flush = () => { if (!run.length) return; o += run.length === 1 ? toolHtml(at(run[0]), s.id + ':' + run[0]) : runHtml('run:' + s.id + ':' + run[0], run.map(at), run.map(i => s.id + ':' + i)); run = []; };
     for (const i of list) {
       if (i === nd) { flush(); o += NEWDIV; nd = null; }
       if (s.msgs[i].tool && !s.msgs[i].sub) { run.push(i); continue; }
-      flush(); o += msgHtml(s, s.msgs[i], i, canRewind);
+      flush(); o += msgHtml(s, s.msgs[i], i, canRewind, latestReplyIdx, i === finIdx ? workedSecs : null);
     }
     if (lv) run.push('L');
     flush(); return o;
   };
   turns.forEach((idx, ti) => {
     const ms = idx.map(i => s.msgs[i]), lastTurn = ti === turns.length - 1;
-    if (lastTurn && active) { h += rows(idx, liveCall(s)) + liveHtml(s); return; }
-    if (!stepCount(ms)) { h += rows(idx); return; }
+    if (lastTurn && active) { h += rows(idx, liveCall(s), -1, null) + liveHtml(s); return; }
+    const u = ms[0]?.user !== undefined ? ms[0] : null;
+    const sc = stepCount(ms);
+    if (!sc) { h += rows(idx, null, idx.at(-1), u?.secs || null); return; }
     // a finished turn keeps the prompt, the final answer and any decisions; the work between folds away
     const lastTool = Math.max(...idx.filter(i => s.msgs[i].tool || s.msgs[i].todo || s.msgs[i].think));
     const fin = [...idx].reverse().find(i => s.msgs[i].md && i > lastTool);
-    const keep = i => { const m = s.msgs[i]; return i === fin || m.native || m.reportId || m.user !== undefined || m.wake || m.inline || m.note || m.receipt || m.answered || m.raw || m.unsup || m.compact; };
+    const keep = i => { const m = s.msgs[i]; return i === fin || m.native || m.reportId || m.user !== undefined || m.wake || m.inline || m.note || m.receipt || m.answered || m.raw || m.unsup || m.compact || m.planCard; };
     const head = idx.filter(i => s.msgs[i].user !== undefined), open = S.open[`fold:${s.id}:${ti}`];
     const rest = idx.filter(i => !head.includes(i)), hidden = rest.filter(i => !keep(i));
-    h += rows(head);
+    const secs = (u && u.secs) || 14 + sc * 11;
+    h += rows(head, null, -1, null);
     if (!open && hidden.includes(nd)) { h += NEWDIV; nd = null; }
-    h += foldHtml(s, ti, ms, open) + rows(open ? rest : rest.filter(keep)) + filesHtml(s, ti, ms);
+    h += foldHtml(s, ti, ms, open) + rows(open ? rest : rest.filter(keep), null, fin, secs) + filesHtml(s, ti, ms);
   });
   return h;
 }
@@ -523,13 +621,23 @@ function renderComposer() {
   const v = !!$('input').value.trim() || hasAttachments(), m = lastMsg(s), run = inTurn(s) && !m.nativeId;
   const own = composerCommand(s, $('input').value.trim());
   let dock = '';
+  if (typeof workersStripHtml === 'function') dock += workersStripHtml(s);
+  if (S.bannerOffer && !S.bannerOfferDismissed) {
+    dock += `<div class="banner-offer">${mi(MI.bell, 13)}<span class="bo-t">Get notified when agents need approval or finish</span><span class="sp"></span><button class="btn pri" data-banner-enable="1">Enable notifications</button><button class="btn quiet" data-banner-dismiss="1">Not now</button></div>`;
+  }
   // work the turn started that outlives it, such as a dev server
   if (s.bg) dock += `<div class="bgdock"><div class="bh">${mi(MI.term, 13)}<span>Running</span><code>${esc(commandLine(s.bg.cmd))}</code><span class="f">· ${esc(s.bg.url)}</span><span class="sp"></span>${since(s.bg.t0)}<button data-act="bgdetails">${S.bgOpen ? 'Hide output' : 'Details'}</button><button data-act="bgstop">Stop</button></div>${S.bgOpen ? `<pre class="mono">${esc(s.bg.log)}</pre>` : ''}</div>`;
   dock += taskDock(s, true);
-  if (s.queue.length) dock += `<div class="qdock"><div class="qh"><span>${s.queue.length} queued${s.setup ? (s.setup.stop ? ` · <span class="${s.setup.stop === 'failed' ? 'bad' : 'held'}">held: setup ${s.setup.stop}</span>` : ' · runs after setup') : s.qpaused ? (s.qpaused === 'reboot' ? ' · paused after a reboot' : ' · paused after Stop') : run ? ' · runs after this turn' : ''}</span><span class="sp"></span>${s.qpaused ? '<button class="link" data-act="qresume">Resume</button>' : ''}</div>${s.queue.map((q, k) => `<div class="qi"><span class="n">${k + 1}</span><span class="t">${esc(q.user)}</span><button data-act="qedit" data-i="${k}">Edit</button>${s.setup ? '' : `<button data-act="qsend" data-i="${k}">Send now</button>`}<button data-act="qrm" data-i="${k}" title="Remove from queue">${mi(MI.x, 11)}</button></div>`).join('')}</div>`;
+  if (s.queue.length) dock += `<div class="qdock"><div class="qh"><span>${s.queue.length} queued${s.setup ? (s.setup.stop ? ` · <span class="${s.setup.stop === 'failed' ? 'bad' : 'held'}">held: setup ${s.setup.stop}</span>` : ' · runs after setup') : s.qpaused ? (s.qpaused === 'reboot' ? ' · paused after a reboot' : ' · paused after Stop') : run ? ' · runs after this turn' : ''}</span><span class="sp"></span>${s.qpaused ? '<button class="link" data-act="qresume">Resume</button>' : ''}</div>${s.queue.map((q, k) => `<div class="qi${S.qedit && S.qedit.sid === s.id && S.qedit.idx === k ? ' editing' : ''}"><span class="n">${k + 1}</span><span class="t">${esc(q.user)}</span><button data-qedit-idx="${k}">Edit</button>${s.setup ? '' : `<button data-act="qsend" data-i="${k}">Send now</button>`}<button data-act="qrm" data-i="${k}" title="Remove from queue">${mi(MI.x, 11)}</button></div>`).join('')}</div>`;
   if (s.goal) dock += `<div class="bgdock"><div class="bh"><strong>${s.goal.paused ? 'Goal paused' : run ? 'Pursuing goal' : 'Goal set'}</strong><span class="goal-text">${esc(s.goal.text)}</span><button data-act="goalToggle">${s.goal.paused ? 'Resume' : 'Pause'}</button><button data-act="goalClear">Clear</button></div></div>`;
   $('cdock').innerHTML = dock;
   renderRequest(s);
+  $('editBand')?.remove();
+  const isEditingQueued = S.qedit && S.qedit.sid === s.id && s.queue[S.qedit.idx];
+  $('cbox').classList.toggle('editing-queued', !!isEditingQueued);
+  if (isEditingQueued && !$('answering')) {
+    $('cbox').insertAdjacentHTML('afterbegin', `<div id="editBand">${mi(MI.pencil, 12)}<b>Editing queued prompt</b><span class="eb-sub">${esc(oneLine(s.queue[S.qedit.idx].user))}</span><button class="eb-cancel" data-cancel-qedit="1">Cancel<kbd>esc</kbd></button></div>`);
+  }
   acScan();
   // drafts set aside with ⌘S; unlike the queue, nothing here is sent on its own
   $('stashw').innerHTML = s.stash.length ? `${S.stashOpen ? `<div class="sdrawer"><div class="mh">Stashed in this session</div>${s.stash.map((x, k) => `<div class="si" data-act="unstash" data-i="${k}" title="Put back in the composer">${mi(MI.bookmark, 12)}<span class="t">${esc(x.t.trim().split('\n')[0] || x.attachments?.[0]?.name || 'Pasted text')}</span><span class="w">${fmtAgo(Math.floor((Date.now() - x.at) / 60000))}</span><button data-act="stashrm" data-i="${k}" title="Delete">${mi(MI.x, 10)}</button></div>`).join('')}</div>` : ''}<button class="stasht ${S.stashOpen ? 'on' : ''}" data-act="stash" title="Stashed drafts. ⌘S stashes what you are typing.">${mi(MI.bookmark, 11)}Stash<span class="c">${s.stash.length}</span></button>` : '';
@@ -554,17 +662,25 @@ function renderComposer() {
   }
   mark.hidden = !rows.length || $('input').disabled;
   mark.classList.toggle('attention', attention);
-  const max = CTXMAX[s.harness], pct = Math.min(1, s.ctx / max), col = pct > .9 ? 'var(--fail)' : pct > .7 ? 'var(--wait)' : 'var(--muted)';
-  $('ctxr').innerHTML = `${ringSvg(pct, col)}<span>${Math.round(pct * 100)}%</span><div class="cpop"><div class="r"><span>Context</span><b>${kTok(s.ctx)} / ${kTok(max)}</b></div><div class="bar"><i style="width:${pct * 100}%;background:${col}"></i>${caps(s).ctxSplit ? '<u style="left:92%"></u>' : ''}</div>${caps(s).ctxSplit ? `<div class="r"><span>Messages</span><b>${kTok(s.ctx * .82)}</b></div><div class="r"><span>Tools and system</span><b>${kTok(s.ctx * .18)}</b></div><div class="f">Compacts automatically at about ${kTok(max * .92)}</div>` : `<div class="f">${esc(hshort(s.harness))} reports only the total, not what it is made of</div>`}</div>`;
-  $('cact').innerHTML = s.setup ? `<span class="kh w">${s.setup.stop ? 'Sends once setup is retried or continued' : 'Sends when the worktree is ready'}</span><button class="sendb ${v ? 'pri' : ''}" data-act="send">Send<kbd>↵</kbd></button>`
+  const max = CTXMAX[s.harness] || 200000, pct = Math.min(1, s.ctx / max), col = pct > .9 ? 'var(--fail)' : pct > .7 ? 'var(--wait)' : 'var(--muted)';
+  const uIn = s.usage?.input ?? Math.round((s.ctx || 12000) * 1.85);
+  const uCached = s.usage?.cached ?? Math.round(uIn * 0.64);
+  const uOut = s.usage?.output ?? Math.round((s.ctx || 12000) * 0.14);
+  const uCost = s.usage?.costUsd ?? +(uIn * 0.000003 + uOut * 0.000015).toFixed(2);
+  const usageSec = s.ctx > 0 ? `<div class="cpop-sec"><div class="cpop-sh">Used by this chat</div><div class="r"><span>Tokens in</span><b>${kTok(uIn)}</b></div>${uCached > 0 ? `<div class="r"><span>Of those, cached</span><b>${kTok(uCached)}</b></div>` : ''}<div class="r"><span>Tokens out</span><b>${kTok(uOut)}</b></div><div class="r"><span>Cost</span><b>about $${uCost.toFixed(2)}</b></div><div class="f">Cost is the agent’s estimate at API prices, not what a subscription charges.</div></div>` : '';
+  $('ctxr').innerHTML = `${ringSvg(pct, col)}<span>${Math.round(pct * 100)}%</span><div class="cpop"><div class="r"><span>Context</span><b>${kTok(s.ctx)} / ${kTok(max)}</b></div><div class="bar"><i style="width:${pct * 100}%;background:${col}"></i>${caps(s).ctxSplit ? '<u style="left:92%"></u>' : ''}</div>${caps(s).ctxSplit ? `<div class="r"><span>Messages</span><b>${kTok(s.ctx * .82)}</b></div><div class="r"><span>Tools and system</span><b>${kTok(s.ctx * .18)}</b></div><div class="f">Compacts automatically at about ${kTok(max * .92)}</div>` : `<div class="f">${esc(hshort(s.harness))} reports only the total, not what it is made of</div>`}${usageSec}</div>`;
+  const stopBtn = `<button class="sendb cact-stop" data-act="stop" title="${s.harness === 'agy' ? 'Stop the turn. agy cancels the running command.' : 'Stop the agent'}"><span class="sq"></span>Stop<kbd>esc</kbd></button>`;
+  const sendBtn = `<button class="sendb cact-send ${v ? 'pri' : ''}" data-act="send">${isEditingQueued ? 'Save' : run ? 'Queue' : 'Send'}<kbd>↵</kbd></button>`;
+  const showStop = run && !v && !isEditingQueued && !s.setup && !s.starting && !m.form && !m.ask && !own && !s.stopping;
+  $('cact').innerHTML = isEditingQueued
+    ? `<button class="sendb ${v ? 'pri' : ''}" data-save-qedit="1" ${v ? '' : 'disabled'}>Save<kbd>↵</kbd></button>`
+    : s.setup ? `<span class="kh w">${s.setup.stop ? 'Sends once setup is retried or continued' : 'Sends when the worktree is ready'}</span><button class="sendb ${v ? 'pri' : ''}" data-act="send">Send<kbd>↵</kbd></button>`
     : s.starting ? '<button class="sendb" disabled>Starting…</button>'
     : m.form || m.ask ? `<button class="sendb ${v ? 'pri' : ''}" data-act="send" ${v ? '' : 'disabled'}>Answer<kbd>↵</kbd></button>`
     : own?.hint ? `<span class="kh">${esc(own.hint)}</span><button class="sendb" disabled>${own.label}</button>`
     : own ? `<button class="sendb pri" data-act="send">${own.label}<kbd>↵</kbd></button>`
     : s.stopping ? '<button class="sendb" disabled>Stopping…</button>'
-    : run && !v ? `<button class="sendb" data-act="stop" title="${s.harness === 'agy' ? 'Stop the turn. agy cancels the running command.' : 'Stop the agent'}"><span class="sq"></span>Stop<kbd>esc</kbd></button>`
-    : run ? '<span class="kh"><kbd>⌘↵</kbd>steer</span><button class="sendb pri" data-act="send">Queue<kbd>↵</kbd></button>'
-    : `<button class="sendb ${v ? 'pri' : ''}" data-act="send">Send<kbd>↵</kbd></button>`;
+    : `${run && v ? '<span class="kh"><kbd>⌘↵</kbd>steer</span>' : ''}<span class="cact-swap ${showStop ? 'is-stop' : 'is-send'}">${stopBtn}${sendBtn}</span>`;
   fitComposer();
 }
 // while you type next to a pending approval, Enter belongs to the composer and the card says so
@@ -584,7 +700,7 @@ function updJump() {
   const qEl = c.querySelector('.inline-q');
   const qBelow = qEl ? qEl.getBoundingClientRect().top > c.getBoundingClientRect().bottom - 8 : false;
   el.classList.toggle('ask-jump', qBelow);
-  el.innerHTML = qBelow ? `${mi(MI.down, 11)}Question waiting · Jump` : `${mi(MI.down, 11)}Jump to bottom`;
+  el.innerHTML = qBelow ? `${mi(MI.ask, 12)}Question waiting · Jump` : `${mi(MI.down, 11)}Jump to bottom`;
   if (el.classList.contains('on') || jumpShowT) return;
   jumpShowT = setTimeout(() => { jumpShowT = null; if (S.detached && current()) el.classList.add('on'); }, 150);
 }
@@ -650,6 +766,111 @@ document.addEventListener('click', e => {
     const s = current(), m = s && s.msgs[+copyReply.dataset.copyreply];
     if (m?.md) navigator.clipboard?.writeText(m.md).catch(() => {});
     return flashCopyBtn(copyReply);
+  }
+  const quoteReply = e.target.closest('[data-quotereply]');
+  if (quoteReply) {
+    e.preventDefault(); e.stopPropagation();
+    const s = current(), m = s && s.msgs[+quoteReply.dataset.quotereply];
+    if (m?.md) {
+      const q = m.md.trim().split('\n').map(l => l ? '> ' + l : '>').join('\n');
+      const el = $('input'), v = el.value.replace(/\s+$/, '');
+      el.value = (v ? v + '\n\n' : '') + q + '\n\n';
+      el.focus(); el.setSelectionRange(el.value.length, el.value.length);
+      el.dispatchEvent(new Event('input')); el.scrollTop = el.scrollHeight;
+    }
+    return;
+  }
+  const devBtn = e.target.closest('[data-device-moment]');
+  if (devBtn) {
+    e.preventDefault(); e.stopPropagation();
+    toast('Device preview', `Showing device at ${devBtn.dataset.deviceMoment}`);
+    return;
+  }
+  const openTurnChg = e.target.closest('[data-open-turn-changes]');
+  if (openTurnChg) {
+    e.preventDefault(); e.stopPropagation();
+    openChangesScope('turn');
+    return;
+  }
+  const openFileDiff = e.target.closest('[data-open-file-diff]');
+  if (openFileDiff) {
+    e.preventDefault(); e.stopPropagation();
+    const path = openFileDiff.dataset.openFileDiff;
+    openChangesScope('turn');
+    if (typeof chgSelect === 'function') chgSelect(path);
+    return;
+  }
+  const copyFilePath = e.target.closest('[data-copy-file-path]');
+  if (copyFilePath) {
+    e.preventDefault(); e.stopPropagation();
+    const path = copyFilePath.dataset.copyFilePath;
+    navigator.clipboard?.writeText(path).catch(() => {});
+    return flashCopyBtn(copyFilePath);
+  }
+  const copyCmd = e.target.closest('[data-copy-cmd]');
+  if (copyCmd) {
+    e.preventDefault(); e.stopPropagation();
+    navigator.clipboard?.writeText(copyCmd.dataset.copyCmd).catch(() => {});
+    return flashCopyBtn(copyCmd);
+  }
+  const copyOut = e.target.closest('[data-copy-output]');
+  if (copyOut) {
+    e.preventDefault(); e.stopPropagation();
+    navigator.clipboard?.writeText(copyOut.dataset.copyOutput).catch(() => {});
+    return flashCopyBtn(copyOut);
+  }
+  const qeditBtn = e.target.closest('[data-qedit-idx]');
+  if (qeditBtn) {
+    e.preventDefault(); e.stopPropagation();
+    const s = current(), idx = +qeditBtn.dataset.qeditIdx;
+    if (!s || !s.queue[idx]) return;
+    if (!S.qedit) S.qedit = { sid: s.id, idx, savedDraft: $('input').value };
+    else S.qedit.idx = idx;
+    $('input').value = s.queue[idx].user || '';
+    $('input').focus();
+    renderComposer();
+    return;
+  }
+  if (e.target.closest('[data-cancel-qedit]')) {
+    e.preventDefault(); e.stopPropagation();
+    if (S.qedit) {
+      $('input').value = S.qedit.savedDraft || '';
+      S.qedit = null;
+      renderComposer(); $('input').focus();
+    }
+    return;
+  }
+  if (e.target.closest('[data-save-qedit]')) {
+    e.preventDefault(); e.stopPropagation();
+    const s = current(), v = $('input').value.trim();
+    if (S.qedit && s && s.queue[S.qedit.idx] && v) {
+      s.queue[S.qedit.idx].user = v;
+      $('input').value = S.qedit.savedDraft || '';
+      S.qedit = null;
+      renderComposer(); $('input').focus();
+    }
+    return;
+  }
+  if (e.target.closest('[data-banner-enable]')) {
+    e.preventDefault(); e.stopPropagation();
+    S.bannerOffer = false; S.bannerOfferDismissed = true;
+    toast('Notifications enabled', 'You’ll be notified when agents need approval or finish');
+    renderComposer();
+    return;
+  }
+  if (e.target.closest('[data-banner-dismiss]')) {
+    e.preventDefault(); e.stopPropagation();
+    S.bannerOffer = false; S.bannerOfferDismissed = true;
+    renderComposer();
+    return;
+  }
+  const commitHash = e.target.closest('[data-commit-sha]');
+  if (commitHash) {
+    e.preventDefault(); e.stopPropagation();
+    const sha = commitHash.dataset.commitSha;
+    navigator.clipboard?.writeText(sha).catch(() => {});
+    toast('Commit ' + sha, 'Copied commit SHA to clipboard');
+    return;
   }
   const copyPrompt = e.target.closest('[data-copyprompt]');
   if (copyPrompt) {

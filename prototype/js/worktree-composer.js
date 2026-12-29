@@ -188,16 +188,17 @@ function locHintHtml(s) {
   return `The agent works in the main checkout. <kbd>⌘N</kbd> starts in a new worktree instead.`;
 }
 function hPopHtml(s, list) {
-  const p = locProj(s), def = defHarness(wtOf(s));
-  const rows = list.map(k => {
+  const l = locOf(s), p = locProj(s), def = defHarness(wtOf(s)), q = (l.agentQ || '').trim();
+  const filtered = list.filter(k => !q || fz(`${hname(k)} ${k}`, q));
+  const rows = filtered.length ? filtered.map((k, idx) => {
     const ready = harnOk(k), on = k === s.harness;
     const sub = !ready ? harnWhy(k) : k === def ? (p.lastHarness === k ? `last used in ${p.name}` : 'the default') : '';
-    return `<button role="option" aria-selected="${on}" class="hrow ${on ? 'on' : ''} ${ready ? '' : 'off'}" ${ready ? `data-lc="agentPick" data-h="${k}"` : 'disabled'}>`
+    return `<button role="option" aria-selected="${on}" class="hrow ${on ? 'on' : ''} ${ready ? '' : 'off'} ${idx === (l.agentI || 0) ? 'kb' : ''}" ${ready ? `data-lc="agentPick" data-h="${k}"` : 'disabled'}>`
       + `<span class="hmk">${hbHtml(k)}</span>`
       + `<span class="hbd"><span class="hnm">${esc(hname(k))}</span>${sub ? `<span class="hsub">${esc(sub)}</span>` : ''}</span>`
       + `${on ? `<span class="hck">${mi(MI.check, 12)}</span>` : ''}</button>`;
-  }).join('');
-  return `<div id="agent-menu" class="hpop" role="listbox" aria-label="Choose the agent">${rows}</div>`;
+  }).join('') : '<div class="mfilter-empty">No agents match</div>';
+  return `<div id="agent-menu" class="hpop" role="listbox" aria-label="Choose the agent"><div class="mfilter">${mi(MI.search, 12)}<input id="agentQ" class="mfilter-in" type="text" placeholder="Filter agents" autocomplete="off" spellcheck="false" value="${esc(l.agentQ || '')}"></div><div class="hpop-list">${rows}</div></div>`;
 }
 function hChipHtml(s) {
   const l = locOf(s), list = availHarnesses(s.harness), off = !harnOk(s.harness);
@@ -260,7 +261,7 @@ document.addEventListener('click', e => {
   const d = t.dataset.lc;
   if (d === 'demo') return locDemo(t.dataset.k);
   const l = locOf(s);
-  if (d === 'agentToggle') { const on = !l.agentOpen; Object.assign(l, { agentOpen: on, open: false, baseOpen: false }); return locRender(); }
+  if (d === 'agentToggle') { const on = !l.agentOpen; Object.assign(l, { agentOpen: on, agentQ: '', agentI: 0, open: false, baseOpen: false }); locRender(); if (on) $('agentQ')?.focus(); return; }
   if (d === 'agentPick') { const h = t.dataset.h; if (!harnOk(h)) return toast(`${hname(h)} is unavailable`, harnTip(h)); l.agentOpen = false; setDraftHarness(s, h); return $('input').focus(); }
   if (d === 'toggle') return l.open ? locClose() : locOpen();
   if (d === 'back') { Object.assign(l, { view: 'main', q: '', i: 0 }); return locRender(), $('lpq').focus(); }
@@ -277,6 +278,14 @@ document.addEventListener('click', e => {
 }, true);
 document.addEventListener('input', e => {
   const s = current(); if (!s || !s.loc) return;
+  if (e.target.id === 'agentQ') {
+    s.loc.agentQ = e.target.value; s.loc.agentI = 0;
+    const list = $('agent-menu')?.querySelector('.hpop-list');
+    const tmp = document.createElement('div');
+    tmp.innerHTML = hPopHtml(s, availHarnesses(s.harness));
+    if (list) list.innerHTML = tmp.querySelector('.hpop-list').innerHTML;
+    return;
+  }
   if (e.target.id === 'lpq') { s.loc.q = e.target.value; s.loc.i = 0; const l = $('chead').querySelector('.lpl'), f = $('chead').querySelector('.lpop'); const h = locPopHtml(s); const tmp = document.createElement('div'); tmp.innerHTML = h; if (l) l.innerHTML = tmp.querySelector('.lpl').innerHTML; return; }
   if (e.target.id === 'lbr') { const v = e.target.value; Object.assign(s.loc, { edited: !!v.trim(), branch: v, reuse: false, err: null }); return locSoft(s, e.target); } // an emptied field is named when you send
   if (e.target.id === 'input' && s.loc.mode === 'new') { $('chint').innerHTML = locHintHtml(s) }
@@ -296,6 +305,19 @@ document.addEventListener('keydown', e => {
   const l = locOf(s), id = e.target.id;
   if (e.altKey && e.code === 'KeyB' && l.mode === 'new' && !l.reuse) { e.preventDefault(); e.stopPropagation(); return l.baseOpen ? locClose() : (Object.assign(l, { baseOpen: true, open: false, view: 'base', q: '', i: 0 }), locRender()); }
   if (e.altKey && e.code === 'KeyL') { e.preventDefault(); e.stopPropagation(); return l.open ? locClose() : locOpen(); }
+  if (id === 'agentQ') {
+    const btns = [...($('agent-menu')?.querySelectorAll('.hrow:not(:disabled)') || [])];
+    if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
+      e.preventDefault(); e.stopPropagation();
+      if (!btns.length) return;
+      l.agentI = ((l.agentI || 0) + (e.key === 'ArrowDown' ? 1 : -1) + btns.length) % btns.length;
+      btns.forEach((b, k) => b.classList.toggle('kb', k === l.agentI));
+      return;
+    }
+    if (e.key === 'Enter' && btns.length) { e.preventDefault(); e.stopPropagation(); return (btns[l.agentI || 0] || btns[0]).click(); }
+    if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); return locClose(); }
+    return;
+  }
   if (id === 'lpq') {
     const sel = LROWS.filter(locSelectable);
     if (e.key === 'ArrowDown' || e.key === 'ArrowUp') { e.preventDefault(); e.stopPropagation(); l.i = (l.i + (e.key === 'ArrowDown' ? 1 : -1) + sel.length) % Math.max(1, sel.length); return locRender(); }

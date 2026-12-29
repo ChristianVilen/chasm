@@ -29,7 +29,7 @@ function mapVis() {
   $('mmap').querySelectorAll('.tb').forEach((t, k) => t.classList.toggle('vis', v.slice(ids[k], Math.max(ids[k] + 1, k + 1 < ids.length ? ids[k + 1] : v.length)).some(Boolean)));
   if (MAP.list) $('mlist').querySelectorAll('.mi2').forEach(r => r.classList.toggle('cur', v[+r.dataset.i]));
 }
-const mapGo = i => { const el = MAP.us[i]; if (el) $('conv').scrollTop = el.offsetTop - 16; };
+const mapGo = i => { const el = MAP.us[i]; if (el) { $('conv').scrollTop = el.offsetTop - 16; if (typeof flashLandedHit === 'function') flashLandedHit(el); } };
 const mapPrompt = i => { const u = current().msgs[+MAP.us[i].dataset.mi]; return u ? u.user : ''; };
 function mapPop(k, forceIdx) {
   const mm = $('mmap'), p = $('mpop'); MAP.hov = k;

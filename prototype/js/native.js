@@ -61,7 +61,7 @@ const nativeTitleOf = a => {
 };
 const nativeLink = (s, a) => `data-native-open="${a.id}" data-native-session="${s.id}" title="Open ${esc(nativeTitleOf(a) || a.model)}"`;
 const nativeKind = a => a.role ? `<span class="na-kind">${esc(a.role)}</span>` : '';
-const nativeStop = (s, a) => nativeCanStop(s, a) ? `<button data-native-stop="${a.id}" title="Stop ${esc(a.model)}">▪ Stop</button>` : '';
+const nativeStop = (s, a) => nativeCanStop(s, a) ? `<button class="na-stop-btn" data-native-stop="${a.id}" title="Stop ${esc(a.model)}"><span class="na-sq"></span>Stop</button>` : '';
 function nativeEffortHtml(a) {
   const eff = a.effort;
   if (!eff) return '';
@@ -224,12 +224,12 @@ function renderNativePane(s) {
       <span>${hbHtml(a.harness || s.harness)} ${esc(a.model)} ${nativeEffortHtml(a)} ${nativeKind(a)}</span><span>for ${lead}</span></div>
       <div>${nativeTape(a)}${a.msgs.filter(m => m.tool).length} steps ${stats.files} ${stats.lines}</div></div>
     <div class="na-scroll"><div class="col">
-      ${brief ? `<div class="na-brief"><div>${lead}'s brief, ${clock}</div>
+      ${brief ? `<div class="na-brief-wrap"><div class="na-brief-cap">${lead}'s brief, ${clock}</div><div class="na-brief user">
       <div class="asst ${cut && !S.open[key] ? 'cut' : ''}">${md(S.open[key] ? brief : clipped)}</div>
-      ${cut ? `<button data-copen="${key}">${S.open[key] ? 'Show less' : 'Show all'}</button>` : ''}</div>` : ''}
+      ${cut ? `<button data-copen="${key}">${S.open[key] ? 'Show less' : 'Show all'}</button>` : ''}</div></div>` : ''}
       ${rows.join('')}
       ${a.report ? `<div class="asst">${md(a.report)}</div><div class="na-end">${a.state === 'done' ? 'Reported to ' + lead : nativeWord[a.state]}</div>` : liveRow}
-      <details><summary>Launch details</summary>${details.map(([k,v]) => `<div><span>${k}</span><code>${esc(v)}</code></div>`).join('')}</details>
+      <details class="na-launch"><summary>${mi(MI.chev, 11, 'na-lchev')}Launch details</summary>${details.map(([k,v]) => `<div><span>${k}</span><code>${esc(v)}</code></div>`).join('')}</details>
     </div></div></div>`);
   const pane = $('nativePane'), body = pane.querySelector('.na-scroll');
   pane.querySelector('.na-tab.chosen')?.scrollIntoView({block:'nearest',inline:'nearest'});

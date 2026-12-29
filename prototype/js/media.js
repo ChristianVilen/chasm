@@ -25,24 +25,25 @@ const isVideoFile = f => /^video\//.test(f.type || '') || videoPath.test(f.name 
 
 function draftChipOrder(files, paste) {
   const order = [];
-  (files || []).forEach((f, i) => { if (isMediaFile(f) || isVideoFile(f)) order.push({ kind: 'file', i, tile: true }); });
+  (files || []).forEach((f, i) => order.push({ kind: 'file', i, tile: true }));
   if (paste) order.push({ kind: 'paste', i: 'paste', tile: true });
-  (files || []).forEach((f, i) => { if (!isMediaFile(f) && !isVideoFile(f)) order.push({ kind: 'file', i, tile: false }); });
   return order;
 }
 
-// The composer's attachments as tiles before one-line chips: a picture or a video's frame cropped to fill,
-// or a pasted text's first lines, each over a foot that says how large it is.
+// The composer's attachments as 150x100 tiles: images, videos, non-media files (file_tile),
+// importing waiting tiles, and pasted text tiles with optional "Goes as a file" / terminal-origin footers.
 function draftTiles(files, paste) {
-  const remove = attr => `<button class="mtile-x" ${attr} title="Remove">${mi(MI.x,10)}</button>`;
-  const tiles = [], chips = [];
+  const remove = attr => `<button class="mtile-x" ${attr} title="Remove">${mi(MI.x, 10)}</button>`;
+  const tiles = [];
+  const waiting = (S.importing || []);
   (files || []).forEach((f, i) => {
-    const { name, url, size, marks } = f;
+    const { name, url, size, marks, _fresh } = f;
     const video = isVideoFile(f), image = isMediaFile(f);
     const picked = S.pickedAttach === i ? ' picked' : '';
+    const freshCls = _fresh ? ' mtile-filled' : '';
     const src = esc(url || ''), label = esc(name);
     if (!video && !image) {
-      chips.push(`<span class="pchip attach-chip${picked}" data-local-file="${esc(f.path || name)}" data-attach-idx="${i}" title="${label}">${mi(MI.file, 11)}<span>${label}</span><button data-remove-media="${i}" title="Remove">${mi(MI.x, 10)}</button></span>`);
+      tiles.push(`<span class="mtile mtile-file${picked}${freshCls}" data-local-file="${esc(f.path || name)}" data-attach-idx="${i}" title="${label}"><span class="mtile-file-ico">${mi(MI.file, 22)}</span><span class="mtile-foot"><span class="mtile-what">${label}</span><span class="s">${size ? mediaBytes(size) : ''}</span></span>${remove(`data-remove-media="${i}"`)}</span>`);
       return;
     }
     const markCount = (marks || []).length;
@@ -51,16 +52,23 @@ function draftTiles(files, paste) {
       ? (src ? `<video muted preload="metadata" src="${src}"></video>` : '') + '<b class="mtile-play">▶</b>'
       : `<img src="${src}" alt="${label}">${markCount ? renderMarksSvg(marks, 'mtile-marks') : ''}`;
     const clickAttr = image ? `data-markup-open="${i}"` : `data-video="${src}"`;
-    tiles.push(`<span class="mtile${picked}" ${clickAttr} data-attach-idx="${i}" title="${label}">${body}
+    tiles.push(`<span class="mtile${picked}${freshCls}" ${clickAttr} data-attach-idx="${i}" title="${label}">${body}
       <span class="mtile-foot"><span class="mtile-what">${markCount ? `${markCount} mark${markCount === 1 ? '' : 's'}` : ''}</span><span class="s">${size ? mediaBytes(size) : ''}</span></span>${markBtn}${remove(`data-remove-media="${i}"`)}</span>`);
+  });
+  waiting.forEach((w, k) => {
+    tiles.push(`<span class="mtile mtile-waiting" title="Importing ${esc(w.name || 'file')}…"><span class="mtile-wait-spin"><span class="st running"></span></span><button class="mtile-x" data-cancel-import="${k}" title="Remove">${mi(MI.x, 10)}</button></span>`);
   });
   if (paste) {
     const picked = S.pickedAttach === 'paste' ? ' picked' : '';
-    const lines = (paste.text || '').split('\n').slice(0,7).map(l => esc(l.slice(0,80))).join('\n');
+    const lines = (paste.text || '').split('\n').slice(0, 7).map(l => esc(l.slice(0, 80))).join('\n');
+    const extras = [];
+    if (paste.asFile) extras.push('<span class="mtile-sub">Goes as a file</span>');
+    if (paste.terminal) extras.push(`<span class="mtile-sub">From ${esc(paste.terminal)}</span>`);
+    const footCls = extras.length === 2 ? ' mtile-foot-3' : extras.length === 1 ? ' mtile-foot-2' : '';
     tiles.push(`<span class="mtile mtile-text${picked}" data-act="pasteopen" data-attach-idx="paste" title="View pasted text"><pre>${lines}</pre>
-      <span class="mtile-foot">${mi(MI.paste,11)}<span class="mtile-what">${paste.lines.toLocaleString('en')} ${paste.lines === 1 ? 'line' : 'lines'}</span><span class="s">${paste.kb} KB</span></span><button class="mtile-x mtile-edit" data-act="pastetext" title="Insert as text">${mi(MI.pencil,10)}</button>${remove('data-act="unpaste"')}</span>`);
+      <span class="mtile-foot${footCls}"><span class="mtile-foot-row">${mi(MI.paste, 11)}<span class="mtile-what">${paste.lines.toLocaleString('en')} ${paste.lines === 1 ? 'line' : 'lines'}</span><span class="s">${paste.kb} KB</span></span>${extras.join('')}</span><button class="mtile-x mtile-edit" data-act="pastetext" title="Insert as text">${mi(MI.pencil, 10)}</button>${remove('data-act="unpaste"')}</span>`);
   }
-  return tiles.join('') + (chips.length ? `<div class="attach-chips">${chips.join('')}</div>` : '');
+  return tiles.join('');
 }
 
 function openAttachPicker() {
@@ -194,24 +202,37 @@ function formatAtPath(raw) {
   return /\s/.test(raw) ? `@"${raw}"` : `@${raw}`;
 }
 function importMedia(files) {
-  const input = $('input'), mentions = [];
-  for (const f of files) {
+  const input = $('input'), list = [...files];
+  if (!list.length) return;
+  S.importing ||= [];
+  const entries = list.map(f => {
     mediaFiles.set(f.name, f);
     if (f.path) mediaFiles.set(f.path, f);
-    if (/^(image|video)\//.test(f.type) || videoPath.test(f.name) || imagePath.test(f.name)) {
-      (S.attachments ||= []).push({name: f.name, path: f.path || f.name, url: mediaURL(f), type: f.type, size: f.size, marks: []});
-    } else {
-      mentions.push(formatAtPath(f.path || f.name));
-    }
-  }
+    const token = { name: f.name, startedAt: Date.now() };
+    S.importing.push(token);
+    return { f, token };
+  });
   input.focus();
-  if (mentions.length) {
-    const start = input.selectionStart, before = input.value.slice(0, start);
-    const lead = before && !/\s$/.test(before) ? ' ' : '';
-    input.setRangeText(lead + mentions.join(' ') + ' ', start, input.selectionEnd, 'end');
-  }
-  input.dispatchEvent(new Event('input', {bubbles:true}));
   renderComposer();
+  setTimeout(() => {
+    entries.forEach(({ f, token }) => {
+      const idx = (S.importing || []).indexOf(token);
+      if (idx < 0) return; // cancelled
+      S.importing.splice(idx, 1);
+      const isMedia = /^(image|video)\//.test(f.type) || videoPath.test(f.name) || imagePath.test(f.name);
+      (S.attachments ||= []).push({
+        name: f.name,
+        path: f.path || f.name,
+        url: isMedia ? mediaURL(f) : '',
+        type: f.type || '',
+        size: f.size,
+        marks: [],
+        _fresh: true,
+      });
+    });
+    input.dispatchEvent(new Event('input', { bubbles: true }));
+    renderComposer();
+  }, 160);
 }
 const mediaPane = $('chatPane');
 for (const kind of ['dragover','dragleave','drop']) mediaPane.addEventListener(kind, e => {
@@ -259,32 +280,33 @@ function mediaDialog(content, kind) {
   return d;
 }
 
-function renderMarksSvg(marks, cls = '') {
+function renderMarksSvg(marks, cls = '', selectedIdx = -1) {
   if (!marks || !marks.length) return '';
   const body = marks.map((mk, idx) => {
     const col = esc(mk.color || '#ef4444');
+    const sel = idx === selectedIdx ? ' class="mk-sel"' : '';
     if (mk.type === 'arrow') {
       const dx = mk.x2 - mk.x1, dy = mk.y2 - mk.y1, len = Math.hypot(dx, dy) || 1;
       const ux = dx / len, uy = dy / len, hs = 3.2;
       const lx = mk.x2 - ux * hs - uy * hs * 0.55, ly = mk.y2 - uy * hs + ux * hs * 0.55;
       const rx = mk.x2 - ux * hs + uy * hs * 0.55, ry = mk.y2 - uy * hs - ux * hs * 0.55;
-      return `<g data-mk="${idx}"><line x1="${mk.x1}" y1="${mk.y1}" x2="${mk.x2}" y2="${mk.y2}" stroke="${col}" stroke-width="0.9" stroke-linecap="round"/><polygon points="${mk.x2},${mk.y2} ${lx},${ly} ${rx},${ry}" fill="${col}"/></g>`;
+      return `<g data-mk="${idx}"${sel}><line x1="${mk.x1}" y1="${mk.y1}" x2="${mk.x2}" y2="${mk.y2}" stroke="${col}" stroke-width="0.9" stroke-linecap="round"/><polygon points="${mk.x2},${mk.y2} ${lx},${ly} ${rx},${ry}" fill="${col}"/></g>`;
     }
     if (mk.type === 'box') {
       const x = Math.min(mk.x1, mk.x2), y = Math.min(mk.y1, mk.y2), w = Math.abs(mk.x2 - mk.x1), h = Math.abs(mk.y2 - mk.y1);
-      return `<rect data-mk="${idx}" x="${x}" y="${y}" width="${w}" height="${h}" fill="none" stroke="${col}" stroke-width="0.9" rx="0.8"/>`;
+      return `<rect data-mk="${idx}"${sel} x="${x}" y="${y}" width="${w}" height="${h}" fill="none" stroke="${col}" stroke-width="0.9" rx="0.8"/>`;
     }
     if (mk.type === 'highlight') {
       const x = Math.min(mk.x1, mk.x2), y = Math.min(mk.y1, mk.y2), w = Math.abs(mk.x2 - mk.x1), h = Math.abs(mk.y2 - mk.y1);
-      return `<rect data-mk="${idx}" x="${x}" y="${y}" width="${w}" height="${h}" fill="#f2b155" fill-opacity="0.34" stroke="none" rx="0.8"/>`;
+      return `<rect data-mk="${idx}"${sel} x="${x}" y="${y}" width="${w}" height="${h}" fill="#f2b155" fill-opacity="0.34" stroke="none" rx="0.8"/>`;
     }
     if (mk.type === 'callout') {
       const label = esc(mk.text || String(idx + 1));
-      return `<g data-mk="${idx}"><circle cx="${mk.x1}" cy="${mk.y1}" r="2.6" fill="${col}"/><text x="${mk.x1}" y="${mk.y1 + 0.9}" text-anchor="middle" font-size="2.8" font-weight="700" fill="#fff">${label.slice(0, 2)}</text>${mk.text && mk.text.length > 2 ? `<rect x="${mk.x1 + 3.2}" y="${mk.y1 - 2.3}" width="${Math.min(40, mk.text.length * 1.55 + 2.4)}" height="4.6" rx="1" fill="#0f1013cc"/><text x="${mk.x1 + 4.4}" y="${mk.y1 + 0.85}" font-size="2.6" fill="#fff">${label}</text>` : ''}</g>`;
+      return `<g data-mk="${idx}"${sel}><circle cx="${mk.x1}" cy="${mk.y1}" r="2.6" fill="${col}"/><text x="${mk.x1}" y="${mk.y1 + 0.9}" text-anchor="middle" font-size="2.8" font-weight="700" fill="#fff">${label.slice(0, 2)}</text>${mk.text && mk.text.length > 2 ? `<rect x="${mk.x1 + 3.2}" y="${mk.y1 - 2.3}" width="${Math.min(40, mk.text.length * 1.55 + 2.4)}" height="4.6" rx="1" fill="#0f1013cc"/><text x="${mk.x1 + 4.4}" y="${mk.y1 + 0.85}" font-size="2.6" fill="#fff">${label}</text>` : ''}</g>`;
     }
     if (mk.type === 'ink' && mk.pts?.length) {
       const d = mk.pts.map((p, k) => `${k ? 'L' : 'M'}${p[0].toFixed(2)},${p[1].toFixed(2)}`).join(' ');
-      return `<path data-mk="${idx}" d="${d}" fill="none" stroke="${col}" stroke-width="0.9" stroke-linecap="round" stroke-linejoin="round"/>`;
+      return `<path data-mk="${idx}"${sel} d="${d}" fill="none" stroke="${col}" stroke-width="0.9" stroke-linecap="round" stroke-linejoin="round"/>`;
     }
     return '';
   }).join('');
@@ -295,20 +317,22 @@ function openMarkup(idx) {
   const s = current(); if (!s) return;
   const file = (S.attachments || [])[idx];
   if (!file || !isMediaFile(file)) return;
-  let tool = 'arrow', color = '#ef4444';
+  const COLORS = [['#ef4444', 'Red'], ['#f2b155', 'Amber'], ['#22c55e', 'Green'], ['#3b82f6', 'Blue'], ['#ffffff', 'White']];
+  let tool = 'arrow', colorIdx = 0, color = COLORS[0][0];
   let marks = JSON.parse(JSON.stringify(file.marks || []));
-  let past = [], future = [], active = null, dragIdx = -1, dragStart = null;
+  let past = [], future = [], active = null, dragIdx = -1, dragStart = null, selectedIdx = -1;
   const tools = [
     ['move', 'Move', 'V'],
     ['arrow', 'Arrow', 'A'],
     ['box', 'Box', 'R'],
     ['highlight', 'Highlight', 'H'],
     ['callout', 'Callout', 'T'],
-    ['ink', 'Ink', 'C'],
   ];
   const d = mediaDialog(`<div class="mk-shell">
     <div class="mk-bar">
       <div class="mk-tools">${tools.map(([id, label, k]) => `<button class="mk-t${id === tool ? ' on' : ''}" data-mktool="${id}" title="${label} (${k})">${label}<kbd>${k}</kbd></button>`).join('')}</div>
+      <span class="mk-sep"></span>
+      <button class="mk-t" data-mkact="color" title="Cycle ink color (C)"><span class="mk-swatch" style="background:${color}"></span>Color<kbd>C</kbd></button>
       <span class="mk-sep"></span>
       <button class="mk-t" data-mkact="undo" title="Undo (⌘Z)">Undo<kbd>⌘Z</kbd></button>
       <button class="mk-t" data-mkact="redo" title="Redo (⇧⌘Z)">Redo<kbd>⇧⌘Z</kbd></button>
@@ -323,11 +347,23 @@ function openMarkup(idx) {
       </div>
     </div>
   </div>`, 'media-markup');
+  const canvas = d.querySelector('.mk-canvas');
   const svg = d.querySelector('.mk-svg');
+  const swatch = d.querySelector('.mk-swatch');
   const undoBtn = d.querySelector('[data-mkact="undo"]');
   const redoBtn = d.querySelector('[data-mkact="redo"]');
   const pushUndo = () => { past.push(JSON.parse(JSON.stringify(marks))); future = []; syncHistory(); };
   const syncHistory = () => { undoBtn.disabled = !past.length; redoBtn.disabled = !future.length; };
+  const cycleColor = () => {
+    colorIdx = (colorIdx + 1) % COLORS.length;
+    color = COLORS[colorIdx][0];
+    if (swatch) swatch.style.background = color;
+    if (selectedIdx >= 0 && marks[selectedIdx]) {
+      pushUndo();
+      marks[selectedIdx].color = color;
+      redraw();
+    }
+  };
   const setTool = t => {
     tool = t;
     svg.style.cursor = t === 'move' ? 'grab' : 'crosshair';
@@ -336,7 +372,7 @@ function openMarkup(idx) {
   const redraw = () => {
     const all = active ? [...marks, active] : marks;
     const tmp = document.createElement('div');
-    tmp.innerHTML = renderMarksSvg(all, 'mk-svg');
+    tmp.innerHTML = renderMarksSvg(all, 'mk-svg', active ? -1 : selectedIdx);
     svg.innerHTML = tmp.firstElementChild?.innerHTML || '';
   };
   const pt = e => {
@@ -350,11 +386,28 @@ function openMarkup(idx) {
     const hit = e.target.closest?.('[data-mk]');
     return hit ? +hit.dataset.mk : -1;
   };
+  let calloutEditor = null;
+  const closeCalloutEditor = commit => {
+    if (!calloutEditor) return;
+    const { inp, p } = calloutEditor;
+    const val = inp.value.trim();
+    calloutEditor = null;
+    inp.remove();
+    if (commit) {
+      pushUndo();
+      marks.push({ type: 'callout', x1: p.x, y1: p.y, text: val, color });
+      selectedIdx = marks.length - 1;
+      redraw();
+    }
+  };
   svg.onpointerdown = e => {
     if (e.button !== 0) return;
+    closeCalloutEditor(true);
     const p = pt(e);
     if (tool === 'move') {
       const hi = hitMark(e);
+      selectedIdx = hi;
+      redraw();
       if (hi < 0) return;
       pushUndo();
       dragIdx = hi; dragStart = p;
@@ -363,16 +416,24 @@ function openMarkup(idx) {
       return;
     }
     if (tool === 'callout') {
-      const txt = prompt('Callout text (leave blank for number)', '') ?? null;
-      if (txt === null) return;
-      pushUndo();
-      marks.push({ type: 'callout', x1: p.x, y1: p.y, text: txt.trim(), color });
-      redraw();
+      const inp = document.createElement('input');
+      inp.type = 'text';
+      inp.className = 'mk-callout-in';
+      inp.placeholder = 'Callout label…';
+      inp.style.left = Math.min(82, Math.max(2, p.x)) + '%';
+      inp.style.top = Math.min(90, Math.max(2, p.y)) + '%';
+      canvas.appendChild(inp);
+      calloutEditor = { inp, p };
+      inp.focus();
+      inp.onkeydown = ev => {
+        ev.stopPropagation();
+        if (ev.key === 'Enter') { ev.preventDefault(); closeCalloutEditor(true); }
+        else if (ev.key === 'Escape') { ev.preventDefault(); closeCalloutEditor(false); }
+      };
       return;
     }
     svg.setPointerCapture(e.pointerId);
-    if (tool === 'ink') active = { type: 'ink', pts: [[p.x, p.y]], color };
-    else active = { type: tool, x1: p.x, y1: p.y, x2: p.x, y2: p.y, color };
+    active = { type: tool, x1: p.x, y1: p.y, x2: p.x, y2: p.y, color };
     redraw();
   };
   svg.onpointermove = e => {
@@ -387,35 +448,55 @@ function openMarkup(idx) {
       return;
     }
     if (!active) return;
-    if (active.type === 'ink') active.pts.push([p.x, p.y]);
-    else { active.x2 = p.x; active.y2 = p.y; }
+    active.x2 = p.x; active.y2 = p.y;
     redraw();
   };
   svg.onpointerup = () => {
     if (dragIdx >= 0) { dragIdx = -1; dragStart = null; svg.style.cursor = 'grab'; return; }
     if (!active) return;
-    const valid = active.type === 'ink' ? active.pts.length > 1 : Math.hypot((active.x2 || 0) - active.x1, (active.y2 || 0) - active.y1) > 1.2;
-    if (valid) { pushUndo(); marks.push(active); }
+    const valid = Math.hypot((active.x2 || 0) - active.x1, (active.y2 || 0) - active.y1) > 1.2;
+    if (valid) { pushUndo(); marks.push(active); selectedIdx = marks.length - 1; }
     active = null;
     redraw();
   };
-  const doUndo = () => { if (!past.length) return; future.push(JSON.parse(JSON.stringify(marks))); marks = past.pop(); redraw(); syncHistory(); };
-  const doRedo = () => { if (!future.length) return; past.push(JSON.parse(JSON.stringify(marks))); marks = future.pop(); redraw(); syncHistory(); };
-  const doDone = () => { file.marks = marks; d.close(); renderComposer(); $('input')?.focus(); };
+  const doUndo = () => { if (!past.length) return; future.push(JSON.parse(JSON.stringify(marks))); marks = past.pop(); selectedIdx = Math.min(selectedIdx, marks.length - 1); redraw(); syncHistory(); };
+  const doRedo = () => { if (!future.length) return; past.push(JSON.parse(JSON.stringify(marks))); marks = future.pop(); selectedIdx = Math.min(selectedIdx, marks.length - 1); redraw(); syncHistory(); };
+  const doDone = () => { closeCalloutEditor(true); file.marks = marks; d.close(); renderComposer(); $('input')?.focus(); };
   d.addEventListener('click', e => {
     const tb = e.target.closest('[data-mktool]');
     if (tb) return setTool(tb.dataset.mktool);
     const act = e.target.closest('[data-mkact]')?.dataset.mkact;
-    if (act === 'undo') doUndo();
+    if (act === 'color') cycleColor();
+    else if (act === 'undo') doUndo();
     else if (act === 'redo') doRedo();
     else if (act === 'done') doDone();
   });
   d.handleKey = e => {
+    if (calloutEditor) return false;
     const k = e.key.toLowerCase();
     if ((e.metaKey || e.ctrlKey) && k === 'enter') { doDone(); return true; }
     if ((e.metaKey || e.ctrlKey) && k === 'z') { e.shiftKey ? doRedo() : doUndo(); return true; }
+    if ((e.key === 'Delete' || e.key === 'Backspace') && selectedIdx >= 0 && marks[selectedIdx]) {
+      pushUndo();
+      marks.splice(selectedIdx, 1);
+      selectedIdx = -1;
+      redraw();
+      return true;
+    }
+    if (['ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight'].includes(e.key) && selectedIdx >= 0 && marks[selectedIdx]) {
+      const step = e.shiftKey ? 5 : 1;
+      const dx = e.key === 'ArrowLeft' ? -step : e.key === 'ArrowRight' ? step : 0;
+      const dy = e.key === 'ArrowUp' ? -step : e.key === 'ArrowDown' ? step : 0;
+      const mk = marks[selectedIdx];
+      pushUndo();
+      if (mk.type === 'ink') mk.pts = mk.pts.map(([x, y]) => [x + dx, y + dy]);
+      else { mk.x1 += dx; mk.y1 += dy; if (mk.x2 !== undefined) { mk.x2 += dx; mk.y2 += dy; } }
+      redraw();
+      return true;
+    }
     if (!e.metaKey && !e.ctrlKey && !e.altKey) {
-      const map = { v: 'move', a: 'arrow', r: 'box', h: 'highlight', t: 'callout', c: 'ink' };
+      if (k === 'c') { cycleColor(); return true; }
+      const map = { v: 'move', a: 'arrow', r: 'box', h: 'highlight', t: 'callout' };
       if (map[k]) { setTool(map[k]); return true; }
     }
     return false;
@@ -666,6 +747,13 @@ document.addEventListener('click', e => {
   if (markupTile && !e.target.closest('[data-remove-media]')) {
     e.preventDefault(); e.stopPropagation();
     return openMarkup(+markupTile.dataset.markupOpen);
+  }
+  const cancelImp = e.target.closest('[data-cancel-import]');
+  if (cancelImp) {
+    e.preventDefault(); e.stopPropagation();
+    (S.importing || []).splice(+cancelImp.dataset.cancelImport, 1);
+    renderComposer();
+    return;
   }
   const el = e.target.closest('[data-output],[data-picture],[data-video],[data-local-file],[data-remove-media]');
   if (!el) return;

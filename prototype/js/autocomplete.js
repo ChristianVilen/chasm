@@ -63,7 +63,15 @@ function acEntries(w) {
   return ACE[w.id] = { all, known: new Set(all.map(e => e.p)), changed: ch.map(([f]) => all.find(e => e.p === f)).filter(Boolean) };
 }
 // what the text before the caret asks for: "/name" at start, "$skill" for Codex, or "@..." anywhere after a space
-const isCompleteSpecialAt = q => /^session:[\w-]+(?:#\d+)?$/.test(q) || /^worktree:(?:\{[^}\n]+\}|[\w./-]+)$/.test(q) || AC_AGENT_NAMES.has(q);
+const AC_ISSUES = [
+  { n: 482, kind: 'pr', t: 'Fix off-by-one-cent rounding in 3-way invoice splits', state: 'open' },
+  { n: 485, kind: 'pr', t: 'Retry failed webhook deliveries with exponential backoff', state: 'draft' },
+  { n: 479, kind: 'pr', t: 'Add CSV usage export endpoint with streaming threshold', state: 'draft' },
+  { n: 488, kind: 'pr', t: 'Show amounts under one cent as <$0.01', state: 'open' },
+  { n: 460, kind: 'issue', t: '3-way invoice splits lose a cent on USD totals', state: 'open' },
+  { n: 452, kind: 'issue', t: 'Allow configuring CSV export streaming threshold', state: 'open' },
+];
+const isCompleteSpecialAt = q => /^session:[\w-]+(?:#\d+)?$/.test(q) || /^worktree:(?:\{[^}\n]+\}|[\w./-]+)$/.test(q) || /^ref:[\w./-]+$/.test(q) || AC_AGENT_NAMES.has(q);
 function acScan() {
   const s = current(), ta = $('input'), prev = S.ac;
   let a = null;
@@ -72,6 +80,7 @@ function acScan() {
     let m;
     if ((m = /^\/([^\s/]*)$/.exec(before))) a = { kind: 'slash', start: 0, end, q: m[1] };
     else if (s.harness === 'codex' && (m = /(?:^|\s)\$([^\s$]*)$/.exec(before))) a = { kind: 'skill', start: c - m[1].length - 1, end, q: m[1] };
+    else if ((m = /(?:^|\s)#([^\s#]*)$/.exec(before))) a = { kind: 'item', start: c - m[1].length - 1, end, q: m[1] };
     else if ((m = /(?:^|\s)@"([^"\n]*)$/.exec(before))) {
       const rest = v.slice(c), closeQ = /^[^"\n]*"/.exec(rest);
       a = { kind: 'at', start: c - m[1].length - 2, end: closeQ ? c + closeQ[0].length : end, q: m[1], quoted: true };
@@ -81,13 +90,24 @@ function acScan() {
     if (a && a.kind === 'at' && /[^/]$/.test(a.q) && (acEntries(wtOf(s)).known.has(a.q) || isCompleteSpecialAt(a.q))) a = null;
   }
   const key = a && `${s.id}:${a.kind}:${a.start}`;
-  // Esc closes the menu for this trigger only; a new "/" or "@" or "$" opens it again
+  // Esc closes the menu for this trigger only; a new "/" or "@" or "$" or "#" opens it again
   if (S.acOff !== key) S.acOff = null; else a = null;
-  if (a) { a.key = key; a.i = prev && prev.key === key && prev.q === a.q ? prev.i : 0; a.hits = acHits(s, a); }
+  if (a) {
+    a.key = key;
+    const same = prev && prev.key === key && prev.q === a.q;
+    a.moved = same ? !!prev.moved : a.kind !== 'item';
+    a.i = same ? prev.i : (a.kind === 'item' ? -1 : 0);
+    a.hits = acHits(s, a);
+  }
   S.ac = a; paintTokens(); renderAc();
 }
 const acMark = (t, at, off = 0) => [...t].map((c, k) => at.includes(k + off) ? `<b>${esc(c)}</b>` : esc(c)).join('');
 function acHits(s, a) {
+  if (a.kind === 'item') {
+    const q = a.q.toLowerCase();
+    return AC_ISSUES.filter(x => !q || String(x.n).includes(q) || fz(`${x.n} ${x.t}`, q))
+      .map(x => ({ ...x, sec: x.kind === 'pr' ? 'Pull requests' : 'Issues' }));
+  }
   if (a.kind === 'slash' || a.kind === 'skill') {
     const all = cmdsFor(s).filter(c => a.kind !== 'skill' || c.src === 'skill');
     if (!a.q) return all.map(c => ({ ...c, at: [] }));
@@ -138,6 +158,12 @@ function renderAc() {
       const pfx = a.kind === 'skill' || (s.harness === 'codex' && c.src === 'skill') ? '$' : '/';
       rows += `<div class="acr ${j === a.i ? 'on' : ''}" data-acr="${j}"><span class="cn">${pfx}${acMark(c.n, c.at)}${c.a ? `<i>${esc(c.a)}</i>` : ''}</span><span class="cd">${esc(c.d)}</span><span class="tg t-${c.src}">${c.src}</span></div>`;
     });
+  } else if (a.kind === 'item') {
+    hits.forEach((it, j) => {
+      if (it.sec && it.sec !== sec) rows += `<div class="mh">${esc(it.sec)}</div>`; sec = it.sec;
+      const ic = it.kind === 'pr' ? MI.pr : (MI.issue || MI.info);
+      rows += `<div class="acr ${j === a.i ? 'on' : ''}" data-acr="${j}"><span class="fi">${mi(ic, 13)}</span><span class="cn" style="min-width:52px">#${it.n}</span><span class="cd">${esc(it.t)}</span>${it.state === 'draft' ? '<span class="tg">draft</span>' : ''}</div>`;
+    });
   } else {
     hits.forEach((e, j) => {
       if (e.sec && e.sec !== sec) rows += `<div class="mh">${e.sec.endsWith('/') ? `<code>${esc(e.sec)}</code>` : e.sec}</div>`; sec = e.sec;
@@ -153,30 +179,33 @@ function renderAc() {
         + (e.dir ? `<span class="dch">${mi(MI.chev, 11)}</span>` : '') + '</div>';
     });
   }
-  const cur = hits[a.i], H = hname(s.harness);
-  const empty = a.kind === 'skill'
+  const cur = a.i >= 0 ? hits[a.i] : null, H = hname(s.harness);
+  const empty = a.kind === 'item'
+    ? `<b>No issue or pull request matches <code>#${esc(a.q)}</code></b><span>esc keeps it as plain text</span>`
+    : a.kind === 'skill'
     ? `<b>No skill matches <code>$${esc(a.q)}</code></b><span>esc keeps it as plain text</span>`
     : a.kind === 'slash'
     ? (CMD_BUILTIN[s.harness].length ? `<b>No command matches <code>/${esc(a.q)}</code></b><span>↵ sends it to ${H} as typed</span>` : `<b>${H} has no commands chasm can list</b><span>Type one in full; ↵ sends it as typed</span>`)
     : `<b>No file matches <code>@${esc(a.q)}</code> in ${esc(w.name)}</b><span>esc keeps it as plain text</span>`;
-  const src = !cur ? '' : isCmd ? (cur.f ? `<code>${esc(cur.f)}</code>` : cur.src === 'chasm' ? 'Built into Chasm' : `Built into ${H}`)
+  const src = !cur ? (a.kind === 'item' ? 'GitHub issues & pull requests' : '') : a.kind === 'item' ? `#${cur.n} · ${cur.kind === 'pr' ? 'Pull request' : 'Issue'}` : isCmd ? (cur.f ? `<code>${esc(cur.f)}</code>` : cur.src === 'chasm' ? 'Built into Chasm' : `Built into ${H}`)
     : cur.agent ? 'Subagent mention' : cur.session ? 'Session mention' : cur.worktree ? 'Worktree mention'
     : cur.dir ? `<code>${esc(cur.p)}</code> · ⇥ opens it, ↵ mentions the folder` : `<code>${esc(pathOf(w))}/</code>`;
-  const keys = hits.length ? `<span class="kh"><kbd>↑</kbd><kbd>↓</kbd></span><span class="kh"><kbd>↵</kbd>${!isCmd ? 'mention' : cur.n !== a.q ? 'insert' : cur.n === 'compact' && s.harness === 'codex' ? 'compact' : 'send'}</span><span class="kh"><kbd>esc</kbd></span>` : '<span class="kh"><kbd>esc</kbd>close</span>';
-  el.className = `acm on ${a.kind === 'skill' ? 'slash' : a.kind}`;
+  const keys = hits.length ? `<span class="kh"><kbd>↑</kbd><kbd>↓</kbd></span><span class="kh"><kbd>↵</kbd>${a.kind === 'item' ? (a.moved ? 'reference' : 'send') : !isCmd ? 'mention' : cur.n !== a.q ? 'insert' : cur.n === 'compact' && s.harness === 'codex' ? 'compact' : 'send'}</span><span class="kh"><kbd>esc</kbd></span>` : '<span class="kh"><kbd>esc</kbd>close</span>';
+  el.className = `acm on ${a.kind === 'skill' ? 'slash' : a.kind === 'item' ? 'at' : a.kind}`;
   el.innerHTML = `<div class="acl">${hits.length ? rows : `<div class="acempty">${empty}</div>`}</div><div class="acf"><span class="src">${src}</span>${keys}</div>`;
-  // the file menu starts under its "@", kept inside the composer
-  if (a.kind === 'at') { const x = $('chl').querySelector('.acx'), max = $('cbox').clientWidth - el.offsetWidth; el.style.left = Math.max(0, Math.min(max, (x ? x.offsetLeft : 0) - 30)) + 'px'; }
+  // the file/issue menu starts under its "@" or "#", kept inside the composer
+  if (a.kind === 'at' || a.kind === 'item') { const x = $('chl').querySelector('.acx'), max = $('cbox').clientWidth - el.offsetWidth; el.style.left = Math.max(0, Math.min(max, (x ? x.offsetLeft : 0) - 30)) + 'px'; }
   else el.style.left = '';
   const l = el.querySelector('.acl'), r = l.querySelector('.acr.on'); l.scrollTop = keep;
   if (r) { const h = r.previousElementSibling?.classList.contains('mh') ? r.previousElementSibling : r; if (h.offsetTop < l.scrollTop) l.scrollTop = h.offsetTop - 4; else if (r.offsetTop + r.offsetHeight > l.scrollTop + l.clientHeight) l.scrollTop = r.offsetTop + r.offsetHeight - l.clientHeight + 4; }
 }
 // Enter and Tab put the choice in place of the query. Tab on a folder completes into it and keeps the menu open.
 function acAccept(tab) {
-  const a = S.ac, h = a && a.hits[a.i], s = current(); if (!h || !s) return;
+  const a = S.ac, h = a && a.i >= 0 ? a.hits[a.i] : null, s = current(); if (!h || !s) return;
   const ta = $('input'), v = ta.value, open = tab && h.dir;
   let ins;
-  if (a.kind === 'skill' || (a.kind === 'slash' && s.harness === 'codex' && h.src === 'skill')) ins = '$' + h.n;
+  if (a.kind === 'item') ins = '#' + h.n;
+  else if (a.kind === 'skill' || (a.kind === 'slash' && s.harness === 'codex' && h.src === 'skill')) ins = '$' + h.n;
   else if (a.kind === 'slash') ins = '/' + h.n;
   else if (h.p.includes(' ') || a.quoted) ins = `@"${h.p}"`;
   else ins = '@' + h.p;
@@ -209,8 +238,8 @@ function paintTokens() {
   if (!s) { el.innerHTML = ''; return; }
   const E = acEntries(wtOf(s)), allCmds = cmdsFor(s), cmds = new Set(allCmds.map(c => c.n));
   const skills = new Set(allCmds.filter(c => c.src === 'skill').map(c => c.n));
-  const at = S.ac && S.ac.kind === 'at' ? S.ac.start : -1;
-  const re = /(^|\s)(@session:[\w-]+(?:#\d+)?|@worktree:(?:\{[^}\n]+\}|[\w./-]+)|@"[^"\n]+"|@[^\s@]+|\$[^\s$]+)|^(\/[^\s/]+)|chasm:\/\/session\/[\w-]+(?:#\d+)?/g;
+  const at = S.ac && (S.ac.kind === 'at' || S.ac.kind === 'item') ? S.ac.start : -1;
+  const re = /(^|\s)(@session:[\w-]+(?:#\d+)?|@worktree:(?:\{[^}\n]+\}|[\w./-]+)|@ref:[\w./-]+|@"[^"\n]+"|@[^\s@]+|\$[^\s$]+|#\d+)|^(\/[^\s/]+)|chasm:\/\/session\/[\w-]+(?:#\d+)?/g;
   let out = '', i = 0, m;
   const put = (t, from) => { if (at >= from && at < from + t.length) return esc(t.slice(0, at - from)) + '<span class="acx"></span>' + esc(t.slice(at - from)); return esc(t); };
   while ((m = re.exec(v))) {
@@ -218,7 +247,8 @@ function paintTokens() {
     let cls = '';
     if (tok.startsWith('chasm://session/')) cls = 'sess';
     else if (tok.startsWith('@session:')) cls = 'sess';
-    else if (tok.startsWith('@worktree:')) cls = 'wt';
+    else if (tok.startsWith('@worktree:') || tok.startsWith('@ref:')) cls = 'wt';
+    else if (tok.startsWith('#')) cls = 'issue';
     else if (tok.startsWith('@"')) { const p = tok.slice(2, -1); cls = knownFile(E, p) ? 'ok' : 'missing'; }
     else if (tok.startsWith('@')) { const p = tok.slice(1); if (knownFile(E, p) || AC_AGENT_NAMES.has(p)) cls = 'ok'; }
     else if (tok.startsWith('$') && s.harness === 'codex') { if (skills.has(tok.slice(1))) cls = 'skill'; }
@@ -255,11 +285,19 @@ function worktreeMentionChip(raw) {
   if (w) label = w.name;
   return `<span class="umen wt clickable" data-worktree-mention="${esc(w ? w.id : id)}" title="${esc(`Open worktree ${label}`)}">${mi(MI.branch, 11)}<b>${esc(label)}</b></span>`;
 }
+function refMentionChip(ref) {
+  return `<span class="umen wt" title="Git ref ${esc(ref)}">${mi(MI.branch, 11)}<b>${esc(ref)}</b></span>`;
+}
+function issueMentionChip(num) {
+  const it = AC_ISSUES.find(x => String(x.n) === String(num));
+  const ic = it?.kind === 'issue' ? (MI.issue || MI.info) : MI.pr;
+  return `<span class="umen issue clickable" title="${esc(it ? `#${it.n} · ${it.t}` : `Issue / PR #${num}`)}">${mi(ic, 11)}<b>#${esc(num)}</b></span>`;
+}
 // In the transcript a mention shows as a clickable chip and a known command/skill keeps its colour.
 function userText(s, t) {
   const E = acEntries(wtOf(s)), allCmds = cmdsFor(s), cmds = new Set(allCmds.map(c => c.n));
   const skills = new Set(allCmds.filter(c => c.src === 'skill').map(c => c.n));
-  const tokRe = /(chasm:\/\/session\/([\w-]+)(?:#(\d+))?)|((?:^|\s)@session:([\w-]+)(?:#(\d+))?)|((?:^|\s)@worktree:(\{[^}\n]+\}|[\w./-]+))|((?:^|\s)@"([^"\n]+)")|((?:^|\s)@([\w./-]+))|((?:^|\s)\$([\w:-]+))|(^\/([\w:-]+))/g;
+  const tokRe = /(chasm:\/\/session\/([\w-]+)(?:#(\d+))?)|((?:^|\s)@session:([\w-]+)(?:#(\d+))?)|((?:^|\s)@worktree:(\{[^}\n]+\}|[\w./-]+))|((?:^|\s)@ref:([\w./-]+))|((?:^|\s)#(\d+))|((?:^|\s)@"([^"\n]+)")|((?:^|\s)@([\w./-]+))|((?:^|\s)\$([\w:-]+))|(^\/([\w:-]+))/g;
   let out = '', i = 0, m;
   while ((m = tokRe.exec(t))) {
     out += esc(t.slice(i, m.index));
@@ -272,10 +310,16 @@ function userText(s, t) {
       const sp = m[7].slice(0, m[7].indexOf('@'));
       out += esc(sp) + worktreeMentionChip(m[8]);
     } else if (m[9]) {
-      const sp = m[9].slice(0, m[9].indexOf('@')), p = m[10];
-      out += esc(sp) + fileMentionChip(p, !knownFile(E, p));
+      const sp = m[9].slice(0, m[9].indexOf('@'));
+      out += esc(sp) + refMentionChip(m[10]);
     } else if (m[11]) {
-      const sp = m[11].slice(0, m[11].indexOf('@')), p = m[12];
+      const sp = m[11].slice(0, m[11].indexOf('#'));
+      out += esc(sp) + issueMentionChip(m[12]);
+    } else if (m[13]) {
+      const sp = m[13].slice(0, m[13].indexOf('@')), p = m[14];
+      out += esc(sp) + fileMentionChip(p, !knownFile(E, p));
+    } else if (m[15]) {
+      const sp = m[15].slice(0, m[15].indexOf('@')), p = m[16];
       if (AC_AGENT_NAMES.has(p)) {
         out += esc(sp) + `<span class="umen agent" title="Subagent @${esc(p)}">${mi(MI.spark, 11)}<b>${esc(p)}</b></span>`;
       } else if (knownFile(E, p)) {
@@ -283,15 +327,15 @@ function userText(s, t) {
       } else if (looksLikeFilePath(p)) {
         out += esc(sp) + fileMentionChip(p, true);
       } else {
-        out += esc(m[11]);
+        out += esc(m[15]);
       }
-    } else if (m[13]) {
-      const sp = m[13].slice(0, m[13].indexOf('$')), name = m[14];
+    } else if (m[17]) {
+      const sp = m[17].slice(0, m[17].indexOf('$')), name = m[18];
       out += s.harness === 'codex' && skills.has(name)
         ? `${esc(sp)}<span class="ucmd skill">$${esc(name)}</span>`
-        : esc(m[13]);
-    } else if (m[15]) {
-      out += cmds.has(m[16]) ? `<span class="ucmd">/${esc(m[16])}</span>` : esc(m[15]);
+        : esc(m[17]);
+    } else if (m[19]) {
+      out += cmds.has(m[20]) ? `<span class="ucmd">/${esc(m[20])}</span>` : esc(m[19]);
     }
     i = m.index + m[0].length;
   }
@@ -367,9 +411,18 @@ $('input').addEventListener('keydown', e => {
     return renderAc();
   }
   const step = (k === 'ArrowDown' || (e.ctrlKey && k === 'n')) ? 1 : (k === 'ArrowUp' || (e.ctrlKey && k === 'p')) ? -1 : 0;
-  if (step && !e.altKey && !e.metaKey) { stop(); a.i = (a.i + step + n) % n; return renderAc(); }
+  if (step && !e.altKey && !e.metaKey) {
+    stop();
+    a.moved = true;
+    a.i = a.i < 0 ? (step > 0 ? 0 : n - 1) : (a.i + step + n) % n;
+    return renderAc();
+  }
+  if (k === 'Enter' && a.kind === 'item' && !a.moved) return;
   if (k === 'Enter' && a.kind === 'slash' && a.hits[a.i].n === a.q) return;
-  if ((k === 'Enter' && !e.shiftKey && !e.altKey && !e.metaKey && !e.ctrlKey) || (k === 'Tab' && !e.shiftKey)) { stop(); acAccept(k === 'Tab'); }
+  if ((k === 'Enter' && !e.shiftKey && !e.altKey && !e.metaKey && !e.ctrlKey) || (k === 'Tab' && !e.shiftKey)) {
+    if (a.i < 0) a.i = 0;
+    stop(); acAccept(k === 'Tab');
+  }
 });
 $('input').addEventListener('input', acScan);
 $('input').addEventListener('click', acScan);

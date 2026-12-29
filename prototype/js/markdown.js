@@ -17,9 +17,20 @@ function sessionMentionHtml(id, turn, label) {
 }
 function inline(t) {
   const cards = [];
-  const text = esc(t).replace(/`([^`]+)`|(!?)\[([^\]]*)\]\(([^)]+)\)|\*\*([^*]+)\*\*|(chasm:\/\/session\/([A-Za-z0-9_-]+)(?:#(\d+))?)/g,
-    (all, code, image, label, href, bold, chasmUrl, chasmId, chasmTurn) => {
-      if (code) return `<code>${code}</code>`;
+  const text = esc(t).replace(/`([^`]+)`|(!?)\[([^\]]*)\]\(([^)]+)\)|\*\*([^*]+)\*\*|(chasm:\/\/session\/([A-Za-z0-9_-]+)(?:#(\d+))?)|\b([0-9a-f]{7,40})\b/g,
+    (all, code, image, label, href, bold, chasmUrl, chasmId, chasmTurn, sha) => {
+      if (code) {
+        if (/^[0-9a-f]{7,40}$/.test(code) && /[a-f]/.test(code) && /\d/.test(code)) {
+          return `<a class="commit-sha" data-commit-sha="${code}" title="Commit ${code} · click to copy"><code>${code}</code></a>`;
+        }
+        return `<code>${code}</code>`;
+      }
+      if (sha) {
+        if (/[a-f]/.test(sha) && /\d/.test(sha)) {
+          return `<a class="commit-sha" data-commit-sha="${sha}" title="Commit ${sha} · click to copy">${sha}</a>`;
+        }
+        return sha;
+      }
       if (bold) return `<b>${bold}</b>`;
       if (chasmUrl) return sessionMentionHtml(chasmId, chasmTurn, '');
       const rawHref = href.replace(/^&lt;|&gt;$/g, '');

@@ -8,13 +8,8 @@
 .user .uq { display: block; margin: 1px 0 6px; padding-left: 10px; border-left: 2px solid var(--edge); color: var(--muted); }
 .user .uq + .uq { margin-top: 8px; }
 
-/* reply actions: copy, fork */
+/* reply actions: handled in chat.css */
 .awrap { position: relative; display: flex; flex-direction: column; }
-/* reply actions keep their row so showing them never covers the next block */
-.macts { display: flex; gap: 2px; margin: 4px 0 0 -7px; visibility: hidden; }
-.awrap:hover .macts { visibility: visible; }
-.macts button { display: flex; align-items: center; gap: 5px; height: 20px; padding: 0 7px; border-radius: 5px; font-size: 11.5px; color: var(--muted); }
-.macts button:hover { background: var(--hover); color: var(--text); }
 /* composer autocomplete: "/" at the start lists the harness's commands, "@" anywhere lists the worktree's files.
    Both open above the text box; the slash menu spans it, the file menu starts under the "@". */
 .cbox { position: relative; }
@@ -27,6 +22,7 @@
 .chl .tok.skill { --tk: color-mix(in srgb, var(--run) 18%, transparent); }
 .chl .tok.sess { --tk: color-mix(in srgb, var(--merged) 20%, transparent); }
 .chl .tok.wt { --tk: color-mix(in srgb, var(--run) 18%, transparent); }
+.chl .tok.issue { --tk: color-mix(in srgb, var(--accent) 18%, transparent); }
 .chl .tok.missing { --tk: color-mix(in srgb, var(--wait) 22%, transparent); }
 .acm { position: absolute; z-index: 25; bottom: calc(100% + 6px); left: 0; width: 100%; display: none; flex-direction: column; background: var(--panel2); border: 1px solid var(--edge); border-radius: 9px; box-shadow: 0 0 0 1px color-mix(in srgb, var(--shadow) 75%, transparent), 0 14px 36px color-mix(in srgb, var(--shadow) 85%, transparent); font-size: 12.5px; overflow: hidden; }
 .acm.on { display: flex; }
@@ -82,14 +78,16 @@
 .user .umen.wt:hover { background: color-mix(in srgb, var(--run) 19%, var(--panel2)); box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--run) 45%, var(--border)); }
 .user .umen.agent { background: color-mix(in srgb, var(--ask) 12%, var(--panel2)); box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--ask) 28%, var(--border)); }
 .user .umen.agent .mi { color: var(--ask); }
+.user .umen.issue { background: color-mix(in srgb, var(--accent) 11%, var(--panel2)); box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--accent) 26%, var(--border)); }
+.user .umen.issue .mi { color: var(--accent); }
 .user .ucmd { font: 12.5px var(--mono); color: var(--ask); }
 .user .ucmd.skill { color: var(--run); }
 .banner .link { margin-left: auto; }
 
 .cfoot .cmeta { overflow: hidden; gap: 4px; }
 .cfoot .mpill { flex: none; margin: 0; padding: 0 5px; }
-.cfoot .mpill.byp { color: var(--muted); }
-.cmeta .short, .no-notes .mnext, .short-effort [data-act="effortMenu"] .long,
+.cfoot .mpill.byp { color: var(--wait); }
+.cmeta .short, .no-notes .mnext, .no-standard [data-act="speedMenu"].std, .short-effort [data-act="effortMenu"] .long,
 .short-mode [data-act="modeMenu"] .long, .cfoot .no-effort [data-act="effortMenu"],
 .cfoot .no-effort [data-act="speedMenu"], .cfoot .no-mode [data-act="modeMenu"]:not(.byp) { display: none; }
 .short-effort [data-act="effortMenu"] .short, .short-mode [data-act="modeMenu"] .short { display: inline; }

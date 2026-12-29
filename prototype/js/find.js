@@ -2,6 +2,9 @@
 const findText = m => {
   if (m.user !== undefined) return m.user || '';
   if (m.md) return m.md;
+  if (m.tool) return `${m.tool} ${m.arg || ''} ${m.out || ''}`;
+  if (m.think) return m.think;
+  if (m.planCard) return `${m.planCard.title || ''} ${m.planCard.body || ''}`;
   if (m.reportId) {
     const s = current(), a = s && nativeAgents(s).find(x => x.id === m.reportId);
     return a && a.report ? a.report : '';
@@ -23,6 +26,20 @@ function runFind(step) {
   if (q && !step) {
     turnsOf(s).forEach((idx, ti) => {
       if (idx.some(i => findText(s.msgs[i]).toLowerCase().includes(q))) S.open[`fold:${s.id}:${ti}`] = true;
+      let runStart = null;
+      for (const i of idx) {
+        const m = s.msgs[i];
+        if (m.tool && !m.sub) {
+          if (runStart === null) runStart = i;
+          if (findText(m).toLowerCase().includes(q)) {
+            S.open[`run:${s.id}:${runStart}`] = true;
+            S.open[`tool:${s.id}:${i}`] = true;
+          }
+        } else {
+          runStart = null;
+          if (m.think && m.think.toLowerCase().includes(q)) S.open[`think:${s.id}:${i}`] = true;
+        }
+      }
     });
     s.msgs.forEach((m, i) => {
       if (m.user !== undefined && typeof parseAgentReport === 'function') {
@@ -53,7 +70,13 @@ function applyFind() {
   const ms = col.querySelectorAll('mark.fm'), n = ms.length;
   if (n) {
     S.find.i = (S.find.i % n + n) % n; ms[S.find.i].classList.add('cur');
-    if (S.find.go) { const r = ms[S.find.i].getBoundingClientRect(), cr = c.getBoundingClientRect(); c.scrollTop += r.top - cr.top - c.clientHeight / 2; }
+    if (S.find.go) {
+      const hit = ms[S.find.i];
+      const r = hit.getBoundingClientRect(), cr = c.getBoundingClientRect();
+      c.scrollTop += r.top - cr.top - c.clientHeight / 2;
+      const rowEl = hit.closest('[data-mi], .tool, .thought');
+      if (rowEl && typeof flashLandedHit === 'function') flashLandedHit(rowEl);
+    }
   }
   S.find.go = false;
   $('fcount').textContent = n ? `${S.find.i + 1}/${n}` : 'No matches'; $('fcount').classList.toggle('none', !n);

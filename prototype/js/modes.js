@@ -9,19 +9,23 @@ const MODES = {
   plan: ['Plan mode', 'Plans without changing anything, then asks to go on', 'plan mode'],
   bypass: ['Bypass permissions', 'Runs every tool without asking', 'bypass'],
 };
-const HMODES = { claude: ['default', 'acceptEdits', 'plan', 'auto', 'bypass'], agy: ['default', 'acceptEdits', 'plan', 'bypass'], codex: ['default', 'acceptEdits', 'auto', 'bypass'], pi: [] };
+const HMODES = { claude: ['default', 'acceptEdits', 'plan', 'auto', 'bypass'], agy: ['default', 'acceptEdits', 'plan', 'bypass'], codex: ['default', 'acceptEdits', 'auto', 'bypass'], opencode: ['default', 'plan'], pi: [] };
 const CODEX_MODE_SUB = {
   default: 'Reads in a sandbox and asks before anything else',
   acceptEdits: 'Edits the workspace without asking',
   auto: 'Edits the workspace; Codex reviews anything beyond it',
   bypass: 'Runs every tool without asking',
 };
-const modeSub = (h, m) => (h === 'codex' && CODEX_MODE_SUB[m]) || MODES[m][1] || '';
-const EFFORTS = { claude: ['low', 'medium', 'high', 'xhigh', 'max'], agy: ['low', 'medium', 'high', 'xhigh'], pi: ['off', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max'], codex: ['low', 'medium', 'high', 'xhigh'] };
+const OPENCODE_MODE_SUB = {
+  default: 'Build uses OpenCode’s configured permissions',
+  plan: 'Explore the project with OpenCode’s Plan agent',
+};
+const modeSub = (h, m) => (h === 'codex' && CODEX_MODE_SUB[m]) || (h === 'opencode' && OPENCODE_MODE_SUB[m]) || MODES[m][1] || '';
+const EFFORTS = { claude: ['low', 'medium', 'high', 'xhigh', 'max'], agy: ['low', 'medium', 'high', 'xhigh'], pi: ['off', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max'], codex: ['low', 'medium', 'high', 'xhigh'], opencode: [] };
 S.modeDef = { codex: 'bypass', agy: 'bypass' };
 // what each harness starts with when no effort is chosen
 const EFFORT0 = { claude: 'high', codex: 'xhigh', agy: 'high', pi: 'medium' };
-const EFFORT_SUB = { low: 'Quickest, for simple tasks', medium: 'Balances speed and depth', high: 'Thinks hard about complex tasks', xhigh: 'Thinks longer still', max: 'Thinks as long as it needs', ultra: 'Maximum reasoning depth' };
+const EFFORT_SUB = { low: 'Quickest, for simple tasks', medium: 'Balances speed and depth', high: 'Thinks hard about complex tasks', xhigh: 'Thinks longer still', max: 'Thinks as long as it needs', ultra: 'Max, plus subtask delegation' };
 const availHarnesses = include => typeof offeredHarnesses === 'function' ? offeredHarnesses(include) : HARN;
 const effortLabel = e => e === 'xhigh' ? 'Extra-high' : e[0].toUpperCase() + e.slice(1);
 // agy keeps its approval setting as a flag on its process: skipping approvals is its Bypass
@@ -62,7 +66,7 @@ function modeMenu(s) {
 }
 function effortMenu(s) {
   const want = s.nextEffort || effortNow(s), def = EFFORT0[s.harness];
-  return '<div class="mh">Reasoning effort</div>' + EFFORTS[s.harness].map(e => `<button class="mrow tall ${want === e ? 'on' : ''}" data-mact="effort" data-v="${e}"><span class="t">${effortLabel(e)}${EFFORT_SUB[e] ? `<small>${EFFORT_SUB[e]}</small>` : ''}</span><span class="r">${def === e ? 'default' : ''}${want === e ? mi(MI.check, 12) : ''}</span></button>`).join('');
+  return '<div class="mh">Reasoning effort</div>' + EFFORTS[s.harness].map(e => `<button class="mrow desc-row ${want === e ? 'on' : ''}" data-mact="effort" data-v="${e}"><span class="dl-name">${effortLabel(e)}</span><span class="dl-sub">${EFFORT_SUB[e] || ''}</span><span class="r">${def === e ? 'default' : ''}${want === e ? mi(MI.check, 12) : ''}</span></button>`).join('');
 }
 function setMode(s, m) {
   if (inTurn(s) && s.harness !== 'claude') { s.nextMode = m === modeOf(s) ? null : m; return renderMain(true); }
@@ -97,7 +101,8 @@ function speedPill(s) {
   const options = speedOptions(s);
   if (!options.Fast) return '';
   const now = Object.hasOwn(options, s.speed) ? s.speed : 'Standard';
-  return `<button class="mpill" data-act="speedMenu" title="Speed for the next turn">${now}${s.nextSpeed ? ' → ' + s.nextSpeed : ''}${mi(MI.down, 10)}</button>`;
+  const isStd = now === 'Standard' && !s.nextSpeed;
+  return `<button class="mpill${isStd ? ' std' : ''}" data-act="speedMenu" title="Speed for the next turn">${now}${s.nextSpeed ? ' → ' + s.nextSpeed : ''}${mi(MI.down, 10)}</button>`;
 }
 function speedMenu(s, confirm) {
   const options = speedOptions(s), selected = s.nextSpeed || s.speed || 'Standard';
@@ -159,12 +164,77 @@ function fitComposer() {
   syncModelPillTip();
   const el = $('cmeta');
   el.className = 'cmeta';
-  for (const step of ['no-notes', 'short-effort', 'short-mode', 'no-effort', 'no-mode']) {
+  for (const step of ['no-notes', 'no-standard', 'short-effort', 'short-mode', 'no-effort', 'no-mode']) {
     if (el.scrollWidth <= el.clientWidth) break;
     el.classList.add(step);
   }
 }
 new ResizeObserver(fitComposer).observe($('cmeta'));
+
+// Filterable picker menus for Model, Mode, and Effort.
+const PICKER_FILTER_PH = { model: 'Filter models', mode: 'Filter modes', effort: 'Filter efforts' };
+if (typeof openMenu === 'function' && !openMenu._pickerWrapped) {
+  const _origOpenMenu = openMenu;
+  openMenu = function(kind, arg, anchor, x, y, extra) {
+    const res = _origOpenMenu(kind, arg, anchor, x, y, extra);
+    const ph = PICKER_FILTER_PH[kind];
+    const el = $('menu');
+    if (ph && el && el.classList.contains('on')) {
+      el.classList.add('picker-menu');
+      el.insertAdjacentHTML('afterbegin', `<div class="mfilter">${mi(MI.search, 12)}<input class="mfilter-in" type="text" placeholder="${ph}" autocomplete="off" spellcheck="false"></div>`);
+      // Re-clamp top if opening above composer
+      const r = anchor?.getBoundingClientRect?.();
+      if (r && el.offsetTop + el.offsetHeight > innerHeight - 8) {
+        el.style.top = Math.max(8, r.top - el.offsetHeight - 4) + 'px';
+      }
+      const inp = el.querySelector('.mfilter-in');
+      const rows = () => [...el.querySelectorAll('.mrow:not([hidden])')];
+      let kb = -1;
+      const paintKb = () => rows().forEach((b, k) => b.classList.toggle('kb', k === kb));
+      inp.addEventListener('input', () => {
+        const q = inp.value.trim().toLowerCase();
+        el.querySelectorAll('.mrow').forEach(b => {
+          const match = !q || fz(b.textContent || '', q);
+          b.hidden = !match;
+        });
+        let empty = el.querySelector('.mfilter-empty');
+        const vis = rows();
+        if (!vis.length) {
+          if (!empty) {
+            empty = document.createElement('div');
+            empty.className = 'mfilter-empty';
+            empty.textContent = 'No matches';
+            el.appendChild(empty);
+          }
+        } else if (empty) empty.remove();
+        kb = vis.length ? 0 : -1;
+        paintKb();
+      });
+      inp.addEventListener('keydown', e => {
+        const vis = rows();
+        if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
+          e.preventDefault(); e.stopPropagation();
+          if (!vis.length) return;
+          kb = kb < 0 ? 0 : (kb + (e.key === 'ArrowDown' ? 1 : -1) + vis.length) % vis.length;
+          paintKb();
+          vis[kb]?.scrollIntoView({ block: 'nearest' });
+        } else if (e.key === 'Enter' && vis.length) {
+          e.preventDefault(); e.stopPropagation();
+          (vis[Math.max(0, kb)] || vis[0])?.click();
+        } else if (e.key === 'Escape') {
+          e.preventDefault(); e.stopPropagation();
+          closeMenu();
+          $('input')?.focus();
+        }
+      });
+      requestAnimationFrame(() => inp.focus());
+    } else if (el) {
+      el.classList.remove('picker-menu');
+    }
+    return res;
+  };
+  openMenu._pickerWrapped = true;
+}
 
 // Keep attachments with their session, including drafts in other panes.
 Object.defineProperties(S, {
