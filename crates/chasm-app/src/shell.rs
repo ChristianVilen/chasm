@@ -128,6 +128,7 @@ mod sidebar_view;
 pub(crate) mod sidebar_view;
 mod snooze_time;
 mod split;
+mod start_page;
 mod status_items;
 #[cfg(test)]
 mod subagent_tests;
@@ -237,6 +238,7 @@ pub fn bind_static(cx: &mut App) {
     use chasm_config::QUIT_KEY as QUIT;
     browser::bind_keys(cx);
     device::bind_keys(cx);
+    start_page::bind_keys(cx);
     cx.bind_keys([
         KeyBinding::new(QUIT, Quit, None),
         KeyBinding::new(crate::keymap::RESTART_KEY, RestartApp, None),
@@ -796,6 +798,8 @@ pub struct Shell {
     visiting: Option<ProjectId>,
     /// The past sessions a worktree without tabs offers to continue.
     recent: Option<projects::Recent>,
+    /// What the main area lists with nothing open.
+    start_page: start_page::StartPage,
     /// The log of the worktree shown without tabs.
     worktree_log: Option<worktree_log::Shown>,
     /// Where the project being dragged in the sidebar would land, once
@@ -1396,6 +1400,7 @@ impl Shell {
             file_search: Rc::default(),
             visiting: None,
             recent: None,
+            start_page: Default::default(),
             worktree_log: None,
             project_drop: None,
             worktree_drop: None,
@@ -5925,7 +5930,7 @@ impl Shell {
                 .children(self.checkout_notice(cx));
         }
         let Some(worktree) = worktree else {
-            return area.child(self.nothing_open(cx));
+            return area.child(self.start_page(cx));
         };
         match &self.tab {
             Some(tab) => area.child(self.render_tab(tab, cx)),
@@ -6009,11 +6014,9 @@ impl Shell {
         !self.workspace_loaded || !self.loaded || self.all_projects(cx).lists(worktree)
     }
 
-    /// What the main area says when the sidebar lists nothing selected:
-    /// a way to open a project, or to start in Home.
-    fn nothing_open(&self, cx: &mut Context<Self>) -> Div {
-        let can_act = self.lists_current(cx);
-        let home = (self.model.projects.iter())
+    /// Home's worktree, once it is a project.
+    fn home_worktree(&self) -> Option<WorktreeRef> {
+        (self.model.projects.iter())
             .find(|p| p.kind == ProjectKind::Home)
             .and_then(|p| {
                 self.main_worktree(&p.id).or_else(|| {
@@ -6022,7 +6025,25 @@ impl Shell {
                         path: p.worktrees.first()?.path.clone(),
                     })
                 })
-            });
+            })
+    }
+
+    /// Moves the window where the main area has no title bar of its own.
+    fn title_space(&self) -> impl IntoElement + use<> {
+        self.drag
+            .area("empty-title-space")
+            .absolute()
+            .top_0()
+            .left_0()
+            .right_0()
+            .h(px(titlebar::ROW_HEIGHT))
+    }
+
+    /// What the main area says with nothing open and no past sessions: a
+    /// way to open a project, or to start in Home.
+    fn nothing_open(&self, cx: &mut Context<Self>) -> Div {
+        let can_act = self.lists_current(cx);
+        let home = self.home_worktree();
         div()
             .relative()
             .flex_1()
@@ -6088,15 +6109,7 @@ impl Shell {
                         })
                     })),
             )
-            .child(
-                self.drag
-                    .area("empty-title-space")
-                    .absolute()
-                    .top_0()
-                    .left_0()
-                    .right_0()
-                    .h(px(titlebar::ROW_HEIGHT)),
-            )
+            .child(self.title_space())
     }
 
     /// A worktree without tabs offers to open one, says where its branch
@@ -7784,6 +7797,8 @@ struct PaneStamp {
     lead: Option<titlebar::Controls>,
     /// The past sessions a worktree without tabs lists.
     recent: Option<projects::RecentStamp>,
+    /// What the page with nothing open lists, and its highlighted row.
+    start_page: (u64, usize),
     /// Whose log a worktree without tabs shows, and whether it is read.
     worktree_log: Option<(WorktreeRef, bool)>,
 }
@@ -7826,6 +7841,7 @@ impl Shell {
             usage: self.usage.as_ref().map(|s| s.view.entity_id()),
             archive: self.archive.as_ref().map(|a| a.chat.entity_id()),
             recent: self.recent.as_ref().map(projects::Recent::stamp),
+            start_page: self.start_page.stamp(),
             worktree_log: self.worktree_log.as_ref().map(worktree_log::Shown::stamp),
             changes: self.shown_changes().map(|v| v.entity_id()),
             renaming: self.renaming.as_ref().map(|r| r.editor.entity_id()),
@@ -8011,10 +8027,39 @@ impl Shell {
         let (pane, toasts) = self.device_split(pane, toasts, covered, window, cx);
         let menu_commands = !self.overlays_panes() && !self.prefix.is_armed();
         let has_session = self.shown_agent().is_ok() || !self.chosen.ids().is_empty();
+        let start_page = self.start_page_shown(cx);
         self.drag
             .follow(div())
-            .key_context("Shell")
+            .key_context(match start_page {
+                true => start_page::SHELL_CONTEXT,
+                false => "Shell",
+            })
             .track_focus(&self.focus)
+            .when(start_page, |el| {
+                // Its keys, unless a field or a page over it has them.
+                el.on_action(cx.listener(|this, _: &crate::chooser::Next, window, cx| {
+                    match this.focus.is_focused(window) {
+                        true => this.start_page_step(true, cx),
+                        false => cx.propagate(),
+                    }
+                }))
+                .on_action(
+                    cx.listener(|this, _: &crate::chooser::Previous, window, cx| {
+                        match this.focus.is_focused(window) {
+                            true => this.start_page_step(false, cx),
+                            false => cx.propagate(),
+                        }
+                    }),
+                )
+                .on_action(cx.listener(
+                    |this, _: &crate::chooser::Confirm, window, cx| {
+                        match this.focus.is_focused(window) {
+                            true => this.start_page_confirm(window, cx),
+                            false => cx.propagate(),
+                        }
+                    },
+                ))
+            })
             .on_action(cx.listener(|this, _: &ArmPrefix, window, cx| this.arm_prefix(window, cx)))
             .on_action(cx.listener(|this, Run(cmd): &Run, window, cx| {
                 // Where no page shows to annotate its key does nothing,
@@ -8294,6 +8339,7 @@ impl Render for Shell {
         #[cfg(test)]
         tests::PANES.with(|n| n.set(n.get() + 1));
         self.want_recent(cx);
+        self.want_start_page(cx);
         self.want_worktree_log(cx);
         self.pane_drawn = Some(self.pane_stamp(window, cx));
         self.pane_replay.rendered();

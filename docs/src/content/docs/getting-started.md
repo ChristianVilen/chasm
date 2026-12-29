@@ -71,6 +71,8 @@ You can open a project in two ways:
   This starts Chasm (if it isn't already running), adds the directory as a project, and opens it.
 - **From the app:** Launch Chasm from your Applications folder, launcher, or Start menu, then add a project folder from the sidebar or the command palette (`⇧⌘P` on macOS, `Ctrl+Shift+P` on Linux/Windows).
 
+If you've already used an agent CLI on this computer, the window lists your latest sessions and the repositories they ran in while nothing is open. Choose a session to continue it, or a repository to start a new chat there. `↑` and `↓` move through the list and `Enter` picks.
+
 ## Start an agent chat
 
 Once your project is open:

@@ -617,6 +617,10 @@ mod tests {
                 }));
             }
             if let Some(why) = blocked {
+                // What the window asks for by showing nothing open isn't
+                // the commands'.
+                shell.update(cx, |_, cx| cx.notify());
+                cx.run_until_parked_with_frame();
                 let before = hub.read_with(cx, |h, _| h.asked().len());
                 for cmd in [Cmd::RemoveWorktree, Cmd::MergeAndRemoveWorktree] {
                     cx.update(|window, cx| shell.update(cx, |s, cx| s.run(cmd, window, cx)));

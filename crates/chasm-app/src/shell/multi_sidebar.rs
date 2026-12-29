@@ -961,7 +961,6 @@ impl Render for MultiSidebar {
                         port_hint: &ctx.port_hint,
                         strays: &inputs.strays,
                         devices: &inputs.devices,
-                        open_key: inputs.open_key.as_deref(),
                         reveal: None,
                         drop: inputs.drop.as_ref(),
                         worktree_drop: inputs.worktree_drop.as_ref(),

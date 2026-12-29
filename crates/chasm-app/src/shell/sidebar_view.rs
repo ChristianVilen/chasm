@@ -90,8 +90,6 @@ pub(super) struct SidebarInputs {
     pub peek_memory: Option<String>,
     /// The profile button, with two profiles or more.
     pub profile: Option<crate::switcher::ButtonState>,
-    /// The key that opens a project, which the empty sidebar names.
-    pub open_key: Option<String>,
     /// Where the project being dragged would land, once seen over a
     /// row: `None` in it where it can't or would stay.
     pub drop: Option<Option<crate::sidebar::folds::DropAt>>,
@@ -1149,7 +1147,6 @@ impl Shell {
             strays: self.strays.clone(),
             peek_memory,
             profile: self.profile_button(),
-            open_key: self.keymap.shortcut(crate::prefix::Cmd::OpenProject),
             drop: self.project_drop.clone(),
             worktree_drop: self.worktree_drop.clone(),
             tab_drop: self.tab_drop.clone(),
@@ -1669,7 +1666,6 @@ impl Rows {
             server: inputs.server.as_ref(),
             port_hint: &self.port_hint,
             strays: &inputs.strays,
-            open_key: inputs.open_key.as_deref(),
             reveal: self.reveal.as_ref(),
             drop: inputs.drop.as_ref(),
             worktree_drop: inputs.worktree_drop.as_ref(),

@@ -401,8 +401,6 @@ pub struct Props<'a> {
     pub port_hint: &'a PortHint,
     /// The lines of processes Chasm didn't start.
     pub strays: &'a crate::resources::Strays,
-    /// The key that opens a project, as the empty sidebar names it.
-    pub open_key: Option<&'a str>,
     /// The line to bring into view, which tells where it is drawn.
     pub reveal: Option<&'a Reveal>,
     /// Where the project being dragged would land, once seen over a
@@ -1731,7 +1729,7 @@ pub fn item(
                     .text_color(style::faint())
                     .child("No open projects"),
             ),
-            None => row.child(empty_state(props.can_act, props.open_key, &cx.on_event)),
+            None => row.child(empty_state()),
         },
     };
     // A card answers drags of its own.
@@ -1859,72 +1857,16 @@ fn open_project_button(can_act: bool, on_event: &OnEvent) -> Stateful<Div> {
         )
 }
 
-/// What the list shows with no project open: a way to open one.
-/// An empty host section's one row: open a project on that host. Its
-/// folder sits under the host's icon.
-fn empty_state(can_act: bool, open_key: Option<&str>, on_event: &OnEvent) -> Div {
-    let on_open = on_event.clone();
-    let key = |label: String| {
-        div()
-            .min_w(style::r(16.))
-            .h(style::r(16.))
-            .px(style::r(4.))
-            .flex()
-            .items_center()
-            .justify_center()
-            .rounded(style::radius::R4)
-            .bg(style::wash())
-            .text_color(style::text2())
-            .ty(style::ty::MICRO)
-            .font_weight(FontWeight::MEDIUM)
-            .child(label)
-    };
+/// What the list shows with no project open; the main area has the ways to
+/// open one.
+fn empty_state() -> Div {
     div()
         .mx(style::r(18.))
         .pt(style::r(40.))
-        .flex()
-        .flex_col()
-        .items_center()
-        .gap(style::r(10.))
         .text_center()
-        .child(
-            div()
-                .ty(style::ty::LABEL)
-                .text_color(style::faint())
-                .child("Projects you're working in appear here."),
-        )
-        .child(
-            div()
-                .id("open-project")
-                .mt(style::r(4.))
-                .px(style::r(9.))
-                .py(style::r(4.))
-                .flex()
-                .items_center()
-                .gap(style::r(6.))
-                .rounded(style::radius::R6)
-                .border_1()
-                .border_color(style::border())
-                .ty(style::ty::LABEL)
-                .text_color(style::text())
-                .when(can_act, |d| {
-                    d.cursor_pointer()
-                        .hover(|s| s.bg(style::hover()))
-                        .active(|s| s.bg(style::press()))
-                        .on_click(move |_: &ClickEvent, window, cx| {
-                            on_open(SidebarEvent::OpenProject, window, cx)
-                        })
-                })
-                .child(icon(Icon::Repo, style::icon::I13).text_color(style::muted()))
-                .child("Open project…")
-                .children(open_key.map(|keys| {
-                    // A prefix and its key are two caps; a chord is one.
-                    div()
-                        .flex()
-                        .gap(style::r(3.))
-                        .children(keys.split(' ').map(|k| key(k.to_owned())))
-                })),
-        )
+        .ty(style::ty::LABEL)
+        .text_color(style::faint())
+        .child("Projects you're working in appear here.")
 }
 
 /// The footer's button that opens the archived sessions, to restore one;
