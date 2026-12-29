@@ -131,7 +131,7 @@ fn relaunch(
     last: &[Row],
 ) {
     let view = Default::default();
-    let stored = Stored::neutral(last, &view, &Folds::default(), false, Default::default());
+    let stored = Stored::neutral(last, &view, &Folds::default(), Default::default());
     assert!(afterimage::write(dir, &stored.to_bytes().unwrap()));
     shell.update(cx, |shell, cx| {
         shell.paths.data_dir = dir.to_owned();
@@ -213,7 +213,7 @@ fn a_servers_rows_are_no_part_of_the_afterimage(cx: &mut TestAppContext) {
     let dir = tempfile::tempdir().unwrap();
     let last = rows(&[(1, "one"), (2, "two")]);
     let (view, icons) = (Default::default(), Default::default());
-    let stored = Stored::neutral(&last, &view, &Folds::default(), false, icons);
+    let stored = Stored::neutral(&last, &view, &Folds::default(), icons);
     assert!(afterimage::write(dir.path(), &stored.to_bytes().unwrap()));
     let server = HostId::Remote(ServerId::parse("srv").unwrap());
     cx.update(|cx| {

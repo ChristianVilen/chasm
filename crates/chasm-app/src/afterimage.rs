@@ -90,9 +90,6 @@ pub struct Stored {
     pub rows: Vec<Row>,
     pub layouts: Vec<WorktreeLayout>,
     pub selection: Option<WorkspaceSelection>,
-    /// The line counting who needs the user showed, whose room is kept so
-    /// that the rows under it don't move when it comes back.
-    pub attention: bool,
     pub icons: BTreeMap<ProjectId, StoredIcon>,
 }
 
@@ -107,7 +104,6 @@ impl Stored {
         rows: impl IntoIterator<Item = &'a Row>,
         view: &WorkspaceView,
         folds: &Folds,
-        attention: bool,
         icons: BTreeMap<ProjectId, StoredIcon>,
     ) -> Self {
         let mut archived = false;
@@ -140,7 +136,6 @@ impl Stored {
             rows,
             layouts,
             selection: view.selection.clone(),
-            attention,
         }
     }
 
@@ -395,7 +390,7 @@ mod tests {
             layouts: [(at("/p"), layout)].into_iter().collect(),
             ..Default::default()
         };
-        Stored::neutral(&rows, &view, &Folds::default(), false, BTreeMap::new())
+        Stored::neutral(&rows, &view, &Folds::default(), BTreeMap::new())
     }
 
     #[test]
@@ -487,7 +482,7 @@ mod tests {
             profile: Some("work".into()),
             ..Default::default()
         };
-        let stored = Stored::neutral(&rows, &view, &Folds::default(), false, BTreeMap::new());
+        let stored = Stored::neutral(&rows, &view, &Folds::default(), BTreeMap::new());
         let text = String::from_utf8(stored.to_bytes().unwrap()).unwrap();
         assert!(text.contains("\"p\""), "{text}");
         assert!(!text.contains("their secret") && !text.contains("hidden-branch"));

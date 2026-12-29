@@ -67,7 +67,6 @@ pub(super) struct Ghost {
     pub folds: Folds,
     pub worktree: Option<WorktreeRef>,
     pub selected: Option<Selection>,
-    pub attention: bool,
 }
 
 pub(super) struct Dimmed {
@@ -239,7 +238,6 @@ impl Shell {
             worktree: workspace::selected_worktree(&view).cloned(),
             selected: workspace::selected_place(&view).map(|p| p.shows),
             folds: Folds::parse(stored.folds.as_deref()),
-            attention: stored.attention,
             model: Rc::new(model),
             view,
         });
@@ -250,7 +248,7 @@ impl Shell {
     #[cfg(test)]
     pub(super) fn dim_for_test(&mut self, rows: &[Row], cx: &mut Context<Self>) {
         let view = WorkspaceView::default();
-        let stored = Stored::neutral(rows, &view, &self.folds, false, Default::default());
+        let stored = Stored::neutral(rows, &view, &self.folds, Default::default());
         self.dimmed = Dimmed::new();
         self.dimmed.over = false;
         self.take_ghost(&stored, cx);
@@ -306,7 +304,6 @@ impl Shell {
             opacity: if self.dimmed.was { rows } else { 1. },
             rows,
             holds: self.launch_holds(),
-            attention_room: self.ghost().is_some_and(|g| g.attention),
         }
     }
 
@@ -317,7 +314,6 @@ impl Shell {
             opacity,
             rows: opacity,
             holds: false,
-            attention_room: false,
         }
     }
 
@@ -412,10 +408,8 @@ impl Shell {
         else {
             return;
         };
-        let summary = self.focus_model(cx).attention;
-        let attention = summary.needs_you + summary.unread > 0;
         let icons = self.project_icons.stored();
-        let stored = Stored::neutral(rows.values(), view, &self.folds, attention, icons);
+        let stored = Stored::neutral(rows.values(), view, &self.folds, icons);
         if self.dimmed.stored.as_ref() != Some(&stored) {
             self.store_afterimage(stored);
         }

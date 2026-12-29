@@ -465,8 +465,6 @@ pub(super) struct SidebarView {
     wake: Option<(i64, Task<()>)>,
     /// The line or project heading to scroll into view once drawn.
     reveal: Option<Revealing>,
-    /// The attention line under the search field showed when last drawn.
-    attention_line: bool,
     /// The last press of the pointer was on a button that takes its row
     /// away.
     took_row: Rc<Cell<bool>>,
@@ -595,7 +593,6 @@ impl SidebarView {
             handover: None,
             wake: None,
             reveal: None,
-            attention_line: false,
             took_row: Rc::default(),
             _observe: observe,
         }
@@ -1262,18 +1259,6 @@ impl Render for SidebarView {
             self.measured = Some(inputs.clone());
         }
         let focus = listed.listing.borrow_dependent();
-        // The attention line coming or going moves the list's top: a list
-        // scrolled away from its top scrolls with it, so what shows stays
-        // where it was on screen.
-        let attention_line = focus.attention.needs_you + focus.attention.unread > 0;
-        if attention_line != self.attention_line {
-            self.attention_line = attention_line;
-            let top = self.list.logical_scroll_top();
-            if top.item_ix > 0 || top.offset_in_item > px(0.) {
-                let by = px(sidebar::ATTENTION_LINE) * chasm_ui::theme::zoom(cx);
-                self.list.scroll_by(if attention_line { by } else { -by });
-            }
-        }
         let mut reveal_failed = None;
         let mut awaiting = false;
         if let Some(reveal) = &mut self.reveal {
