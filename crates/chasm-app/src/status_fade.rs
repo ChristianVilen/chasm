@@ -84,7 +84,7 @@ pub(crate) fn note_changes_for(host: &HostId, old: &SidebarModel, new: &SidebarM
         let Some(was) = old.agent(row.id) else {
             continue;
         };
-        if was.title != row.title && was.titled {
+        if moves::on() && was.title != row.title && was.titled {
             TITLES.with_borrow_mut(|titles| {
                 titles.retain(|_, (_, at)| moves::through(*at, moves::TITLE) < 1.);
                 titles.insert((host.clone(), row.id), (was.title.clone(), now));
@@ -161,14 +161,7 @@ pub(crate) fn status_glyph_for(
         c.get(&(host.clone(), id))
             .copied()
             .filter(|c| c.to.0 == glyph && c.from != c.to)
-            .filter(|c| {
-                let lasts = match (rings(c, scope), pops(c)) {
-                    (true, _) => moves::RING,
-                    (_, true) => moves::POP,
-                    _ => motion::GLYPH,
-                };
-                now.saturating_duration_since(c.at) < lasts
-            })
+            .filter(|c| now.saturating_duration_since(c.at) < lasts(c, scope))
     });
     let Some(change) = live else {
         return status_icon(glyph, size, color);
@@ -211,22 +204,31 @@ pub(crate) fn status_glyph_for(
     .children(rings(&change, scope).then(|| ring(change.at, size, color)))
     .with_animation(
         ElementId::Name(key.into()),
-        gpui::Animation::new(moves::RING),
+        gpui::Animation::new(lasts(&change, scope)),
         |el, _| el,
     )
     .into_any_element()
 }
 
+/// How long the glyph takes to come to rest.
+fn lasts(change: &Change, scope: &str) -> std::time::Duration {
+    match (rings(change, scope), pops(change)) {
+        (true, _) => moves::RING,
+        (_, true) => moves::POP,
+        _ => motion::GLYPH,
+    }
+}
+
 /// Whether the glyph pops in: a working agent arrived somewhere that is
 /// worth a look.
 fn pops(change: &Change) -> bool {
-    tints(change.from, change.to)
+    moves::on() && tints(change.from, change.to)
 }
 
 /// Whether a ring leaves the glyph: the agent needs the user now. Only in
 /// the sidebar, once for each such change.
 fn rings(change: &Change, scope: &str) -> bool {
-    scope == "sidebar" && tints(change.from, change.to) && change.to.1 != GlyphTone::Done
+    scope == "sidebar" && pops(change) && change.to.1 != GlyphTone::Done
 }
 
 /// A ring that widens around a glyph of `size` as it fades.

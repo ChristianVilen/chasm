@@ -312,6 +312,10 @@ pub struct AppConfig {
     /// `sidebar.compact_worktrees`: a worktree with one agent is one row.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub compact_worktrees: bool,
+    /// `sidebar.motion`: the sidebar's rows, highlight, titles and glyphs
+    /// ease from one state to the next.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub sidebar_motion: bool,
     /// `ui.keep_running`: the app outlives its last window on Linux.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub keep_running: bool,

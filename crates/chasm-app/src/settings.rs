@@ -3852,6 +3852,7 @@ mod tests {
             sidebar_sort: cfg.sidebar.sort,
             hide_project_chevrons: cfg.sidebar.hide_project_chevrons,
             compact_worktrees: cfg.sidebar.compact_worktrees,
+            sidebar_motion: cfg.sidebar.motion,
             keep_running: cfg.ui.keep_running,
             banners: cfg.banners,
             notification_sounds: cfg.notification_sounds,

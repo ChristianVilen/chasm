@@ -2272,6 +2272,7 @@ impl Shell {
         (self.project_icons).set_side(
             (view.config.as_ref()).map_or(Ui::DEFAULT_PROJECT_ICON_SIZE, |c| c.project_icon_size),
         );
+        let sidebar_motion = (view.config.as_ref()).is_some_and(|c| c.sidebar_motion);
         let sidebar_sort = view.config.as_ref().map(|c| c.sidebar_sort);
         let interaction = (view.config.as_ref())
             .map(|c| (*c.interaction).clone())
@@ -2440,6 +2441,9 @@ impl Shell {
             if cx.try_global::<chasm_terminal_view::TerminalSettings>() != Some(&terminal_settings)
             {
                 cx.set_global(terminal_settings);
+            }
+            if sidebar::motion::set_on(sidebar_motion) {
+                cx.refresh_windows();
             }
             if cx.try_global::<style::InactivePaneOpacity>() != Some(&inactive_pane_opacity) {
                 cx.set_global(inactive_pane_opacity);
@@ -8790,6 +8794,7 @@ pub(crate) mod tests {
             sidebar_sort: Default::default(),
             hide_project_chevrons: false,
             compact_worktrees: false,
+            sidebar_motion: false,
             keep_running: false,
             banners: Default::default(),
             notification_sounds: Default::default(),

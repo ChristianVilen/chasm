@@ -795,7 +795,8 @@ impl SidebarView {
                 let kept = l.keys == now.keys;
                 let same = kept && was == is && l.key.1 == now.key.1;
                 let refocus = l.key.1.focused != now.key.1.focused;
-                if !launch && (same || !eases() || !l.carries_on(&now)) {
+                let at_once = refocus && !sidebar::motion::on();
+                if !launch && (same || at_once || !eases() || !l.carries_on(&now)) {
                     // What is still under way carries on, by the places
                     // of its rows.
                     return self.handover.clone().filter(|_| kept && !now.ghost);
@@ -833,7 +834,7 @@ impl SidebarView {
         // The row at the top stays there, unless the list is at its top
         // or focus mode came or went, which starts it at its top.
         let refocused = (self.listed.as_ref()).is_some_and(|l| l.key.1.focused != key.1.focused);
-        if eases() && !cx.reduce_motion() {
+        if sidebar::motion::on() && eases() && !cx.reduce_motion() {
             match refocused {
                 true => self.glide_to_focus(&now),
                 false => self.glide(&now),
@@ -1346,8 +1347,11 @@ impl Render for SidebarView {
         if self.handover.is_some() {
             self.measured = None;
         }
-        self.motion
-            .shows_card(inputs.worktree.as_ref(), inputs.still || inputs.ghost);
+        let motion = sidebar::motion::on().then(|| self.motion.clone());
+        self.motion.shows_card(
+            inputs.worktree.as_ref(),
+            motion.is_none() || inputs.still || inputs.ghost,
+        );
         if self.motion.moves() || self.handover.is_some() || (shell.sidebar_rest(cx)).fades() {
             window.request_animation_frame();
         }
@@ -1502,7 +1506,7 @@ impl Render for SidebarView {
             inputs: inputs.clone(),
             reveal: self.reveal.as_ref().map(|r| r.line.clone()),
             handover: self.handover.clone(),
-            motion: self.motion.clone(),
+            motion: motion.clone(),
         };
         let list = sidebar::list_style(list(self.list.clone(), move |ix, window, _| {
             rows.row(ix, window)
@@ -1568,8 +1572,7 @@ impl Render for SidebarView {
                     }
                 },
             ))
-            .relative()
-            .child(self.motion.underlay())
+            .when_some(motion, |d, motion| d.relative().child(motion.underlay()))
             .child(list);
         let rest = shell.sidebar_rest(cx);
         let list = match rest.of_rows().rests() {
@@ -1674,7 +1677,8 @@ struct Rows {
     inputs: SidebarInputs,
     reveal: Option<sidebar::Reveal>,
     handover: Option<Rc<Handover>>,
-    motion: sidebar::motion::Motion,
+    /// `None` without `sidebar.motion`.
+    motion: Option<sidebar::motion::Motion>,
 }
 
 impl Rows {
@@ -1769,7 +1773,7 @@ impl Rows {
             renaming: inputs.renaming.as_ref(),
             github_open: inputs.github_open.as_ref(),
             swap: swap.as_ref(),
-            motion: Some(&self.motion),
+            motion: self.motion.as_ref(),
             tone: match inputs.ghost {
                 true => sidebar::Tone::STALE,
                 false if launch => sidebar::Tone(done),
@@ -1792,9 +1796,9 @@ impl Rows {
             _ => draw(focus, item, &props),
         };
         // By itself: the rows that leave beside it keep their places.
-        let row = match self.keys.get(ix) {
-            Some(key) => (self.motion).place(sidebar::motion::Key::Row(key.clone()), row),
-            None => row,
+        let row = match (&self.motion, self.keys.get(ix)) {
+            (Some(motion), Some(key)) => motion.place(sidebar::motion::Key::Row(key.clone()), row),
+            _ => row,
         };
         let Some(handover) = &self.handover else {
             return row;

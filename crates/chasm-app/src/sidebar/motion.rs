@@ -3,10 +3,11 @@
 //! follows the selection, and a hover trails off. The attention counts move by
 //! themselves (see [`super::search_row`]).
 //!
-//! All draw at rest under reduced motion, and ask for frames only while
+//! They are off unless `sidebar.motion` is set (see [`on`]). All draw at
+//! rest under reduced motion, and ask for frames only while
 //! something moves.
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::rc::Rc;
 use std::time::{Duration, Instant};
@@ -39,6 +40,21 @@ pub const FOCUS: Duration = Duration::from_millis(240);
 
 /// The farthest the highlight travels; past it, it crosses over instead.
 const NEAR: Pixels = px(180.);
+
+thread_local! {
+    static ON: Cell<bool> = const { Cell::new(false) };
+}
+
+/// Whether anything here moves, with what [`crate::status_fade`] adds to it:
+/// `sidebar.motion`.
+pub fn on() -> bool {
+    ON.get()
+}
+
+/// Takes `sidebar.motion`. Whether that changes it.
+pub fn set_on(on: bool) -> bool {
+    ON.replace(on) != on
+}
 
 /// How far along `time` what began at `since` is, from 0 to 1.
 pub fn through(since: Instant, time: Duration) -> f32 {
@@ -464,8 +480,8 @@ impl Element for Glider {
 
 /// The fill of a row the pointer just left, on its way out. Place it first
 /// among the children of the row, which has the hover fill itself.
-pub fn trail() -> impl IntoElement {
-    Trail
+pub fn trail() -> Option<impl IntoElement> {
+    on().then_some(Trail)
 }
 
 struct Trail;

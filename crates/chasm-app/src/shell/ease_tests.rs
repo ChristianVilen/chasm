@@ -29,6 +29,7 @@ fn agent(n: u8, path: &str) -> Row {
 fn connect(cx: &mut VisualTestContext, rows: Vec<Row>) {
     let mut config = theme_app_config(Default::default(), Default::default(), Default::default());
     config.compact_worktrees = false;
+    config.sidebar_motion = true;
     load_rows(cx, 0, "{}", Some(config), rows);
 }
 
@@ -186,6 +187,11 @@ fn rows_that_change_places_glide_there_and_then_nothing_draws(cx: &mut TestAppCo
     cx.update(|_, cx| cx.set_reduce_motion(true));
     sort(chasm_config::SidebarSort::Manual, cx);
     assert_eq!((top(cx, 1), top(cx, 2)), (first, second));
+
+    cx.update(|_, cx| cx.set_reduce_motion(false));
+    crate::sidebar::motion::set_on(false);
+    sort(chasm_config::SidebarSort::Activity, cx);
+    assert_eq!((top(cx, 2), top(cx, 1)), (first, second), "turned off");
 }
 
 #[gpui::test]
@@ -246,4 +252,9 @@ fn the_project_in_focus_stays_in_view_as_the_others_fold_away(cx: &mut TestAppCo
     assert!(back < whole, "it makes its way back");
     done(cx);
     assert_eq!(top(cx, 3), whole);
+
+    crate::sidebar::motion::set_on(false);
+    focus(true, cx);
+    assert!(!moving(&shell, cx), "turned off");
+    assert_eq!(top(cx, 3), alone);
 }
