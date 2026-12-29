@@ -143,6 +143,23 @@ function menuHtml(m) {
     + row('clUnseen', `Unread output on merge: ${S.clo.unseen === 'hold' ? 'wait for it' : 'remove anyway'}`, 'decided: wait, then until you leave') + row('clCache', `Project's pre_remove: ${S.clo.hook ? 'mbx clean' : 'none'}`, 'decided: not counted')
     + row('clIdle', `Idle worktrees: ${S.clo.idle ? 'listed after 14 days' : 'not listed'}`, 'decided: listed') + row('clBr', `Merged branches: ${S.clo.brDef ? 'deleted' : 'kept'} by default`, 'decided: on')
     + row('clFail', `Cleanup failures: ${S.clo.fail ? 'on' : 'off'}`, 'a changed row, a failed hook');
+  if (m.kind === 'auto') {
+    const a = autoNamed(m.arg);
+    if (!a) return dis('Automation not found');
+    return `<div class="mh">${esc(a.name)}</div>`
+      + row('autoSideRun', 'Run now', '', IC_PLAY)
+      + (a.cadence ? row('autoSidePause', a.paused ? 'Resume' : 'Pause') : '')
+      + '<hr>'
+      + row('autoSideOpen', 'Open automation');
+  }
+  if (m.kind === 'wts') {
+    const ws = S.chosenWorktrees.map(id => WORKTREES.find(x => x.id === id)).filter(Boolean);
+    const removable = ws.filter(w => !w.main);
+    return `<div class="mh">${ws.length} worktree${ws.length === 1 ? '' : 's'}</div>`
+      + row('wtsEditor', 'Open in editor')
+      + '<hr>'
+      + (removable.length ? row('wtsRemove', `Remove ${removable.length} worktree${removable.length === 1 ? '' : 's'}…`, '', IC_TRASH(), '', 'danger') : dis('Remove worktrees…', 'main only', IC_TRASH()));
+  }
   if (m.kind === 'proj') {
     const p = PROJECTS.find(x => x.id === m.arg), ws = WORKTREES.filter(w => w.project === p.id), off = S.offline;
     const pProjs = PROJECTS.filter(x => x.profile === p.profile), pi = pProjs.indexOf(p);
@@ -151,17 +168,20 @@ function menuHtml(m) {
     const it = (a, t, r = '', ic = null) => off ? dis(t, "chasmd isn't available", ic) : row(a, t, r, ic), cl = closingOf(p), what = closeSummary(cl);
     return `<div class="mh">${esc(projLabel(p))}</div>`
       + (p.prErr ? `<div class="mrow dis" title="${esc(p.prErr)}">${menuIcon()}<span class="t">No PR status</span><span class="r">gh has no access</span></div><hr>` : '')
+      + (!noGitProj(p) ? it('projOpenBranch', 'Open branch or PR…', '', MI.plus) : '')
       + it('projAgent', 'New agent', noGitProj(p) ? p.path : '', MI.agent)
       + it('projShell', 'New shell', noGitProj(p) ? p.path : '', MI.term)
       + '<hr>'
       + row('projRename', 'Rename')
+      + row('projChangeIcon', 'Change icon…')
+      + row('projMute', p.muted ? 'Unmute notifications' : 'Mute notifications', '', IC_BELL_OFF)
       + row('projCopyLink', 'Copy project link')
       + (finished.length ? it('projArchiveFinished', 'Archive finished sessions', String(finished.length), IC_ARCHIVE()) : dis('Archive finished sessions', 'none', IC_ARCHIVE()))
       + '<hr>'
       + (pi > 0 ? row('projMoveUp', 'Move up') : dis('Move up'))
       + (pi >= 0 && pi < pProjs.length - 1 ? row('projMoveDown', 'Move down') : dis('Move down'))
       + '<hr>'
-      + (!noGitProj(p) ? row('projClean', 'Clean up worktrees…') + row('projRemoved', 'Recently removed…') + row('projRom', 'Remove worktrees when their PR merges', S.rom[p.id] ? 'on' : 'off')
+      + (!noGitProj(p) ? row('projSetupWt', 'Set up worktrees…') + row('projClean', 'Clean up worktrees…') + row('projRemoved', 'Recently removed…') + row('projRom', 'Remove worktrees when their PR merges', S.rom[p.id] ? 'on' : 'off')
         : p.home ? `<div class="mrow dis">${menuIcon()}<span class="t">Folder · no worktrees</span><span class="r">Chasm never sets up git in Home</span></div>` : row('projGit', 'Set up git…', 'git init, an empty first commit'))
       + '<hr>' + (focused() && curProj() === p.id ? row('projUnfocus', 'Show all projects') : row('projFocus', 'Focus on this project'))
       + (multi() && !p.temp && !p.home ? '<hr>' + Object.keys(PROFILES).filter(k => k !== p.profile).map(k => { const t = `Move to ${esc(PROFILES[k].label)}`, nb = SESSIONS.filter(x => live(x) && (busy(x) || x.state === 'approval') && ws.includes(wtOf(x))).length;
@@ -187,13 +207,20 @@ function menuHtml(m) {
     const base = w.base || 'main';
     const wPorts = jobsIn(w).flatMap(j => j.ports);
     const off = S.offline;
+    const behind = w.upstream && w.upstream.behind > 0 ? w.upstream : null;
     return `<div class="mh mono">${esc(pathOf(w))}</div>`
       + (off ? dis('New agent', "chasmd isn't available", MI.agent) + dis('New shell', "chasmd isn't available", MI.term) : row('wtAgent', 'New agent', '', MI.agent) + row('wtShell', 'New shell', '', MI.term))
+      + '<hr>'
+      + row('wtEditor', 'Open in editor')
+      + row('wtFinder', 'Reveal in Finder')
+      + row('wtPast', 'Past sessions')
+      + row('wtProcs', 'Processes…')
       + '<hr>'
       + row('wtCopyPath', 'Copy path')
       + row('wtCopyLink', 'Copy worktree link')
       + (noGit(w) ? '' : row('wtCopyBranch', 'Copy branch name'))
       + (noGit(w) ? '' : '<hr>'
+        + (behind ? row('wtUpdateMain', `Update from ${esc(behind.name)}`, `${behind.behind} behind`) : '')
         + row('wtRebase', `Rebase onto ${esc(base)}`)
         + row('wtMerge', `Merge into ${esc(base)}`)
         + row('wtPr', w.pr ? 'Open pull request' : 'Create pull request…', w.pr ? `#${w.pr.n}` : '', MI.pr)
@@ -222,6 +249,7 @@ function sessionMenu(s, row, dis) {
   return it('splitRight', 'Open in split right', '', '', MI.splitR)
     + it('forkSession', 'Fork', '', '', MI.fork)
     + it('handoverMenu', 'Hand over to…', '▸')
+    + it('moveWt', 'Move to worktree…')
     + row('copySessionLink', 'Copy session link')
     + (busy(s) ? it('stopTurn', 'Stop turn', '', '', MI.x) : '')
     + '<hr>'
@@ -231,7 +259,9 @@ function sessionMenu(s, row, dis) {
     + '<hr>'
     + `<div class="mh">${s.snooze ? 'Snooze again until' : 'Snooze until'}</div>`
     + snoozeOpts().map(o => it('snooze', o[1], o[2], o[0])).join('')
+    + it('snooze', 'Another time…', '', 'custom')
     + it('snooze', 'Until it needs you', '', 'need')
+    + it('snooze', 'Until woken', '', 'woken')
     + '<hr>'
     + (s.snooze ? it('wake', 'Wake') : '')
     + (!hasProc ? dis('Agent not running', 'starts when you send') : off ? dis(stopT, "chasmd isn't available") : stopWhy ? dis(stopT, stopWhy) : it('stopAgent', stopT))
@@ -395,6 +425,18 @@ function menuAct(act, v) {
   if (act === 'simAgyProf') { const P = PROFILES[S.profile]; P.agy = !P.agy; return render(); }
   if (act === 'simDir') { const P = PROFILES[S.profile]; P.missing = P.missing === 'pi' ? null : 'pi'; return render(); }
   if (act === 'simAgy') { S.agyBin = S.agyBin === 'ok' ? 'missing' : S.agyBin === 'missing' ? 'old' : 'ok'; return render(); }
+  if (act === 'autoSideRun') { const a = autoNamed(m.arg); if (a) { autoRunNow(a); renderList(); } return; }
+  if (act === 'autoSidePause') { const a = autoNamed(m.arg); if (a) { a.paused = !a.paused; renderList(); } return; }
+  if (act === 'autoSideOpen') { if (typeof window.openAutomationPage === 'function') return window.openAutomationPage(m.arg); S.autoOpen = { sel: m.arg, all: false }; $('autodlg').classList.add('on'); return renderAutos(); }
+  if (act === 'wtsEditor') { const n = S.chosenWorktrees.length; S.chosenWorktrees = []; renderList(); return toast(`Opened ${n} worktrees in editor`, ''); }
+  if (act === 'wtsRemove') { const n = S.chosenWorktrees.length; S.chosenWorktrees = []; renderList(); return toast(`Removed ${n} worktrees`, ''); }
+  if (act === 'projOpenBranch') return typeof openLauncher === 'function' ? openLauncher(m.arg, false, 'wt') : toast('Open branch or PR…', m.arg);
+  if (act === 'projChangeIcon') { const p = PROJECTS.find(x => x.id === m.arg); if (p) { p.emoji = p.emoji ? null : '⚡'; renderList(); toast('Updated project icon', projLabel(p)); } return; }
+  if (act === 'projMute') { const p = PROJECTS.find(x => x.id === m.arg); if (p) { p.muted = !p.muted; renderList(); toast(p.muted ? 'Notifications muted' : 'Notifications unmuted', projLabel(p)); } return; }
+  if (act === 'projSetupWt') return toast('Set up worktrees…', m.arg);
+  if (act === 'wtPast') return typeof openHistory === 'function' ? openHistory() : toast('Past sessions', m.arg);
+  if (act === 'wtUpdateMain') { const w = WORKTREES.find(x => x.id === m.arg); if (w && w.upstream) { const n = w.upstream.behind; w.upstream.behind = 0; renderList(); toast(`Updated ${w.name}`, `Pulled ${n} commit${n === 1 ? '' : 's'} from ${w.upstream.name}`); } return; }
+  if (act === 'moveWt') { return toast('Move to worktree…', s ? s.title : ''); }
   if (act === 'wtProcs') return openProcs(m.arg);
   if (act === 'wtEditor') return toast('Opens in your editor', pathOf(WORKTREES.find(x => x.id === m.arg)));
   if (act === 'wtFinder') return toast('Revealed in Finder', pathOf(WORKTREES.find(x => x.id === m.arg)));

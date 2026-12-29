@@ -7,16 +7,28 @@ const PROFILES = {
   hobby: { label: 'Hobby', color: '#5cc8dc', roots: ['~/code'], agy: true, env: { CLAUDE_CONFIG_DIR: '~/.claude', PI_CODING_AGENT_DIR: '~/.pi/agent', CODEX_HOME: '~/.codex' } },
 };
 const PROJECTS = [
-  { id: 'billing', profile: 'work', name: 'billing-api', path: '~/work/billing-api' },
-  { id: 'console', profile: 'work', name: 'web-console', path: '~/work/web-console' },
-  { id: 'infra', profile: 'work', name: 'infra', path: '~/work/infra', prErr: 'the gh login for this profile has no access to this repo' },
-  { id: 'workmux', profile: 'hobby', name: 'workmux', path: '~/code/workmux' },
-  { id: 'aven', profile: 'hobby', name: 'aven', path: '~/code/aven' },
-  { id: 'blog', profile: 'hobby', name: 'blog', path: '~/code/blog' },
+  { id: 'billing', profile: 'work', name: 'billing-api', path: '~/work/billing-api', icon: 'svg-billing',
+    github: { newIssues: 2, newPrs: 1, openIssues: 14, openPrs: 4 } },
+  { id: 'console', profile: 'work', name: 'web-console', path: '~/work/web-console', icon: 'svg-console',
+    github: { newIssues: 0, newPrs: 0, openIssues: 9, openPrs: 3 } },
+  { id: 'infra', profile: 'work', name: 'infra', path: '~/work/infra', muted: true,
+    prErr: 'the gh login for this profile has no access to this repo',
+    github: { newIssues: 0, newPrs: 0, openIssues: 5, openPrs: 1 } },
+  { id: 'workmux', profile: 'hobby', name: 'workmux', path: '~/code/workmux', icon: 'svg-workmux',
+    github: { newIssues: 1, newPrs: 0, openIssues: 12, openPrs: 2 } },
+  { id: 'aven', profile: 'hobby', name: 'aven', path: '~/code/aven',
+    github: { newIssues: 0, newPrs: 0, openIssues: 4, openPrs: 1 } },
+  { id: 'blog', profile: 'hobby', name: 'blog', path: '~/code/blog',
+    github: { newIssues: 0, newPrs: 0, openIssues: 2, openPrs: 0 } },
 ];
 const WORKTREES = [
-  { id: 'b-main', project: 'billing', name: 'main', main: true },
-  { id: 'b-round', project: 'billing', name: 'fix/invoice-rounding', base: 'main', pr: {
+  { id: 'b-main', project: 'billing', name: 'main', main: true,
+    upstream: { name: 'origin/main', behind: 3, ahead: 0 },
+    landedMerges: { into: 'main', merges: [
+      { id: 'm1', branch: 'fix/vat-rounding', title: 'Fix VAT rounding on credit notes', commits: 2, head: '7a1f3c2' },
+      { id: 'm2', branch: 'feat/invoice-pdf-v2', title: 'Render invoices with the v2 PDF template', commits: 1, head: '8a4f2c1' },
+    ] } },
+  { id: 'b-round', project: 'billing', name: 'fix/invoice-rounding', base: 'main', issue: 412, pr: {
     n: 482, state: 'open', checks: 'fail', title: 'Fix off-by-one-cent rounding in 3-way invoice splits',
     base: 'main', headBranch: 'fix/invoice-rounding', updatedAgo: '12m',
     checkCounts: { fail: 1, running: 0, pass: 2 },
@@ -25,7 +37,7 @@ const WORKTREES = [
       { name: 'lint', state: 'pass', url: 'https://github.com/acme/billing-api/actions/runs/48202' },
       { name: 'build', state: 'pass', url: 'https://github.com/acme/billing-api/actions/runs/48203' },
     ],
-    review: 'waiting', reviewers: ['maya'], mergeable: true,
+    review: 'waiting', reviewers: ['maya'], reviewComments: 3, mergeable: true,
     watch: { sid: '7f3a9c21', title: 'Fix off-by-one-cent in split invoices', status: 'watching' },
   } },
   { id: 'b-export', project: 'billing', name: 'feat/usage-export', base: 'main', pr: {
@@ -61,7 +73,7 @@ const WORKTREES = [
   { id: 'w-kitty', project: 'workmux', name: 'try/kitty-backend', base: 'main', ahead: 2, behind: 4, lastCommit: '5d' },
   { id: 'c-flags', project: 'console', name: 'chore/remove-old-flags', base: 'main', deleted: true, removedBy: 'chasm', snapshot: true, canRecreate: true, pr: { n: 1151, state: 'merged', checks: 'pass' } },
   { id: 'c-main', project: 'console', name: 'main', main: true },
-  { id: 'c-charts', project: 'console', name: 'feat/usage-charts', base: 'main', pr: { n: 1203, state: 'open', checks: 'pass', title: 'Add stacked area chart for usage by product', base: 'main', headBranch: 'feat/usage-charts', updatedAgo: '8m', checkCounts: { fail: 0, running: 0, pass: 4 }, checkRuns: [{ name: 'vitest', state: 'pass' }, { name: 'typecheck', state: 'pass' }, { name: 'eslint', state: 'pass' }, { name: 'build', state: 'pass' }], review: 'approved', reviewers: ['sam'], mergeable: true } },
+  { id: 'c-charts', project: 'console', name: 'feat/usage-charts', base: 'main', pr: { n: 1203, state: 'open', checks: 'pass', title: 'Add stacked area chart for usage by product', base: 'main', headBranch: 'feat/usage-charts', updatedAgo: '8m', checkCounts: { fail: 0, running: 0, pass: 4 }, checkRuns: [{ name: 'vitest', state: 'pass' }, { name: 'typecheck', state: 'pass' }, { name: 'eslint', state: 'pass' }, { name: 'build', state: 'pass' }], review: 'approved', reviewers: ['sam'], reviewComments: 1, mergeable: true } },
   { id: 'c-login', project: 'console', name: 'fix/login-redirect', base: 'main' },
   { id: 'i-main', project: 'infra', name: 'main', main: true },
   { id: 'i-creds', project: 'infra', name: 'chore/rotate-db-creds', base: 'main' },

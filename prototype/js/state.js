@@ -6,7 +6,11 @@ const S = {
   rewind: null, drafts: {}, menu: null, undo: null, find: null, sub: null, rm: null, quiet: {}, procs: null,
   // Sidebar toggle, activity sort, multi-select, drag order, inline project rename
   sidebarHidden: false, sort: 'manual', sortHeld: null, chosen: [], chosenAnchor: null, wtOrder: {},
+  chosenWorktrees: [], chosenWorktreeAnchor: null,
   renamingProject: null,
+  // Sidebar display settings (aligned with real Chasm app)
+  projectIcons: true, hideProjectChevrons: false, compactWorktrees: false,
+  automationsFolded: false, githubOpen: null,
   // Working indicator, themes, inactive pane opacity, agents.order
   spinner: 'spinner', spinnerColor: 'green', theme: 'default', lightTheme: 'catppuccin-latte',
   darkTheme: 'default', inactiveOpacity: 0.62, agentsOrder: null,

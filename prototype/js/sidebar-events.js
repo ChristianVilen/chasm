@@ -1,8 +1,13 @@
 // ---------- sidebar events ----------
-let dragState = null, dropLineEl = null;
+let dragState = null, dropLineEl = null, dragChipEl = null;
 function ensureDropLine() {
   if (!dropLineEl) { dropLineEl = document.createElement('div'); dropLineEl.className = 'drop-line'; dropLineEl.hidden = true; document.body.appendChild(dropLineEl); }
   return dropLineEl;
+}
+function setDragChip(e, label) {
+  if (!dragChipEl) { dragChipEl = document.createElement('div'); dragChipEl.className = 'drag-chip'; document.body.appendChild(dragChipEl); }
+  dragChipEl.textContent = label;
+  e.dataTransfer.setDragImage(dragChipEl, 12, 12);
 }
 function clearDrag() {
   if (dragState && dragState.el) dragState.el.classList.remove('dragging');
@@ -25,9 +30,75 @@ function sameProjectWorktreeIds(pid) {
 function sameWtTabEls(wid) {
   return [...document.querySelectorAll(`#list [data-drag-tab^="${wid}:"]`)];
 }
+// Single-click anywhere on project heading folds/unfolds (real app behavior)
 $('list').addEventListener('click', e => {
+  const autoTog = e.target.closest('[data-auto-toggle]');
+  if (autoTog) {
+    S.automationsFolded = !S.automationsFolded;
+    return renderList();
+  }
+  const autoRun = e.target.closest('[data-auto-run-side]');
+  if (autoRun) {
+    e.stopPropagation(); e.preventDefault();
+    const a = autoNamed(autoRun.dataset.autoRunSide);
+    if (a) { autoRunNow(a); renderList(); }
+    return;
+  }
+  const autoOpen = e.target.closest('[data-auto-open]');
+  if (autoOpen) {
+    e.stopPropagation();
+    const name = autoOpen.dataset.autoOpen;
+    if (typeof window.openAutomationPage === 'function') return window.openAutomationPage(name);
+    S.autoOpen = { sel: name, all: false };
+    $('autodlg').classList.add('on');
+    return renderAutos();
+  }
+  const projPlus = e.target.closest('[data-proj-plus]');
+  if (projPlus) {
+    e.stopPropagation(); e.preventDefault();
+    if (typeof openLauncher === 'function') return openLauncher(projPlus.dataset.projPlus, false, 'wt');
+    return toast('Open branch or PR…', projPlus.dataset.projPlus);
+  }
+  const ghBtn = e.target.closest('[data-gh-proj]');
+  if (ghBtn) {
+    e.stopPropagation(); e.preventDefault();
+    const p = PROJECTS.find(x => x.id === ghBtn.dataset.ghProj);
+    if (p && p.github) {
+      p.github.newIssues = 0; p.github.newPrs = 0;
+      toast(`GitHub · ${projLabel(p)}`, `${p.github.openIssues} open issues, ${p.github.openPrs} open PRs`);
+      renderList();
+    }
+    return;
+  }
+  const updMain = e.target.closest('[data-update-main]');
+  if (updMain) {
+    e.stopPropagation(); e.preventDefault();
+    const w = WORKTREES.find(x => x.id === updMain.dataset.updateMain);
+    if (w && w.upstream) {
+      const n = w.upstream.behind;
+      w.upstream.behind = 0;
+      toast(`Updated ${w.name}`, `Pulled ${n} commit${n === 1 ? '' : 's'} from ${w.upstream.name}`);
+      renderList();
+    }
+    return;
+  }
+  const closeSh = e.target.closest('[data-close-shell]');
+  if (closeSh) {
+    e.stopPropagation(); e.preventDefault();
+    const tid = closeSh.dataset.closeShell;
+    if (typeof paneAct === 'function') paneAct('close', tid);
+    else if (TERMS[tid]) {
+      const t = TERMS[tid], w = WORKTREES.find(x => x.id === t.wt);
+      if (w) { const W = winsOf(w); W.list = W.list.filter(L => !leavesOf(L.root).includes(tid)); W.cur = Math.min(W.cur, Math.max(0, W.list.length - 1)); }
+      delete TERMS[tid];
+    }
+    renderList();
+    if (typeof paintTabs === 'function') paintTabs();
+    return;
+  }
   const toggle = e.target.closest('[data-workers]');
   if (toggle) {
+    e.stopPropagation();
     const { workers, target } = toggle.dataset;
     if (foldedWorkers.has(workers)) foldedWorkers.delete(workers);
     else foldedWorkers.set(workers, S.sel[S.profile]);
@@ -39,14 +110,13 @@ $('list').addEventListener('click', e => {
     CH.scope = stat.dataset.stat;
     if (stat.closest('.worker')) setTimeout(() => chgToggle(true));
   }
-});
-$('list').addEventListener('dblclick', e => {
-  if (e.target.closest('input, button, .fchev, .npill, .pr, .wacts, .racts')) return;
-  const ph = e.target.closest('[data-ftoggle-dbl]');
-  if (!ph) return;
-  const pid = ph.dataset.ftoggleDbl;
-  S.fopen[pid] = !fOpen(pid);
-  renderList();
+  const ph = e.target.closest('.fp[data-ftoggle]');
+  if (ph && !e.target.closest('input, button, .pip, .npill, .gh-counts, .proj-plus')) {
+    e.stopPropagation();
+    const pid = ph.dataset.ftoggle;
+    S.fopen[pid] = !fOpen(pid);
+    return renderList();
+  }
 });
 // Capture-phase actions: sidebar toggle, sort menu, chevron/jump, 3-button wt strip, PR click, mentions, multi-select
 document.addEventListener('click', e => {
@@ -104,6 +174,37 @@ document.addEventListener('click', e => {
       return;
     }
   }
+  // Worktree multi-select (Shift-click range, Alt-click toggle) on worktree headers
+  const wtHdr = e.target.closest('#list .wth[data-wtm]');
+  if (wtHdr && !e.metaKey && !e.ctrlKey && !e.target.closest('.wacts, .pr, .wt-behind, .wt-landed, .dstat')) {
+    const wid = wtHdr.dataset.wtm;
+    if (e.shiftKey) {
+      e.stopPropagation(); e.preventDefault();
+      const ids = [...document.querySelectorAll('#list .wtc[data-wt-id]')].map(el => el.dataset.wtId);
+      const anchor = S.chosenWorktreeAnchor || wid;
+      const a = ids.indexOf(anchor), b = ids.indexOf(wid);
+      if (a >= 0 && b >= 0) {
+        const [lo, hi] = a <= b ? [a, b] : [b, a];
+        S.chosenWorktrees = ids.slice(lo, hi + 1);
+        S.chosenWorktreeAnchor = anchor;
+      } else {
+        S.chosenWorktrees = [wid];
+        S.chosenWorktreeAnchor = wid;
+      }
+      return renderList();
+    }
+    if (e.altKey) {
+      e.stopPropagation(); e.preventDefault();
+      const cur = [...S.chosenWorktrees];
+      const idx = cur.indexOf(wid);
+      if (idx >= 0) cur.splice(idx, 1); else cur.push(wid);
+      S.chosenWorktrees = cur;
+      S.chosenWorktreeAnchor = wid;
+      return renderList();
+    }
+    if (S.chosenWorktrees.length) S.chosenWorktrees = [];
+    S.chosenWorktreeAnchor = wid;
+  }
   // Multi-select (Shift-click range, Alt/Option-click toggle) on sidebar sessions
   const selRow = e.target.closest('#list [data-sel]');
   if (selRow && !e.target.closest('.racts, .native-rows, .ports, .heat, .dstat, [data-wake], [data-snz], [data-archive], [data-dclose]')) {
@@ -154,9 +255,21 @@ $('list').addEventListener('contextmenu', e => {
   if (d.row) return openMenu('row', d.row, null, e.clientX, e.clientY);
   openMenu('proc', d.proc || d.procmenu, null, e.clientX, e.clientY, d.port ? { port: +d.port } : d.pid ? { pid: +d.pid } : {});
 }, true);
-// Hover peeks: PR badge (400ms dwell + 350ms grace), worktree header, session row
+// Hover peeks: PR badge (400ms dwell + 350ms grace), landed merges card, worktree header, session row (3px slop)
+let peekAnchorPt = null;
 $('list').addEventListener('mouseenter', () => {
   if (S.sort === 'activity' && !S.sortHeld) captureSortHeld();
+});
+$('list').addEventListener('pointermove', e => {
+  if (!peekAnchorPt || !peekT || $('peek').classList.contains('on')) return;
+  if (Math.hypot(e.clientX - peekAnchorPt.x, e.clientY - peekAnchorPt.y) > 3) {
+    peekAnchorPt = { x: e.clientX, y: e.clientY };
+    const r = e.target.closest('[data-sel]');
+    if (r && peekId === r.dataset.sel) {
+      clearTimeout(peekT);
+      peekT = setTimeout(() => showPeek(r), 450);
+    }
+  }
 });
 $('list').addEventListener('mouseover', e => {
   const pr = e.target.closest('.pr[data-pr]');
@@ -167,7 +280,15 @@ $('list').addEventListener('mouseover', e => {
     peekT = setTimeout(() => showPrCard(pr), 400);
     return;
   }
-  if (e.target.closest('.native-rows,.wacts,.racts,.ports,.heat,.dstat,.dft,.nwin')) {
+  const landed = e.target.closest('[data-landed]');
+  if (landed) {
+    if (peekId === 'landed:' + landed.dataset.landed) { clearTimeout(prHideT); return; }
+    hidePeek();
+    peekId = 'landed:' + landed.dataset.landed;
+    peekT = setTimeout(() => showMergesCard(landed), 400);
+    return;
+  }
+  if (e.target.closest('.native-rows,.wacts,.racts,.ports,.heat,.dstat,.dft,.nwin,.armed-mark,.wt-behind,.gh-counts,.proj-plus,.auto-run')) {
     hidePeek(true);
     if ($('peek').classList.contains('pr-card')) hidePrCard(350);
     return;
@@ -185,18 +306,28 @@ $('list').addEventListener('mouseover', e => {
   if (peekId === r.dataset.sel) return;
   hidePeek();
   peekId = r.dataset.sel;
+  peekAnchorPt = { x: e.clientX, y: e.clientY };
   peekT = setTimeout(() => showPeek(r), 450);
 });
 $('list').addEventListener('mouseleave', () => {
-  clearTimeout(peekT); peekId = null;
+  clearTimeout(peekT); peekId = null; peekAnchorPt = null;
   if ($('peek').classList.contains('pr-card')) hidePrCard(350); else hidePeek();
   if (S.sortHeld) { S.sortHeld = null; if (S.sort === 'activity') renderList(); }
 });
 $('list').addEventListener('scroll', () => hidePeek(), true);
 $('list').addEventListener('mousedown', () => hidePeek());
 $('list').addEventListener('contextmenu', e => {
-  const ph = e.target.closest('[data-ftoggle-dbl],[data-proj]'); if (ph) { e.preventDefault(); return openMenu('proj', ph.dataset.ftoggleDbl || ph.dataset.proj, null, e.clientX, e.clientY); }
-  const wh = e.target.closest('[data-wtm]'); if (wh) { e.preventDefault(); return openMenu('wt', wh.dataset.wtm, null, e.clientX, e.clientY); }
+  const autoRow = e.target.closest('[data-auto-menu]'); if (autoRow) { e.preventDefault(); return openMenu('auto', autoRow.dataset.autoMenu, null, e.clientX, e.clientY); }
+  const ph = e.target.closest('[data-ftoggle],[data-proj]'); if (ph) { e.preventDefault(); return openMenu('proj', ph.dataset.ftoggle || ph.dataset.proj, null, e.clientX, e.clientY); }
+  const wh = e.target.closest('[data-wtm]');
+  if (wh) {
+    e.preventDefault();
+    const wid = wh.dataset.wtm;
+    if (S.chosenWorktrees.length > 1 && S.chosenWorktrees.includes(wid)) {
+      return openMenu('wts', null, null, e.clientX, e.clientY);
+    }
+    return openMenu('wt', wid, null, e.clientX, e.clientY);
+  }
   const r = e.target.closest('[data-sel]'); if (!r) return;
   const sid = r.dataset.sel;
   if (S.chosen.length > 1 && S.chosen.includes(sid)) {
@@ -206,7 +337,7 @@ $('list').addEventListener('contextmenu', e => {
   const s = SESSIONS.find(x => x.id === sid); if (!s || s.draft) return;
   e.preventDefault(); openMenu('row', s.id, null, e.clientX, e.clientY);
 });
-// Drag-to-reorder projects, non-main active worktree cards, and tabs within a worktree card (manual sort only)
+// Drag-to-reorder projects, active worktree cards (including dropping onto main), and tabs within a worktree card
 $('list').addEventListener('dragstart', e => {
   if (S.sort === 'activity') { e.preventDefault(); return; }
   const tab = e.target.closest('[data-drag-tab]');
@@ -216,6 +347,8 @@ $('list').addEventListener('dragstart', e => {
     tab.classList.add('dragging');
     e.dataTransfer.effectAllowed = 'move';
     e.dataTransfer.setData('text/plain', tab.dataset.dragTab);
+    const label = tab.querySelector('.ftt')?.textContent || 'Tab';
+    setDragChip(e, label);
     return;
   }
   const wt = e.target.closest('[data-drag-wt]');
@@ -224,6 +357,8 @@ $('list').addEventListener('dragstart', e => {
     wt.classList.add('dragging');
     e.dataTransfer.effectAllowed = 'move';
     e.dataTransfer.setData('text/plain', wt.dataset.dragWt);
+    const label = wt.querySelector('.wname')?.textContent || 'Worktree';
+    setDragChip(e, label);
     return;
   }
   const proj = e.target.closest('[data-drag-proj]');
@@ -232,12 +367,20 @@ $('list').addEventListener('dragstart', e => {
     proj.classList.add('dragging');
     e.dataTransfer.effectAllowed = 'move';
     e.dataTransfer.setData('text/plain', proj.dataset.dragProj);
+    const label = proj.querySelector('.fname')?.textContent || 'Project';
+    setDragChip(e, label);
     return;
   }
   e.preventDefault();
 });
 $('list').addEventListener('dragover', e => {
   if (!dragState || S.sort === 'activity') return;
+  // Edge auto-scroll when dragging near top/bottom of #list
+  const listEl = $('list');
+  const lr = listEl.getBoundingClientRect();
+  if (e.clientY < lr.top + 32) listEl.scrollTop -= 8;
+  else if (e.clientY > lr.bottom - 32) listEl.scrollTop += 8;
+
   if (dragState.kind === 'proj') {
     const target = e.target.closest('[data-drag-proj]');
     if (!target) { if (dropLineEl) dropLineEl.hidden = true; return; }
@@ -251,16 +394,17 @@ $('list').addEventListener('dragover', e => {
     dragState.toPid = target.dataset.dragProj; dragState.before = before;
     showDropLine(rect, before);
   } else if (dragState.kind === 'wt') {
-    const target = e.target.closest(`.wtc[data-pid="${dragState.pid}"][data-drag-wt]`);
+    // Allow dropping onto any worktree in the same project, including main
+    const target = e.target.closest(`.wtc[data-pid="${dragState.pid}"][data-wt-id]`);
     if (!target) { if (dropLineEl) dropLineEl.hidden = true; return; }
-    const els = [...document.querySelectorAll(`#list .wtc[data-pid="${dragState.pid}"][data-drag-wt]`)];
+    const els = [...document.querySelectorAll(`#list .wtc[data-pid="${dragState.pid}"][data-wt-id]`)];
     const from = els.indexOf(dragState.el), to = els.indexOf(target);
     const rect = target.getBoundingClientRect();
     const before = e.clientY < rect.top + rect.height / 2;
     const insertIdx = to + (before ? 0 : 1);
     if (from < 0 || to < 0 || insertIdx === from || insertIdx === from + 1) { if (dropLineEl) dropLineEl.hidden = true; return; }
     e.preventDefault(); e.dataTransfer.dropEffect = 'move';
-    dragState.toWid = target.dataset.dragWt; dragState.before = before;
+    dragState.toWid = target.dataset.wtId; dragState.before = before;
     showDropLine(rect, before);
   } else if (dragState.kind === 'tab') {
     const target = e.target.closest(`[data-drag-tab^="${dragState.wid}:"]`);

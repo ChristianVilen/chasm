@@ -42,24 +42,52 @@ function showPrCard(el) {
     const cntParts = counts ? [counts.fail ? `<span class="bad">${counts.fail} failed</span>` : '', counts.running ? `<span class="pend">${counts.running} running</span>` : '', counts.pass ? `<span class="ok">${counts.pass} passed</span>` : ''].filter(Boolean).join(' · ') : '';
     body += `<div class="prc-sec"><div class="prc-row"><span class="lbl">Checks</span><span class="val">${cntParts || `<span class="${ckCls}">${ckLbl}</span>`}</span></div>`;
     if (runs.length) {
-      body += `<div class="prc-runs">${runs.map(r => `<button class="prc-run" data-pr-run="${esc(r.url || '')}" data-pr-run-name="${esc(r.name)}"><span class="dot ${esc(r.state || 'pending')}"></span><span class="rn">${esc(r.name)}</span><span class="rs">${esc(r.state || 'pending')}</span></button>`).join('')}</div>`;
+      body += `<div class="prc-runs">${runs.map(r => `<button class="prc-run" data-pr-run="${esc(r.url || '')}" data-pr-run-name="${esc(r.name)}"><span class="dot ${esc(r.state || 'pending')}"></span><span class="rn">${esc(r.name)}</span><span class="rc-chev">${mi(MI.chev, 11)}</span></button>`).join('')}</div>`;
     }
     body += `</div>`;
-    const revMap = { approved: ['Approved', 'ok'], waiting: ['Waiting for review', 'pend'], changes_requested: ['Changes requested', 'bad'] };
+    const revMap = { approved: ['Approved', 'ok'], waiting: ['Review required', 'pend'], changes_requested: ['Changes requested', 'bad'] };
     const rev = pr.review && revMap[pr.review];
     const reviewers = Array.isArray(pr.reviewers) && pr.reviewers.length ? ` (${pr.reviewers.map(esc).join(', ')})` : '';
     const conflict = pr.mergeable === false;
+    const commentsRow = pr.reviewComments > 0
+      ? `<button class="prc-comments" data-pr-comments="${esc(w.id)}"><span class="lbl">${pr.reviewComments} review comment${pr.reviewComments === 1 ? '' : 's'}</span><span class="rc-chev">${mi(MI.chev, 11)}</span></button>`
+      : '';
     body += `<div class="prc-sec">`
       + (rev ? `<div class="prc-row"><span class="lbl">Review</span><span class="val ${rev[1]}">${rev[0]}${reviewers}</span></div>` : '')
+      + commentsRow
       + `<div class="prc-row"><span class="lbl">Conflicts</span><span class="val ${conflict ? 'bad' : 'ok'}">${conflict ? `Conflicts with ${esc(base)}` : 'No conflicts'}</span></div></div>`;
   }
   const p = $('peek');
   p.innerHTML = body;
   p.classList.remove('wp');
   p.classList.add('on', 'pr-card');
-  const sr = document.querySelector('.side').getBoundingClientRect(), rr = el.getBoundingClientRect();
-  p.style.left = Math.max(8, Math.min(sr.right + 8, innerWidth - p.offsetWidth - 8)) + 'px';
-  p.style.top = Math.max(8, Math.min(rr.top - 6, innerHeight - p.offsetHeight - 12)) + 'px';
+  const rr = el.getBoundingClientRect();
+  // Anchored below PR badge (pr_card.rs / hover_card.rs)
+  p.style.left = Math.max(8, Math.min(rr.left, innerWidth - p.offsetWidth - 8)) + 'px';
+  const below = rr.bottom + 6;
+  p.style.top = (below + p.offsetHeight > innerHeight - 8 ? Math.max(8, rr.top - p.offsetHeight - 6) : below) + 'px';
+}
+// Landed merges hover card (312px, merge_card.rs)
+function showMergesCard(el) {
+  const wid = el && el.dataset && el.dataset.landed;
+  const w = WORKTREES.find(x => x.id === wid);
+  if (!w || !w.landedMerges || !w.landedMerges.merges.length || S.menu || S.procs || !document.body.contains(el)) return;
+  clearTimeout(prHideT);
+  const lm = w.landedMerges;
+  const rows = [...lm.merges].reverse().map(m =>
+    `<button class="mc-row" data-mc-open="${esc(w.id)}" data-mc-branch="${esc(m.branch)}" data-mc-title="${esc(m.title || m.branch)}">`
+    + `<div class="mc-body"><div class="mc-what">${esc(m.title || m.branch)}</div>`
+    + `<div class="mc-meta"><span class="mono">${esc(m.branch)}</span>${m.commits ? `<span>${m.commits} commit${m.commits === 1 ? '' : 's'}</span>` : ''}</div></div>`
+    + `<span class="rc-chev">${mi(MI.chev, 11)}</span></button>`
+  ).join('');
+  const p = $('peek');
+  p.innerHTML = `<div class="mc-head">${mi(MI.cdone, 13)}<span>${lm.merges.length} merged into ${esc(lm.into || w.name)}</span></div><div class="mc-list">${rows}</div>`;
+  p.classList.remove('wp');
+  p.classList.add('on', 'pr-card', 'merges-card');
+  const rr = el.getBoundingClientRect();
+  p.style.left = Math.max(8, Math.min(rr.left, innerWidth - p.offsetWidth - 8)) + 'px';
+  const below = rr.bottom + 6;
+  p.style.top = (below + p.offsetHeight > innerHeight - 8 ? Math.max(8, rr.top - p.offsetHeight - 6) : below) + 'px';
 }
 $('peek').addEventListener('mouseenter', () => { clearTimeout(prHideT); });
 $('peek').addEventListener('mouseleave', () => { if ($('peek').classList.contains('pr-card')) hidePrCard(350); });
@@ -75,6 +103,20 @@ $('peek').addEventListener('click', e => {
     }
     return;
   }
+  const cmtBtn = e.target.closest('[data-pr-comments]');
+  if (cmtBtn) {
+    hidePeek();
+    if (typeof chgToggle === 'function') chgToggle(true);
+    toast('Opened review comments', 'in Changes');
+    return;
+  }
+  const mcBtn = e.target.closest('[data-mc-open]');
+  if (mcBtn) {
+    hidePeek();
+    if (typeof chgToggle === 'function') chgToggle(true);
+    toast(`Opened merged commit`, mcBtn.dataset.mcTitle || mcBtn.dataset.mcBranch);
+    return;
+  }
   const runBtn = e.target.closest('[data-pr-run]');
   if (runBtn) {
     const url = runBtn.dataset.prRun, nm = runBtn.dataset.prRunName;
@@ -87,11 +129,13 @@ function showPeek(r) {
   const u = [...s.msgs].reverse().find(m => m.user !== undefined), a = [...s.msgs].reverse().find(m => m.md && plain(m.md)), lm = lastMsg(s), k = waitOf(s), turns = s.msgs.filter(m => m.user !== undefined).length;
   const inline = sidebarQuestion(s), children = sidebarAgents(s);
   const title = r.classList.contains('worker') ? `<strong>${esc(s.title)}</strong>` : '';
+  const senderLabel = u && u.src ? (u.src.k === 'from' ? 'FROM' : 'CHASM') : 'YOU';
   const call = lm.approval ? `<div class="call cmd">$ ${esc(lm.cmd)}</div>` : !lm.inline && lm.form ? `<div class="call ask">${formSummary(lm)}</div>` : !lm.inline && lm.ask ? `<div class="call ask">${esc(lm.ask)} · ${lm.opts.length} options</div>`
     : inline ? `<div class="call ask">${esc(inline.ask || inline.inline)}</div>` : children.length ? `<div class="call m">${children.length} subagent${children.length === 1 ? '' : 's'} working</div>`
     : k === 'limited' ? `<div class="call">Usage limit · resets ${esc(s.reset)}</div>` : k === 'bg' ? `<div class="call m">${esc(s.bg.cmd)} is still running · ${esc(s.bg.url)}</div>` : lm.note && k === 'failed' ? `<div class="call m">${esc(lm.note)}</div>` : '';
   const p = $('peek');
-  p.innerHTML = title + (u ? `<div><span class="who">You</span><div class="you">${esc(u.user)}</div></div>` : '') + (a ? `<div><span class="who">${hshort(s.harness)}</span><div class="re">${esc(plain(a.md))}</div></div>` : '') + call
+  p.classList.remove('merges-card', 'pr-card', 'wp');
+  p.innerHTML = title + (u ? `<div><span class="who">${senderLabel}</span><div class="you">${esc(u.user)}</div></div>` : '') + (a ? `<div><span class="who">${hshort(s.harness)}</span><div class="re">${esc(plain(a.md))}</div></div>` : '') + call
     + (s.off ? `<div class="call m">${esc(offText(s))}</div>` : '')
     + `<div class="meta"><span class="mono">${esc(wtName(s))}</span><span>${turns} turn${turns === 1 ? '' : 's'}</span><span>${timeWords(s) || (s.ago < 1 ? 'just now' : fmtAgo(s.ago) + ' ago')}</span><span>${s.off ? 'not running' : s.setup ? '' : 'running · ' + fmtMem(tot(ownJobs(s), 'mb'))}</span></div>`;
   const sr = document.querySelector('.side').getBoundingClientRect(), rr = r.getBoundingClientRect();

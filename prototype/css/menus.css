@@ -26,7 +26,27 @@
 /* hover peek */
 .peek { position: fixed; z-index: 25; width: 330px; display: none; flex-direction: column; gap: 9px; padding: 10px 12px 11px; background: var(--panel2); border: 1px solid var(--edge); border-radius: 8px; box-shadow: 0 0 0 1px rgba(0,0,0,.5), 0 16px 40px rgba(0,0,0,.55); font-size: 12.5px; line-height: 1.5; pointer-events: none; }
 .peek.on { display: flex; }
-.peek.pr-card { width: 348px; gap: 8px; pointer-events: auto; z-index: 27; }
+.peek.pr-card { width: 312px; gap: 8px; pointer-events: auto; z-index: 27; }
+.pr-card .prc-runs { display: flex; flex-direction: column; gap: 2px; max-height: 128px; overflow-y: auto; margin-left: 5.5px; padding-left: 7px; border-left: 1px solid var(--border); }
+.pr-card .prc-run { display: flex; align-items: center; gap: 6px; height: 20px; padding: 0 5px 0 4px; border-radius: 4px; font: 11.5px var(--ui); color: var(--muted); text-align: left; }
+.pr-card .prc-run:hover { background: var(--hover); color: var(--text); }
+.pr-card .prc-run .rc-chev { flex: none; opacity: 0; color: var(--muted); display: inline-flex; }
+.pr-card .prc-run:hover .rc-chev { opacity: 1; }
+.pr-card .prc-comments { display: flex; align-items: center; justify-content: space-between; gap: 7px; margin: -2px -5px; padding: 3px 5px; border-radius: 4px; font-size: 11.5px; color: var(--text); text-align: left; }
+.pr-card .prc-comments:hover { background: var(--hover); }
+.pr-card .prc-comments .rc-chev { color: var(--muted); display: inline-flex; }
+.peek.merges-card { padding: 0; gap: 0; overflow: hidden; }
+.merges-card .mc-head { display: flex; align-items: center; gap: 7px; padding: 8px 12px; border-bottom: 1px solid var(--border); font-size: 12px; font-weight: 500; color: var(--strong); }
+.merges-card .mc-head svg { color: var(--merged); flex: none; }
+.merges-card .mc-list { display: flex; flex-direction: column; padding: 6px; max-height: 326px; overflow-y: auto; }
+.merges-card .mc-row { display: flex; align-items: center; gap: 6px; height: 40px; padding: 0 6px; border-radius: 4px; text-align: left; }
+.merges-card .mc-row:hover { background: var(--hover); }
+.merges-card .mc-body { flex: 1; min-width: 0; }
+.merges-card .mc-what { font-size: 12px; color: var(--text); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.merges-card .mc-meta { display: flex; align-items: center; gap: 8px; font-size: 11px; color: var(--faint); }
+.merges-card .mc-meta .mono { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.merges-card .mc-row .rc-chev { flex: none; opacity: 0; color: var(--muted); display: inline-flex; }
+.merges-card .mc-row:hover .rc-chev { opacity: 1; }
 .pr-card .prc-head { display: flex; align-items: center; gap: 7px; font-size: 11.5px; color: var(--muted); }
 .pr-card .pr-pill { display: inline-flex; align-items: center; gap: 4px; height: 19px; padding: 0 7px; border-radius: 10px; font-size: 11px; font-weight: 600; }
 .pr-card .pr-pill.open { color: var(--run); background: color-mix(in srgb, var(--run) 14%, transparent); }

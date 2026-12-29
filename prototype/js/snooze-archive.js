@@ -1,8 +1,16 @@
 // ---------- snooze, archive, undo ----------
 function snooze(s, key) {
-  const o = key === 'need' ? null : snoozeOpts().find(x => x[0] === key);
   const was = s.snooze;
-  s.snooze = { label: o ? o[2] : 'it needs you', at: o ? o[3] : null, n: s.msgs.length };
+  if (key === 'woken') {
+    s.snooze = { label: 'you wake it', at: null, untilWoken: true, n: s.msgs.length };
+  } else if (key === 'custom') {
+    const d = new Date(Date.now() + 2 * 3600e3);
+    const label = `${d.getHours()}:${String(d.getMinutes()).padStart(2, '0')}`;
+    s.snooze = { label, at: +d, n: s.msgs.length };
+  } else {
+    const o = key === 'need' ? null : snoozeOpts().find(x => x[0] === key);
+    s.snooze = { label: o ? o[2] : 'it needs you', at: o ? o[3] : null, n: s.msgs.length };
+  }
   offerUndo(`Snoozed “${s.title}” until ${s.snooze.label}`, () => { s.snooze = was; });
   renderList();
 }
@@ -67,10 +75,11 @@ function archiveBatch(sessions, label) {
   return results.length;
 }
 function snoozeBatch(sessions, key) {
-  const o = key === 'need' ? null : snoozeOpts().find(x => x[0] === key);
-  const label = o ? o[2] : 'it needs you', at = o ? o[3] : null;
+  const isWoken = key === 'woken';
+  const o = (key === 'need' || isWoken) ? null : snoozeOpts().find(x => x[0] === key);
+  const label = isWoken ? 'you wake it' : o ? o[2] : 'it needs you', at = o ? o[3] : null;
   const saved = sessions.map(s => [s, s.snooze]);
-  sessions.forEach(s => { s.snooze = { label, at, n: s.msgs.length }; });
+  sessions.forEach(s => { s.snooze = { label, at, untilWoken: isWoken, n: s.msgs.length }; });
   S.chosen = [];
   offerUndo(`Snoozed ${saved.length} session${saved.length === 1 ? '' : 's'} until ${label}`, () => saved.forEach(([s, was]) => { s.snooze = was; }));
   renderList();
