@@ -95,18 +95,6 @@ fn worked_in<'a>(known: impl Iterator<Item = &'a Repo>, profile: Option<&str>) -
     repos
 }
 
-/// `Claude Code's and Codex's`.
-fn possessive(harnesses: &[Harness]) -> String {
-    let names: Vec<String> = (harnesses.iter())
-        .map(|h| format!("{}'s", h.display_name()))
-        .collect();
-    match names.split_last() {
-        Some((last, rest)) if !rest.is_empty() => format!("{} and {last}", rest.join(", ")),
-        Some((only, _)) => only.clone(),
-        None => String::new(),
-    }
-}
-
 pub(super) fn bind_keys(cx: &mut App) {
     let ctx = Some(KEY_CONTEXT);
     cx.bind_keys([
@@ -342,15 +330,7 @@ impl Shell {
             .child(heading("Or start a new one in").mt(style::r(26.)))
             .children(repos)
             .child(open)
-            .children(home)
-            .child(
-                div()
-                    .mt(style::r(26.))
-                    .px(style::r(10.))
-                    .ty(style::ty::CAPTION)
-                    .text_color(style::faint())
-                    .child(self.start_source(cx)),
-            );
+            .children(home);
         div()
             .relative()
             .flex_1()
@@ -376,27 +356,6 @@ impl Shell {
                     ),
             )
             .child(self.title_space())
-    }
-
-    /// Where the page knows them from.
-    fn start_source(&self, cx: &App) -> String {
-        let page = &self.start_page;
-        let listed = |h: &Harness| {
-            page.hits.iter().any(|hit| hit.harness == *h)
-                || (page.repos.iter())
-                    .any(|r| r.last.as_ref().is_some_and(|last| last.harness == *h))
-        };
-        let harnesses: Vec<Harness> = Harness::ALL.into_iter().filter(listed).collect();
-        let machine = match self.host.id() {
-            HostId::Local => "this computer".to_owned(),
-            remote => HostRegistry::try_global(cx)
-                .map(|r| r.read(cx).host_display_name(remote).to_owned())
-                .unwrap_or_else(|| remote.to_string()),
-        };
-        format!(
-            "Found in {} own files on {machine}.",
-            possessive(&harnesses)
-        )
     }
 
     fn start_session(
