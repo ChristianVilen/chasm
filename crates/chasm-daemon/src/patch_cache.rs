@@ -70,8 +70,10 @@ impl Slot {
     }
 }
 
-/// The files of an ended scope, as listed.
-pub(crate) type Listed = (Vec<chasm_protocol::ChangedFile>, u32);
+/// The files of an ended scope, as listed, with whether another agent
+/// overlapped in the same checkout and whether the comparison came from
+/// a verified end-of-turn snapshot.
+pub(crate) type Listed = (Vec<chasm_protocol::ChangedFile>, u32, bool, bool);
 
 /// Lists kept.
 const LISTS: usize = 64;
@@ -105,6 +107,28 @@ impl PatchCache {
         while lists.len() > LISTS {
             lists.remove(0);
         }
+    }
+
+    /// Drops cached lists and patches for a turn (e.g. when an end-of-turn
+    /// snapshot completes or updates).
+    pub(crate) fn invalidate_turn(&self, session: &str, prompt: &str) {
+        let matches = |scope: &ChangeScope| {
+            matches!(
+                scope,
+                ChangeScope::Turn {
+                    session: s,
+                    prompt: p,
+                } if s.to_string() == session && p.to_string() == prompt
+            )
+        };
+        self.lists
+            .lock()
+            .unwrap()
+            .retain(|(k, _)| !matches(&k.scope));
+        self.slots
+            .lock()
+            .unwrap()
+            .retain(|(k, _)| !matches(&k.scope));
     }
 
     /// The slot of `key`, made if there is none, now the most recent.

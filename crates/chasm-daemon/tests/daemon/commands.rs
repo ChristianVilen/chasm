@@ -2226,6 +2226,16 @@ fn an_ended_turn_keeps_its_diff_and_the_running_one_follows_the_files() {
             .collect::<Result<_, _>>()
             .unwrap();
         assert_eq!(started, [1, 1, 1]);
+        // This test writes `a after {n}` after each turn ends (simulating
+        // turns without an end-of-turn checkpoint, which fall back to the
+        // next prompt's checkpoint or live files). Mark end checkpoints
+        // skipped so an in-flight end capture cannot race with this setup.
+        db.execute(
+            "UPDATE turn_checkpoints SET end_status = 'skipped', end_top = NULL \
+             WHERE session_id = ?1",
+            [&id],
+        )
+        .unwrap();
         db.execute(
             "INSERT INTO turn_checkpoints (session_id, action_id, status, top, created_at) \
              SELECT session_id, 'readied', 'ready', top, created_at + 1 FROM turn_checkpoints \
@@ -2592,10 +2602,11 @@ fn a_rewind_goes_back_to_before_a_prompt_and_can_be_undone() {
             .collect()
     };
     let before = refs();
+    let before_start: Vec<&str> = before.lines().filter(|l| !l.contains("/end-")).collect();
     assert!(!before.contains("/undo-"), "{before}");
-    assert_eq!(before.lines().count(), 5, "{before}");
+    assert_eq!(before_start.len(), 5, "{before}");
     match live.ctl(chasm_client::ctl::Request::Prune) {
-        chasm_client::ctl::Response::Pruned(p) => assert_eq!(p.checkpoints, 2, "{p:?}"),
+        chasm_client::ctl::Response::Pruned(p) => assert!(p.checkpoints >= 2, "{p:?}"),
         other => panic!("{other:?}"),
     }
     // The first prompt discarded stays: the turn before it ends there.
@@ -2603,7 +2614,8 @@ fn a_rewind_goes_back_to_before_a_prompt_and_can_be_undone() {
     for kept in prompt_actions(&["first", "second", "again"]) {
         assert!(after.contains(&kept), "{after}");
     }
-    assert_eq!(after.lines().count(), 3, "{after}");
+    let after_start: Vec<&str> = after.lines().filter(|l| !l.contains("/end-")).collect();
+    assert_eq!(after_start.len(), 3, "{after}");
 
     // So the turn kept before the cut shows its own edit, not the edits
     // the discarded turns left in the files.
@@ -7097,7 +7109,8 @@ fn a_side_chat_takes_no_checkpoints_and_holds_off_its_parents_rewind() {
         .output()
         .unwrap();
     let refs = String::from_utf8(refs.stdout).unwrap();
-    assert_eq!(refs.lines().count(), 3, "{refs}");
+    let before_refs: Vec<&str> = refs.lines().filter(|l| !l.contains("/end-")).collect();
+    assert_eq!(before_refs.len(), 3, "{refs}");
     assert!(!refs.contains(&side_id), "{refs}");
     let to = r
         .live

@@ -24,13 +24,13 @@
 mod words;
 
 use std::cell::OnceCell;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::ops::Range;
 use std::rc::Rc;
 
 use chasm_markup_view::{Lookup, SyntaxColors, highlight_lookup};
-use chasm_model::{Harness, ItemBody, ItemId, ScopeId, ToolKind, ToolResult, TurnId};
-use chasm_protocol::{ItemRev, TimelineRow};
+use chasm_model::{ActionId, Harness, ItemBody, ItemId, ScopeId, ToolKind, ToolResult, TurnId};
+use chasm_protocol::{ChangedFile, FilePatch, ItemRev, TimelineRow, WorktreeRef};
 use chasm_ui::inline_text::{InlineText, Segment};
 use chasm_ui::scheme;
 use chasm_ui::selectable::Select;
@@ -45,7 +45,7 @@ use super::ChatView;
 use super::model::{RowKey, edit_path};
 use super::output::CopyOf;
 use super::rows::{Well, text_control};
-use super::turn_changes::Shows;
+use super::turn_changes::{LazyPatch, Shows};
 use super::ui;
 use crate::file_actions::{FileMenuRequested, FileTarget, copy_path_button, file_button};
 use crate::icons::Icon;
@@ -634,6 +634,9 @@ type EditKey = (ItemId, ItemRev, Option<ItemRev>);
 #[derive(Default)]
 pub(super) struct DiffCache {
     entries: HashMap<EditKey, (Prepared, u64)>,
+    /// Lazily loaded git turn patches prepared for rendering, by prompt and
+    /// worktree-relative path.
+    git_entries: HashMap<(ActionId, String), (Prepared, u64)>,
     /// Each edit's lines added and removed, kept past `entries`: a card
     /// counts all its turn's edits each time it draws. `None` for an edit
     /// with no rows to show.
@@ -699,13 +702,76 @@ impl DiffCache {
     }
 
     fn evict(&mut self) {
-        if self.entries.len() <= CAPACITY {
-            return;
+        if self.entries.len() > CAPACITY {
+            let mut used: Vec<u64> = self.entries.values().map(|(_, used)| *used).collect();
+            used.sort_unstable();
+            let cutoff = used[used.len() / 4];
+            self.entries.retain(|_, (_, used)| *used > cutoff);
         }
-        let mut used: Vec<u64> = self.entries.values().map(|(_, used)| *used).collect();
-        used.sort_unstable();
-        let cutoff = used[used.len() / 4];
-        self.entries.retain(|_, (_, used)| *used > cutoff);
+        if self.git_entries.len() > CAPACITY {
+            let mut used: Vec<u64> = self.git_entries.values().map(|(_, used)| *used).collect();
+            used.sort_unstable();
+            let cutoff = used[used.len() / 4];
+            self.git_entries.retain(|_, (_, used)| *used > cutoff);
+        }
+    }
+
+    pub fn git_first_change(&self, prompt: ActionId, path: &str) -> Option<u32> {
+        self.git_entries
+            .get(&(prompt, path.to_owned()))
+            .and_then(|(prepared, _)| prepared.first_change())
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn git_rows(
+        &mut self,
+        prompt: ActionId,
+        path: &str,
+        hunks: &[chasm_model::Hunk],
+        colors: Option<&SyntaxColors>,
+        view: EntityId,
+        select: Option<&Select>,
+        open: Option<OpenLine>,
+        cx: &mut App,
+    ) -> Vec<AnyElement> {
+        self.clock += 1;
+        let clock = self.clock;
+        let key = (prompt, path.to_owned());
+        if !self.git_entries.contains_key(&key) {
+            let prepared = Prepared::new(path, &patch_hunks(hunks));
+            self.git_entries.insert(key.clone(), (prepared, clock));
+            self.evict();
+        }
+        let entry = self.git_entries.get_mut(&key).expect("just inserted");
+        entry.1 = clock;
+        let prepared = &mut entry.0;
+        let segments = prepared.segments(0..prepared.rows.len(), colors, view, cx);
+        let words: Vec<_> = (0..prepared.rows.len())
+            .map(|row| prepared.words(row))
+            .collect();
+        let mut out: Vec<AnyElement> = (prepared.rows.iter().zip(&segments).zip(words))
+            .enumerate()
+            .map(|(i, ((row, code), words))| {
+                let select = matches!(row, Row::Line { .. }).then_some(select).flatten();
+                let select = select.map(|select| Select {
+                    key: (select.key.0, select.key.1 + i),
+                    ..select.clone()
+                });
+                draw_row(row, code, words, select, open.clone())
+            })
+            .collect();
+        if prepared.hidden > 0 {
+            out.push(
+                div()
+                    .pl(style::space::S10)
+                    .py(style::space::S4)
+                    .ty(style::ty::CAPTION)
+                    .text_color(style::faint())
+                    .child(format!("{} more lines not shown", prepared.hidden))
+                    .into_any_element(),
+            );
+        }
+        out
     }
 
     /// `edit`'s rows, highlighted when known, with a note under them for
@@ -990,6 +1056,53 @@ fn by_file(rows: &[TimelineRow]) -> Vec<(&str, Vec<Edit<'_>>)> {
     files
 }
 
+/// Normalizes `.` and `..` segments in a path without touching the filesystem,
+/// so `./src/a.rs` and `src/a.rs` resolve to the same key.
+pub(super) fn normalize_path(path: &str) -> String {
+    let abs = path.starts_with('/');
+    let mut parts: Vec<&str> = Vec::new();
+    for part in path.split('/') {
+        match part {
+            "" | "." => {}
+            ".." => {
+                if !parts.is_empty() && parts.last() != Some(&"..") {
+                    parts.pop();
+                } else if !abs {
+                    parts.push("..");
+                }
+            }
+            p => parts.push(p),
+        }
+    }
+    if abs {
+        format!("/{}", parts.join("/"))
+    } else {
+        parts.join("/")
+    }
+}
+
+/// Resolves a tool-edit path to a normalized worktree-relative path if it
+/// lies inside `worktree_root`; returns `None` for paths outside the worktree.
+pub(super) fn worktree_rel(worktree_root: &str, cwd: &str, path: &str) -> Option<String> {
+    let root = normalize_path(worktree_root);
+    let abs = if path.starts_with('/') {
+        normalize_path(path)
+    } else {
+        normalize_path(&format!("{}/{path}", cwd.trim_end_matches('/')))
+    };
+    abs.strip_prefix(&root)
+        .and_then(|rest| rest.strip_prefix('/'))
+        .map(str::to_owned)
+}
+
+/// Matches a normalized worktree-relative path against git's changed files,
+/// checking both the current path and `old_path` (for renames).
+pub(super) fn find_git_file<'a>(files: &'a [ChangedFile], rel: &str) -> Option<&'a ChangedFile> {
+    files
+        .iter()
+        .find(|f| f.path == rel || f.old_path.as_deref() == Some(rel))
+}
+
 impl ChatView {
     /// The rows of `members` in the main transcript.
     fn member_rows(&self, members: &[ItemId], cx: &App) -> Vec<TimelineRow> {
@@ -1062,16 +1175,51 @@ impl ChatView {
 
     /// The card's unified diff, restricted to `only` if given. Without
     /// a cumulative diff, each edit applies to what the last one left.
-    fn copy_diff(&self, members: &[ItemId], only: Option<&str>, cx: &App) -> String {
+    fn copy_diff(&self, turn: TurnId, members: &[ItemId], only: Option<&str>, cx: &App) -> String {
         let rows = self.member_rows(members, cx);
+        let git_card = self.turn_card_files(turn, cx);
         let mut out = String::new();
+        let mut matched_git: HashSet<String> = HashSet::new();
+        let cwd = self.facts.as_ref().map(|f| f.cwd.as_str()).unwrap_or("");
         for (path, edits) in by_file(&rows) {
+            let matched = git_card.as_ref().and_then(|(prompt, worktree, files)| {
+                let rel = worktree_rel(&worktree.path, cwd, path)?;
+                let gf = find_git_file(files, &rel)?;
+                Some((*prompt, gf))
+            });
+            if let Some((_, gf)) = matched {
+                matched_git.insert(gf.path.clone());
+            }
             if only.is_some_and(|only| only != path) {
+                continue;
+            }
+            if let Some((prompt, gf)) = matched
+                && let Some(FilePatch::Hunks { hunks, .. }) =
+                    self.cached_file_patch(prompt, &gf.path)
+            {
+                unified_hunks(gf, hunks, &mut out);
                 continue;
             }
             let path = self.relative(path).trim_start_matches('/');
             for edit in edits {
                 unified_edit(&edit, path, self.harness(), &mut out);
+            }
+        }
+        if let Some((prompt, worktree, files)) = git_card {
+            let root = worktree.path.trim_end_matches('/');
+            for gf in files {
+                if matched_git.contains(&gf.path) {
+                    continue;
+                }
+                let abs = format!("{root}/{}", gf.path);
+                if only.is_some_and(|only| only != abs) {
+                    continue;
+                }
+                if let Some(FilePatch::Hunks { hunks, .. }) =
+                    self.cached_file_patch(prompt, &gf.path)
+                {
+                    unified_hunks(&gf, hunks, &mut out);
+                }
             }
         }
         out
@@ -1088,22 +1236,85 @@ impl ChatView {
         ix: usize,
         cx: &mut Context<Self>,
     ) -> AnyElement {
+        struct CardFile<'a> {
+            path: String,
+            edits: Vec<Edit<'a>>,
+            git: Option<(ActionId, WorktreeRef, ChangedFile)>,
+            counts: (usize, usize),
+        }
+
         let rows = self.member_rows(members, cx);
+        let git_card = self.turn_card_files(turn, cx);
+        let cwd = self
+            .facts
+            .as_ref()
+            .map(|f| f.cwd.clone())
+            .unwrap_or_default();
         // The files' diff rows are paragraphs of the row's selection.
         let mut next = 0;
-        let files = by_file(&rows);
-        let counts: Vec<(usize, usize)> = (files.iter())
-            .map(|(_, edits)| {
-                edits.iter().fold((0, 0), |(a, d), e| {
+        let mut card_files: Vec<CardFile<'_>> = Vec::new();
+        let mut matched_git: HashMap<String, usize> = HashMap::new();
+        for (path, edits) in by_file(&rows) {
+            let matched = git_card.as_ref().and_then(|(prompt, worktree, files)| {
+                let rel = worktree_rel(&worktree.path, &cwd, path)?;
+                let gf = find_git_file(files, &rel)?;
+                Some((*prompt, worktree.clone(), gf.clone()))
+            });
+            if let Some((_, _, ref gf)) = matched
+                && let Some(&existing) = matched_git.get(&gf.path)
+            {
+                // Another raw tool path resolved to the same git file (e.g.
+                // `./a.rs` and `/w/a.rs`, or old/new name across a rename).
+                card_files[existing].edits.extend(edits);
+                continue;
+            }
+            let counts = match &matched {
+                Some((_, _, gf)) => {
+                    matched_git.insert(gf.path.clone(), card_files.len());
+                    gf.lines
+                        .map(|(a, d)| (a as usize, d as usize))
+                        .unwrap_or_default()
+                }
+                None => edits.iter().fold((0, 0), |(a, d), e| {
                     let (added, removed) = self.diffs.counts(e).unwrap_or_default();
                     (a + added, d + removed)
-                })
-            })
-            .collect();
-        let total =
-            (counts.iter()).fold((0, 0), |(a, d), (added, removed)| (a + added, d + removed));
+                }),
+            };
+            let display_path = match &matched {
+                Some((_, worktree, gf)) if gf.old_path.is_some() => {
+                    format!("{}/{}", worktree.path.trim_end_matches('/'), gf.path)
+                }
+                _ => path.to_owned(),
+            };
+            card_files.push(CardFile {
+                path: display_path,
+                edits,
+                git: matched,
+                counts,
+            });
+        }
+        if let Some((prompt, worktree, files)) = git_card {
+            let root = worktree.path.trim_end_matches('/');
+            for gf in files {
+                if matched_git.contains_key(&gf.path) {
+                    continue;
+                }
+                let path = format!("{root}/{}", gf.path);
+                let counts = gf
+                    .lines
+                    .map(|(a, d)| (a as usize, d as usize))
+                    .unwrap_or_default();
+                card_files.push(CardFile {
+                    path,
+                    edits: Vec::new(),
+                    git: Some((prompt, worktree.clone(), gf)),
+                    counts,
+                });
+            }
+        }
+        let total = (card_files.iter()).fold((0, 0), |(a, d), f| (a + f.counts.0, d + f.counts.1));
         let copied = members.to_vec();
-        let n = files.len();
+        let n = card_files.len();
         let shows = self.turn_shown(turn, cx);
         let header = div()
             .flex()
@@ -1138,7 +1349,7 @@ impl ChatView {
                         "Copy diff",
                         CopyOf::Diff(turn),
                         move |this, cx| {
-                            let diff = this.copy_diff(&copied, None, cx);
+                            let diff = this.copy_diff(turn, &copied, None, cx);
                             this.copied(CopyOf::Diff(turn), diff, cx);
                         },
                         cx,
@@ -1153,9 +1364,11 @@ impl ChatView {
             .overflow_hidden()
             .ty(style::ty::LABEL)
             .child(header);
-        for (i, (path, edits)) in files.iter().enumerate() {
+        for (i, file) in card_files.iter().enumerate() {
+            let path = file.path.as_str();
+            let edits = &file.edits;
             // A file whose edits changed no line has no diff to open.
-            let opens = counts[i] != (0, 0);
+            let opens = file.counts != (0, 0);
             let open = opens && self.model.is_file_open(turn, path);
             let which = file_well(path);
             let shown = self.relative(path);
@@ -1169,7 +1382,12 @@ impl ChatView {
             let copied = self.copying(&of).is_some();
             let menu_path = path.to_string();
             let menu_members = members.to_vec();
-            let menu_line = (edits.first()).and_then(|e| self.diffs.get(e).first_change());
+            let menu_line = (edits.first())
+                .and_then(|e| self.diffs.get(e).first_change())
+                .or_else(|| {
+                    let (prompt, _, gf) = file.git.as_ref()?;
+                    self.diffs.git_first_change(*prompt, &gf.path)
+                });
             let shown_file =
                 (shows.clone()).and_then(|shows| Some((self.file_shown(&shows, path, cx)?, shows)));
             let menu_turn = (shown_file.as_ref()).map(|(_, shows)| (self.session, shows.prompt));
@@ -1208,7 +1426,7 @@ impl ChatView {
                         MouseButton::Right,
                         cx.listener(move |this, event: &MouseDownEvent, _, cx| {
                             cx.stop_propagation();
-                            let diff = this.copy_diff(&menu_members, Some(&menu_path), cx);
+                            let diff = this.copy_diff(turn, &menu_members, Some(&menu_path), cx);
                             if let Some(mut file) = this.file_target(&menu_path, Some(diff), cx) {
                                 file.line = menu_line;
                                 file.turn = menu_turn;
@@ -1288,27 +1506,131 @@ impl ChatView {
                             ),
                     )
                     .child(ui::change_counts(
-                        counts[i],
+                        file.counts,
                         style::space::S6,
                         style::ty::CODE,
                     )),
             );
             if open {
                 let mut body = Vec::new();
-                for edit in edits {
-                    let select = self.select_at(ix, next);
-                    let rows = self.diff_rows(edit, Some(&select), cx);
-                    next += rows.len();
-                    if !body.is_empty() && !rows.is_empty() {
-                        body.push(draw_row(&Row::Gap, &[], None, None, None));
+                if let Some((prompt, worktree, gf)) = &file.git {
+                    enum Outcome {
+                        Hunks(Vec<chasm_model::Hunk>),
+                        Note(&'static str),
+                        Fallback(bool),
                     }
-                    body.extend(rows);
+                    let outcome = match self.ensure_file_patch(*prompt, worktree, gf, cx) {
+                        LazyPatch::Ready(FilePatch::Hunks { hunks, .. }) => {
+                            Outcome::Hunks(hunks.clone())
+                        }
+                        LazyPatch::Ready(FilePatch::Binary {}) => Outcome::Note("Binary file"),
+                        LazyPatch::Ready(FilePatch::TooLarge {}) => {
+                            Outcome::Note("Diff too large to show")
+                        }
+                        LazyPatch::Ready(FilePatch::Unchanged {}) => {
+                            Outcome::Note("No content changes")
+                        }
+                        LazyPatch::Loading => Outcome::Fallback(true),
+                        LazyPatch::Failed => Outcome::Fallback(false),
+                    };
+                    match outcome {
+                        Outcome::Hunks(hunks) => {
+                            let select = self.select_at(ix, next);
+                            let view = cx.entity_id();
+                            let colors = style::well_syntax_colors();
+                            let opener = self.line_opener(path, cx);
+                            let rows = self.diffs.git_rows(
+                                *prompt,
+                                &gf.path,
+                                &hunks,
+                                Some(&colors),
+                                view,
+                                Some(&select),
+                                opener,
+                                cx,
+                            );
+                            next += rows.len();
+                            body.extend(rows);
+                        }
+                        Outcome::Note(msg) => {
+                            body.push(diff_note(msg));
+                        }
+                        Outcome::Fallback(loading) => {
+                            if !edits.is_empty() {
+                                for edit in edits {
+                                    let select = self.select_at(ix, next);
+                                    let rows = self.diff_rows(edit, Some(&select), cx);
+                                    next += rows.len();
+                                    if !body.is_empty() && !rows.is_empty() {
+                                        body.push(draw_row(&Row::Gap, &[], None, None, None));
+                                    }
+                                    body.extend(rows);
+                                }
+                            } else {
+                                body.push(diff_note(if loading {
+                                    "Loading diff…"
+                                } else {
+                                    "Diff unavailable"
+                                }));
+                            }
+                        }
+                    }
+                } else {
+                    for edit in edits {
+                        let select = self.select_at(ix, next);
+                        let rows = self.diff_rows(edit, Some(&select), cx);
+                        next += rows.len();
+                        if !body.is_empty() && !rows.is_empty() {
+                            body.push(draw_row(&Row::Gap, &[], None, None, None));
+                        }
+                        body.extend(rows);
+                    }
                 }
                 let well = well(body);
                 card = card.child(self.capped(key, which, well, false, cx));
             }
         }
         card.into_any_element()
+    }
+}
+
+fn diff_note(text: &str) -> AnyElement {
+    div()
+        .px(style::space::S10)
+        .py(style::space::S6)
+        .ty(style::ty::CAPTION)
+        .text_color(style::faint())
+        .child(text.to_owned())
+        .into_any_element()
+}
+
+fn unified_hunks(file: &ChangedFile, hunks: &[chasm_model::Hunk], out: &mut String) {
+    match file.status {
+        'A' => out.push_str(&format!("--- /dev/null\n+++ b/{}\n", file.path)),
+        'D' => out.push_str(&format!("--- a/{}\n+++ /dev/null\n", file.path)),
+        'R' | 'C' => {
+            let old = file.old_path.as_deref().unwrap_or(&file.path);
+            out.push_str(&format!("--- a/{old}\n+++ b/{}\n", file.path));
+        }
+        _ => out.push_str(&format!("--- a/{}\n+++ b/{}\n", file.path, file.path)),
+    }
+    for hunk in hunks {
+        let count = |sign| {
+            hunk.lines
+                .iter()
+                .filter(|l| l.starts_with([' ', sign]))
+                .count()
+        };
+        header(
+            (hunk.old_start, hunk.new_start),
+            count('-'),
+            count('+'),
+            out,
+        );
+        for line in &hunk.lines {
+            out.push_str(line);
+            out.push('\n');
+        }
     }
 }
 

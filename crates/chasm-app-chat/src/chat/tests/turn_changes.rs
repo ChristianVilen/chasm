@@ -161,3 +161,216 @@ fn a_files_card_opens_its_own_turn_if_it_can_be_shown(cx: &mut TestAppContext) {
     answer(again.last().unwrap().0, gone, cx);
     assert!(cx.debug_bounds("show-changes").is_none());
 }
+
+fn bash(pos: u64, of: u32, cmd: &str) -> TimelineRow {
+    let mut row = reply(pos, "", ItemStatus::Complete);
+    row.item.turn = Some(turn(of));
+    row.item.body = ItemBody::ToolCall {
+        tool: ToolKind::Bash,
+        name: "Bash".into(),
+        input: serde_json::json!({ "command": cmd }),
+        result: Some(ToolResult {
+            outcome: ToolOutcome::Success,
+            preview: String::new(),
+            full: None,
+            exit_code: Some(0),
+            patch: Vec::new(),
+            images: Vec::new(),
+        }),
+        live_tail: None,
+        ended_ms: None,
+    };
+    row
+}
+
+fn git_file(path: &str, added: u64, removed: u64) -> ChangedFile {
+    ChangedFile {
+        path: path.into(),
+        old_path: None,
+        status: 'M',
+        lines: Some((added, removed)),
+        whitespace_only: false,
+    }
+}
+
+/// A turn that only ran shell commands gets a files card once frozen git
+/// changes arrive; shared or live snapshots do not add git files; and a file
+/// edited by both an edit tool and git appears once while outside-repo edits
+/// stay.
+#[gpui::test]
+fn files_card_merges_frozen_git_changes_and_skips_shared_or_live(cx: &mut TestAppContext) {
+    let (chat, mut cx) = transcript(cx, live(1, ""), Vec::new());
+    let cx = &mut cx;
+    let worktree = WorktreeRef {
+        project: ProjectId("p".into()),
+        path: "/w".into(),
+    };
+    chat.update(cx, |chat, _| {
+        let mut session = facts(chasm_model::Harness::Claude, "/w".into());
+        session.worktree = Some((worktree.clone(), None));
+        chat.facts = Some(session);
+    });
+    // Turn 1: bash-only (no Edit/Write tool calls).
+    // Turn 2: Edit on tracked file + Edit on outside-repo file + Bash edit.
+    let rows = [
+        prompt(1, 1, Some(action(1))),
+        bash(2, 1, "sed -i 's/a/b/' shell_only.rs"),
+        prompt(3, 2, Some(action(2))),
+        edit(4, 2, "/w/both.rs"),
+        edit(5, 2, "/outside/notes.txt"),
+        bash(6, 2, "echo hi > bash_added.rs"),
+    ];
+    for (seq, row) in rows.into_iter().enumerate() {
+        timeline_delta(cx, seq as u64 + 1, upsert(row));
+    }
+    find::tests::frames(cx);
+
+    let reqs = asked(cx, 0);
+    let id1 = reqs.iter().rev().find(|(_, p)| *p == action(1)).unwrap().0;
+    let id2 = reqs.iter().rev().find(|(_, p)| *p == action(2)).unwrap().0;
+
+    let answer = |id, changes: Changes, cx: &mut VisualTestContext| {
+        let hub = cx.update(|_, cx| SyncHub::global(cx));
+        hub.update(cx, |hub, cx| {
+            hub.answer(id, Ok(FetchBody::Changes { changes }), cx)
+        });
+        find::tests::frames(cx);
+    };
+
+    // Live (no end snapshot), fallback to next prompt (`end_snapshot: false`),
+    // or shared checkout: turn 1 gets NO files card.
+    answer(
+        id1,
+        Changes {
+            files: vec![git_file("shell_only.rs", 3, 1)],
+            live: true,
+            ..Changes::default()
+        },
+        cx,
+    );
+    let has_turn1_card = chat.read_with(cx, |chat, _| {
+        chat.rows
+            .iter()
+            .any(|r| r.key == crate::chat::model::RowKey::Files(turn(1)))
+    });
+    assert!(!has_turn1_card, "live snapshot must not create a card");
+
+    // Non-live fallback to next prompt (`end_snapshot: false`) must NOT create a card.
+    chat.update(cx, |chat, cx| {
+        chat.turn_changes.clear();
+        chat.invalidate(cx);
+    });
+    find::tests::frames(cx);
+    let reqs_fallback = asked(cx, reqs.len());
+    let id1_fallback = reqs_fallback
+        .iter()
+        .rev()
+        .find(|(_, p)| *p == action(1))
+        .unwrap()
+        .0;
+    answer(
+        id1_fallback,
+        Changes {
+            files: vec![git_file("unrelated_between_turns.rs", 2, 0)],
+            live: false,
+            end_snapshot: false,
+            ..Changes::default()
+        },
+        cx,
+    );
+    let has_turn1_card = chat.read_with(cx, |chat, _| {
+        chat.rows
+            .iter()
+            .any(|r| r.key == crate::chat::model::RowKey::Files(turn(1)))
+    });
+    assert!(
+        !has_turn1_card,
+        "fallback comparison without end_snapshot must not create a card"
+    );
+
+    // Shared checkout also does not populate card_files.
+    chat.update(cx, |chat, cx| {
+        chat.turn_changes.clear();
+        chat.invalidate(cx);
+    });
+    find::tests::frames(cx);
+    let reqs2 = asked(cx, reqs.len() + reqs_fallback.len());
+    let id1_shared = reqs2.iter().rev().find(|(_, p)| *p == action(1)).unwrap().0;
+    answer(
+        id1_shared,
+        Changes {
+            files: vec![git_file("shell_only.rs", 3, 1)],
+            shared: true,
+            end_snapshot: true,
+            ..Changes::default()
+        },
+        cx,
+    );
+    let has_turn1_card = chat.read_with(cx, |chat, _| {
+        chat.rows
+            .iter()
+            .any(|r| r.key == crate::chat::model::RowKey::Files(turn(1)))
+    });
+    assert!(!has_turn1_card, "shared checkout must not create a card");
+
+    // Verified, non-shared end snapshot: turn 1 gets a files card!
+    chat.update(cx, |chat, cx| {
+        chat.turn_changes.clear();
+        chat.invalidate(cx);
+    });
+    find::tests::frames(cx);
+    let reqs3 = asked(cx, reqs.len() + reqs_fallback.len() + reqs2.len());
+    let id1_frozen = reqs3.iter().rev().find(|(_, p)| *p == action(1)).unwrap().0;
+    answer(
+        id1_frozen,
+        Changes {
+            files: vec![git_file("shell_only.rs", 3, 1)],
+            end_snapshot: true,
+            ..Changes::default()
+        },
+        cx,
+    );
+    let has_turn1_card = chat.read_with(cx, |chat, _| {
+        chat.rows
+            .iter()
+            .any(|r| r.key == crate::chat::model::RowKey::Files(turn(1)))
+    });
+    assert!(has_turn1_card, "verified end snapshot should create a card");
+
+    // Turn 2: both.rs is in both tool edits and git (shows once), notes.txt
+    // stays from tool edits, bash_added.rs comes from git.
+    answer(
+        id2,
+        Changes {
+            files: vec![git_file("both.rs", 4, 2), git_file("bash_added.rs", 1, 0)],
+            end_snapshot: true,
+            ..Changes::default()
+        },
+        cx,
+    );
+    let git_turn2 = chat.read_with(cx, |chat, cx| {
+        chat.turn_card_files(turn(2), cx)
+            .map(|(_, _, files)| files.into_iter().map(|f| f.path).collect::<Vec<_>>())
+    });
+    assert_eq!(
+        git_turn2,
+        Some(vec!["both.rs".to_owned(), "bash_added.rs".to_owned()])
+    );
+    // Path normalization and rename matching.
+    assert_eq!(
+        crate::chat::diff::worktree_rel("/w", "/w/sub", "./../both.rs").as_deref(),
+        Some("both.rs")
+    );
+    assert_eq!(
+        crate::chat::diff::worktree_rel("/w", "/w", "/outside/notes.txt"),
+        None
+    );
+    let renamed = ChangedFile {
+        path: "new.rs".into(),
+        old_path: Some("old.rs".into()),
+        status: 'R',
+        lines: Some((1, 1)),
+        whitespace_only: false,
+    };
+    assert!(crate::chat::diff::find_git_file(&[renamed], "old.rs").is_some());
+}

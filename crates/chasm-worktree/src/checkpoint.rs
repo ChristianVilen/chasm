@@ -14,7 +14,7 @@
 //! exactly the paths that differ, files created since included, and last
 //! puts back the checkpoint's index alone. HEAD stays where it is.
 
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::time::Instant;
 
@@ -667,6 +667,232 @@ pub fn delete(tools: &Tools, dir: &Path, refs: &[String]) -> Result<(), git::Err
             out.status,
         ))
     }
+}
+
+/// Authorship classification for a turn's git comparison.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Authored {
+    /// HEAD did not move during the turn; every path differing between the
+    /// before and end worktrees was authored in the turn.
+    All,
+    /// HEAD moved and these paths were authored locally during the turn
+    /// (excluding files that only arrived via pull, merge, rebase, or checkout).
+    Paths(BTreeSet<String>),
+    /// HEAD moved, but local authorship could not be verified (e.g. reflogs
+    /// are unavailable/disabled). Callers should fall back rather than
+    /// exposing potentially imported history.
+    Unknown,
+}
+
+/// Determines which paths were authored during the turn between `from` and
+/// `to` in the worktree at `top`.
+pub fn authored_paths(
+    tools: &Tools,
+    top: &Path,
+    from: &Checkpoint,
+    to: &Checkpoint,
+    from_at_secs: i64,
+    deadline: Option<Instant>,
+) -> Result<Authored, git::Error> {
+    if from.head == to.head {
+        return Ok(Authored::All);
+    }
+    let Some(end_head) = to.head.as_deref() else {
+        return Ok(Authored::Unknown);
+    };
+    let mut authored = BTreeSet::new();
+    let mut add_diff_paths = |a: &str, b: &str| -> Result<(), git::Error> {
+        let out = git::run_with_by(
+            git::command(tools, top),
+            [
+                "-c",
+                "diff.relative=false",
+                "diff-tree",
+                "-r",
+                "-z",
+                "--no-renames",
+                "--name-only",
+                a,
+                b,
+            ],
+            deadline,
+        )?;
+        for path in String::from_utf8_lossy(&out)
+            .split('\0')
+            .filter(|p| !p.is_empty())
+        {
+            authored.insert(path.to_owned());
+        }
+        Ok(())
+    };
+    if let Some(start_head) = from.head.as_deref() {
+        add_diff_paths(start_head, &from.work_tree)?;
+    }
+    add_diff_paths(end_head, &to.work_tree)?;
+
+    let range = match from.head.as_deref() {
+        Some(start_head) => format!("{start_head}..{end_head}"),
+        None => end_head.to_owned(),
+    };
+    let max_age = format!("--max-age={}", from_at_secs.max(0));
+    let candidates: Vec<String> = git::text_by(
+        tools,
+        top,
+        [
+            "-c",
+            "log.showSignature=false",
+            "rev-list",
+            &max_age,
+            &range,
+        ],
+        deadline,
+    )?
+    .lines()
+    .filter(|l| !l.is_empty())
+    .map(str::to_owned)
+    .collect();
+    if candidates.is_empty() {
+        return Ok(Authored::Paths(authored));
+    }
+
+    // Walk HEAD's reflog from `end_head` back to `start_head` to identify
+    // commits created locally during this turn (vs. fast-forward pulls,
+    // checkouts, or pre-existing branch commits).
+    let reflog = git::text_by(
+        tools,
+        top,
+        [
+            "-c",
+            "log.showSignature=false",
+            "log",
+            "--walk-reflogs",
+            "--max-count=1000",
+            &max_age,
+            "--format=%H %gs",
+            "HEAD",
+        ],
+        deadline,
+    )?;
+    let reflog_lines: Vec<&str> = reflog.lines().filter(|l| !l.is_empty()).collect();
+    if reflog_lines.is_empty() {
+        return Ok(Authored::Unknown);
+    }
+
+    let mut created = HashSet::new();
+    let mut started = false;
+    for line in &reflog_lines {
+        let (commit, subject) = line.split_once(' ').unwrap_or((line, ""));
+        if !started {
+            if commit == end_head {
+                started = true;
+            } else {
+                continue;
+            }
+        } else if from.head.as_deref() == Some(commit) {
+            break;
+        }
+        if is_local_reflog_creation(subject) {
+            created.insert(commit);
+        }
+    }
+    if !started {
+        return Ok(Authored::Unknown);
+    }
+    let own_commits: Vec<String> = candidates
+        .into_iter()
+        .filter(|c| created.contains(c.as_str()))
+        .collect();
+
+    if !own_commits.is_empty() {
+        let mut stdin = String::new();
+        for commit in &own_commits {
+            stdin.push_str(commit);
+            stdin.push('\n');
+        }
+        let log_paths = |merge_flag: &str| {
+            git::run_fed_by(
+                git::command(tools, top),
+                [
+                    "-c",
+                    "diff.relative=false",
+                    "-c",
+                    "log.showSignature=false",
+                    "log",
+                    "--no-walk=unsorted",
+                    "--format=",
+                    merge_flag,
+                    "--name-only",
+                    "-z",
+                    "--no-renames",
+                    "--no-ext-diff",
+                    "--stdin",
+                ],
+                stdin.as_bytes(),
+                deadline,
+            )
+        };
+        let out = match log_paths("--diff-merges=remerge") {
+            Ok(out) => out,
+            // Git before 2.36 has no remerge diff mode.
+            Err(_) => log_paths("--cc")?,
+        };
+        for path in String::from_utf8_lossy(&out)
+            .split('\0')
+            .filter(|p| !p.is_empty())
+        {
+            authored.insert(path.to_owned());
+        }
+    }
+
+    Ok(Authored::Paths(authored))
+}
+
+/// Positive allowlist for HEAD reflog subjects that represent commits
+/// created locally rather than ref moves (checkout, reset, fast-forward
+/// pull/merge, rebase start/finish, or unknown external updates).
+fn is_local_reflog_creation(subject: &str) -> bool {
+    let lower = subject.trim().to_ascii_lowercase();
+    if lower.is_empty() || lower.ends_with(": fast-forward") {
+        return false;
+    }
+    let Some((head, _)) = lower.split_once(':') else {
+        return false;
+    };
+    let head = head.trim();
+    if head.ends_with("(start)")
+        || head.ends_with("(finish)")
+        || head.ends_with("(abort)")
+        || head.ends_with("(reset)")
+    {
+        return false;
+    }
+    head == "commit"
+        || head.starts_with("commit (")
+        || head == "merge"
+        || head.starts_with("merge ")
+        || head == "pull"
+        || head.starts_with("pull ")
+        || head == "cherry-pick"
+        || head.starts_with("cherry-pick ")
+        || head == "revert"
+        || head.starts_with("revert ")
+        || head == "am"
+        || head.starts_with("am ")
+        || matches!(
+            head,
+            "rebase (pick)"
+                | "rebase (reword)"
+                | "rebase (squash)"
+                | "rebase (fixup)"
+                | "rebase (edit)"
+                | "rebase (continue)"
+                | "rebase (merge)"
+                | "rebase -i (pick)"
+                | "rebase -i (reword)"
+                | "rebase -i (squash)"
+                | "rebase -i (fixup)"
+                | "rebase -i (edit)"
+        )
 }
 
 #[cfg(test)]

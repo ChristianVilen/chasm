@@ -226,6 +226,11 @@ pub fn files(
     whitespace: Whitespace,
     deadline: Instant,
 ) -> Result<FileList, String> {
+    if let End::Tree(to) = to
+        && to == from
+    {
+        return Ok(FileList::default());
+    }
     let live = match to {
         End::Live => Some(Live::new(tools, dir, &[], deadline)?),
         End::Tree(_) => None,

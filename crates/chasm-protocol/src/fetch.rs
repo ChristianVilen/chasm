@@ -903,6 +903,15 @@ pub struct Changes {
     /// now (`live`) or wasn't read with the list.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub to: Option<String>,
+    /// Another agent was working in the same checkout at some point during
+    /// this turn, so git cannot attribute the diff to this agent alone.
+    #[serde(default, skip_serializing_if = "is_default")]
+    pub shared: bool,
+    /// For `ChangeScope::Turn`, true only when the comparison ends at this
+    /// turn's own verified end-of-turn snapshot (not a fallback to the next
+    /// prompt's checkpoint or live files).
+    #[serde(default, skip_serializing_if = "is_default")]
+    pub end_snapshot: bool,
 }
 
 /// The files a [`Changes`] lists at most.

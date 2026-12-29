@@ -177,7 +177,21 @@ where
 
 /// Runs `cmd` with `args` and `input` as its stdin; its stdout, or an error
 /// as [`run`]'s.
-pub(crate) fn run_fed<I, S>(mut cmd: Command, args: I, input: &[u8]) -> Result<Vec<u8>, Error>
+pub(crate) fn run_fed<I, S>(cmd: Command, args: I, input: &[u8]) -> Result<Vec<u8>, Error>
+where
+    I: IntoIterator<Item = S>,
+    S: AsRef<OsStr>,
+{
+    run_fed_by(cmd, args, input, None)
+}
+
+/// [`run_fed`], its git stopped at `deadline` if given.
+pub(crate) fn run_fed_by<I, S>(
+    mut cmd: Command,
+    args: I,
+    input: &[u8],
+    deadline: Option<Instant>,
+) -> Result<Vec<u8>, Error>
 where
     I: IntoIterator<Item = S>,
     S: AsRef<OsStr>,
@@ -187,19 +201,22 @@ where
     cmd.args(args);
     // Through a file: git may write more than a pipe holds before it has
     // read everything.
-    let fed = (|| {
-        let mut file = tempfile::tempfile()?;
-        file.write_all(input)?;
-        file.rewind()?;
-        chasm_core::spawn::spawn(
-            cmd.stdin(file)
-                .stdout(Stdio::piped())
-                .stderr(Stdio::piped()),
-        )?
-        .wait_with_output()
-    })();
-    let output =
-        fed.map_err(|e| Error::not_started(format!("cannot run {}: {e}", describe(&cmd)), &e))?;
+    let mut file = tempfile::tempfile()
+        .map_err(|e| Error::not_started(format!("cannot run {}: {e}", describe(&cmd)), &e))?;
+    file.write_all(input)
+        .and_then(|()| file.rewind())
+        .map_err(|e| Error::not_started(format!("cannot run {}: {e}", describe(&cmd)), &e))?;
+    cmd.stdin(file)
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    let output = match deadline {
+        None => chasm_core::spawn::spawn(&mut cmd)
+            .and_then(|child| child.wait_with_output())
+            .map_err(|e| Error::not_started(format!("cannot run {}: {e}", describe(&cmd)), &e))?,
+        Some(deadline) => chasm_catalog::proc::output_with_stdin_by(&mut cmd, deadline)
+            .map_err(|e| Error::not_started(format!("cannot run {}: {e}", describe(&cmd)), &e))?
+            .ok_or_else(|| Error::of(format!("{} took too long", describe(&cmd))))?,
+    };
     match output.status.success() {
         true => Ok(output.stdout),
         false => Err(Error::ended(failed(&cmd, &output), output.status)),

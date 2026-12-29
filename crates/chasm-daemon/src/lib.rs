@@ -286,6 +286,8 @@ pub struct Shared {
     /// ([`git_lease`]), taken by [`Daemon::recover`].
     /// The file steps rewinds and undos took ([`rewind::Steps`]).
     pub(crate) steps: rewind::Steps,
+    /// Active turns per checkout and in-flight end-of-turn snapshots.
+    pub(crate) checkpoints: Arc<checkpoints::Tracker>,
     lease: OnceLock<Option<Arc<std::fs::File>>>,
     /// The machine kept awake while agents work.
     pub(crate) awake: power::Assertion,
@@ -482,8 +484,10 @@ impl Daemon {
         let (scheduler_tx, scheduler_rx) = mpsc::channel();
         let (titles_tx, titles_rx) = mpsc::channel();
         let (reports_tx, reports_rx) = mpsc::channel();
+        let (turn_ends_tx, turn_ends_rx) = mpsc::channel();
         let (stops, stops_rx) = mpsc::channel();
         let (schedule_wake, schedule_rx) = mpsc::channel();
+        let checkpoints = Arc::new(checkpoints::Tracker::default());
         let outlets = session::Outlets {
             global: publisher.global.clone(),
             scheduler: scheduler_tx,
@@ -491,9 +495,16 @@ impl Daemon {
             reports: reports_tx,
             catalog: publisher.catalog.clone(),
             prs: publisher.prs.clone(),
+            turn_ends: turn_ends_tx,
         };
-        let engine = Engine::start(paths.clone(), source, outlets, settings.clone())
-            .map_err(|e| other("cannot start the session engine", &e))?;
+        let engine = Engine::start(
+            paths.clone(),
+            source,
+            outlets,
+            settings.clone(),
+            checkpoints.clone(),
+        )
+        .map_err(|e| other("cannot start the session engine", &e))?;
         let history = history::History::start(&paths, settings.clone());
         let devices = devices::Devices::new(&paths, epoch).map_err(StartError::Other)?;
         let shared = Arc::new(Shared {
@@ -518,6 +529,7 @@ impl Daemon {
             usage: usage::Usage::new(),
             settings,
             steps: Default::default(),
+            checkpoints,
             lease: OnceLock::new(),
             awake: power::Assertion::default(),
             idle_seen: idle_stop::Seen::default(),
@@ -558,6 +570,7 @@ impl Daemon {
         stop::spawn(Arc::downgrade(&shared), stops_rx);
         titles::spawn(Arc::downgrade(&shared), titles_rx);
         report::spawn(Arc::downgrade(&shared), reports_rx);
+        checkpoints::spawn(Arc::downgrade(&shared), turn_ends_rx);
         Ok(Self {
             shared,
             schedule_inbox: Mutex::new(Some(schedule_rx)),

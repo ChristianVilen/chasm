@@ -2331,6 +2331,8 @@ impl ChatView {
             .map(|c| c.invocation(harness))
             .collect();
         self.model.set_skills(skills);
+        let git_files = self.sync_turn_changes(running, cx);
+        self.model.set_git_files(git_files);
         let tail = self.tail(cx);
         let opens = self.opening(cx).is_some();
         let hub = self.hub.clone();

@@ -134,10 +134,16 @@ impl Lines {
 /// at `deadline`, returning `None`. Keeps at most 16 MiB of stdout and the
 /// tail of stderr.
 pub fn output_by(cmd: &mut Command, deadline: Instant) -> io::Result<Option<Output>> {
+    output_with_stdin_by(cmd.stdin(Stdio::null()), deadline)
+}
+
+/// [`output_by`], preserving whatever `stdin` the caller already configured
+/// on `cmd`.
+pub fn output_with_stdin_by(cmd: &mut Command, deadline: Instant) -> io::Result<Option<Output>> {
     if Instant::now() >= deadline {
         return Ok(None);
     }
-    let mut run = Run::spawn(cmd.stdin(Stdio::null()), 16 << 20)?;
+    let mut run = Run::spawn(cmd, 16 << 20)?;
     // Starting may have waited for other children to start.
     let timeout = deadline.saturating_duration_since(Instant::now());
     let Some(status) = run.wait(timeout)? else {

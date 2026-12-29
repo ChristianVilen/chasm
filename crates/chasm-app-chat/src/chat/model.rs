@@ -299,6 +299,9 @@ pub struct ChatModel {
     item_cards: HashSet<ItemId>,
     /// The files opened in a files row, by turn and path.
     open_files: HashSet<(TurnId, String)>,
+    /// Finished turns with frozen git-changed files (value hashes the file
+    /// list and loaded patch revisions so the row remeasures on updates).
+    git_files: HashMap<TurnId, u64>,
     /// The skills a prompt can start, as typed (`/grill`).
     skills: HashSet<String>,
     /// The main transcript's finished turns: the reply that ends each, if
@@ -367,6 +370,12 @@ impl ChatModel {
 
     pub fn set_running(&mut self, turn: Option<TurnId>) {
         self.running = turn;
+    }
+
+    /// Sets the finished turns that have frozen git-changed files to show in
+    /// their files card, keyed by turn with a content/patch revision hash.
+    pub fn set_git_files(&mut self, files: HashMap<TurnId, u64>) {
+        self.git_files = files;
     }
 
     /// The rows of the main transcript. `main` is its view, if it is
@@ -598,8 +607,10 @@ impl ChatModel {
                 self.flush_run(scope, depth, &mut run, false, out);
                 if let Some(id) = turn.map(root)
                     && last[&id] < at
-                    && let Some(rows) = edits.remove(&id)
+                    && Some(id) != running
+                    && Some(id) != cut
                 {
+                    let rows = edits.remove(&id).unwrap_or_default();
                     self.files(id, &rows, out);
                 }
                 turn = item.item.turn;
@@ -756,8 +767,10 @@ impl ChatModel {
                 .is_some_and(|r| !main || r.item.turn == self.running);
         self.flush_run(scope, depth, &mut run, live, out);
         if let Some(id) = turn.map(root)
-            && let Some(rows) = edits.get(&id)
+            && Some(id) != running
+            && Some(id) != cut
         {
+            let rows = edits.get(&id).map(Vec::as_slice).unwrap_or_default();
             self.files(id, rows, out);
         }
     }
@@ -780,15 +793,25 @@ impl ChatModel {
 
     /// The files row of `turn`, once it is over, if it edited any file.
     fn files(&self, turn: TurnId, edits: &[&TimelineRow], out: &mut Vec<(Row, Kind)>) {
-        if !edits.iter().any(|e| is_edit(e)) {
+        let git_ver = self.git_files.get(&turn).copied();
+        if !edits.iter().any(|e| is_edit(e)) && git_ver.is_none() {
             return;
         }
         let mut h = DefaultHasher::new();
+        git_ver.hash(&mut h);
         for edit in edits {
             edit.item.id.hash(&mut h);
             edit.rev.hash(&mut h);
             self.is_file_open(turn, edit_path(edit)).hash(&mut h);
         }
+        let mut open_for_turn: Vec<&str> = self
+            .open_files
+            .iter()
+            .filter(|(t, _)| *t == turn)
+            .map(|(_, p)| p.as_str())
+            .collect();
+        open_for_turn.sort_unstable();
+        open_for_turn.hash(&mut h);
         let mut files = row(RowKey::Files(turn), 0, h.finish());
         files.members = edits.iter().map(|e| e.item.id.clone()).collect();
         out.push((files, Kind::Other));

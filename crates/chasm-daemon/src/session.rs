@@ -259,6 +259,8 @@ pub struct Engine {
     slash: Arc<crate::slash::Slash>,
     /// The config in force, which resolves each session's profile.
     settings: Arc<crate::config::Settings>,
+    /// Active turns per checkout and in-flight end-of-turn snapshots.
+    checkpoints: Arc<crate::checkpoints::Tracker>,
     /// Sessions whose queued prompts the scheduler holds.
     held: Mutex<HashSet<String>>,
 }
@@ -279,6 +281,8 @@ pub struct Outlets {
     pub catalog: Sender<crate::publish::catalog::Load>,
     /// Told the same path, for the worktree's pull request.
     pub prs: Sender<crate::publish::pr::PrMsg>,
+    /// Told when a live turn ends, to capture its end-of-turn git checkpoint.
+    pub turn_ends: Sender<crate::checkpoints::TurnEndEvent>,
 }
 
 /// The session and run a key names, if it is a chasm session's run.
@@ -360,6 +364,7 @@ impl Engine {
         source: Arc<RunSource>,
         out: Outlets,
         settings: Arc<crate::config::Settings>,
+        checkpoints: Arc<crate::checkpoints::Tracker>,
     ) -> Result<Arc<Self>, String> {
         let cache_path = paths.data_dir.join(cache::CACHE_FILE);
         let version = cache::version(paths.channel.as_str());
@@ -386,6 +391,7 @@ impl Engine {
             out,
             slash: crate::slash::Slash::new(kept_catalogs, this.clone()),
             settings,
+            checkpoints,
             held: Mutex::default(),
         }))
     }
@@ -1155,6 +1161,19 @@ struct Actor {
     reported: Option<ReportedBy>,
     /// The runs may hold usage not counted yet ([`crate::spent`]).
     usage_due: bool,
+    /// Whether this session is currently registered as running in
+    /// [`crate::checkpoints::Tracker`].
+    tracked_running: bool,
+    /// Whether another agent overlapped in the same checkout during the turn
+    /// that just ended.
+    last_turn_shared: bool,
+    /// The latest ended turn already observed, so historical turns loaded on
+    /// startup/restart never trigger an end-of-turn snapshot.
+    last_ended_turn: Option<TurnId>,
+    /// Set once a live run event (`Msg::Line`, `Msg::Written`, `Msg::Ended`)
+    /// has arrived on this actor, distinguishing live turn ends from cold
+    /// startup replay.
+    saw_live_event: bool,
 }
 
 /// What a session's reports are worked out by: whether a turn runs, its
@@ -1173,6 +1192,10 @@ type ReportedBy = (
 
 impl Drop for Actor {
     fn drop(&mut self) {
+        if self.tracked_running {
+            self.engine.checkpoints.turn_ended(&self.session);
+            self.tracked_running = false;
+        }
         self.release();
     }
 }
@@ -1212,6 +1235,10 @@ impl Actor {
             last_close_evidence: RefCell::new(None),
             reported: None,
             usage_due: false,
+            tracked_running: false,
+            last_turn_shared: false,
+            last_ended_turn: None,
+            saw_live_event: false,
         }
     }
 
@@ -1435,6 +1462,56 @@ impl Actor {
             self.publish.set_catalog(None);
         }
         let db = self.db.as_ref().unwrap();
+        let is_running = matches!(
+            &live.turn,
+            TurnState::Running { cause, .. } if !matches!(cause, chasm_model::TurnCause::Compact {})
+        );
+        if is_running && !self.tracked_running {
+            if let Ok(Some(checkout)) = crate::checkpoints::checkout_of(db, &self.session) {
+                self.engine
+                    .checkpoints
+                    .turn_started(&self.session, &checkout);
+                self.tracked_running = true;
+            }
+        } else if !is_running && self.tracked_running {
+            self.last_turn_shared |= self.engine.checkpoints.turn_ended(&self.session);
+            self.tracked_running = false;
+        }
+        let new_end = live.last_turn_end.as_ref().map(|e| e.turn);
+        if !self.saw_live_event {
+            self.last_ended_turn = new_end;
+        } else if new_end.is_some() && new_end != self.last_ended_turn {
+            self.last_ended_turn = new_end;
+            // Always drain active-turn tracking here too: a short turn that
+            // started and ended within one batch may have been registered by
+            // the scheduler without `tracked_running` ever turning true.
+            self.tracked_running = false;
+            let was_shared = std::mem::take(&mut self.last_turn_shared)
+                | self.engine.checkpoints.turn_ended(&self.session);
+            if let Ok(Some((action, cwd))) =
+                crate::checkpoints::latest_started_prompt(db, &self.session)
+            {
+                let checkout = crate::checkpoints::checkout_of(db, &self.session)
+                    .ok()
+                    .flatten()
+                    .unwrap_or_else(|| cwd.clone());
+                let wait = self
+                    .engine
+                    .checkpoints
+                    .begin_end(&self.session, &action, &checkout);
+                let _ = self
+                    .engine
+                    .out
+                    .turn_ends
+                    .send(crate::checkpoints::TurnEndEvent {
+                        session: self.session.clone(),
+                        action,
+                        cwd,
+                        was_shared,
+                        wait,
+                    });
+            }
+        }
         self.publish.live_changed(live, db);
         let sched = (
             live.run.clone(),
@@ -1563,6 +1640,7 @@ impl Actor {
                 offset,
                 record,
             } => {
+                self.saw_live_event = true;
                 self.backlog
                     .bytes
                     .fetch_sub(held(&record), Ordering::Relaxed);
@@ -1571,6 +1649,7 @@ impl Actor {
                 }
             }
             Msg::Ended { run } => {
+                self.saw_live_event = true;
                 self.usage_due = true;
                 // The latter captures one a rewind ended before its agent
                 // exited.
@@ -1579,6 +1658,7 @@ impl Actor {
                 }
             }
             Msg::Written { run } => {
+                self.saw_live_event = true;
                 if let Err(e) = self.written(run) {
                     eprintln!("chasmd: session {}: {e}", self.session);
                 }
@@ -1765,6 +1845,7 @@ impl Actor {
                 self.db = Some(db);
             }
             Msg::Rewound => {
+                self.saw_live_event = false;
                 if let Err(e) = self.reproject() {
                     eprintln!("chasmd: session {}: {e}", self.session);
                 }
@@ -3240,8 +3321,9 @@ mod tests {
             reports: mpsc::channel().0,
             catalog: mpsc::channel().0,
             prs: mpsc::channel().0,
+            turn_ends: mpsc::channel().0,
         };
-        Engine::start(paths, source, out, Arc::default()).unwrap()
+        Engine::start(paths, source, out, Arc::default(), Arc::default()).unwrap()
     }
 
     fn actor(engine: &Arc<Engine>) -> Actor {

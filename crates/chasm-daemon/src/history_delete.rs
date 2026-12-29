@@ -333,6 +333,12 @@ pub(crate) fn purge(tx: &Connection, source: &RunSource, session: &str) -> rusql
     )?;
     tx.execute(
         "INSERT OR IGNORE INTO dropped_refs (top, ref) \
+         SELECT end_top, ?2 || 'end-' || action_id FROM turn_checkpoints \
+         WHERE session_id = ?1 AND end_top IS NOT NULL",
+        params![session, crate::checkpoints::prefix(session)],
+    )?;
+    tx.execute(
+        "INSERT OR IGNORE INTO dropped_refs (top, ref) \
          SELECT top, undo_ref FROM session_rewinds \
          WHERE session_id = ?1 AND top IS NOT NULL AND undo_ref IS NOT NULL",
         [session],

@@ -20,7 +20,7 @@
 //! whole of it: its wait, the catalog load that finds the worktree, the
 //! checkpoints and the diff.
 
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
@@ -79,6 +79,11 @@ pub(crate) fn fetch(
             turns_of,
             ignore_whitespace,
         } => {
+            if let ChangeScope::Turn { session, prompt } = scope {
+                shared
+                    .checkpoints
+                    .wait_end(&session.to_string(), &prompt.to_string(), deadline);
+            }
             let dir = chasm_core::os::canonicalize(Path::new(&worktree.path))
                 .map_err(|_| FetchError::NotFound {})?;
             let in_turn = |of: &SessionId| matches!(scope, ChangeScope::Turn { session, .. } if session == of);
@@ -112,7 +117,14 @@ pub(crate) fn fetch(
                 let steps = shared.steps.count(&dir);
                 let find = || ends(shared, &tools, (&catalog, at), scope, deadline, steps);
                 settled(find, |found| {
-                    let Ends { from, to, .. } = match found {
+                    let Ends {
+                        from,
+                        to,
+                        shared: turn_shared,
+                        end_snapshot,
+                        authored_paths,
+                        ..
+                    } = match found {
                         Err(unavailable) => {
                             return Ok(Changes {
                                 unavailable: Some(unavailable),
@@ -121,7 +133,7 @@ pub(crate) fn fetch(
                         }
                         Ok(found) => found,
                     };
-                    let list = changes::files(
+                    let mut list = changes::files(
                         &tools,
                         &dir,
                         &from,
@@ -130,6 +142,14 @@ pub(crate) fn fetch(
                         deadline,
                     )
                     .map_err(internal)?;
+                    if let Some(authored) = &authored_paths {
+                        list.files.retain(|f| {
+                            authored.contains(&f.path)
+                                || f.old_path
+                                    .as_ref()
+                                    .is_some_and(|old| authored.contains(old))
+                        });
+                    }
                     let mut bytes = 0;
                     let files: Vec<ChangedFile> = (list.files.iter())
                         .take(MAX_CHANGED_FILES)
@@ -154,6 +174,8 @@ pub(crate) fn fetch(
                             End::Live => None,
                         },
                         from: Some(from),
+                        shared: turn_shared,
+                        end_snapshot,
                         ..Changes::default()
                     })
                 })
@@ -172,9 +194,11 @@ pub(crate) fn fetch(
             };
             let mut changes = match (gone, kept) {
                 (true, _) => gone_now,
-                (false, Some((files, omitted))) => Changes {
+                (false, Some((files, omitted, turn_shared, end_snapshot))) => Changes {
                     files,
                     omitted,
+                    shared: turn_shared,
+                    end_snapshot,
                     ..Changes::default()
                 },
                 (false, None) => match read() {
@@ -182,9 +206,15 @@ pub(crate) fn fetch(
                     read => {
                         let read = read?;
                         if fixed && !read.live && read.unavailable.is_none() && !read.turn_gone {
-                            shared
-                                .patches
-                                .keep_listed(key, (read.files.clone(), read.omitted));
+                            shared.patches.keep_listed(
+                                key,
+                                (
+                                    read.files.clone(),
+                                    read.omitted,
+                                    read.shared,
+                                    read.end_snapshot,
+                                ),
+                            );
                         }
                         read
                     }
@@ -205,6 +235,11 @@ pub(crate) fn fetch(
             old_path,
             ignore_whitespace,
         } => {
+            if let ChangeScope::Turn { session, prompt } = scope {
+                shared
+                    .checkpoints
+                    .wait_end(&session.to_string(), &prompt.to_string(), deadline);
+            }
             if [Some(path), old_path.as_ref()]
                 .into_iter()
                 .flatten()
@@ -498,7 +533,9 @@ fn cached_patch(
         let steps = shared.steps.count(&dir);
         let find = || ends(shared, tools, (&catalog, at), scope, deadline, steps);
         let (diff, ended, fallback) = settled(find, |found| {
-            let Ends { from, to, fallback } = found.map_err(internal)?;
+            let Ends {
+                from, to, fallback, ..
+            } = found.map_err(internal)?;
             let ended = matches!(to, End::Tree(_));
             changes::scope_diff(
                 tools,
@@ -562,6 +599,13 @@ pub(crate) struct Ends {
     pub to: End,
     /// The branch target lookup failed, so this comparison cannot be cached.
     fallback: bool,
+    /// Another agent overlapped in the same checkout during this turn.
+    shared: bool,
+    /// True only when a turn comparison ends at its own verified end-of-turn
+    /// snapshot (not a fallback to the next prompt or live files).
+    end_snapshot: bool,
+    /// When HEAD moved during a turn, the paths authored in the turn.
+    authored_paths: Option<BTreeSet<String>>,
 }
 
 /// What `read` makes of the ends `find` finds. Read up to the files now,
@@ -699,6 +743,9 @@ fn ends_in(
                 from,
                 to: End::Live,
                 fallback,
+                shared: false,
+                end_snapshot: false,
+                authored_paths: None,
             }))
         }
         ChangeScope::Commits { first, last } => {
@@ -716,6 +763,9 @@ fn ends_in(
                     from,
                     to: End::Tree(to),
                     fallback: false,
+                    shared: false,
+                    end_snapshot: false,
+                    authored_paths: None,
                 }),
                 None => Err(GONE.to_owned()),
             })
@@ -735,6 +785,9 @@ fn ends_in(
                 from,
                 to: End::Live,
                 fallback: false,
+                shared: false,
+                end_snapshot: false,
+                authored_paths: None,
             }))
         }
         ChangeScope::From { commit } => {
@@ -748,6 +801,9 @@ fn ends_in(
                     from,
                     to: End::Live,
                     fallback: false,
+                    shared: false,
+                    end_snapshot: false,
+                    authored_paths: None,
                 }),
                 None => Err(GONE.to_owned()),
             })
@@ -770,6 +826,9 @@ fn ends_in(
                 from,
                 to: End::Live,
                 fallback: false,
+                shared: false,
+                end_snapshot: false,
+                authored_paths: None,
             }))
         }
         ChangeScope::Turn { session, prompt } => {
@@ -778,9 +837,10 @@ fn ends_in(
                 .map_err(|e| internal(e.to_string()))?;
             let prompt = prompt.to_string();
             let at = (starts.iter())
-                .position(|(action, _)| *action == prompt)
+                .position(|start| start.action == prompt)
                 .ok_or(FetchError::NotFound {})?;
-            let tree = |(action, recorded): &(String, Recorded),
+            let tree = |reference: String,
+                        recorded: &Recorded,
                         which: &str|
              -> Result<Result<String, String>, FetchError> {
                 let reason = |why: String| Ok(Err(format!("{which}: {why}")));
@@ -797,7 +857,6 @@ fn ends_in(
                 if !same(top, dir) {
                     return reason("it was taken in another worktree".to_owned());
                 }
-                let reference = crate::checkpoints::reference(&session, action);
                 let loaded =
                     chasm_worktree::checkpoint::load_by(tools, top, &reference, Some(deadline));
                 match loaded.map_err(|e| internal(e.into()))? {
@@ -805,13 +864,33 @@ fn ends_in(
                     None => reason("it was deleted".to_owned()),
                 }
             };
-            let from = match tree(&starts[at], "there is no checkpoint before this turn")? {
+            let current = &starts[at];
+            let from = match tree(
+                crate::checkpoints::reference(&session, &current.action),
+                &current.before,
+                "there is no checkpoint before this turn",
+            )? {
                 Ok(from) => from,
                 Err(why) => return Ok(Err(why)),
             };
-            let to = match starts.get(at + 1) {
-                None => End::Live,
-                Some(next) => match tree(next, "there is no checkpoint after this turn")? {
+            let end_tree = match &current.end {
+                Some(end @ Recorded::Ready { .. }) => tree(
+                    crate::checkpoints::end_reference(&session, &current.action),
+                    end,
+                    "there is no checkpoint after this turn",
+                )?
+                .ok(),
+                _ => None,
+            };
+            let end_snapshot = end_tree.is_some() && !current.shared;
+            let to = match (end_tree, starts.get(at + 1)) {
+                (Some(to), _) => End::Tree(to),
+                (None, None) => End::Live,
+                (None, Some(next)) => match tree(
+                    crate::checkpoints::reference(&session, &next.action),
+                    &next.before,
+                    "there is no checkpoint after this turn",
+                )? {
                     Ok(to) => End::Tree(to),
                     Err(why) => return Ok(Err(why)),
                 },
@@ -820,6 +899,9 @@ fn ends_in(
                 from,
                 to,
                 fallback: false,
+                shared: current.shared,
+                end_snapshot,
+                authored_paths: current.authored_paths.clone(),
             }))
         }
     }
@@ -935,6 +1017,7 @@ fn turns(shared: &Shared, session: SessionId) -> Result<Vec<Turn>, FetchError> {
             message: e.to_string(),
         })?
         .into_iter()
+        .map(|s| (s.action, s.before))
         .collect();
     Ok((items.iter())
         .filter(|item| item.scope == ScopeId::Main {})
@@ -990,11 +1073,17 @@ mod tests {
             from: "before".to_owned(),
             to: End::Live,
             fallback: false,
+            shared: false,
+            end_snapshot: false,
+            authored_paths: None,
         });
         let ended = Ok(Ends {
             from: "before".to_owned(),
             to: End::Tree("next".to_owned()),
             fallback: false,
+            shared: false,
+            end_snapshot: false,
+            authored_paths: None,
         });
         let mut found = vec![ended.clone(), live.clone()];
         let mut reads = Vec::new();

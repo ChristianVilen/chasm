@@ -2597,15 +2597,25 @@ fn commit(
             .map_err(|e| e.to_string())?;
     }
     // It starts a turn: the turn before it ends here.
-    if !turn.steer_only && !compact {
-        crate::checkpoints::started(&tx, session, &next.action.to_string())
-            .map_err(|e| e.to_string())?;
-    }
+    let started_turn = if !turn.steer_only && !compact {
+        let action = next.action.to_string();
+        crate::checkpoints::started(&tx, session, &action).map_err(|e| e.to_string())?;
+        let checkout = crate::checkpoints::checkout_of(&tx, session).ok().flatten();
+        Some((action, checkout))
+    } else {
+        None
+    };
     // Committed with the state lock held, so the run checked writable still
     // is.
     tx.commit().map_err(|e| e.to_string())?;
     drop(st);
     drop(db);
+    if let Some((action, checkout)) = started_turn {
+        shared.checkpoints.cancel_ends(session, Some(&action));
+        if let Some(checkout) = checkout {
+            shared.checkpoints.turn_started(session, &checkout);
+        }
+    }
     Ok(Committed::Yes)
 }
 

@@ -839,7 +839,9 @@ fn commits_are_of_the_turns_they_were_made_in_even_once_rewritten() {
     assert_eq!(last.title, "second thing");
     assert_eq!(last.changed, stat(1, 1, 0));
     let last = repo.history_of(&wt, Some(b)).last_turn.unwrap();
-    assert_eq!(last.changed, stat(2, 2, 0));
+    // Session b's own turn ended at its end-of-turn checkpoint (only `b one`),
+    // so it does not include session a's subsequent commit `a three`.
+    assert_eq!(last.changed, stat(1, 1, 0));
 
     // Rebased onto a base that moved, and the newest amended: their hashes
     // are ones no checkpoint has seen.

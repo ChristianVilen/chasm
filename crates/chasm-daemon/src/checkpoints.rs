@@ -24,10 +24,11 @@
 //! deleted when it is removed ([`forget_worktree`]), with the refs queued
 //! for deletion there.
 
-use std::collections::{BTreeSet, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::path::{Path, PathBuf};
-use std::sync::mpsc;
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc::{self, Receiver};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError, Weak};
 use std::time::{Duration, Instant};
 
 use chasm_catalog::Tools;
@@ -54,6 +55,11 @@ pub(crate) fn reference(session: &str, action: &str) -> String {
     format!("{}{action}", prefix(session))
 }
 
+/// The ref of `session`'s checkpoint after the turn of prompt `action` ends.
+pub(crate) fn end_reference(session: &str, action: &str) -> String {
+    format!("{}end-{action}", prefix(session))
+}
+
 /// What `turn_checkpoints` says of a prompt.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum Recorded {
@@ -65,6 +71,225 @@ pub(crate) enum Recorded {
         status: String,
         detail: String,
     },
+}
+
+/// A prompt of a session that started a turn, with its before-turn and
+/// end-of-turn checkpoint records and turn-level authorship metadata.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct TurnStart {
+    pub action: String,
+    pub before: Recorded,
+    pub end: Option<Recorded>,
+    /// Another agent was working in the same checkout at some point during
+    /// this turn.
+    pub shared: bool,
+    /// When HEAD moved during the turn, the paths authored in this turn
+    /// (excluding files that only arrived via pull, merge, rebase, or
+    /// checkout). `None` when HEAD did not move or filtering did not run.
+    pub authored_paths: Option<BTreeSet<String>>,
+}
+
+/// Tracks active turns per checkout (to detect concurrent agents in the same
+/// checkout) and coordinates in-flight end-of-turn snapshots with
+/// `FetchReq::Changes` and subsequent prompts.
+#[derive(Default)]
+pub struct Tracker {
+    active: Mutex<HashMap<String, ActiveTurn>>,
+    ends: Mutex<HashMap<(String, String), Arc<EndWait>>>,
+}
+
+struct ActiveTurn {
+    checkout: PathBuf,
+    shared: bool,
+}
+
+pub struct EndWait {
+    checkout: PathBuf,
+    done: Mutex<bool>,
+    cond: Condvar,
+    cancelled: AtomicBool,
+}
+
+impl EndWait {
+    fn new(checkout: PathBuf) -> Self {
+        Self {
+            checkout,
+            done: Mutex::new(false),
+            cond: Condvar::new(),
+            cancelled: AtomicBool::new(false),
+        }
+    }
+}
+
+/// Sent from a session actor when a live turn ends, so the end-of-turn
+/// snapshot runs in the background without blocking the actor or user.
+pub struct TurnEndEvent {
+    pub(crate) session: String,
+    pub(crate) action: String,
+    pub(crate) cwd: PathBuf,
+    pub(crate) was_shared: bool,
+    pub(crate) wait: Arc<EndWait>,
+}
+
+impl Tracker {
+    /// Records that `session` is running a turn in `checkout`. If another
+    /// session is already running in the same checkout, both are marked
+    /// shared. Also cancels any in-flight end-of-turn captures in the same
+    /// checkout (regardless of session) so a new writer cannot contaminate
+    /// an earlier turn's snapshot.
+    pub(crate) fn turn_started(&self, session: &str, checkout: &Path) {
+        let checkout =
+            chasm_core::os::canonicalize(checkout).unwrap_or_else(|_| checkout.to_owned());
+        {
+            let mut active = self.active.lock().unwrap_or_else(PoisonError::into_inner);
+            let mut overlap = false;
+            for (other, state) in active.iter_mut() {
+                if other != session && same_checkout(&state.checkout, &checkout) {
+                    state.shared = true;
+                    overlap = true;
+                }
+            }
+            let prev_shared = active.get(session).is_some_and(|s| s.shared);
+            active.insert(
+                session.to_owned(),
+                ActiveTurn {
+                    checkout: checkout.clone(),
+                    shared: overlap || prev_shared,
+                },
+            );
+        }
+        let ends = self.ends.lock().unwrap_or_else(PoisonError::into_inner);
+        for wait in ends.values() {
+            if same_checkout(&wait.checkout, &checkout) {
+                wait.cancelled.store(true, Ordering::Release);
+            }
+        }
+    }
+
+    /// Records that `session`'s turn ended; returns whether another agent
+    /// overlapped in the same checkout at any time during the turn.
+    pub(crate) fn turn_ended(&self, session: &str) -> bool {
+        let mut active = self.active.lock().unwrap_or_else(PoisonError::into_inner);
+        active.remove(session).is_some_and(|s| s.shared)
+    }
+
+    /// Registers an in-flight end-of-turn snapshot for `(session, action)`
+    /// in `checkout`.
+    pub(crate) fn begin_end(&self, session: &str, action: &str, checkout: &Path) -> Arc<EndWait> {
+        let checkout =
+            chasm_core::os::canonicalize(checkout).unwrap_or_else(|_| checkout.to_owned());
+        let wait = Arc::new(EndWait::new(checkout));
+        let key = (session.to_owned(), action.to_owned());
+        let prev = self
+            .ends
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .insert(key, wait.clone());
+        if let Some(prev) = prev {
+            prev.cancelled.store(true, Ordering::Release);
+            let mut done = prev.done.lock().unwrap_or_else(PoisonError::into_inner);
+            *done = true;
+            prev.cond.notify_all();
+        }
+        wait
+    }
+
+    /// Cancels any in-flight end-of-turn snapshots for `session` other than
+    /// `except_action` (e.g. when a new turn starts).
+    pub(crate) fn cancel_ends(&self, session: &str, except_action: Option<&str>) {
+        let ends = self.ends.lock().unwrap_or_else(PoisonError::into_inner);
+        for ((s, a), wait) in ends.iter() {
+            if s == session && except_action != Some(a.as_str()) {
+                wait.cancelled.store(true, Ordering::Release);
+            }
+        }
+    }
+
+    fn finish_end(&self, session: &str, action: &str, wait: &Arc<EndWait>) {
+        {
+            let mut ends = self.ends.lock().unwrap_or_else(PoisonError::into_inner);
+            let key = (session.to_owned(), action.to_owned());
+            if ends.get(&key).is_some_and(|cur| Arc::ptr_eq(cur, wait)) {
+                ends.remove(&key);
+            }
+        }
+        let mut done = wait.done.lock().unwrap_or_else(PoisonError::into_inner);
+        *done = true;
+        wait.cond.notify_all();
+    }
+
+    /// Waits for an in-flight end-of-turn snapshot of `(session, action)` up
+    /// to `deadline`. Returns immediately if none is running.
+    pub(crate) fn wait_end(&self, session: &str, action: &str, deadline: Instant) {
+        let wait = {
+            let ends = self.ends.lock().unwrap_or_else(PoisonError::into_inner);
+            ends.get(&(session.to_owned(), action.to_owned())).cloned()
+        };
+        let Some(wait) = wait else {
+            return;
+        };
+        let mut done = wait.done.lock().unwrap_or_else(PoisonError::into_inner);
+        while !*done {
+            let Some(left) = deadline.checked_duration_since(Instant::now()) else {
+                break;
+            };
+            let (guard, timeout) = wait
+                .cond
+                .wait_timeout(done, left)
+                .unwrap_or_else(PoisonError::into_inner);
+            done = guard;
+            if timeout.timed_out() {
+                break;
+            }
+        }
+    }
+}
+
+fn same_checkout(a: &Path, b: &Path) -> bool {
+    a == b || a.starts_with(b) || b.starts_with(a)
+}
+
+/// Spawns the background dispatcher that takes end-of-turn snapshots as turns
+/// finish, without holding up the session actor or the user.
+pub(crate) fn spawn(shared: Weak<Shared>, rx: Receiver<TurnEndEvent>) {
+    let _ = std::thread::Builder::new()
+        .name("chasmd-turn-ends".into())
+        .spawn(move || {
+            while let Ok(event) = rx.recv() {
+                let Some(shared) = shared.upgrade() else {
+                    let mut done = event
+                        .wait
+                        .done
+                        .lock()
+                        .unwrap_or_else(PoisonError::into_inner);
+                    *done = true;
+                    event.wait.cond.notify_all();
+                    break;
+                };
+                let fallback = shared.clone();
+                let session_name = event.session.clone();
+                let action_name = event.action.clone();
+                let wait_fallback = event.wait.clone();
+                let spawned = std::thread::Builder::new()
+                    .name("chasmd-turn-end".into())
+                    .spawn(move || {
+                        after_turn(
+                            &shared,
+                            &event.session,
+                            &event.action,
+                            &event.cwd,
+                            event.was_shared,
+                            &event.wait,
+                        );
+                    });
+                if let Err(e) = spawned {
+                    eprintln!("chasmd: cannot start end-of-turn snapshot: {e}");
+                    fallback
+                        .checkpoints
+                        .finish_end(&session_name, &action_name, &wait_fallback);
+                }
+            }
+        });
 }
 
 /// The row of prompt `action` of `session`, if one was taken.
@@ -92,20 +317,74 @@ pub(crate) fn tops(db: &Connection, session: &str) -> rusqlite::Result<Vec<PathB
 }
 
 /// The prompts of `session` that started turns, with their rows, in the
-/// order they went to the agent: each turn runs until the next starts.
-/// Prompts a rewind discarded are among them while their rows last.
-pub(crate) fn turn_starts(
-    db: &Connection,
-    session: &str,
-) -> rusqlite::Result<Vec<(String, Recorded)>> {
+/// order they went to the agent: each turn runs until its end checkpoint
+/// or the next turn's start. Prompts a rewind discarded are among them
+/// while their rows last.
+pub(crate) fn turn_starts(db: &Connection, session: &str) -> rusqlite::Result<Vec<TurnStart>> {
     db.prepare_cached(
-        "SELECT action_id, status, detail, top FROM turn_checkpoints \
+        "SELECT action_id, status, detail, top, end_status, end_detail, end_top, \
+         shared, authored_paths FROM turn_checkpoints \
          WHERE session_id = ?1 AND started ORDER BY created_at, action_id",
     )?
     .query_map([session], |r| {
-        Ok((r.get(0)?, row(r.get(1)?, r.get(2)?, r.get(3)?)?))
+        let end_status: Option<String> = r.get(4)?;
+        let end_detail: Option<String> = r.get(5)?;
+        let end_top: Option<String> = r.get(6)?;
+        let end = match end_status {
+            Some(status) => Some(row(status, end_detail, end_top)?),
+            None => None,
+        };
+        let shared: i64 = r.get(7)?;
+        let authored_json: Option<String> = r.get(8)?;
+        let authored_paths = authored_json
+            .as_deref()
+            .and_then(|s| serde_json::from_str::<BTreeSet<String>>(s).ok());
+        Ok(TurnStart {
+            action: r.get(0)?,
+            before: row(r.get(1)?, r.get(2)?, r.get(3)?)?,
+            end,
+            shared: shared != 0,
+            authored_paths,
+        })
     })?
     .collect()
+}
+
+/// The latest prompt of `session` that started a turn (non-side-chat) and
+/// has not yet finalized its end-of-turn snapshot, with the session's `cwd`.
+pub(crate) fn latest_started_prompt(
+    db: &Connection,
+    session: &str,
+) -> rusqlite::Result<Option<(String, PathBuf)>> {
+    db.prepare_cached(
+        "SELECT c.action_id, s.cwd FROM turn_checkpoints c \
+         JOIN sessions s ON s.session_id = c.session_id \
+         WHERE c.session_id = ?1 AND c.started AND c.end_status IS NULL \
+           AND s.side_chat_of IS NULL \
+         ORDER BY c.created_at DESC, c.action_id DESC LIMIT 1",
+    )?
+    .query_row([session], |r| {
+        Ok((r.get(0)?, PathBuf::from(r.get::<_, String>(1)?)))
+    })
+    .optional()
+}
+
+/// The checkout directory of `session` for overlap tracking: its latest
+/// checkpoint's worktree top if known, else its `cwd`.
+pub(crate) fn checkout_of(db: &Connection, session: &str) -> rusqlite::Result<Option<PathBuf>> {
+    let top: Option<String> = db
+        .prepare_cached(
+            "SELECT top FROM turn_checkpoints WHERE session_id = ?1 AND top IS NOT NULL \
+             ORDER BY created_at DESC, action_id DESC LIMIT 1",
+        )?
+        .query_row([session], |r| r.get(0))
+        .optional()?;
+    if let Some(top) = top {
+        return Ok(Some(PathBuf::from(top)));
+    }
+    db.prepare_cached("SELECT cwd FROM sessions WHERE session_id = ?1")?
+        .query_row([session], |r| Ok(PathBuf::from(r.get::<_, String>(0)?)))
+        .optional()
 }
 
 /// Marks prompt `action` of `session` as having started a turn, as it goes
@@ -139,6 +418,10 @@ fn row(status: String, detail: Option<String>, top: Option<String>) -> rusqlite:
 /// instead. A dispatch tried again, as other turns may have run since,
 /// takes it again in place of the first.
 pub(crate) fn before_turn(shared: &Shared, session: &str, action: &str, cwd: &Path) {
+    // Register checkout activity before taking the baseline snapshot so any
+    // concurrent agent or in-flight end-of-turn capture in this checkout is
+    // immediately aware of this turn.
+    shared.checkpoints.turn_started(session, cwd);
     let tools = match crate::worktree::tools(shared) {
         Ok(tools) => tools,
         Err(e) => {
@@ -204,7 +487,8 @@ fn evict(shared: &Shared, tools: &Tools, top: &Path, session: &str) {
         for action in &evicted {
             tx.execute(
                 "UPDATE turn_checkpoints SET status = 'evicted', \
-                 detail = 'it was deleted to keep the session''s latest ones' \
+                 detail = 'it was deleted to keep the session''s latest ones', \
+                 end_status = CASE WHEN end_status = 'ready' THEN 'evicted' ELSE end_status END \
                  WHERE session_id = ?1 AND action_id = ?2",
                 params![session, action],
             )?;
@@ -350,32 +634,388 @@ fn capture(
 const SLOW: &str = "the checkpoint took too long";
 const BUSY: &str = "another checkpoint of the worktree was still running";
 
+/// Snapshots `session`'s worktree when the turn of prompt `action` ends,
+/// storing `end-<action>` and (when HEAD moved) the authored path set.
+/// Runs in the background so neither the agent nor the user waits for it.
+/// Aborts without publishing if a newer turn starts meanwhile.
+pub(crate) fn after_turn(
+    shared: &Shared,
+    session: &str,
+    action: &str,
+    cwd: &Path,
+    was_shared: bool,
+    wait: &Arc<EndWait>,
+) {
+    struct Finish<'a> {
+        shared: &'a Shared,
+        session: &'a str,
+        action: &'a str,
+        wait: &'a Arc<EndWait>,
+    }
+    impl Drop for Finish<'_> {
+        fn drop(&mut self) {
+            self.shared
+                .checkpoints
+                .finish_end(self.session, self.action, self.wait);
+        }
+    }
+    let _finish = Finish {
+        shared,
+        session,
+        action,
+        wait,
+    };
+
+    // Persist overlap immediately so it is never lost if this capture is
+    // cancelled by a subsequent prompt.
+    if was_shared {
+        let _ = shared.with_db(|db| {
+            db.execute(
+                "UPDATE turn_checkpoints SET shared = 1 \
+                 WHERE session_id = ?1 AND action_id = ?2",
+                params![session, action],
+            )
+        });
+    }
+
+    if wait.cancelled.load(Ordering::Acquire) {
+        return;
+    }
+
+    // Only capture an end snapshot when this prompt is still the latest
+    // started turn, has not already finalized its end snapshot, and has a
+    // ready before-turn checkpoint (avoiding orphan end refs).
+    let before_meta: Option<(String, Option<String>, i64)> = shared
+        .with_db(|db| {
+            let latest: Option<String> = db
+                .prepare_cached(
+                    "SELECT action_id FROM turn_checkpoints \
+                     WHERE session_id = ?1 AND started \
+                     ORDER BY created_at DESC, action_id DESC LIMIT 1",
+                )?
+                .query_row([session], |r| r.get(0))
+                .optional()?;
+            if latest.as_deref() != Some(action) {
+                return Ok(None);
+            }
+            db.query_row(
+                "SELECT status, top, created_at FROM turn_checkpoints \
+                 WHERE session_id = ?1 AND action_id = ?2 AND end_status IS NULL",
+                params![session, action],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+            )
+            .optional()
+        })
+        .ok()
+        .flatten();
+    let Some((before_status, Some(before_top), created_at)) = before_meta else {
+        return;
+    };
+    if before_status != "ready" {
+        let _ = record_end(
+            shared,
+            session,
+            action,
+            &Err(Unavailable::Failed {
+                message: "no before-turn checkpoint".to_owned(),
+                cut_short: false,
+            }),
+            was_shared,
+            None,
+        );
+        return;
+    }
+
+    let tools = match crate::worktree::tools(shared) {
+        Ok(tools) => tools,
+        Err(e) => {
+            let _ = record_end(
+                shared,
+                session,
+                action,
+                &Err(Unavailable::Failed {
+                    message: e,
+                    cut_short: false,
+                }),
+                was_shared,
+                None,
+            );
+            return;
+        }
+    };
+
+    let stop = Instant::now() + DEADLINE;
+    let outcome = capture_end(&tools, session, action, cwd, DEADLINE, wait);
+    if wait.cancelled.load(Ordering::Acquire) {
+        if let Ok((top, taken)) = &outcome {
+            checkpoint::unpublish(&tools, top, taken).ok();
+        }
+        return;
+    }
+
+    let mut authored = None;
+    let mut final_outcome = outcome;
+    if let Ok((top, to_cp)) = &final_outcome
+        && !was_shared
+    {
+        let same_tree = crate::changes::same(Path::new(&before_top), top);
+        if !same_tree {
+            checkpoint::unpublish(&tools, top, to_cp).ok();
+            final_outcome = Err(Unavailable::Failed {
+                message: "worktree changed during turn".to_owned(),
+                cut_short: false,
+            });
+        } else {
+            match checkpoint::load_by(&tools, top, &reference(session, action), Some(stop)) {
+                Ok(Some(from_cp)) if from_cp.head == to_cp.head => {}
+                Ok(Some(from_cp)) => {
+                    match checkpoint::authored_paths(
+                        &tools,
+                        top,
+                        &from_cp,
+                        to_cp,
+                        created_at / 1000,
+                        Some(stop),
+                    ) {
+                        Ok(checkpoint::Authored::All) => {}
+                        Ok(checkpoint::Authored::Paths(paths)) => authored = Some(paths),
+                        Ok(checkpoint::Authored::Unknown) => {
+                            // HEAD moved and local authorship could not be verified:
+                            // fall back to tool-only rather than exposing imports.
+                            checkpoint::unpublish(&tools, top, to_cp).ok();
+                            final_outcome = Err(Unavailable::Failed {
+                                message: "HEAD moved without verifiable local authorship"
+                                    .to_owned(),
+                                cut_short: false,
+                            });
+                        }
+                        Err(e) => {
+                            eprintln!(
+                                "chasmd: session {session}: cannot determine authored paths for {action}: {e}"
+                            );
+                            checkpoint::unpublish(&tools, top, to_cp).ok();
+                            final_outcome = Err(Unavailable::Failed {
+                                message: format!("cannot determine authored paths: {e}"),
+                                cut_short: false,
+                            });
+                        }
+                    }
+                }
+                _ => {
+                    checkpoint::unpublish(&tools, top, to_cp).ok();
+                    final_outcome = Err(Unavailable::Failed {
+                        message: "before-turn checkpoint unavailable".to_owned(),
+                        cut_short: false,
+                    });
+                }
+            }
+        }
+    }
+
+    if wait.cancelled.load(Ordering::Acquire) {
+        if let Ok((top, taken)) = &final_outcome {
+            checkpoint::unpublish(&tools, top, taken).ok();
+        }
+        return;
+    }
+
+    let recorded = record_end(
+        shared,
+        session,
+        action,
+        &final_outcome,
+        was_shared,
+        authored.as_ref(),
+    );
+    if !recorded && let Ok((top, taken)) = &final_outcome {
+        // Row was already finalized or deleted (e.g. session/worktree cleanup):
+        // do not leave an orphaned ref behind.
+        checkpoint::unpublish(&tools, top, taken).ok();
+    }
+    shared.patches.invalidate_turn(session, action);
+}
+
+/// Captures `end-<action>` with `deadline` without taking [`IN_FLIGHT`], so
+/// a prompt sent right as a turn ends is never blocked from taking its
+/// `before_turn` checkpoint.
+fn capture_end(
+    tools: &Tools,
+    session: &str,
+    action: &str,
+    cwd: &Path,
+    deadline: Duration,
+    wait: &Arc<EndWait>,
+) -> Result<(PathBuf, Checkpoint), Unavailable> {
+    let (tx, rx) = mpsc::channel();
+    let stop = Instant::now() + deadline;
+    let standing = Arc::new(Mutex::new(Standing::Running));
+    let reference = end_reference(session, action);
+    {
+        let (tools, cwd, standing, reference, wait) = (
+            tools.clone(),
+            cwd.to_owned(),
+            standing.clone(),
+            reference.clone(),
+            wait.clone(),
+        );
+        std::thread::Builder::new()
+            .name("chasmd-end-checkpoint".into())
+            .spawn(move || {
+                let abandoned = || {
+                    matches!(*standing.lock().unwrap(), Standing::Abandoned)
+                        || wait.cancelled.load(Ordering::Acquire)
+                };
+                let taken = checkpoint::top_by(&tools, &cwd, Some(stop))
+                    .map_err(Unavailable::from)
+                    .and_then(|top| {
+                        let top = top.ok_or(Unavailable::NotGit)?;
+                        let taken = checkpoint::snapshot_in(
+                            &tools,
+                            &top,
+                            &reference,
+                            now_ms(),
+                            Some(stop),
+                        )?;
+                        Ok((top, taken))
+                    });
+                let published = match taken {
+                    Ok(_) if abandoned() => return,
+                    Ok((top, taken)) => checkpoint::publish_by(&tools, &top, &taken, Some(stop))
+                        .map(|()| (top, taken))
+                        .map_err(Unavailable::from),
+                    Err(e) => Err(e),
+                };
+                let mut standing = standing.lock().unwrap();
+                if (matches!(*standing, Standing::Abandoned)
+                    || wait.cancelled.load(Ordering::Acquire))
+                    && let Ok((top, taken)) = &published
+                {
+                    drop(standing);
+                    checkpoint::unpublish(&tools, top, taken).ok();
+                    return;
+                }
+                tx.send(published).ok();
+                *standing = Standing::Sent;
+            })
+            .map_err(|e| Unavailable::Failed {
+                message: format!("cannot start an end-of-turn checkpoint: {e}"),
+                cut_short: false,
+            })?;
+    }
+    match rx.recv_timeout(deadline) {
+        Ok(outcome) => outcome,
+        Err(_) => {
+            let mut standing = standing.lock().unwrap();
+            if !matches!(*standing, Standing::Sent) {
+                *standing = Standing::Abandoned;
+            }
+            drop(standing);
+            match rx.try_recv() {
+                Ok(outcome) => outcome,
+                Err(_) => Err(Unavailable::Failed {
+                    message: SLOW.to_owned(),
+                    cut_short: false,
+                }),
+            }
+        }
+    }
+}
+
+fn record_end(
+    shared: &Shared,
+    session: &str,
+    action: &str,
+    outcome: &Result<(PathBuf, Checkpoint), Unavailable>,
+    was_shared: bool,
+    authored: Option<&BTreeSet<String>>,
+) -> bool {
+    let (status, detail, top) = match outcome {
+        Ok((top, _)) => ("ready", None, Some(top.to_string_lossy().into_owned())),
+        Err(Unavailable::NotGit) => ("not_git", None, None),
+        Err(e @ Unavailable::Conflicted { .. }) => ("conflicted", Some(e.to_string()), None),
+        Err(Unavailable::Failed { message, .. }) if message == SLOW => {
+            ("slow", Some(message.clone()), None)
+        }
+        Err(Unavailable::Failed { message, .. } | Unavailable::Unfinished { message }) => {
+            ("failed", Some(message.clone()), None)
+        }
+    };
+    let authored_json = authored.and_then(|paths| serde_json::to_string(paths).ok());
+    let done = shared.with_db(|db| {
+        db.execute(
+            "UPDATE turn_checkpoints \
+             SET end_status = ?3, end_detail = ?4, end_top = ?5, \
+                 shared = MAX(shared, ?6), authored_paths = ?7 \
+             WHERE session_id = ?1 AND action_id = ?2 AND end_status IS NULL",
+            params![
+                session,
+                action,
+                status,
+                detail,
+                top,
+                i64::from(was_shared),
+                authored_json,
+            ],
+        )
+    });
+    match done {
+        Ok(rows) => rows > 0,
+        Err(e) => {
+            eprintln!("chasmd: session {session}: cannot record end-of-turn checkpoint: {e}");
+            false
+        }
+    }
+}
+
 /// Deletes the oldest of a session's checkpoints under `prefix` past
-/// [`KEEP`], and returns the prompts they were taken before. Undo refs and
-/// the checkpoints of prompts in `exempt` are left to retention.
+/// [`KEEP`], and returns the prompts they were taken before. Undo refs,
+/// end-of-turn refs (evicted alongside their before-turn ref), and the
+/// checkpoints of prompts in `exempt` are left out of the [`KEEP`] count.
+/// Any orphaned `end-*` ref whose before-turn ref no longer exists is also
+/// deleted.
 fn keep_latest(tools: &Tools, top: &Path, prefix: &str, exempt: &HashSet<String>) -> Vec<String> {
-    let Ok(mut refs) = checkpoint::list(tools, top, prefix) else {
+    let Ok(all_refs) = checkpoint::list(tools, top, prefix) else {
         return Vec::new();
     };
-    refs.retain(|(name, _)| {
-        let action = &name[prefix.len()..];
-        !action.starts_with("undo-") && !exempt.contains(action)
-    });
+    let mut refs: Vec<(String, i64)> = all_refs
+        .iter()
+        .filter(|(name, _)| {
+            let action = &name[prefix.len()..];
+            !action.starts_with("undo-") && !action.starts_with("end-") && !exempt.contains(action)
+        })
+        .cloned()
+        .collect();
     if refs.len() <= KEEP {
         return Vec::new();
     }
     refs.sort_by_key(|(_, at)| *at);
-    let old: Vec<String> = refs[..refs.len() - KEEP]
+    let evicted: Vec<String> = refs[..refs.len() - KEEP]
         .iter()
-        .map(|(name, _)| name.clone())
+        .map(|(name, _)| name[prefix.len()..].to_owned())
         .collect();
+    let kept: HashSet<&str> = refs[refs.len() - KEEP..]
+        .iter()
+        .map(|(name, _)| &name[prefix.len()..])
+        .collect();
+    let mut old: Vec<String> = Vec::with_capacity(evicted.len() * 2);
+    for action in &evicted {
+        old.push(format!("{prefix}{action}"));
+        old.push(format!("{prefix}end-{action}"));
+    }
+    for (name, _) in &all_refs {
+        if let Some(action) = name[prefix.len()..].strip_prefix("end-")
+            && !kept.contains(action)
+            && !exempt.contains(action)
+            && !old.contains(name)
+        {
+            old.push(name.clone());
+        }
+    }
     if let Err(e) = checkpoint::delete(tools, top, &old) {
         eprintln!("chasmd: cannot delete old checkpoints: {e}");
         return Vec::new();
     }
-    old.iter()
-        .map(|name| name[prefix.len()..].to_owned())
-        .collect()
+    evicted
 }
 
 /// Forgets a session's rows past its latest [`KEEP`], from its oldest
@@ -473,7 +1113,12 @@ pub(crate) fn stale(shared: &Shared) -> Result<u64, String> {
     } in gone
     {
         let mut refs: Vec<(Option<String>, String)> = (prompts.iter())
-            .map(|(p, top)| (top.clone(), reference(&session, p)))
+            .flat_map(|(p, top)| {
+                [
+                    (top.clone(), reference(&session, p)),
+                    (top.clone(), end_reference(&session, p)),
+                ]
+            })
             .collect();
         refs.extend(undo.map(|u| (top, u)));
         let mut tops: Vec<&str> = refs.iter().filter_map(|(t, _)| t.as_deref()).collect();
@@ -519,7 +1164,7 @@ pub(crate) fn forget_worktree(shared: &Shared, main_root: &Path, path: &Path) {
     let found: rusqlite::Result<(Vec<String>, Vec<String>)> = shared.with_db(|db| {
         let sessions = db
             .prepare(
-                "SELECT session_id FROM turn_checkpoints WHERE top = ?1 \
+                "SELECT session_id FROM turn_checkpoints WHERE top = ?1 OR end_top = ?1 \
                  UNION SELECT session_id FROM session_rewinds WHERE top = ?1",
             )?
             .query_map([&path], |r| r.get(0))?
@@ -554,7 +1199,10 @@ pub(crate) fn forget_worktree(shared: &Shared, main_root: &Path, path: &Path) {
         return;
     }
     let forgotten = shared.with_db(|db| {
-        db.execute("DELETE FROM turn_checkpoints WHERE top = ?1", [&path])?;
+        db.execute(
+            "DELETE FROM turn_checkpoints WHERE top = ?1 OR end_top = ?1",
+            [&path],
+        )?;
         db.execute("DELETE FROM dropped_refs WHERE top = ?1", [&path])?;
         db.execute(
             "UPDATE session_rewinds SET undo_ref = NULL WHERE top = ?1",
@@ -801,5 +1449,64 @@ mod tests {
         assert!(Claim::take(top).is_none());
         drop(claim);
         assert!(Claim::take(top).is_some());
+    }
+
+    #[test]
+    fn tracker_marks_overlapping_agents_in_same_checkout_as_shared() {
+        let tracker = Tracker::default();
+        let w1 = Path::new("/tmp/w1");
+        let w2 = Path::new("/tmp/w2");
+
+        // Sequential turns in the same checkout are not shared.
+        tracker.turn_started("a", w1);
+        assert!(!tracker.turn_ended("a"));
+        tracker.turn_started("b", w1);
+        assert!(!tracker.turn_ended("b"));
+
+        // Overlapping turns in different checkouts are not shared.
+        tracker.turn_started("a", w1);
+        tracker.turn_started("b", w2);
+        assert!(!tracker.turn_ended("a"));
+        assert!(!tracker.turn_ended("b"));
+
+        // Overlapping turns in the same checkout (or subdirectory of it) mark both shared.
+        tracker.turn_started("a", w1);
+        tracker.turn_started("b", &w1.join("sub"));
+        assert!(tracker.turn_ended("b"));
+        assert!(tracker.turn_ended("a"));
+    }
+
+    #[test]
+    fn end_checkpoints_do_not_count_toward_keep_and_evict_with_their_before_ref() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path();
+        git(dir, &["init", "-q"]);
+        std::fs::write(dir.join("a"), "a").unwrap();
+        let tools = Tools::inherit();
+        let top = checkpoint::top(&tools, dir).unwrap().unwrap();
+        let pref = prefix("s");
+        // Create KEEP + 2 before-turn checkpoints, each with an end-<n> ref.
+        // Without excluding end-* from KEEP, (KEEP + 2) * 2 refs would evict far too many.
+        for n in 0..KEEP + 2 {
+            let action = format!("{n:03}");
+            let ts = (n as i64 + 1) * 1000;
+            let cp = checkpoint::capture(&tools, &top, &format!("{pref}{action}"), ts).unwrap();
+            let _ = cp;
+            checkpoint::capture(&tools, &top, &format!("{pref}end-{action}"), ts + 500).unwrap();
+        }
+        let evicted = keep_latest(&tools, &top, &pref, &HashSet::new());
+        assert_eq!(evicted, ["000", "001"]);
+        let remaining: HashSet<String> = checkpoint::list(&tools, &top, &pref)
+            .unwrap()
+            .into_iter()
+            .map(|(name, _)| name[pref.len()..].to_owned())
+            .collect();
+        assert!(!remaining.contains("000"));
+        assert!(!remaining.contains("end-000"));
+        assert!(!remaining.contains("001"));
+        assert!(!remaining.contains("end-001"));
+        assert!(remaining.contains("002"));
+        assert!(remaining.contains("end-002"));
+        assert_eq!(remaining.len(), KEEP * 2);
     }
 }

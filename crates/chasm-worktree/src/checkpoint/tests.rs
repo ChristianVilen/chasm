@@ -348,3 +348,176 @@ fn preview_counts_a_path_only_staged_differently() {
     assert_eq!(git(dir, &["cat-file", "-p", ":a.txt"]), "a staged\n");
     assert_eq!(read(dir, "a.txt").as_deref(), Some("a unstaged\n"));
 }
+
+fn clean_repo() -> tempfile::TempDir {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path();
+    git(dir, &["init", "-q", "-b", "main"]);
+    write(dir, "base.txt", "base\n");
+    git(dir, &["add", "."]);
+    git(dir, &["commit", "-q", "-m", "base"]);
+    tmp
+}
+
+fn now_secs() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_secs() as i64
+}
+
+#[test]
+fn authored_paths_includes_committed_edits_and_excludes_pull_merge_rebase_checkout() {
+    let t = tools();
+    let remote_tmp = tempfile::tempdir().unwrap();
+    let remote = remote_tmp.path();
+    git(remote, &["init", "-q", "--bare", "-b", "main"]);
+
+    let tmp = clean_repo();
+    let dir = tmp.path();
+    git(dir, &["remote", "add", "origin", remote.to_str().unwrap()]);
+    git(dir, &["push", "-q", "-u", "origin", "main"]);
+
+    // 1. HEAD unchanged -> Authored::All.
+    let from = capture(&t, dir, "refs/chasm/checkpoints/s/1", 1_000).unwrap();
+    write(dir, "edit.txt", "edited\n");
+    let to = capture(&t, dir, "refs/chasm/checkpoints/s/end-1", 2_000).unwrap();
+    assert_eq!(
+        authored_paths(&t, dir, &from, &to, 1, None).unwrap(),
+        Authored::All
+    );
+
+    // 2. Agent makes TWO commits touching distinct files (exercises stdin
+    //    delivery with deadline) -> both committed files included.
+    let started = now_secs();
+    let deadline = Some(Instant::now() + std::time::Duration::from_secs(10));
+    let from = capture(&t, dir, "refs/chasm/checkpoints/s/2", started * 1000).unwrap();
+    write(dir, "committed_first.txt", "first commit\n");
+    git(dir, &["add", "committed_first.txt"]);
+    git(dir, &["commit", "-q", "-m", "agent commit 1"]);
+    write(dir, "committed_second.txt", "second commit\n");
+    git(dir, &["add", "committed_second.txt"]);
+    git(dir, &["commit", "-q", "-m", "agent commit 2"]);
+    let to = capture(
+        &t,
+        dir,
+        "refs/chasm/checkpoints/s/end-2",
+        (started + 1) * 1000,
+    )
+    .unwrap();
+    let Authored::Paths(authored) = authored_paths(&t, dir, &from, &to, started, deadline).unwrap()
+    else {
+        panic!("expected Authored::Paths");
+    };
+    assert!(authored.contains("committed_first.txt"), "{authored:?}");
+    assert!(authored.contains("committed_second.txt"), "{authored:?}");
+    // Reset edit.txt to clean working tree for the remaining scenarios.
+    fs::remove_file(dir.join("edit.txt")).unwrap();
+    git(dir, &["push", "-q", "origin", "main"]);
+
+    // 3. Fast-forward git pull -> pulled file excluded.
+    let other_tmp = tempfile::tempdir().unwrap();
+    let other = other_tmp.path();
+    git(other, &["clone", "-q", remote.to_str().unwrap(), "."]);
+    write(other, "pulled.txt", "from remote\n");
+    git(other, &["add", "pulled.txt"]);
+    git(other, &["commit", "-q", "-m", "upstream"]);
+    git(other, &["push", "-q", "origin", "main"]);
+
+    let started = now_secs();
+    let from = capture(&t, dir, "refs/chasm/checkpoints/s/3", started * 1000).unwrap();
+    git(dir, &["pull", "-q", "--ff-only", "origin", "main"]);
+    let to = capture(
+        &t,
+        dir,
+        "refs/chasm/checkpoints/s/end-3",
+        (started + 1) * 1000,
+    )
+    .unwrap();
+    let Authored::Paths(authored) = authored_paths(&t, dir, &from, &to, started, deadline).unwrap()
+    else {
+        panic!("expected Authored::Paths");
+    };
+    assert!(
+        !authored.contains("pulled.txt"),
+        "fast-forward pull should be excluded: {authored:?}"
+    );
+
+    // 4. Clean merge -> merged branch file excluded; agent's own edit included.
+    git(dir, &["checkout", "-q", "-b", "incoming"]);
+    write(dir, "merged.txt", "from incoming\n");
+    git(dir, &["add", "merged.txt"]);
+    git(dir, &["commit", "-q", "-m", "incoming"]);
+    git(dir, &["checkout", "-q", "main"]);
+    write(dir, "main_side.txt", "main\n");
+    git(dir, &["add", "main_side.txt"]);
+    git(dir, &["commit", "-q", "-m", "main side"]);
+
+    let started = now_secs();
+    let from = capture(&t, dir, "refs/chasm/checkpoints/s/4", started * 1000).unwrap();
+    git(dir, &["merge", "-q", "--no-edit", "incoming"]);
+    write(dir, "after_merge.txt", "mine\n");
+    let to = capture(
+        &t,
+        dir,
+        "refs/chasm/checkpoints/s/end-4",
+        (started + 1) * 1000,
+    )
+    .unwrap();
+    let Authored::Paths(authored) = authored_paths(&t, dir, &from, &to, started, deadline).unwrap()
+    else {
+        panic!("expected Authored::Paths");
+    };
+    assert!(!authored.contains("merged.txt"), "{authored:?}");
+    assert!(authored.contains("after_merge.txt"), "{authored:?}");
+    fs::remove_file(dir.join("after_merge.txt")).unwrap();
+
+    // 5. Rebase onto updated branch -> upstream file excluded from intersection.
+    git(dir, &["checkout", "-q", "-b", "feature"]);
+    write(dir, "feature.txt", "feat\n");
+    git(dir, &["add", "feature.txt"]);
+    git(dir, &["commit", "-q", "-m", "feat"]);
+    git(dir, &["checkout", "-q", "main"]);
+    write(dir, "upstream_rebase.txt", "up\n");
+    git(dir, &["add", "upstream_rebase.txt"]);
+    git(dir, &["commit", "-q", "-m", "up"]);
+    git(dir, &["checkout", "-q", "feature"]);
+
+    let started = now_secs();
+    let from = capture(&t, dir, "refs/chasm/checkpoints/s/5", started * 1000).unwrap();
+    git(dir, &["rebase", "-q", "main"]);
+    let to = capture(
+        &t,
+        dir,
+        "refs/chasm/checkpoints/s/end-5",
+        (started + 1) * 1000,
+    )
+    .unwrap();
+    let Authored::Paths(authored) = authored_paths(&t, dir, &from, &to, started, deadline).unwrap()
+    else {
+        panic!("expected Authored::Paths");
+    };
+    assert!(
+        !authored.contains("upstream_rebase.txt"),
+        "rebased upstream file should be excluded: {authored:?}"
+    );
+
+    // 6. Checkout another branch -> switched files excluded; edit after checkout included.
+    let started = now_secs();
+    let from = capture(&t, dir, "refs/chasm/checkpoints/s/6", started * 1000).unwrap();
+    git(dir, &["checkout", "-q", "main"]);
+    write(dir, "after_checkout.txt", "mine\n");
+    let to = capture(
+        &t,
+        dir,
+        "refs/chasm/checkpoints/s/end-6",
+        (started + 1) * 1000,
+    )
+    .unwrap();
+    let Authored::Paths(authored) = authored_paths(&t, dir, &from, &to, started, deadline).unwrap()
+    else {
+        panic!("expected Authored::Paths");
+    };
+    assert!(!authored.contains("feature.txt"), "{authored:?}");
+    assert!(authored.contains("after_checkout.txt"), "{authored:?}");
+}
