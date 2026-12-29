@@ -2,6 +2,48 @@
 
 ## Unreleased
 
+- New: [Comment on text selected](https://chasm.build/browser-preview/#annotate-a-page) in the browser preview: highlight text and click Comment, or press Annotate, to quote it in a note to the agent alongside any area annotations.
+- New: With nothing open, the window lists your latest past agent sessions to continue and the repositories they ran in.
+- New: [Check and land queued branches together](https://chasm.build/worktrees/#serialized-rebase-and-merge) as a merge train with `worktree.batch_merge: true` in `.chasm.yaml` or `config.yaml`; if a check fails, Chasm finds the branch at fault and lands the rest.
+- New: Turn on [idle compaction](https://chasm.build/configuration/#agents-and-titles) (`agents.idle_compact`) in Settings or `config.yaml` to compact running Claude chats over 200k tokens after about 55 minutes idle, while their 1-hour prompt cache is still warm.
+- New: Run `chasm usage` to print each plan's [usage limits](https://chasm.build/profiles-and-history/#usage-meters) and reset times in the terminal.
+- New: Open a turn's changes in the Changes panel from “Show changes” on its changed-files card, or open a single file's diff from its row.
+- New: Asking an agent to resolve a stopped rebase now resolves conflicts across all commits and finishes the rebase. Run `chasm worktree rebase --continue` to continue a stopped rebase and restore the uncommitted changes set aside for it.
+- New: Open [documentation](https://chasm.build/) from Help → Documentation or “Open documentation” (`open-docs`) in the command palette.
+- Breaking: `chasm agent heartbeat` is now `chasm agent wakeup`, `--heartbeats` on `agent read` and `history show` is `--wakeups`, and the `heartbeat` key in their JSON is `wakeup`. The old names no longer work.
+- Changed: Heartbeats and wake-ups are now one [Wake-ups](https://chasm.build/agents/#wake-ups) feature, with a single clock and list in the chat header and “Wake-ups…” in the command palette. Existing schedules keep running.
+- Changed: Clicking a port in the sidebar, the Processes popover or “Open port…” opens the page in Chasm's browser beside the chat. Shift-click opens it in the system browser.
+- Changed: The Commit button in the Changes panel now sends “Commit the uncommitted changes.”, and pull request review comments use plainer wording. Customize either in `config.yaml` with [`changes.commit_prompt`](https://chasm.build/configuration/#commit-prompt) or [`changes.review_prompt`](https://chasm.build/configuration/#review-prompt).
+- Changed: On macOS, the new-chat location and base-branch picker shortcuts moved from Option+L and Option+B to ⌥⌘L and ⌥⌘B (`choose-location` and `choose-base` in `keys.composer`), so Option+L can type `@` on German keyboards again. [#20](https://github.com/raine/chasm/issues/20)
+- UX: The counts of agents that need you and are done sit beside the sidebar's search field, easing in, rolling and glowing softly as they change so the list no longer shifts up and down.
+- UX: `toggle-zoom` (⇧⌘↩, ⌃⌘Z, prefix z, or Ctrl+Shift+Enter on Linux) now also expands the browser, device or Changes panel and puts it back on the next press.
+- UX: Opening the browser preview with no page open loads the worktree's web server automatically when only one is running. On macOS, ⇧⌘L toggles the browser preview, also from a terminal split beside the chat.
+- UX: Sending notes from an expanded browser preview keeps it open at the same scroll position and confirms with a toast that can jump back to the chat.
+- UX: Pressing Shift+Enter in a Markdown list starts the next bullet, checkbox or number, ends the list on an empty item, and leaves out an untouched empty item if you send right away.
+- UX: A turn's changed-files card also lists files edited by shell commands, and “Copy diff” fetches unopened patches on demand.
+- UX: Clicking the sender over a message from another agent opens its chat at the command that sent it, and clicking a report's title opens the turn it is on.
+- UX: Agents started by another agent in the same worktree now nest under their lead in the sidebar with the same guide line and fold chevron as worktree workers.
+- UX: With `sidebar.compact_worktrees`, folding a lead's workers shows their count beside the chevron on the first line so its branch, pull request and diff stay visible, and an agent's highlight under a worktree heading leaves room before its number.
+- UX: Archiving, snoozing or closing a session no longer moves its worktree down in a sidebar sorted by activity, and stopping or restoring an idle agent keeps its age.
+- UX: The sidebar rubber-bands at its ends when scrolled on a trackpad.
+- UX: Opening a failed automation run mutes its row and clears it from “needs you” until a different failure occurs or a later run fails after a success.
+- UX: The first time you return to Chasm after an agent finishes or needs you while another app was in front, Chasm offers once in that chat to turn on system notification banners.
+- UX: In “Open project…”, typing a path or name lists matching folders and repositories from past agent sessions before offering to create a new repository.
+- UX: Branches joining a busy merge queue are checked for rebase conflicts right away and again when the target moves, instead of waiting for earlier merges to finish.
+- UX: Removing or cleaning up worktrees no longer asks about more generated folders, such as `.astro`, `.svelte-kit`, `.nuxt` and `.gradle`.
+- UX: [Installing or updating Chasm on a server](https://chasm.build/servers/#connect-and-install-chasm) turns on systemd lingering for the account automatically, without sudo where the server allows it.
+- Fix: Antigravity chats run with the model and effort configured in `agy`, instead of always at high effort, and keep them after `/clear`.
+- Fix: Switching to a model that doesn't offer the chosen effort drops the effort instead of returning an error from the agent.
+- Fix: Resuming a chat keeps showing its previous effort and mode in the composer until the new run reports them.
+- Fix: Sending a message to an exited agent no longer makes the prompt and last reply jump as the agent restarts, and finished turns keep showing how long they worked.
+- Fix: When a server disconnects, its chats, tabs, sidebar rows and status bar freeze at their last known state instead of continuing to spin and count up.
+- Fix: Chasm no longer overwrites a read-only `config.yaml` (such as a symlink into the Nix store) and locks Settings controls while it is read-only.
+- Fix: Annotating a page or taking an agent screenshot in the browser preview now works on pages with small animations, spinners or clocks instead of failing with a page-changed error.
+- Fix: In a split, an unfocused chat's composer keeps its mention chips, attachments, height and buttons instead of collapsing them to raw text.
+- Fix: Snoozing a session no longer scrolls the sidebar to the bottom or takes keyboard focus from the chat.
+- Fix: A slow swipe up on a trackpad now leaves the end of a chat or History list instead of snapping back.
+- Fix: Typing a project's name in the new-chat location picker now matches “Use current files” for that project.
+
 ## v0.1.13 (2026-12-28)
 
 - New: [Automations](https://chasm.build/automations/) run a saved prompt on a schedule, such as every night at 2 or weekdays at 9, each time in a new chat. Ask any agent for one. You're told only when a run finds something, leaves changes, needs you or fails.
