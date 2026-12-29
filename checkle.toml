@@ -145,12 +145,12 @@ command = ["scripts/test-changed"]
 [[check]]
 name = "test-all"
 mode = "nextest"
-command = ["scripts/nextest", "--target-dir", "target/test", "--all-targets", "--locked", "--no-fail-fast", "--status-level", "fail"]
+command = ["scripts/nextest", "--target-dir", "target/test", "--lib", "--bins", "--tests", "--locked", "--no-fail-fast", "--status-level", "fail"]
 
 [[check]]
 name = "test-app"
 mode = "nextest"
-command = ["scripts/with-gpui-packages", "scripts/nextest", "--target-dir", "target/test-app", "--all-targets", "--locked", "--no-fail-fast", "--status-level", "fail"]
+command = ["scripts/with-gpui-packages", "scripts/nextest", "--target-dir", "target/test-app", "--lib", "--bins", "--tests", "--locked", "--no-fail-fast", "--status-level", "fail"]
 
 [[check]]
 name = "clippy-app"

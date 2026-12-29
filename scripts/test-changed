@@ -33,5 +33,5 @@ fi
 
 echo "test-changed: testing ${changed//$'\n'/ }" >&2
 exec scripts/nextest \
-  --target-dir target/test --all-targets --locked --no-fail-fast \
+  --target-dir target/test --lib --bins --tests --locked --no-fail-fast \
   --status-level fail "${args[@]}" "$@"

@@ -20,9 +20,9 @@ Selected packages are built together with chasm-check-features, so that every
 selection builds their dependencies with the same features and reuses what the
 others built; see that crate's Cargo.toml.
 
-The build step also builds, into the same target directory, the workspace
-binaries that the selected packages' tests spawn: the fixtures of
-.config/nextest.toml's setup scripts. Each is copied to a path
+The build step builds the selected tests first, then builds into the same
+target directory only the workspace binaries that the matching tests spawn:
+the fixtures of .config/nextest.toml's setup scripts. Each is copied to a path
 named by its content, which the run gets in the fixture's variable, so the
 tests never start a binary left over from an older build.
 
@@ -75,6 +75,52 @@ BUILD_OPTIONS = {
     "-F", "--features", "--target", "--target-dir", "--build-jobs",
     "--cargo-profile", "--manifest-path", "--config", "-Z",
 }
+# Options accepted by `nextest list` in addition to BUILD_OPTIONS.
+LIST_OPTIONS = {
+    "-E", "--filter-expr", "--run-ignored", "--partition", "--platform-filter",
+    "--config-file", "--tool-config-file", "--color",
+}
+# Options accepted by `nextest run` that `nextest list` rejects (plus
+# `--message-format`/`-T`, which the list call sets itself).
+RUN_ONLY_FLAGS = {
+    "--no-run", "--fail-fast", "--no-fail-fast",
+    "--no-capture", "--nocapture", "--hide-progress-bar",
+}
+RUN_ONLY_OPTIONS = {
+    "-P", "--profile", "-j", "--test-threads", "--jobs",
+    "--retries", "--failure-output", "--success-output",
+    "--status-level", "--final-status-level", "--max-fail",
+    "--no-tests", "--show-progress", "-T", "--message-format",
+}
+TARGET_OPTIONS = {
+    "--bins", "--bin", "--examples", "--example",
+    "--tests", "--test", "--benches", "--bench", "--all-targets",
+}
+
+
+def list_args(args: list[str]) -> list[str]:
+    """`args` with `nextest run`-only options removed, for `nextest list`."""
+    kept = []
+    it = iter(args)
+    for arg in it:
+        if arg == "--":
+            kept.append(arg)
+            kept.extend(it)
+            break
+        name, eq, _ = arg.partition("=")
+        if arg in BUILD_OPTIONS or arg in LIST_OPTIONS:
+            kept += [arg, next(it, "")]
+        elif arg in RUN_ONLY_FLAGS:
+            continue
+        elif arg in RUN_ONLY_OPTIONS:
+            next(it, None)
+        elif eq and name in RUN_ONLY_OPTIONS:
+            continue
+        elif arg[:2] in {"-P", "-j", "-T"} and len(arg) > 2:
+            continue
+        else:
+            kept.append(arg)
+    return kept
 
 
 def build_args(args: list[str]) -> list[str]:
@@ -130,45 +176,163 @@ def with_shared_features(args: list[str]) -> list[str]:
     return ["-p", FEATURES_PACKAGE, *args]
 
 
-def fixtures(args: list[str]) -> dict[str, tuple[str, str]]:
-    """The fixtures the selected packages' tests use, as variable: (package,
-    binary). Every fixture when no package is selected."""
+def fixture_config() -> tuple[dict[str, tuple[str, str, str]], list[tuple[str, list[str]]]]:
+    """The fixture setup scripts and rules from .config/nextest.toml."""
     config = tomllib.loads((ROOT / ".config/nextest.toml").read_text())
     scripts = {}
     for name, script in config.get("script", {}).items():
         command = shlex.split(script.get("command", ""))
         if command[:1] == [FIXTURE_SCRIPT] and len(command) == 4:
-            scripts[name] = command[1:]
-    packages = set(option_values(args, {"-p", "--package"}))
-    if not packages or "--workspace" in args or "--all" in args:
-        wanted = set(scripts)
-    else:
-        wanted = set()
-        rules = config.get("profile", {}).get("default", {}).get("scripts", [])
-        for rule in rules:
-            if packages & set(re.findall(r"package\(([^)]+)\)", rule.get("filter", ""))):
-                setup = rule.get("setup", [])
-                wanted.update([setup] if isinstance(setup, str) else setup)
-    return {
-        var: (package, binary)
-        for name, (package, binary, var) in scripts.items()
-        if name in wanted
-    }
+            scripts[name] = (command[1], command[2], command[3])
+    rules = []
+    for rule in config.get("profile", {}).get("default", {}).get("scripts", []):
+        setup = rule.get("setup", [])
+        names = [setup] if isinstance(setup, str) else list(setup)
+        rules.append((rule.get("filter", ""), names))
+    return scripts, rules
 
 
-def build_fixtures(args: list[str]) -> int:
-    """Builds the fixtures `args` needs into its target directory and sets
-    their variables to content-named copies, unless the caller set them."""
-    wanted = {
-        var: fixture
-        for var, fixture in fixtures(args).items()
-        if not os.environ.get(var)
-    }
-    if not wanted:
-        return 0
+class _UnsupportedFilter(Exception):
+    pass
+
+
+def rule_matches(expr: str, suite: tuple[str, str, str]) -> bool:
+    """Whether a nextest setup-script filter expression matches `suite`, as
+    (package, binary, kind). Falls back conservatively on syntax it doesn't
+    evaluate so a fixture is never skipped by mistake."""
+    package, binary, kind = suite
+    tokens = re.findall(r"[()|&+]|[a-zA-Z_][a-zA-Z0-9_]*\([^()]*\)|\S+", expr)
+    pos = 0
+
+    def parse_or() -> bool:
+        nonlocal pos
+        value = parse_and()
+        while pos < len(tokens) and tokens[pos] in {"|", "+"}:
+            pos += 1
+            right = parse_and()
+            value = value or right
+        return value
+
+    def parse_and() -> bool:
+        nonlocal pos
+        value = parse_atom()
+        while pos < len(tokens) and tokens[pos] == "&":
+            pos += 1
+            right = parse_atom()
+            value = value and right
+        return value
+
+    def parse_atom() -> bool:
+        nonlocal pos
+        if pos >= len(tokens):
+            raise _UnsupportedFilter()
+        tok = tokens[pos]
+        pos += 1
+        if tok == "(":
+            value = parse_or()
+            if pos >= len(tokens) or tokens[pos] != ")":
+                raise _UnsupportedFilter()
+            pos += 1
+            return value
+        match = re.fullmatch(r"([a-zA-Z_][a-zA-Z0-9_]*)\(([^()]*)\)", tok)
+        if not match:
+            raise _UnsupportedFilter()
+        pred, arg = match.group(1), match.group(2).strip()
+        if pred == "package":
+            return package == arg
+        if pred == "binary":
+            return binary == arg
+        if pred == "kind":
+            return kind == arg
+        if pred == "all" and not arg:
+            return True
+        if pred == "none" and not arg:
+            return False
+        raise _UnsupportedFilter()
+
+    try:
+        result = parse_or()
+        if pos != len(tokens):
+            raise _UnsupportedFilter()
+        return result
+    except _UnsupportedFilter:
+        mentioned = set(re.findall(r"package\(([^)]+)\)", expr))
+        return not mentioned or package in mentioned
+
+
+def lib_only(args: list[str]) -> bool:
+    """Whether `args` selects only library unit tests (`--lib` and no other
+    target selector)."""
+    if "--lib" not in args:
+        return False
+    return not any(arg.split("=", 1)[0] in TARGET_OPTIONS for arg in args)
+
+
+def possible_fixtures(args: list[str]) -> dict[str, tuple[str, str]]:
+    """The unset fixtures that `args` could possibly need, before listing tests."""
     if "--release" in args or "-r" in args:
         # Tests then build with a release profile; the setup scripts build
         # the fixtures in their own target directory.
+        return {}
+    scripts, rules = fixture_config()
+    packages = set(option_values(args, {"-p", "--package"}))
+    all_packages = not packages or "--workspace" in args or "--all" in args
+    only_lib = lib_only(args)
+    wanted = set()
+    for expr, setup in rules:
+        mentioned = set(re.findall(r"package\(([^)]+)\)", expr))
+        if not all_packages and mentioned and not (packages & mentioned):
+            continue
+        if only_lib:
+            check_pkgs = (mentioned if all_packages else (packages & mentioned)) or packages or {""}
+            if not any(rule_matches(expr, (pkg, pkg.replace("-", "_"), "lib")) for pkg in check_pkgs):
+                continue
+        wanted.update(setup)
+    return {
+        var: (package, binary)
+        for name, (package, binary, var) in scripts.items()
+        if name in wanted and not os.environ.get(var)
+    }
+
+
+def matched_suites(listing: str) -> list[tuple[str, str, str]]:
+    """The (package, binary, kind) of every suite with at least one matched
+    test in `cargo nextest list --message-format json` output."""
+    data = json.loads(listing)
+    suites = []
+    for suite in data.get("rust-suites", {}).values():
+        if suite.get("status") != "listed":
+            continue
+        if any(
+            tc.get("filter-match", {}).get("status") == "matches"
+            for tc in suite.get("testcases", {}).values()
+        ):
+            suites.append((suite["package-name"], suite["binary-name"], suite["kind"]))
+    return suites
+
+
+def fixtures_for_suites(suites: list[tuple[str, str, str]]) -> dict[str, tuple[str, str]]:
+    """The unset fixtures whose setup-script rule matches at least one suite."""
+    if not suites:
+        return {}
+    scripts, rules = fixture_config()
+    wanted = set()
+    for expr, setup in rules:
+        if any(rule_matches(expr, suite) for suite in suites):
+            wanted.update(setup)
+    return {
+        var: (package, binary)
+        for name, (package, binary, var) in scripts.items()
+        if name in wanted and not os.environ.get(var)
+    }
+
+
+def build_fixtures(args: list[str], wanted: dict[str, tuple[str, str]]) -> int:
+    """Builds `wanted` fixtures into `args`'s target directory and sets their
+    variables to content-named copies."""
+    if not wanted:
+        return 0
+    if "--release" in args or "-r" in args:
         return 0
     default_target = os.environ["CARGO_TARGET_DIR"]
     target_dir = Path((option_values(args, {"--target-dir"}) or [default_target])[-1])
@@ -328,15 +492,27 @@ def main() -> int:
     before_dashdash = args[: args.index("--")] if "--" in args else args
     if {"-h", "--help", "--no-run"} & set(before_dashdash):
         os.execvp("cargo", ["cargo", "nextest", "run", *args])
-    status = build_fixtures(before_dashdash)
-    if status != 0:
-        return status
-    if slots <= 0:
-        return run_tests(args)
-
-    status = run(["cargo", "nextest", "run", "--no-run", *build_args(args)])
-    if status != 0:
-        return status
+    if possible_fixtures(before_dashdash):
+        # Build the test binaries first (overlapping their lib builds) and
+        # learn which ones have matching tests, then build only the fixtures
+        # those tests need.
+        status, listing = run(
+            ["cargo", "nextest", "list", "--message-format", "json", *list_args(args)],
+            capture=True,
+        )
+        if status != 0:
+            return status
+        status = build_fixtures(before_dashdash, fixtures_for_suites(matched_suites(listing)))
+        if status != 0:
+            return status
+        if slots <= 0:
+            return run_tests(args)
+    else:
+        if slots <= 0:
+            return run_tests(args)
+        status = run(["cargo", "nextest", "run", "--no-run", *build_args(args)])
+        if status != 0:
+            return status
     held = take_slot(slots)
     try:
         return run_tests([*share_cores(args, slots), *args])

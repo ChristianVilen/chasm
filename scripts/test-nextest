@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
-"""Tests that runs of scripts/nextest leave no temporary directories, with a
-stand-in for cargo, and that tests don't find this machine's agents."""
+"""Tests scripts/nextest: temporary directories, agent hiding, and deferred
+fixture selection, with a stand-in for cargo."""
 
+import json
 import os
 import signal
 import subprocess
@@ -33,8 +34,142 @@ nextest.TMP_ROOT = Path(sys.argv[2])
 sys.exit(nextest.run_tests(sys.argv[3:]))
 """
 
+# Fake cargo for testing main()'s ordering and fixture filtering.
+MAIN_CARGO = """#!/usr/bin/env python3
+import json, os, sys
+from pathlib import Path
+
+log = Path(os.environ["CALL_LOG"])
+args = sys.argv[1:]
+with log.open("a") as f:
+    f.write(json.dumps({
+        "args": args,
+        "vars": {k: v for k, v in os.environ.items() if k.startswith("CHASM_FAKE_") or (k.startswith("CHASM_TEST_") and k.endswith("_BIN"))},
+    }) + "\\n")
+
+if args[:2] == ["nextest", "list"]:
+    print(Path(os.environ["LIST_JSON"]).read_text())
+elif args[:1] == ["build"]:
+    bins = [args[i + 1] for i, a in enumerate(args) if a == "--bin"]
+    fake_dir = Path(os.environ["FAKE_BIN_DIR"])
+    for b in bins:
+        exe = fake_dir / b
+        exe.write_text(f"#!/bin/sh\\necho {b}\\n")
+        exe.chmod(0o755)
+        print(json.dumps({"reason": "compiler-artifact", "target": {"name": b}, "executable": str(exe)}))
+"""
+
+
+def test_fixture_selection() -> None:
+    # Filter expression evaluation and conservative fallback.
+    assert nextest.rule_matches("package(chasm-daemon) & kind(test)", ("chasm-daemon", "daemon", "test"))
+    assert not nextest.rule_matches("package(chasm-daemon) & kind(test)", ("chasm-daemon", "chasm_daemon", "lib"))
+    assert nextest.rule_matches(
+        "package(chasm) & (binary(ctl) | binary(crashes) | binary(worktree))",
+        ("chasm", "worktree", "test"),
+    )
+    assert not nextest.rule_matches(
+        "package(chasm) & (binary(ctl) | binary(crashes) | binary(worktree))",
+        ("chasm", "config", "test"),
+    )
+    # Unknown predicate falls back conservatively to package match.
+    assert nextest.rule_matches("package(chasm) & test(foo)", ("chasm", "anything", "test"))
+    assert not nextest.rule_matches("package(chasm) & test(foo)", ("other", "anything", "test"))
+
+    # list_args strips run-only flags and options while preserving filters and `--`.
+    assert nextest.list_args([
+        "--target-dir", "target/test", "--no-fail-fast", "--status-level", "fail",
+        "-j", "4", "-P", "gate", "--retries=2", "--no-capture",
+        "-p", "chasm-daemon", "-E", "test(repos::tests)", "--", "--ignored",
+    ]) == [
+        "--target-dir", "target/test", "-p", "chasm-daemon",
+        "-E", "test(repos::tests)", "--", "--ignored",
+    ]
+
+    # possible_fixtures skips `--lib`-only runs and crates without fixture rules.
+    assert not nextest.possible_fixtures(["-p", "chasm-daemon", "--lib"])
+    assert not nextest.possible_fixtures(["-p", "chasm-core"])
+    assert not nextest.possible_fixtures(["-p", "chasm-app"])
+    assert nextest.possible_fixtures(["-p", "chasm-daemon"])
+    assert nextest.possible_fixtures(["-p", "chasm-daemon", "--lib", "--test", "daemon"])
+
+    # End-to-end main() ordering and filtering with fake cargo.
+    with tempfile.TemporaryDirectory() as work:
+        root = Path(work)
+        tools, fake_bins, target = root / "bin", root / "fake_bins", root / "target"
+        tools.mkdir()
+        fake_bins.mkdir()
+        (tools / "cargo").write_text(MAIN_CARGO)
+        (tools / "cargo").chmod(0o755)
+        call_log = root / "calls.jsonl"
+        list_json = root / "list.json"
+
+        def invoke(cli_args: list[str], suites: dict) -> list[dict]:
+            call_log.unlink(missing_ok=True)
+            list_json.write_text(json.dumps({"rust-suites": suites}))
+            env = {k: v for k, v in os.environ.items() if not k.startswith(("CHASM_FAKE_", "CHASM_TEST_"))}
+            env.update({
+                "PATH": f"{tools}:{os.environ['PATH']}",
+                "CALL_LOG": str(call_log),
+                "LIST_JSON": str(list_json),
+                "FAKE_BIN_DIR": str(fake_bins),
+                "CARGO_TARGET_DIR": str(target),
+                "CHASM_TEST_SLOT_DIR": str(root / "slots"),
+                "CHASM_TEST_SLOTS": "1",
+            })
+            res = subprocess.run(
+                [sys.executable, "-B", str(Path(__file__).resolve().parent / "nextest.py"), *cli_args],
+                env=env,
+                capture_output=True,
+                text=True,
+            )
+            assert res.returncode == 0, res.stderr
+            return [json.loads(line) for line in call_log.read_text().splitlines()]
+
+        # 1. Unit test only (without --lib): lists first, builds 0 fixtures.
+        calls = invoke(
+            ["-p", "chasm-daemon", "-E", "test(repos::tests)"],
+            {
+                "chasm-daemon": {
+                    "package-name": "chasm-daemon", "binary-name": "chasm_daemon", "kind": "lib",
+                    "status": "listed",
+                    "testcases": {"repos::tests::a": {"filter-match": {"status": "matches"}}},
+                },
+                "chasm-daemon::daemon": {
+                    "package-name": "chasm-daemon", "binary-name": "daemon", "kind": "test",
+                    "status": "listed",
+                    "testcases": {"survival::b": {"filter-match": {"status": "mismatch"}}},
+                },
+            },
+        )
+        assert [c["args"][:2] for c in calls] == [["nextest", "list"], ["nextest", "run"]]
+        assert not calls[1]["vars"]
+
+        # 2. Integration test: lists first, then builds only matching fixtures and exports env vars.
+        calls = invoke(
+            ["-p", "chasm", "--test", "config"],
+            {
+                "chasm::config": {
+                    "package-name": "chasm", "binary-name": "config", "kind": "test",
+                    "status": "listed",
+                    "testcases": {"reads": {"filter-match": {"status": "matches"}}},
+                },
+            },
+        )
+        assert [c["args"][:2] for c in calls] == [["nextest", "list"], ["build", "--message-format=json-render-diagnostics"], ["nextest", "run"]]
+        build_bins = [calls[1]["args"][i + 1] for i, a in enumerate(calls[1]["args"]) if a == "--bin"]
+        assert build_bins == ["chasm"], build_bins
+        assert set(calls[2]["vars"]) == {"CHASM_TEST_CHASM_BIN"}
+        assert Path(calls[2]["vars"]["CHASM_TEST_CHASM_BIN"]).is_file()
+
+        # 3. --lib skips both nextest list and fixture builds.
+        calls = invoke(["-p", "chasm-daemon", "--lib", "-E", "test(repos::tests)"], {})
+        assert [c["args"][:3] for c in calls] == [["nextest", "run", "--no-run"], ["nextest", "run", "-p"]]
+        assert not calls[1]["vars"]
+
 
 def main() -> None:
+    test_fixture_selection()
     with tempfile.TemporaryDirectory() as work:
         root, tools, out = Path(work, "tmp"), Path(work, "bin"), Path(work, "out")
         root.mkdir()

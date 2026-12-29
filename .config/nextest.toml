@@ -48,7 +48,7 @@ filter = "package(chasm-shim) & binary(pty)"
 setup = "chasm-shim"
 
 [[profile.default.scripts]]
-filter = "package(chasm-device-shim) & binary(shim)"
+filter = "package(chasm-device-shim) & kind(test)"
 setup = "chasm-device-shim"
 
 [[profile.default.scripts]]
@@ -64,15 +64,15 @@ filter = "package(chasm-fake) & binary(codex)"
 setup = "fake-codex"
 
 [[profile.default.scripts]]
+filter = "package(chasm-claude) & binary(golden)"
+setup = "fake-claude"
+
+[[profile.default.scripts]]
 filter = "package(chasm-client) & binary(terminal)"
 setup = "chasm-shim"
 
 [[profile.default.scripts]]
-filter = "package(chasm) & binary(ctl)"
-setup = ["chasmd", "chasm-shim", "chasm"]
-
-[[profile.default.scripts]]
-filter = "package(chasm) & binary(crashes)"
+filter = "package(chasm) & (binary(ctl) | binary(crashes) | binary(worktree))"
 setup = ["chasmd", "chasm-shim", "chasm"]
 
 [[profile.default.scripts]]
@@ -80,11 +80,15 @@ filter = "package(chasm) & binary(agent)"
 setup = ["chasmd", "chasm-shim", "fake-claude", "fake-agy", "fake-pi", "fake-codex", "chasm"]
 
 [[profile.default.scripts]]
-filter = "package(chasm) & binary(complete)"
+filter = "package(chasm) & (binary(add) | binary(bridge) | binary(closed_stdout) | binary(complete) | binary(doctor) | binary(linux_install) | binary(pane) | binary(terminal))"
 setup = ["chasmd", "chasm-shim", "fake-claude", "chasm"]
 
 [[profile.default.scripts]]
-filter = "package(chasm) & binary(config)"
+filter = "package(chasm) & binary(launch_agent)"
+setup = "chasmd"
+
+[[profile.default.scripts]]
+filter = "package(chasm) & (binary(config) | binary(statusbar))"
 setup = "chasm"
 
 # A test that hangs fails by name after three minutes. Until its run ends, it
