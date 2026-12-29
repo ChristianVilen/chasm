@@ -1,6 +1,6 @@
 //! The comments on a worktree's changes that aren't sent, kept while the
-//! app is closed or starts itself again, and should it crash
-//! ([`crate::kept`]).
+//! app is closed or starts itself again, and should it crash, by the app,
+//! which installs [`CommentStore`].
 
 use chasm_protocol::WorktreeRef;
 use gpui::{App, Context};
@@ -8,6 +8,16 @@ use serde::{Deserialize, Serialize};
 
 use super::comments::{self, Comment};
 use super::{ChangesView, Drafting, SendTo, Sending};
+use crate::hosts::HostId;
+
+/// Where the unsent comments of a changes panel are kept on disk.
+#[derive(Clone, Copy)]
+pub struct CommentStore {
+    /// Has the file hold the panel's comments before returning.
+    pub keep_now: fn(&HostId, Option<KeptComments>, &mut App),
+}
+
+impl gpui::Global for CommentStore {}
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
@@ -72,15 +82,18 @@ impl ChangesView {
     /// Has all of it on disk before a send leaves: whenever the app ends, the
     /// next process has it and goes on with it.
     pub(super) fn keep_now(&self, cx: &mut App) {
+        let Some(store) = cx.try_global::<CommentStore>().copied() else {
+            return;
+        };
         let (host, kept) = (
             self.hub.read(cx).host().clone(),
             self.kept_comments(true, cx),
         );
-        crate::kept::keep_comments_now(&host, kept, cx);
+        (store.keep_now)(&host, kept, cx);
     }
 
     #[cfg(test)]
-    pub(crate) fn drop_comments_for_test(&mut self) {
+    pub fn drop_comments_for_test(&mut self) {
         self.comments.clear();
     }
 

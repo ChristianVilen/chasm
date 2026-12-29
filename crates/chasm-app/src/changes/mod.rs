@@ -42,6 +42,8 @@ mod drafts;
 mod file_list;
 mod file_mode;
 pub mod find;
+#[cfg(test)]
+pub mod fixtures;
 mod items;
 mod kept;
 mod picture;
@@ -65,7 +67,7 @@ mod whole;
 
 pub use self::acting::{GitUndo, Standing, rebased};
 pub use self::cited::ReviewPrompt;
-pub use self::kept::KeptComments;
+pub use self::kept::{CommentStore, KeptComments};
 pub use self::prefs::ChangesPrefs;
 use self::recipient::Goes;
 pub use self::recipient::{Chat, Offered, SendTo};
@@ -2542,7 +2544,7 @@ fn control(
         .when(enabled, |d| d.cursor_pointer().tinted())
         .tooltip_beside(move |_, cx| crate::tooltip::text(tip.clone(), cx))
         .child(crate::icons::icon(glyph, style::icon::I14).text_color(color))
-        .children(crate::dev_control::maybe_target(|| id))
+        .children(crate::control::maybe_target(|| id))
 }
 
 /// The least of the diff that shows what is gone to, in design pixels: a few

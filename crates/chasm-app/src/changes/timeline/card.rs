@@ -269,7 +269,7 @@ impl ChangesView {
             return div().into_any_element();
         };
         let wide = self.wide();
-        let now = crate::sidebar::now_ms();
+        let now = crate::times::now_ms();
         let heading = |text: String| {
             div()
                 .id("changes-about-title")
@@ -449,7 +449,7 @@ impl ChangesView {
             .tooltip_beside(|_, cx| crate::tooltip::keyed("Copy the commit's hash", Some("Y"), cx))
             .on_mouse_down(MouseButton::Left, cx.listener(Self::refer_press))
             .child(short_oid(&oid).to_owned())
-            .children(crate::dev_control::maybe_target(|| "changes-commit-hash"))
+            .children(crate::control::maybe_target(|| "changes-commit-hash"))
             .on_click(cx.listener(move |_, event: &gpui::ClickEvent, _, cx| {
                 if !event.modifiers().secondary(cx) {
                     cx.emit(ChangesEvent::Copy(oid.clone()))
@@ -499,7 +499,7 @@ impl ChangesView {
                         .child(title),
                 )
                 .child(icon(Icon::ChevronRight, style::icon::I10).text_color(style::muted()))
-                .children(crate::dev_control::maybe_target(|| "changes-commit-turn"))
+                .children(crate::control::maybe_target(|| "changes-commit-turn"))
                 .on_click(cx.listener(move |this, _, _, cx| {
                     this.set_scope(scope.clone(), cx);
                     this.timeline.reveal = true;
@@ -551,7 +551,7 @@ impl ChangesView {
                     .child(name),
             )
             .child(icon(Icon::ChevronRight, style::icon::I12).text_color(style::muted()))
-            .children(crate::dev_control::maybe_target(|| "changes-next"))
+            .children(crate::control::maybe_target(|| "changes-next"))
             .on_click(cx.listener(|this, _, _, cx| this.step_commit(false, false, cx)))
             .into_any_element()
     }
@@ -567,5 +567,5 @@ fn link(id: &'static str, text: &'static str) -> Stateful<Div> {
         .cursor_pointer()
         .hover(|d| d.underline())
         .child(text)
-        .children(crate::dev_control::maybe_target(|| id))
+        .children(crate::control::maybe_target(|| id))
 }

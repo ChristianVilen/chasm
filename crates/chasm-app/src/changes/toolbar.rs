@@ -48,7 +48,7 @@ impl ChangesView {
                 .map(|d| toggled(d, by_turn))
                 .tooltip_beside(move |_, cx| crate::tooltip::keyed(tip, Some("T"), cx))
                 .child("By turn")
-                .children(crate::dev_control::maybe_target(|| "changes-by-turn"))
+                .children(crate::control::maybe_target(|| "changes-by-turn"))
                 .on_click(cx.listener(|this, _, _, cx| this.toggle_by_turn(cx)))
         });
         let departure_toggle = (changes && self.departure.scope().is_some()).then(|| {
@@ -133,7 +133,7 @@ impl ChangesView {
                 .ty(style::ty::LABEL)
                 .font_weight(gpui::FontWeight::MEDIUM)
                 .text_color(color)
-                .children(crate::dev_control::maybe_target(|| "changes-machine"))
+                .children(crate::control::maybe_target(|| "changes-machine"))
                 .child(
                     icon(Icon::Server, style::icon::I12)
                         .flex_none()
@@ -145,8 +145,8 @@ impl ChangesView {
 
     /// Under dev control, targets that name what the diff shows and how
     /// many files it lists, once those are read.
-    fn shown_targets(&self) -> Vec<crate::dev_control::Target> {
-        crate::dev_control::when_enabled(|| {
+    fn shown_targets(&self) -> Vec<crate::control::Target> {
+        crate::control::when_enabled(|| {
             let (Some(shown), None, Listing::Ready(changes)) =
                 (self.drawn(), &self.next, &self.listing)
             else {
@@ -159,7 +159,7 @@ impl ChangesView {
                 format!("changes-files-{files}"),
             ]
             .into_iter()
-            .filter_map(|id| crate::dev_control::maybe_target(|| id))
+            .filter_map(|id| crate::control::maybe_target(|| id))
             .collect()
         })
         .unwrap_or_default()
@@ -325,7 +325,7 @@ impl ChangesView {
             .when(self.wide() || !self.narrow(), |d| {
                 d.child(counts((added, deleted), style::ty::LABEL))
             })
-            .children(crate::dev_control::maybe_target(|| "changes-summary"));
+            .children(crate::control::maybe_target(|| "changes-summary"));
         Some(summary.into_any_element())
     }
 
@@ -350,7 +350,7 @@ impl ChangesView {
                 } else {
                     style::muted()
                 }))
-                .children(crate::dev_control::maybe_target(|| id))
+                .children(crate::control::maybe_target(|| id))
         };
         let segmented = switch()
             // As far from the next icon as the icons are from each other.

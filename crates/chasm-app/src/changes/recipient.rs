@@ -148,7 +148,7 @@ impl ChangesView {
     }
 
     #[cfg(test)]
-    pub(crate) fn pick_for_test(
+    pub fn pick_for_test(
         &mut self,
         worktree: WorktreeRef,
         session: SessionId,
@@ -297,7 +297,7 @@ impl ChangesView {
                         .flex_none()
                         .text_color(style::muted()),
                 )
-                .children(crate::dev_control::maybe_target(|| "changes-send-to"))
+                .children(crate::control::maybe_target(|| "changes-send-to"))
                 .tooltip_beside(|_, cx| {
                     crate::tooltip::keyed("Choose which chat gets them", Some("S"), cx)
                 })
@@ -378,7 +378,7 @@ fn chat_mark(harness: Harness, n: usize) -> impl Fn(bool) -> gpui::AnyElement {
             .relative()
             .flex_none()
             .child(mark(enabled))
-            .children(crate::dev_control::maybe_target(|| {
+            .children(crate::control::maybe_target(|| {
                 format!("changes-send-chat-{n}")
             }))
             .into_any_element()

@@ -1090,7 +1090,7 @@ impl ChangesView {
             MenuPick::GoToLine => self.open_find(Some(":"), window, cx),
             MenuPick::Wrap => self.set_wrap(!self.wrap_on, cx),
             MenuPick::OpenExternally => crate::chat::open_externally(&absolute, cx),
-            MenuPick::Reveal => crate::shell::reveal(&absolute, cx),
+            MenuPick::Reveal => crate::desktop::reveal(&absolute, cx),
             MenuPick::Find => self.open_find(None, window, cx),
             MenuPick::Edit => cx.emit(ChangesEvent::Edit),
         }

@@ -81,7 +81,7 @@ impl ChangesView {
                 true => line.bg(style::stripe()),
                 false => line.group_hover(group, |s| s.bg(style::stripe())),
             }))
-            .children(crate::dev_control::maybe_target(|| "changes-history-line"))
+            .children(crate::control::maybe_target(|| "changes-history-line"))
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(|this, event: &MouseDownEvent, _, cx| {

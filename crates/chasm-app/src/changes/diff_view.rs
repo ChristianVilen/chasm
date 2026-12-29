@@ -276,9 +276,7 @@ impl ChangesView {
                         .hover(|d| d.underline())
                         .on_click(cx.listener(|this, _, _, cx| this.set_tests(false, cx)))
                         .child("Show them")
-                        .children(crate::dev_control::maybe_target(
-                            || "changes-show-tests-only",
-                        )),
+                        .children(crate::control::maybe_target(|| "changes-show-tests-only")),
                 )
                 .into_any_element();
         }
@@ -729,11 +727,11 @@ impl ChangesView {
         let path = path.to_owned();
         // A viewed file's lines take no comments.
         let commentable = line.is_some() && file.is_some();
-        let target = crate::dev_control::when_enabled(|| {
+        let target = crate::control::when_enabled(|| {
             let old = column == Some(Side::Old) || sign == diff::Sign::Removed;
             let side = if old { "old:" } else { "" };
             let name = format!("diff-line-{}:{side}{number}", basename(&path));
-            crate::dev_control::maybe_target(|| name)
+            crate::control::maybe_target(|| name)
         })
         .flatten();
         let gutter = div()

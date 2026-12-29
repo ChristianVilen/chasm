@@ -159,7 +159,7 @@ pub(in crate::changes) fn bar_button(
         .justify_center()
         .rounded(style::radius::R6)
         .child(icon(glyph, size).text_color(style::muted()))
-        .children(crate::dev_control::maybe_target(|| id))
+        .children(crate::control::maybe_target(|| id))
 }
 
 impl ChangesView {
@@ -407,7 +407,7 @@ impl ChangesView {
                 .ty(style::ty::CAPTION)
                 .text_color(style::faint())
         };
-        let target = |id: String| crate::dev_control::maybe_target(|| id);
+        let target = |id: String| crate::control::maybe_target(|| id);
         let own = shown.own().len();
         // Whether the rail goes on over the row and under it.
         let begins = shown.rebase().is_some() && at == usize::from(rows[0] == Row::All);
@@ -524,7 +524,7 @@ impl ChangesView {
                             .font_weight(gpui::FontWeight::MEDIUM),
                     )
                     .child(small(
-                        crate::sidebar::ago(made.at_ms, crate::sidebar::now_ms()),
+                        crate::times::ago(made.at_ms, crate::times::now_ms()),
                         cx,
                     ))
                     .children(self.key_ring(row))
@@ -586,7 +586,7 @@ impl ChangesView {
                     }
                     _ => small(
                         commit.map_or(String::new(), |c| {
-                            crate::sidebar::ago(c.authored_ms, crate::sidebar::now_ms())
+                            crate::times::ago(c.authored_ms, crate::times::now_ms())
                         }),
                         cx,
                     ),
@@ -660,7 +660,7 @@ impl ChangesView {
                             .when(!is, |d| d.text_color(style::text2())),
                     )
                     .child(small(
-                        crate::sidebar::ago(commit.authored_ms, crate::sidebar::now_ms()),
+                        crate::times::ago(commit.authored_ms, crate::times::now_ms()),
                         cx,
                     ))
                     .children(self.key_ring(row))
@@ -752,9 +752,7 @@ impl ChangesView {
                         crate::tooltip::keyed("Hide the commits", Some("H"), cx)
                     })
                     .child(icon(Icon::ChevronDown, style::icon::I11).text_color(style::faint()))
-                    .children(crate::dev_control::maybe_target(
-                        || "changes-history-toggle",
-                    )),
+                    .children(crate::control::maybe_target(|| "changes-history-toggle")),
             )
             .child(named(
                 match detached(shown.history) {
@@ -765,7 +763,7 @@ impl ChangesView {
             ))
             .children((shown.history.everything.as_ref()).map(|s| stat(s).ml(style::space::S8)))
             .children(self.key_ring(Row::All))
-            .children(crate::dev_control::maybe_target(|| "history-all"))
+            .children(crate::control::maybe_target(|| "history-all"))
             .into_any_element()
     }
 
@@ -809,7 +807,7 @@ impl ChangesView {
                     .top(style::r((BASE - 13.) / 2.))
                     .text_color(if off { style::wait() } else { style::muted() }),
             )
-            .children(crate::dev_control::maybe_target(|| "history-base"));
+            .children(crate::control::maybe_target(|| "history-base"));
         if off {
             let what = match own {
                 0 => "On no branch".to_owned(),
@@ -842,7 +840,7 @@ impl ChangesView {
             true => format!("Hide the commits on {name}"),
             false => format!("Show the latest on {name}"),
         };
-        row.children(crate::dev_control::maybe_target(|| {
+        row.children(crate::control::maybe_target(|| {
             format!("changes-base-has-{new}")
         }))
         .cursor_pointer()
@@ -948,9 +946,7 @@ impl ChangesView {
             .child(icon(Icon::ChevronRight, style::icon::I11).text_color(style::faint()))
             .child(subject(title))
             .children(of.map(|of| div().flex_none().text_color(style::faint()).child(of)))
-            .children(crate::dev_control::maybe_target(
-                || "changes-history-toggle",
-            ))
+            .children(crate::control::maybe_target(|| "changes-history-toggle"))
     }
 
     /// The row that stands for the closed list: what the diff shows, what
@@ -975,7 +971,7 @@ impl ChangesView {
                 .cursor_pointer()
                 .tinted_to(style::text())
                 .child(text)
-                .children(crate::dev_control::maybe_target(|| id))
+                .children(crate::control::maybe_target(|| id))
         };
         let work = (shown.as_ref())
             .filter(|s| s.chosen() == Chosen::All && !s.own().is_empty())

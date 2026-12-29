@@ -410,7 +410,7 @@ fn actions(path: &Path, reveal: bool) -> gpui::Div {
         .when(reveal, |d| {
             d.child(
                 action("changes-view-reveal-note", crate::open_in::REVEAL)
-                    .on_click(move |_, _, cx| crate::shell::reveal(&revealed, cx)),
+                    .on_click(move |_, _, cx| crate::desktop::reveal(&revealed, cx)),
             )
         })
 }
@@ -1022,7 +1022,7 @@ impl ChangesView {
                             this.view_compared(&path, label, window, cx)
                         }))
                         .child(stage_element(bitmap, Zoom::default(), None))
-                        .children(crate::dev_control::maybe_target(|| target))
+                        .children(crate::control::maybe_target(|| target))
                         .into_any_element()
                 }
                 _ => div()

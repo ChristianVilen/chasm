@@ -188,7 +188,7 @@ impl ChangesView {
                     .text_color(style::faint())
                     .group_hover(own, |s| s.text_color(style::text())),
             )
-            .children(crate::dev_control::maybe_target(|| id.clone()));
+            .children(crate::control::maybe_target(|| id.clone()));
         Some(Hover::revealed(button, group).into_any_element())
     }
 }

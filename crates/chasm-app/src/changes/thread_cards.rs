@@ -10,7 +10,7 @@ use super::threads::{At, Thread, Why, was_sent};
 use super::*;
 use crate::icons::{Icon, icon};
 use crate::sheet::check_box;
-use crate::sidebar::now_ms;
+use crate::times::now_ms;
 
 /// The click on a box that sets a range, as this platform writes it.
 const RANGE_CLICK: &str = chasm_editor::by_platform!("⇧-click", "Shift-click");
@@ -28,7 +28,7 @@ pub(super) const INDENT: f32 = 32.;
 
 /// `5m ago`, or `now`.
 pub(super) fn ago(ms: i64, now: i64) -> String {
-    match crate::sidebar::ago(ms, now) {
+    match crate::times::ago(ms, now) {
         now if now == "now" => now,
         ago => format!("{ago} ago"),
     }
@@ -143,7 +143,7 @@ impl ChangesView {
             .flex_none()
             .debug_selector(|| id.to_string())
             .child(check_box(checked.into()))
-            .children(crate::dev_control::maybe_target(|| id.clone()))
+            .children(crate::control::maybe_target(|| id.clone()))
     }
 
     /// What `choose`s when clicked. Its tooltip, which says what a click
@@ -391,7 +391,7 @@ impl ChangesView {
             .keep_keys(card.child(head))
             .id(("changes-thread", key as usize))
             .debug_selector(|| format!("thread-head-{key}"))
-            .children(crate::dev_control::maybe_target(|| format!("thread-{key}")))
+            .children(crate::control::maybe_target(|| format!("thread-{key}")))
             .cursor_pointer()
             .hover(|d| d.bg(style::mix(style::panel2(), 0.7, style::hover())))
             .on_click(cx.listener(move |this, _, _, cx| this.toggle_thread(key, cx)));
@@ -420,7 +420,7 @@ impl ChangesView {
             .gap(style::space::S8)
             .h(style::r(HEAD))
             .px(style::space::S10)
-            .children(crate::dev_control::maybe_target(|| format!("thread-{key}")))
+            .children(crate::control::maybe_target(|| format!("thread-{key}")))
             .child(self.thread_choice("thread-check", thread, cx))
             .when(folds, |d| {
                 d.cursor_pointer()
@@ -444,7 +444,7 @@ impl ChangesView {
                     .tooltip_beside(|_, cx| crate::tooltip::text("Open on GitHub", cx))
                     .on_click(move |_, _, cx| {
                         cx.stop_propagation();
-                        crate::dev_control::open_url(&url, cx);
+                        crate::desktop::open_url(&url, cx);
                     })
                     .child(icon(Icon::ArrowUpRight, style::icon::I12).text_color(style::faint()))
             }))

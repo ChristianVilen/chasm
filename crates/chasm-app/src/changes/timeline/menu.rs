@@ -199,7 +199,7 @@ impl ChangesView {
                 div()
                     .absolute()
                     .inset_0()
-                    .children(crate::dev_control::maybe_target(|| "changes-refresh"))
+                    .children(crate::control::maybe_target(|| "changes-refresh"))
                     .into_any_element()
             }),
             keyed("Find in the diff", HeaderPick::Find, Cmd::Find).enabled(diff),

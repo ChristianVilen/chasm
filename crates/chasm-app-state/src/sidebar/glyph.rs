@@ -2,7 +2,7 @@
 
 use chasm_model::{InterruptReason, RunOutcome};
 use chasm_protocol::{AttentionReason, Checks, PrState, SessionStatus};
-use gpui::Rgba;
+use gpui::{Rgba, Styled as _};
 
 use super::model::{AgentRow, Setup};
 use crate::icons::Icon;
@@ -138,4 +138,19 @@ pub fn pr_state_color(state: PrState, checks: Option<Checks>) -> Rgba {
         PrState::Open => style::run(),
         PrState::Draft => style::draft(),
     }
+}
+
+/// The glyph and colour of a pull request's checks.
+pub fn check_look(state: Checks) -> (Icon, Rgba) {
+    match state {
+        Checks::Passing => (Icon::ChecksPassing, style::run()),
+        Checks::Failing => (Icon::ChecksFailing, style::fail()),
+        Checks::Pending => (Icon::ChecksPending, style::wait()),
+    }
+}
+
+/// The mark for how a pull request's checks stand.
+pub fn checks_mark(checks: Checks) -> gpui::Svg {
+    let (glyph, color) = check_look(checks);
+    crate::icons::icon(glyph, style::icon::I9).text_color(color)
 }

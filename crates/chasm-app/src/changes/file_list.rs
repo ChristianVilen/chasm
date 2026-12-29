@@ -197,9 +197,7 @@ impl ChangesView {
                                 .hover(|d| d.underline())
                                 .on_click(cx.listener(|this, _, _, cx| this.set_tests(false, cx)))
                                 .child("Show")
-                                .children(crate::dev_control::maybe_target(
-                                    || "changes-show-tests",
-                                )),
+                                .children(crate::control::maybe_target(|| "changes-show-tests")),
                         ),
                 )
             })
@@ -265,9 +263,7 @@ impl ChangesView {
                         )
                         .children(lines.map(|lines| counts(lines, style::ty::LABEL)))
                     })
-                    .children(crate::dev_control::maybe_target(|| {
-                        format!("tree-dir-{path}")
-                    }))
+                    .children(crate::control::maybe_target(|| format!("tree-dir-{path}")))
                     .on_click(cx.listener(move |this, _, _, cx| this.toggle_dir(&path, cx)))
                     .into_any_element()
             }
@@ -338,22 +334,20 @@ impl ChangesView {
                     .when(on && self.keys_in_files(), |d| {
                         d.child(timeline::key_ring())
                     })
-                    .children(crate::dev_control::maybe_target(|| {
+                    .children(crate::control::maybe_target(|| {
                         format!("diff-file-{index}")
                     }))
-                    .children(crate::dev_control::maybe_target(|| {
+                    .children(crate::control::maybe_target(|| {
                         format!("diff-name-{}", basename(&file.path))
                     }))
                     .children(
-                        crate::dev_control::when_enabled(|| {
+                        crate::control::when_enabled(|| {
                             (on && matches!(
                                 self.patches.get(&file.path),
                                 Some(Patch::Ready { stale: false, .. })
                             ))
                             .then(|| {
-                                crate::dev_control::maybe_target(|| {
-                                    format!("diff-selected-{index}")
-                                })
+                                crate::control::maybe_target(|| format!("diff-selected-{index}"))
                             })
                             .flatten()
                         })

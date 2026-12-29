@@ -29,7 +29,7 @@ fn strip(
         .border_color(style::border())
         .bg(style::mix(color, 0.09, style::bg()))
         .debug_selector(|| id.into())
-        .children(crate::dev_control::maybe_target(|| id))
+        .children(crate::control::maybe_target(|| id))
         .child(
             div()
                 .flex()
@@ -72,8 +72,8 @@ fn strip(
 
 /// The dev-control target of a control, whose name tells one that can't be
 /// used now.
-pub(super) fn control_target(id: &str, enabled: bool) -> Option<crate::dev_control::Target> {
-    crate::dev_control::maybe_target(|| match enabled {
+pub(super) fn control_target(id: &str, enabled: bool) -> Option<crate::control::Target> {
+    crate::control::maybe_target(|| match enabled {
         true => id.to_owned(),
         false => format!("{id}-blocked"),
     })
@@ -530,7 +530,7 @@ impl ChangesView {
                     .group(group.clone())
                     .child(Hover::probe(group))
                     .relative()
-                    .children(crate::dev_control::maybe_target(|| {
+                    .children(crate::control::maybe_target(|| {
                         format!("changes-hunk-{index}-{k}")
                     }))
                     .w_full()

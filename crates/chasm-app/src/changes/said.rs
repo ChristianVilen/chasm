@@ -232,7 +232,7 @@ impl ChangesView {
                     .id(gpui::ElementId::Name(format!("show-more-{key}-{n}").into()))
                     .relative()
                     .debug_selector(|| format!("show-more-{key}-{n}"))
-                    .children(crate::dev_control::maybe_target(|| {
+                    .children(crate::control::maybe_target(|| {
                         format!("show-more-{key}-{n}")
                     }))
                     .cursor_pointer()

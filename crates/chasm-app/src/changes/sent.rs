@@ -9,8 +9,8 @@ use gpui::{Div, Stateful, Subscription};
 use super::threads::{was_sent, went_to};
 use super::*;
 use crate::actions::prompts::{Gate, waits_for_user};
-use crate::sidebar::now_ms;
 use crate::sync::Lease;
+use crate::times::now_ms;
 
 /// What is said of comments that went, furthest from their agent first.
 const WAYS: [&str; 4] = ["not sent", "queued", "in a draft", "sent"];
@@ -105,7 +105,7 @@ pub(super) fn when(at_ms: i64) -> String {
     let now = now_ms();
     match now - at_ms {
         ms if (DAY_MS..2 * DAY_MS).contains(&ms) => "yesterday".into(),
-        _ => match crate::sidebar::ago(at_ms, now) {
+        _ => match crate::times::ago(at_ms, now) {
             ago if ago == "now" => "just now".into(),
             ago => format!("{ago} ago"),
         },
@@ -397,7 +397,7 @@ impl ChangesView {
             .whitespace_nowrap()
             .text_color(style::muted())
             .debug_selector(|| id.to_string())
-            .children(crate::dev_control::maybe_target(|| id.clone()))
+            .children(crate::control::maybe_target(|| id.clone()))
             .map(|d| match tag.short {
                 Some(text) => d.child(short(text)),
                 None => d

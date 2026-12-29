@@ -589,7 +589,7 @@ fn link(
                 return crate::chat::open_externally(&path, cx);
             }
             if !crate::open_in::viewable_file(&path, &meta) {
-                return crate::shell::reveal(&path, cx);
+                return crate::desktop::reveal(&path, cx);
             }
             let path = path.clone();
             panel
@@ -640,7 +640,7 @@ fn image(
         target: target.clone(),
         open: match server {
             Some(_) => view_in(panel.clone(), revealed, None),
-            None => Box::new(move |_, cx| crate::shell::reveal(&revealed, cx)),
+            None => Box::new(move |_, cx| crate::desktop::reveal(&revealed, cx)),
         },
         tooltip: Box::new(move |_, cx| crate::tooltip::text(target.clone(), cx)),
         menu: None,

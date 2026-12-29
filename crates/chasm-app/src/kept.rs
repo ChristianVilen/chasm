@@ -148,6 +148,9 @@ pub fn init(data_dir: &Path, cx: &mut App) {
         take: take_answers,
         leave: leave_answers,
     });
+    cx.set_global(crate::changes::CommentStore {
+        keep_now: keep_comments_now,
+    });
     let left = read(data_dir);
     let acts: Vec<(ActionId, Action)> = (left.acts.iter())
         .filter_map(|(id, action)| Some((*id, serde_json::from_value(action.clone()).ok()?)))

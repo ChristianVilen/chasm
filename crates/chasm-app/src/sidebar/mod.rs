@@ -2088,13 +2088,10 @@ fn pr_color(pr: &PullRequest) -> Rgba {
     pr_state_color(pr.state, pr.checks)
 }
 
-/// The mark for how a pull request's checks stand.
-pub(crate) fn checks_mark(checks: Checks) -> gpui::Svg {
-    checks_mark_toned(checks, Tone::LIVE)
-}
+pub(crate) use glyph::checks_mark;
 
 fn checks_mark_toned(checks: Checks, tone: Tone) -> gpui::Svg {
-    let (glyph, color) = pr_card::check_look(checks);
+    let (glyph, color) = glyph::check_look(checks);
     icon(glyph, style::icon::I9).text_color(tone.of(color))
 }
 

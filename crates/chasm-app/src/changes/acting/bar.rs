@@ -185,10 +185,10 @@ impl ChangesView {
                 .cursor_pointer()
                 .hover(|d| d.bg(style::hover()).border_color(style::edge()))
                 .tooltip_beside(move |_, cx| crate::tooltip::text(tip.clone(), cx))
-                .on_click(move |_, _, cx| crate::dev_control::open_url(&url, cx))
+                .on_click(move |_, _, cx| crate::desktop::open_url(&url, cx))
                 .child(icon(Icon::Pr, style::icon::I12).text_color(style::text2()))
                 .child(format!("#{}", pr.number))
-                .children(checks.map(crate::sidebar::checks_mark))
+                .children(checks.map(crate::sidebar::glyph::checks_mark))
                 .into_any_element(),
         )
     }
@@ -522,7 +522,7 @@ impl ChangesView {
             BasePick::Merge => self.go_toward(Toward::Merge, cx),
             BasePick::MergeAndRemove => cx.emit(ChangesEvent::MergeAndRemove(worktree)),
             BasePick::PullRequest => match self.pr() {
-                Some(pr) => crate::dev_control::open_url(&pr.url.clone(), cx),
+                Some(pr) => crate::desktop::open_url(&pr.url.clone(), cx),
                 None => cx.emit(ChangesEvent::CreatePullRequest(worktree)),
             },
             BasePick::ChangeBase => {
@@ -700,7 +700,7 @@ impl ChangesView {
                 .border_color(style::accent())
                 .bg(style::panel2())
                 .child(div().flex_1().min_w_0().child(naming.editor.clone()))
-                .children(crate::dev_control::maybe_target(|| "changes-branch-name"))
+                .children(crate::control::maybe_target(|| "changes-branch-name"))
                 .into_any_element(),
             small_button(
                 "changes-branch-create",

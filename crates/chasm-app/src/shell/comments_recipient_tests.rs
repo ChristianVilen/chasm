@@ -7,7 +7,7 @@ use gpui::{TestAppContext, VisualTestContext};
 use super::machines_tests::{Machines, mount, server};
 use super::*;
 use crate::changes::ChangesView;
-use crate::changes::tests::recipient::{goes_to, listed_now, save_comment, write_comment};
+use crate::changes::fixtures::{goes_to, listed_now, save_comment, write_comment};
 use crate::fixtures::id as sid;
 
 fn checkout() -> WorktreeRef {

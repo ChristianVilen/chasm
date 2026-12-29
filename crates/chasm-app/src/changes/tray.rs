@@ -3,8 +3,8 @@
 
 use crate::review_failure;
 use crate::sheet::Check;
-use crate::sidebar::now_ms;
 use crate::style::Pressable;
+use crate::times::now_ms;
 use chasm_protocol::PullReview;
 use gpui::{Div, Stateful};
 
@@ -423,7 +423,7 @@ impl ChangesView {
             .cursor_pointer()
             .text_color(style::wait())
             .hover(|d| d.underline())
-            .children(crate::dev_control::maybe_target(|| "changes-away"))
+            .children(crate::control::maybe_target(|| "changes-away"))
             .child(
                 div()
                     .child(out_of_view(away.len()))
@@ -638,9 +638,7 @@ impl ChangesView {
                     again,
                 )
                 .relative()
-                .children(crate::dev_control::maybe_target(
-                    || "changes-review-sign-in",
-                ))
+                .children(crate::control::maybe_target(|| "changes-review-sign-in"))
                 .tooltip_beside(move |_, cx| crate::tooltip::text(tip.clone(), cx))
                 .when(again, |b| {
                     b.on_click(cx.listener(move |_, _, _, cx| {
@@ -658,7 +656,7 @@ impl ChangesView {
                 again,
             )
             .relative()
-            .children(crate::dev_control::maybe_target(|| "changes-review-again"))
+            .children(crate::control::maybe_target(|| "changes-review-again"))
             .when(again, |b| {
                 b.on_click(cx.listener(|this, _, _, cx| this.read_review(cx)))
             }),
@@ -744,9 +742,7 @@ impl ChangesView {
         let row = row
             .relative()
             .debug_selector(|| format!("tray-row-{key}"))
-            .children(crate::dev_control::maybe_target(|| {
-                format!("tray-go-{key}")
-            }))
+            .children(crate::control::maybe_target(|| format!("tray-go-{key}")))
             .on_click(
                 cx.listener(move |this, _, _, cx| this.go_to_listed(Marked::Thread(key), cx)),
             );
@@ -831,7 +827,7 @@ impl ChangesView {
             .child(
                 crate::sheet::check_box(check)
                     .relative()
-                    .children(crate::dev_control::maybe_target(|| format!("{id}-box"))),
+                    .children(crate::control::maybe_target(|| format!("{id}-box"))),
             )
             .child(
                 div()
@@ -943,7 +939,7 @@ impl ChangesView {
                 .id("changes-settled")
                 .relative()
                 .debug_selector(|| "changes-settled".to_owned())
-                .children(crate::dev_control::maybe_target(|| "changes-settled"))
+                .children(crate::control::maybe_target(|| "changes-settled"))
                 .flex_none()
                 .text_color(style::muted())
                 .child(
@@ -973,7 +969,7 @@ impl ChangesView {
                     .justify_center()
                     .rounded(style::radius::R6)
                     .tinted_to(style::text())
-                    .children(crate::dev_control::maybe_target(|| "changes-tray"))
+                    .children(crate::control::maybe_target(|| "changes-tray"))
                     .child(
                         crate::icons::icon(
                             match open {
@@ -1056,7 +1052,7 @@ impl ChangesView {
         )
         .relative()
         .debug_selector(|| "changes-send".to_owned())
-        .children(crate::dev_control::maybe_target(|| "changes-send"))
+        .children(crate::control::maybe_target(|| "changes-send"))
         .tooltip_beside(move |_, cx| {
             let key = chasm_editor::by_platform!("⌘↵", "Ctrl+↵");
             crate::tooltip::keyed(tip.clone(), enabled.then_some(key), cx)

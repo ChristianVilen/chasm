@@ -651,7 +651,7 @@ impl ChangesView {
                 .on_click(cx.listener(move |this, _, window, cx| {
                     this.click_gap(index, gap, which, window, cx)
                 }))
-                .children(crate::dev_control::maybe_target(|| id.clone()))
+                .children(crate::control::maybe_target(|| id.clone()))
         };
         let arrow = |what: &str, which: Which, glyph: Icon, tip: String| {
             control(what, which, tip, None)
