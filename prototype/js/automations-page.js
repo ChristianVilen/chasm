@@ -271,7 +271,7 @@ function renderAutomationPage() {
   const runHead = r ? `<div class="ap-runhead">`
     + `<div class="ap-nav-btns"><button class="ap-nav" data-apstep="1" ${AP.runIdx + 1 >= total ? 'disabled' : ''} title="Older run">‹</button><button class="ap-nav" data-apstep="-1" ${AP.runIdx <= 0 ? 'disabled' : ''} title="Newer run">›</button></div>`
     + `<span class="ap-run-title">${esc(whenAt(r.slot))}</span>`
-    + `<span class="ap-run-meta">Run ${runNum} of ${total} · ${TRIG[r.trig] || 'Schedule'}${r.dur ? ` · ${fmtMins(r.dur)}` : ''}</span>`
+    + `<span class="ap-run-meta">Run ${runNum} of ${Math.max(total, runNum)} · ${TRIG[r.trig] || 'Schedule'}${r.dur ? ` · ${fmtMins(r.dur)}` : ''}</span>`
     + `<span class="sp"></span>`
     + (AP.runIdx > 0 ? `<button class="btn quiet" data-aprun="0">Latest run</button>` : '')
     + `</div>` : '';

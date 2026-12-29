@@ -21,15 +21,15 @@ words line up. */
 .hcard .pop code { font: 11px var(--mono); color: var(--text2); margin-left: 3px; }
 
 /* ⌘/ 2-band Show Keys overlay card */
-.hcard.full { padding: 0; gap: 0; max-height: 78vh !important; overflow: hidden; }
-.hcard-top { flex: none; display: flex; align-items: center; gap: 10px; padding: 11px 16px; border-bottom: 1px solid var(--border); }
+.hcard.full { padding: 0; gap: 0; max-height: 86vh !important; overflow: hidden; }
+.hcard-top { flex: none; display: flex; align-items: center; gap: 10px; padding: 10px 16px; border-bottom: 1px solid var(--border); }
 .hcard-top h2 { margin: 0; font-size: 13.5px; font-weight: 600; color: var(--strong); }
 .hcard-top .sp { flex: 1; }
 .hcard-x { display: inline-flex; align-items: center; gap: 6px; font-size: 11.5px; color: var(--muted); }
 .hcard-x:hover { color: var(--text); }
-.hcard-scroll { flex: 1; min-height: 0; overflow-y: auto; padding: 12px 16px; display: flex; flex-direction: column; gap: 14px; }
-.hband { display: flex; flex-direction: column; gap: 8px; }
-.hband + .hband { padding-top: 12px; border-top: 1px solid var(--border); }
+.hcard-scroll { flex: 1; min-height: 0; overflow-y: auto; padding: 10px 16px; display: flex; flex-direction: column; gap: 10px; }
+.hband { display: flex; flex-direction: column; gap: 6px; }
+.hband + .hband { padding-top: 10px; border-top: 1px solid var(--border); }
 .hband-h { display: flex; align-items: baseline; gap: 10px; }
 .hband-h b { font-size: 12.5px; font-weight: 600; color: var(--strong); }
 .hband-h span { font-size: 11.5px; color: var(--muted); display: inline-flex; align-items: center; gap: 4px; }

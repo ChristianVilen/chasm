@@ -99,7 +99,7 @@ function landedTag(w) {
   return `<span class="wt-landed" data-landed="${esc(w.id)}" title="${n} merged into ${esc(w.landedMerges.into || w.name)}">${mi(MI.cdone, 12)}<span>${n} merged</span></span>`;
 }
 function issueBadge(w) {
-  if (!w.issue) return '';
+  if (!w.issue || w.pr) return '';
   return `<span class="wissue" title="Issue #${w.issue}">#${w.issue}</span>`;
 }
 function deviceMark(w) {
