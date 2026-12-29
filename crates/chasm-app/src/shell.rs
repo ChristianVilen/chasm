@@ -8799,6 +8799,7 @@ pub(crate) mod tests {
             agent_order: None,
             diagnostics: Vec::new(),
             settings: Vec::new(),
+            read_only: false,
         }
     }
 

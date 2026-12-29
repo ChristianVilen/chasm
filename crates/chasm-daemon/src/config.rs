@@ -79,6 +79,7 @@ struct Current {
     diagnostics: Vec<Diagnostic>,
     /// The settings of `config` and where its reading found each.
     settings: Vec<Setting>,
+    read_only: bool,
 }
 
 impl Current {
@@ -89,6 +90,7 @@ impl Current {
             settings: chasm_config::settings(&config, &parsed),
             config: Arc::new(config),
             diagnostics: Vec::new(),
+            read_only: false,
         }
     }
 }
@@ -160,6 +162,9 @@ impl Settings {
             .as_deref()
             .ok_or("there is no config file without a HOME")?;
         let path = std::path::absolute(path).map_err(|e| e.to_string())?;
+        if fs::metadata(&path).is_ok() {
+            return Ok(path.display().to_string());
+        }
         let made = path
             .parent()
             .map_or(Ok(()), fs::create_dir_all)
@@ -240,6 +245,7 @@ impl Settings {
             agent_order: current.config.agents.order.clone(),
             diagnostics: current.diagnostics.clone(),
             settings: current.settings.clone(),
+            read_only: current.read_only,
         }
     }
 
@@ -305,6 +311,9 @@ impl Settings {
             .as_deref()
             .ok_or("there is no config file without a HOME")?;
         let target = resolve_links(path)?;
+        if is_read_only(&target) {
+            return Err(format!("{} is read-only", target.display()));
+        }
         let read = Stamp::of(&target);
         let text = match fs::read_to_string(&target) {
             Ok(text) => text,
@@ -384,12 +393,14 @@ impl Settings {
             Some(config) => chasm_config::settings(config, &parsed),
             None => current.settings.clone(),
         };
+        let read_only = self.path.as_deref().is_some_and(is_read_only);
         let next = Current {
             config: parsed
                 .config
                 .map_or_else(|| current.config.clone(), Arc::new),
             diagnostics: parsed.diagnostics,
             settings,
+            read_only,
         };
         let config = next.config.clone();
         let changed = match () {
@@ -548,6 +559,12 @@ fn resolve_links(path: &Path) -> Result<PathBuf, String> {
     Err(format!("{} is a loop of symlinks", path.display()))
 }
 
+/// Whether the real file at `path` (following symlinks) exists and has no
+/// write permission bit.
+fn is_read_only(path: &Path) -> bool {
+    fs::metadata(path).is_ok_and(|meta| meta.permissions().readonly())
+}
+
 fn file_name(path: &Path) -> &str {
     path.file_name()
         .and_then(|n| n.to_str())
@@ -556,7 +573,7 @@ fn file_name(path: &Path) -> &str {
 
 /// What tells one state of the file from another without reading it.
 #[derive(Clone, Debug, PartialEq)]
-pub(crate) struct Stamp(Option<(u64, u64, u64, Option<SystemTime>)>);
+pub(crate) struct Stamp(Option<(u64, u64, u64, Option<SystemTime>, bool)>);
 
 impl Stamp {
     pub(crate) fn of(path: &Path) -> Self {
@@ -567,8 +584,14 @@ impl Stamp {
         Self(Some(Self::fields(meta)))
     }
 
-    fn fields(m: &fs::Metadata) -> (u64, u64, u64, Option<SystemTime>) {
-        (m.dev(), m.ino(), m.len(), m.modified().ok())
+    fn fields(m: &fs::Metadata) -> (u64, u64, u64, Option<SystemTime>, bool) {
+        (
+            m.dev(),
+            m.ino(),
+            m.len(),
+            m.modified().ok(),
+            m.permissions().readonly(),
+        )
     }
 }
 

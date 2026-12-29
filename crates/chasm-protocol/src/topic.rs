@@ -344,6 +344,10 @@ pub struct AppConfig {
     /// settings page; those of the last reading that applied.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub settings: Vec<chasm_model::config::Setting>,
+    /// Whether the real config file (after following symlinks) exists and
+    /// has no write permission bit.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub read_only: bool,
 }
 
 impl AppConfig {

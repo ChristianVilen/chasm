@@ -441,3 +441,102 @@ fn theme_files_are_published_chosen_and_followed_as_they_change() {
         c.diagnostics.is_empty() && in_force(c).as_str() == "mine"
     });
 }
+
+/// A read-only config file, directly or behind a symlink, is published as
+/// read-only and left unchanged when edits are attempted; a symlink to a
+/// writable file stays editable.
+#[test]
+fn read_only_config_is_refused_directly_and_through_symlink() {
+    use std::os::unix::fs::{MetadataExt, PermissionsExt, symlink};
+
+    use chasm_protocol::{ActResult, Action, FetchBody, FetchReq, Rejection};
+
+    let initial = "ui:\n  text_size: 14\n";
+    let live = Live::with_config(&[], &[], initial);
+    let mut app = App::new(&live);
+    let handle = app.subscribe(Topic::Workspace {});
+    let first = wait_for(&mut app, handle, "initial config", |c| {
+        !c.settings.is_empty()
+    });
+    assert!(!first.read_only);
+
+    let path = live.env.config_path();
+    let set = |size: &str| Action::SetConfig {
+        key: "ui.text_size".to_owned(),
+        value: Some(size.to_owned()),
+    };
+    let mode = |p: &std::path::Path| fs::metadata(p).unwrap().permissions().mode() & 0o777;
+
+    // Direct read-only file.
+    fs::set_permissions(&path, fs::Permissions::from_mode(0o444)).unwrap();
+    let ino = fs::metadata(&path).unwrap().ino();
+    wait_for(&mut app, handle, "read-only published", |c| c.read_only);
+
+    match app.act(set("16")) {
+        ActResult::Rejected {
+            reason: Rejection::CannotWriteConfig { reason },
+        } => assert!(
+            reason.contains("read-only"),
+            "expected read-only reason, got: {reason}"
+        ),
+        other => panic!("expected CannotWriteConfig, got {other:?}"),
+    }
+    assert_eq!(fs::read_to_string(&path).unwrap(), initial);
+    assert_eq!(mode(&path), 0o444);
+    assert_eq!(fs::metadata(&path).unwrap().ino(), ino);
+    assert!(matches!(
+        app.fetch(FetchReq::ConfigFile {}),
+        Ok(FetchBody::ConfigFile { .. })
+    ));
+
+    // Symlink to a read-only target.
+    let store = path.parent().unwrap().join("store");
+    fs::create_dir(&store).unwrap();
+    let target = store.join("config.yaml");
+    fs::write(&target, initial).unwrap();
+    fs::set_permissions(&target, fs::Permissions::from_mode(0o444)).unwrap();
+    let target_ino = fs::metadata(&target).unwrap().ino();
+
+    fs::set_permissions(&path, fs::Permissions::from_mode(0o644)).unwrap();
+    fs::remove_file(&path).unwrap();
+    symlink(&target, &path).unwrap();
+    wait_for(&mut app, handle, "symlinked read-only published", |c| {
+        c.read_only
+    });
+
+    match app.act(set("16")) {
+        ActResult::Rejected {
+            reason: Rejection::CannotWriteConfig { reason },
+        } => assert!(
+            reason.contains("read-only"),
+            "expected read-only reason, got: {reason}"
+        ),
+        other => panic!("expected CannotWriteConfig, got {other:?}"),
+    }
+    assert!(
+        fs::symlink_metadata(&path)
+            .unwrap()
+            .file_type()
+            .is_symlink()
+    );
+    assert_eq!(fs::read_to_string(&target).unwrap(), initial);
+    assert_eq!(mode(&target), 0o444);
+    assert_eq!(fs::metadata(&target).unwrap().ino(), target_ino);
+
+    // Making the symlink target writable unlocks it and allows saving.
+    fs::set_permissions(&target, fs::Permissions::from_mode(0o644)).unwrap();
+    wait_for(&mut app, handle, "writable symlink published", |c| {
+        !c.read_only
+    });
+    assert!(matches!(app.act(set("16")), ActResult::Done { .. }));
+    assert!(
+        fs::symlink_metadata(&path)
+            .unwrap()
+            .file_type()
+            .is_symlink()
+    );
+    assert_eq!(
+        fs::read_to_string(&target).unwrap(),
+        "ui:\n  text_size: 16\n"
+    );
+}

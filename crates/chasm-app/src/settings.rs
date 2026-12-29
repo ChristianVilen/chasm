@@ -753,7 +753,11 @@ enum Away {
     Daemon,
     /// The file doesn't read, so nothing of it applies.
     File,
+    /// The file exists and has no write permission bit.
+    ReadOnly,
 }
+
+const READ_ONLY_REASON: &str = "config.yaml is read-only. Edit it where you manage it.";
 
 struct PendingWrite {
     seq: u64,
@@ -938,7 +942,10 @@ impl SettingsPage {
         if !self.hub.read(cx).state().can_act() {
             return Some(Away::Daemon);
         }
-        whole_file(&config.diagnostics).then_some(Away::File)
+        if whole_file(&config.diagnostics) {
+            return Some(Away::File);
+        }
+        config.read_only.then_some(Away::ReadOnly)
     }
 
     pub fn show(&mut self, section: Section, cx: &mut Context<Self>) {
@@ -1512,6 +1519,22 @@ impl SettingsPage {
                         .child("chasmd isn't connected, so settings are read-only."),
                 )
             })
+            .when(
+                away == Some(Away::ReadOnly) && section != Section::Servers,
+                |d| {
+                    d.child(
+                        div()
+                            .pt(style::r(10.))
+                            .flex()
+                            .items_center()
+                            .gap(style::r(6.))
+                            .ty(style::ty::LABEL)
+                            .text_color(style::muted())
+                            .child(icon(Icon::Lock, style::icon::I12).text_color(style::faint()))
+                            .child(READ_ONLY_REASON),
+                    )
+                },
+            )
             .child(div().h(style::r(10.)))
             .when(section == Section::Projects, |d| {
                 d.child(self.project_roots(config, away, cx))
@@ -1549,9 +1572,12 @@ impl SettingsPage {
             .find_map(|s| s.line);
         let edit = button(
             "settings-edit-section",
-            match listed.is_empty() {
-                true => "Add in config.yaml",
-                false => "Edit in config.yaml",
+            if config.read_only {
+                "Open config.yaml"
+            } else if listed.is_empty() {
+                "Add in config.yaml"
+            } else {
+                "Edit in config.yaml"
             },
         )
         .on_click(
@@ -1595,6 +1621,7 @@ impl SettingsPage {
         let locked: Option<&'static str> = match (away, lock) {
             (Some(Away::Daemon), _) => Some("chasmd isn't connected, so the roots are read-only."),
             (Some(Away::File), _) => Some("config.yaml doesn't read. Fix the file first."),
+            (Some(Away::ReadOnly), _) => Some(READ_ONLY_REASON),
             (None, Some(Lock::Channel)) => Some(
                 "This channel's entry under channels sets project_roots, so edit them in the file.",
             ),
@@ -3507,6 +3534,7 @@ fn lock_reason(away: Option<Away>, setting: &Setting) -> Option<&'static str> {
     match (away, setting.lock) {
         (Some(Away::Daemon), _) => Some("chasmd isn't connected."),
         (Some(Away::File), _) => Some("config.yaml doesn't read. Fix the file first."),
+        (Some(Away::ReadOnly), _) => Some(READ_ONLY_REASON),
         (None, Some(Lock::Channel)) => Some(
             "This channel's entry under channels sets it, so the top-level key wouldn't apply. Edit it in the file.",
         ),
@@ -3833,6 +3861,7 @@ mod tests {
             agent_order: cfg.agents.order,
             diagnostics: parsed.diagnostics,
             settings,
+            read_only: false,
         }
     }
 

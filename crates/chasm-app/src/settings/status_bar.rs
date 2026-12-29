@@ -376,6 +376,7 @@ impl SettingsPage {
                 away.map(|away| match away {
                     Away::Daemon => "chasmd isn't connected.",
                     Away::File => "config.yaml doesn't read. Fix the file first.",
+                    Away::ReadOnly => super::READ_ONLY_REASON,
                 })
             });
         let page = Page {
