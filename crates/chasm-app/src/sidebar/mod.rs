@@ -2199,8 +2199,16 @@ fn card_heading(card: &Card, cx: &Ctx) -> AnyElement {
     })
     .child(more);
     let strip = worktree_hover::controls(strip, &cx.props.peek.worktree);
+    let merged = op
+        .and_then(|op| op.merge.as_ref())
+        .is_some_and(|m| matches!(m.row.state, chasm_protocol::MergeState::Landed { .. }));
+    let start = if merged {
+        compact::heading_start(cx) + style::r(3.)
+    } else {
+        compact::heading_start(cx)
+    };
     let header = card_header()
-        .pl(compact::heading_start(cx))
+        .pl(start)
         .id(header_id.clone())
         .debug_selector(move || header_id.to_string())
         .group(group_name.clone())
@@ -2273,7 +2281,7 @@ fn card_heading(card: &Card, cx: &Ctx) -> AnyElement {
                 .any(|a| cx.props.selected == Some(Selection::Agent(a.id)) && !a.titled);
         div()
             .absolute()
-            .left(compact::heading_start(cx))
+            .left(start)
             .top_0()
             .h_full()
             .w(style::icon::I13)
