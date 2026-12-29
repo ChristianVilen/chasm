@@ -74,6 +74,14 @@ When no manifest, script, `LICENSE` or binary entry point changes, the gate
 also skips the manifest-only checks (`no-gpui`, `shared-features`,
 `bundle-files`).
 
+For app-only merges (`gate-app`) into `main` on the Linux worker,
+`clippy-darwin-app` and `check-windows` leave the gate and run after the merge
+via `scripts/post-merge-platform` (`platform-post-merge`), coalescing rapid
+merges into one check on `cachy` and reporting failures to the `Coordinator`
+session (and `<git-common-dir>/platform-check/last-failure.log`). A macOS-only
+or Windows-only compile or lint error in a GPUI crate can therefore sit on
+`main` briefly until that post-merge run catches it.
+
 A merge into another branch than `main` skips the lints for macOS and the
 type check for Windows. That branch's own merge into `main` runs them on
 everything it brings.

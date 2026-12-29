@@ -1,0 +1,368 @@
+#!/usr/bin/env python3
+"""Runs macOS clippy (`clippy-darwin-app`) and Windows check (`check-windows`)
+on `cachy` after app-only (`gate-app`) merges land on `main`.
+
+Several quick merges coalesce into one run via an exclusive lock and a short
+debounce window, checking the newest landed tip in a temporary detached sibling
+worktree (which reuses the same rroute mirror path and is removed when done).
+Failures are reported to this project's `Coordinator` session via `chasm agent
+send --queue` and saved to `<common>/platform-check/last-failure.log`.
+"""
+
+import argparse
+import fcntl
+import json
+import os
+import shutil
+import subprocess
+import sys
+import time
+from pathlib import Path
+
+STATE_DIR = "platform-check"
+CHECK_LOGS = ("clippy-darwin-app", "check-windows")
+
+
+def git(repo: Path, *args: str, check: bool = True) -> subprocess.CompletedProcess[str]:
+    return subprocess.run(
+        ["git", "-C", str(repo), *args],
+        capture_output=True,
+        text=True,
+        check=check,
+    )
+
+
+def rev_parse(repo: Path, ref: str) -> str | None:
+    res = git(repo, "rev-parse", "--verify", "-q", ref, check=False)
+    return res.stdout.strip() if res.returncode == 0 else None
+
+
+def is_ancestor(repo: Path, older: str, newer: str) -> bool:
+    return git(repo, "merge-base", "--is-ancestor", older, newer, check=False).returncode == 0
+
+
+def read_text(path: Path) -> str:
+    try:
+        return path.read_text().strip()
+    except OSError:
+        return ""
+
+
+def file_mtime(path: Path) -> float:
+    try:
+        return path.stat().st_mtime
+    except OSError:
+        return 0.0
+
+
+def enqueue(repo: Path, common: Path, target: str, expect: str) -> int:
+    state = common / STATE_DIR
+    state.mkdir(parents=True, exist_ok=True)
+    queued = state / "queued"
+    with queued.open("a") as f:
+        f.write(f"{expect}\n")
+
+    script = Path(__file__).resolve()
+    env = os.environ.copy()
+    # The calling agent's session/worktree may be removed right after merge.
+    env.pop("CHASM_SESSION", None)
+    subprocess.Popen(
+        [
+            sys.executable,
+            "-I",
+            str(script),
+            "run",
+            "--repo",
+            str(repo),
+            "--common",
+            str(common),
+            "--target",
+            target,
+        ],
+        cwd=str(repo),
+        env=env,
+        stdin=subprocess.DEVNULL,
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+        start_new_session=True,
+        close_fds=True,
+    )
+    return 0
+
+
+def remove_scratch(repo: Path, scratch: Path) -> None:
+    if scratch.exists():
+        git(repo, "worktree", "remove", "--force", str(scratch), check=False)
+        if scratch.exists():
+            shutil.rmtree(scratch, ignore_errors=True)
+    git(repo, "worktree", "prune", check=False)
+
+
+def find_coordinator(repo: Path) -> str | None:
+    chasm = shutil.which("chasm")
+    if not chasm:
+        return None
+    env = os.environ.copy()
+    env.pop("CHASM_SESSION", None)
+    res = subprocess.run(
+        [chasm, "agent", "list", "--json"],
+        capture_output=True,
+        text=True,
+        env=env,
+    )
+    if res.returncode != 0:
+        return None
+    repo_real = repo.resolve()
+    matches = []
+    for line in res.stdout.splitlines():
+        line = line.strip()
+        if not line:
+            continue
+        try:
+            item = json.loads(line)
+        except json.JSONDecodeError:
+            continue
+        if item.get("title") != "Coordinator":
+            continue
+        wt = item.get("worktree")
+        same_repo = (wt and Path(wt).resolve() == repo_real) or item.get("project") == repo.name
+        if same_repo and item.get("address"):
+            matches.append((item.get("last_activity_ms") or 0, item["address"]))
+    if not matches:
+        return None
+    matches.sort(reverse=True)
+    return matches[0][1]
+
+
+def extract_failure_summary(scratch: Path, combined_output: str) -> tuple[list[str], str]:
+    failed_checks = []
+    snippets = []
+    logs_dir = scratch / "target" / "check-logs"
+    for name in CHECK_LOGS:
+        log = logs_dir / f"{name}.log"
+        if not log.is_file():
+            continue
+        text = log.read_text(errors="replace")
+        rendered = []
+        for line in text.splitlines():
+            raw = line.removeprefix("[stdout] ").removeprefix("[stderr] ").strip()
+            if raw.startswith("{"):
+                try:
+                    msg = json.loads(raw)
+                except json.JSONDecodeError:
+                    continue
+                if msg.get("reason") == "compiler-message":
+                    inner = msg.get("message") or {}
+                    if inner.get("level") == "error" and inner.get("rendered"):
+                        text_rendered = inner["rendered"].rstrip()
+                        if text_rendered not in rendered:
+                            rendered.append(text_rendered)
+        if rendered:
+            failed_checks.append(name)
+            snippets.append(f"--- {name} ---\n" + "\n".join(rendered[:5]))
+        elif any(marker in text for marker in ("error[", "error:", "aborting due to")):
+            failed_checks.append(name)
+            tail = "\n".join(text.splitlines()[-40:])
+            snippets.append(f"--- {name} ---\n{tail}")
+    if not snippets:
+        tail = "\n".join(combined_output.splitlines()[-50:])
+        snippets.append(tail)
+    return failed_checks, "\n\n".join(snippets).strip()
+
+
+def commit_summary(repo: Path, prev: str, tip: str) -> str:
+    if prev and is_ancestor(repo, prev, tip):
+        res = git(repo, "log", "--oneline", "-n", "10", f"{prev}..{tip}", check=False)
+        if res.returncode == 0 and res.stdout.strip():
+            return res.stdout.strip()
+    res = git(repo, "log", "--oneline", "-n", "5", tip, check=False)
+    return res.stdout.strip() if res.returncode == 0 else tip[:12]
+
+
+def notify_failure(repo: Path, state: Path, target: str, prev: str, tip: str,
+                   failed_checks: list[str], detail: str) -> None:
+    checks_label = ", ".join(failed_checks) if failed_checks else "platform-post-merge"
+    commits = commit_summary(repo, prev, tip)
+    failure_log = state / "last-failure.log"
+    report = (
+        f"Post-merge platform check failed on {target} ({tip[:12]}): {checks_label}\n\n"
+        f"Commits:\n{commits}\n\n"
+        f"Log tail ({failure_log}):\n{detail}\n"
+    )
+    failure_log.write_text(report)
+
+    dry_run = os.environ.get("CHASM_PLATFORM_DRY_RUN_NOTIFY")
+    if dry_run:
+        Path(dry_run).write_text(report)
+        return
+
+    coordinator = find_coordinator(repo)
+    if not coordinator:
+        return
+    chasm = shutil.which("chasm")
+    if not chasm:
+        return
+    env = os.environ.copy()
+    env.pop("CHASM_SESSION", None)
+    subprocess.run(
+        [chasm, "agent", "send", "--queue", coordinator, report],
+        env=env,
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+    )
+
+
+def check_commit(repo: Path, state: Path, target: str, prev: str, tip: str) -> int:
+    # A direct sibling under repo.parent stays inside the worker's mirror root
+    # and reuses the same remote target directory across runs.
+    scratch = repo.parent / f".{repo.name}-platform-check"
+    remove_scratch(repo, scratch)
+    add = git(repo, "worktree", "add", "--detach", str(scratch), tip, check=False)
+    if add.returncode != 0:
+        (state / "last-run.log").write_text(
+            f"worktree add failed for {tip}:\n{add.stdout}\n{add.stderr}\n"
+        )
+        return 125
+
+    try:
+        override = os.environ.get("CHASM_PLATFORM_CHECK_CMD")
+        if override:
+            cmd = ["bash", "-c", override]
+        else:
+            cmd = ["scripts/route-check", "run", "--no-wake", "platform-post-merge"]
+        env = os.environ.copy()
+        env.pop("CHASM_LINUX_ONLY", None)
+        env.pop("CHASM_SESSION", None)
+        env.setdefault("RROUTE", "1")
+        res = subprocess.run(
+            cmd,
+            cwd=str(scratch),
+            env=env,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.STDOUT,
+            text=True,
+        )
+        (state / "last-run.log").write_text(
+            f"commit: {tip}\nexit: {res.returncode}\n\n{res.stdout}"
+        )
+        if res.returncode == 0:
+            (state / "last-checked").write_text(f"{tip}\n")
+            (state / "last-failure.log").unlink(missing_ok=True)
+        elif res.returncode in (78, 125):
+            # Worker unavailable or unprovisioned: retry on the next merge,
+            # don't report a false compile failure.
+            pass
+        else:
+            (state / "last-checked").write_text(f"{tip}\n")
+            failed_checks, detail = extract_failure_summary(scratch, res.stdout)
+            notify_failure(repo, state, target, prev, tip, failed_checks, detail)
+        return res.returncode
+    finally:
+        remove_scratch(repo, scratch)
+
+
+def wait_for_landing(repo: Path, queued: Path, last_checked: str, target_ref: str,
+                     land_wait_s: float) -> str | None:
+    deadline = time.monotonic() + land_wait_s
+    while True:
+        tip = rev_parse(repo, target_ref)
+        shas = [s.strip() for s in read_text(queued).splitlines() if s.strip()]
+        if tip and tip != last_checked and any(is_ancestor(repo, sha, tip) for sha in shas):
+            return tip
+        if time.monotonic() >= deadline:
+            return None
+        time.sleep(min(0.5, max(0.05, deadline - time.monotonic())))
+
+
+def debounce(repo: Path, queued: Path, target_ref: str, initial_tip: str,
+             debounce_s: float, max_debounce_s: float) -> str:
+    start = time.monotonic()
+    last_change = start
+    tip = initial_tip
+    last_mtime = file_mtime(queued)
+    while True:
+        now = time.monotonic()
+        if now - last_change >= debounce_s or now - start >= max_debounce_s:
+            return rev_parse(repo, target_ref) or tip
+        time.sleep(min(0.5, debounce_s / 4 or 0.05))
+        cur_tip = rev_parse(repo, target_ref) or tip
+        cur_mtime = file_mtime(queued)
+        if cur_tip != tip or cur_mtime != last_mtime:
+            tip = cur_tip
+            last_mtime = cur_mtime
+            last_change = time.monotonic()
+
+
+def run_worker(repo: Path, common: Path, target: str) -> int:
+    state = common / STATE_DIR
+    state.mkdir(parents=True, exist_ok=True)
+    lock_fd = os.open(state / "lock", os.O_RDWR | os.O_CREAT, 0o644)
+    try:
+        fcntl.flock(lock_fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except BlockingIOError:
+        os.close(lock_fd)
+        return 0
+
+    try:
+        queued = state / "queued"
+        target_ref = f"refs/heads/{target}"
+        land_wait_s = float(os.environ.get("CHASM_PLATFORM_LAND_WAIT_S", "30"))
+        debounce_s = float(os.environ.get("CHASM_PLATFORM_DEBOUNCE_S", "15"))
+        max_debounce_s = float(os.environ.get("CHASM_PLATFORM_MAX_DEBOUNCE_S", "60"))
+
+        while True:
+            last_checked = read_text(state / "last-checked")
+            start_mtime = file_mtime(queued)
+            landed = wait_for_landing(repo, queued, last_checked, target_ref, land_wait_s)
+            if not landed:
+                if file_mtime(queued) == start_mtime:
+                    queued.unlink(missing_ok=True)
+                return 0
+
+            tip = debounce(repo, queued, target_ref, landed, debounce_s, max_debounce_s)
+            run_mtime = file_mtime(queued)
+            last_checked = read_text(state / "last-checked")
+            if tip == last_checked:
+                if file_mtime(queued) == run_mtime:
+                    queued.unlink(missing_ok=True)
+                return 0
+
+            rc = check_commit(repo, state, target, last_checked, tip)
+            if rc in (78, 125):
+                return 0
+
+            # If another merge queued or moved target while we checked, loop once more.
+            cur_tip = rev_parse(repo, target_ref)
+            if file_mtime(queued) == run_mtime and cur_tip == tip:
+                queued.unlink(missing_ok=True)
+                return 0
+    finally:
+        os.close(lock_fd)
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser()
+    sub = parser.add_subparsers(dest="cmd", required=True)
+    for name in ("enqueue", "run", "check"):
+        p = sub.add_parser(name)
+        p.add_argument("--repo", required=True, type=Path)
+        p.add_argument("--common", required=True, type=Path)
+        p.add_argument("--target", default="main")
+        if name == "enqueue":
+            p.add_argument("--expect", required=True)
+        elif name == "check":
+            p.add_argument("--commit", required=True)
+
+    args = parser.parse_args()
+    if args.cmd == "enqueue":
+        return enqueue(args.repo, args.common, args.target, args.expect)
+    if args.cmd == "run":
+        return run_worker(args.repo, args.common, args.target)
+    state = args.common / STATE_DIR
+    state.mkdir(parents=True, exist_ok=True)
+    prev = read_text(state / "last-checked")
+    return check_commit(args.repo, state, args.target, prev, args.commit)
+
+
+if __name__ == "__main__":
+    sys.exit(main())

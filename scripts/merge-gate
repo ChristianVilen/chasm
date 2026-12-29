@@ -266,4 +266,16 @@ if [[ -n $flaky ]]; then
     say "flaky, passed on a retry: ${line%"$tab"*}"
   done <<<"$flaky"
 fi
+if [[ $group == gate-app && $target == main && -z ${CHASM_LINUX_ONLY-} && ${RROUTE-} == 1 ]]; then
+  project_root=$(git worktree list --porcelain | awk '/^worktree / { print substr($0, 10); exit }')
+  if [[ -n $project_root && -x $project_root/scripts/post-merge-platform ]]; then
+    python3 -I "$project_root/scripts/post-merge-platform" enqueue \
+      --repo "$project_root" --common "$common" --target "$target" \
+      --expect "$(git rev-parse HEAD)" ||
+      say "warning: could not enqueue post-merge platform check"
+  fi
+fi
+if [[ -f $common/platform-check/last-failure.log ]]; then
+  say "note: last post-merge platform check failed (see $common/platform-check/last-failure.log)"
+fi
 say "passed"

@@ -161,7 +161,27 @@ gate "markdown inside crates is checked" 0 "check"
 
 branch app
 change crates/chasm-app/src/lib.rs
-gate "an app change skips the other crates' lints and tests" 0 "gate-app" "manifests unchanged"
+cat >"$repo/scripts/post-merge-platform" <<'FAKE'
+#!/usr/bin/env python3
+import os, sys
+from pathlib import Path
+Path(os.environ["ENQUEUE_LOG"]).write_text(" ".join(sys.argv[1:]) + "\n")
+FAKE
+chmod +x "$repo/scripts/post-merge-platform"
+enqueue_log=$work/enqueued
+: >"$enqueue_log"
+ENQUEUE_LOG=$enqueue_log gate "an app change skips the other crates' lints and tests" 0 "gate-app" "manifests unchanged"
+if ! grep -q '^enqueue ' "$enqueue_log"; then
+  echo "FAIL: gate-app did not enqueue post-merge platform check" >&2
+  failures=$((failures + 1))
+fi
+: >"$enqueue_log"
+RROUTE=0 ENQUEUE_LOG=$enqueue_log gate "local gate-app does not enqueue remote platform check" 0 "local-gate-app"
+if [[ -s $enqueue_log ]]; then
+  echo "FAIL: local gate-app unexpectedly enqueued: $(cat "$enqueue_log")" >&2
+  failures=$((failures + 1))
+fi
+rm -f "$repo/scripts/post-merge-platform"
 
 branch app-manifest
 echo "# change" >>crates/chasm-app/Cargo.toml

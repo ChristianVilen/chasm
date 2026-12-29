@@ -45,6 +45,15 @@ pull = ["target/check-logs/"]
 skip_pull_exit_codes = [78]
 excludes = ["history"]
 
+# Post-merge macOS/Windows platform checks deferred from remote-gate-app.
+[routes.platform-post-merge]
+argv = ["scripts/check-command", "platform-post-merge"]
+cwd = "root"
+prepare = ["python3", "-I", "scripts/prepare-check.py", "bless"]
+pull = ["target/check-logs/"]
+skip_pull_exit_codes = [78]
+excludes = ["history"]
+
 [routes.check-pkg]
 argv = ["scripts/check-command", "check-pkg"]
 cwd = "root"

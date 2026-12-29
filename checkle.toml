@@ -112,6 +112,11 @@ command = ["scripts/script-test", "scripts/test-route-check"]
 name = "merge-gate"
 command = ["scripts/script-test", "scripts/test-merge-gate"]
 
+# scripts/post-merge-platform coalescing and failure reporting.
+[[check]]
+name = "post-merge-platform"
+command = ["scripts/script-test", "python3", "-B", "scripts/test-post-merge-platform"]
+
 # The release workflows' scripts against a stand-in gh. Only `ci` runs this
 # and release-checks: they are slow, and few changes concern them.
 [[check]]
@@ -211,6 +216,7 @@ checks = [
   "prepare-check",
   "local-check-route",
   "merge-gate",
+  "post-merge-platform",
   "flaky-tests",
   "nextest-tmp",
   "cargo-machete",
@@ -273,6 +279,17 @@ checks = ["readonly", "clippy-app", "clippy-app-plain", "test-app"]
 name = "remote-gate"
 checks = ["remote-check", "clippy-app", "clippy-app-plain", "clippy-darwin-app", "test-app"]
 
+# App-only merges defer macOS clippy and Windows check to
+# scripts/post-merge-platform, which runs `platform-post-merge` on cachy after
+# the merge and reports failures to the Coordinator session.
 [[group]]
 name = "remote-gate-app"
-checks = ["readonly", "shellcheck", "check-windows", "windows-cc", "clippy-app", "clippy-app-plain", "clippy-darwin-app", "test-app"]
+checks = ["readonly", "shellcheck", "clippy-app", "clippy-app-plain", "test-app"]
+
+[[group]]
+name = "platform-post-merge"
+checks = ["clippy-darwin-app", "check-windows"]
+
+[[group]]
+name = "remote-platform-post-merge"
+checks = ["clippy-darwin-app", "check-windows"]

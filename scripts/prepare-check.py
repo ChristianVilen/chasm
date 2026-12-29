@@ -43,7 +43,7 @@ def prepare(mode, root, args=()):
 
 def run_local(args):
     # Use the local entry points and working directories from rroute.toml.
-    kinds = ("check", "check-all", "app", "gate", "gate-app", "check-pkg", *DIRECT)
+    kinds = ("check", "check-all", "app", "gate", "gate-app", "platform-post-merge", "check-pkg", *DIRECT)
     if not args or args[0] not in kinds:
         sys.exit(f"route-check: expected one of {', '.join(kinds)}")
     kind, *args = args

@@ -1,0 +1,175 @@
+#!/usr/bin/env python3
+"""Tests scripts/post-merge-platform: single landing, burst coalescing,
+cancelled merges, failure notification to Coordinator, and unreachable worker."""
+
+import os
+import subprocess
+import sys
+import tempfile
+import time
+from pathlib import Path
+
+SCRIPT = Path(__file__).resolve().parent / "post-merge-platform"
+
+
+def git(cwd: Path, *args: str) -> str:
+    res = subprocess.run(
+        ["git", "-C", str(cwd), *args],
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    return res.stdout.strip()
+
+
+def make_repo(root: Path) -> tuple[Path, Path]:
+    repo = root / "chasm"
+    repo.mkdir()
+    git(repo, "init", "-q", "-b", "main")
+    git(repo, "config", "user.email", "t@example.com")
+    git(repo, "config", "user.name", "t")
+    (repo / "a.txt").write_text("base\n")
+    git(repo, "add", "-A")
+    git(repo, "commit", "-qm", "base")
+    common = Path(git(repo, "rev-parse", "--path-format=absolute", "--git-common-dir"))
+    return repo, common
+
+
+def commit_file(repo: Path, name: str, content: str, msg: str) -> str:
+    (repo / name).write_text(content)
+    git(repo, "add", "-A")
+    git(repo, "commit", "-qm", msg)
+    return git(repo, "rev-parse", "HEAD")
+
+
+def wait_unlocked(lock: Path, timeout: float = 10.0) -> None:
+    import fcntl
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        if not lock.exists():
+            time.sleep(0.05)
+            continue
+        fd = os.open(lock, os.O_RDWR)
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            return
+        except BlockingIOError:
+            time.sleep(0.05)
+        finally:
+            os.close(fd)
+    raise AssertionError("worker still holds lock")
+
+
+def main() -> None:
+    with tempfile.TemporaryDirectory() as work:
+        root = Path(work).resolve()
+        repo, common = make_repo(root)
+        bin_dir = root / "bin"
+        bin_dir.mkdir()
+        sent_log = root / "sent.txt"
+        runs_log = root / "runs.txt"
+
+        # Fake `chasm` CLI that reports a Coordinator session for this repo.
+        (bin_dir / "chasm").write_text(f"""#!/usr/bin/env python3
+import json, sys
+from pathlib import Path
+args = sys.argv[1:]
+if args[:3] == ["agent", "list", "--json"]:
+    print(json.dumps({{"address": "other/1", "title": "Coordinator", "project": "other", "worktree": "/tmp/other", "last_activity_ms": 999}}))
+    print(json.dumps({{"address": "chasm/2", "title": "Coordinator", "project": "chasm", "worktree": "{repo}", "last_activity_ms": 100}}))
+elif args[:2] == ["agent", "send"]:
+    Path("{sent_log}").write_text("\\n".join(args[2:]) + "\\n")
+""")
+        (bin_dir / "chasm").chmod(0o755)
+
+        base_env = {
+            **os.environ,
+            "PATH": f"{bin_dir}:{os.environ['PATH']}",
+            "CHASM_PLATFORM_LAND_WAIT_S": "1.5",
+            "CHASM_PLATFORM_DEBOUNCE_S": "0.25",
+            "CHASM_PLATFORM_MAX_DEBOUNCE_S": "1.0",
+        }
+        state = common / "platform-check"
+
+        # 1. Burst coalescing: 3 quick merges -> 1 check at the final tip, scratch removed.
+        runs_log.write_text("")
+        check_ok = f'git rev-parse HEAD >> "{runs_log}"'
+        env = {**base_env, "CHASM_PLATFORM_CHECK_CMD": check_ok}
+        c1 = commit_file(repo, "a.txt", "1\n", "merge 1")
+        subprocess.run([sys.executable, "-I", str(SCRIPT), "enqueue",
+                        "--repo", str(repo), "--common", str(common), "--target", "main", "--expect", c1],
+                       env=env, check=True)
+        c2 = commit_file(repo, "a.txt", "2\n", "merge 2")
+        subprocess.run([sys.executable, "-I", str(SCRIPT), "enqueue",
+                        "--repo", str(repo), "--common", str(common), "--target", "main", "--expect", c2],
+                       env=env, check=True)
+        c3 = commit_file(repo, "a.txt", "3\n", "merge 3")
+        subprocess.run([sys.executable, "-I", str(SCRIPT), "enqueue",
+                        "--repo", str(repo), "--common", str(common), "--target", "main", "--expect", c3],
+                       env=env, check=True)
+        wait_unlocked(state / "lock")
+        ran = runs_log.read_text().splitlines()
+        assert ran == [c3], f"expected 1 coalesced run at {c3}, got {ran}"
+        assert (state / "last-checked").read_text().strip() == c3
+        assert not (root / ".chasm-platform-check").exists()
+
+        # 2. Cancelled merge (queued SHA never reaches main) -> 0 runs.
+        runs_log.write_text("")
+        git(repo, "checkout", "-qb", "aborted")
+        aborted = commit_file(repo, "aborted.txt", "nope\n", "aborted")
+        git(repo, "checkout", "-q", "main")
+        env_short = {**env, "CHASM_PLATFORM_LAND_WAIT_S": "0.3"}
+        subprocess.run([sys.executable, "-I", str(SCRIPT), "run",
+                        "--repo", str(repo), "--common", str(common), "--target", "main"],
+                       env=env_short, check=True)
+        assert runs_log.read_text().strip() == ""
+        (state / "queued").write_text(f"{aborted}\n")
+        subprocess.run([sys.executable, "-I", str(SCRIPT), "run",
+                        "--repo", str(repo), "--common", str(common), "--target", "main"],
+                       env=env_short, check=True)
+        assert runs_log.read_text().strip() == ""
+
+        # 3. Unreachable worker (exit 125) -> no false alarm, last-checked unchanged.
+        c4 = commit_file(repo, "a.txt", "4\n", "merge 4")
+        env_offline = {**base_env, "CHASM_PLATFORM_CHECK_CMD": "exit 125"}
+        (state / "queued").write_text(f"{c4}\n")
+        subprocess.run([sys.executable, "-I", str(SCRIPT), "run",
+                        "--repo", str(repo), "--common", str(common), "--target", "main"],
+                       env=env_offline, check=True)
+        assert (state / "last-checked").read_text().strip() == c3
+        assert not sent_log.exists()
+
+        # 4. Real failure -> alerts Coordinator with check name, commit and error tail, writes last-failure.log.
+        fail_cmd = (
+            'mkdir -p target/check-logs && '
+            'printf "error[E0308]: mismatched types on macOS\\n" > target/check-logs/clippy-darwin-app.log && '
+            'exit 101'
+        )
+        env_fail = {**base_env, "CHASM_PLATFORM_CHECK_CMD": fail_cmd}
+        (state / "queued").write_text(f"{c4}\n")
+        subprocess.run([sys.executable, "-I", str(SCRIPT), "run",
+                        "--repo", str(repo), "--common", str(common), "--target", "main"],
+                       env=env_fail, check=True)
+        assert (state / "last-checked").read_text().strip() == c4
+        sent = sent_log.read_text()
+        assert "--queue\nchasm/2\n" in sent, sent
+        assert "clippy-darwin-app" in sent, sent
+        assert "E0308" in sent, sent
+        assert c4[:12] in sent, sent
+        assert (state / "last-failure.log").is_file()
+        assert not (root / ".chasm-platform-check").exists()
+
+        # 5. Subsequent passing commit clears last-failure.log.
+        c5 = commit_file(repo, "a.txt", "5\n", "fix macOS")
+        (state / "queued").write_text(f"{c5}\n")
+        subprocess.run([sys.executable, "-I", str(SCRIPT), "run",
+                        "--repo", str(repo), "--common", str(common), "--target", "main"],
+                       env=env, check=True)
+        assert (state / "last-checked").read_text().strip() == c5
+        assert not (state / "last-failure.log").exists()
+
+    print("ok: post-merge-platform")
+
+
+if __name__ == "__main__":
+    main()
