@@ -608,7 +608,7 @@ impl ChangesView {
                 comment.anchor.range.push_str(cited::CHANGED);
             }
         }
-        let (text, threads) = match self.with_threads(&told, keys) {
+        let (text, threads) = match self.with_threads(&told, keys, cx) {
             Some((text, threads)) => (text, Some(threads)),
             None => (comments::prompt(&told), None),
         };

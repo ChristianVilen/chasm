@@ -21,6 +21,9 @@
 //! only the others' `Address these review comments from #7 (…).`. One comment
 //! is `this review comment`, or a `Review comment`.
 //!
+//! With `changes.review_prompt` set, the others' start `Review comments from
+//! #7 (…).`, and that text ([`asks`]) is between this line and the comments.
+//!
 //! Prompts sent by Chasm 0.1.13 are read too. Those with both start `2 review
 //! comments from #7 (…), and my comment on the branch's changes, which comes
 //! first:`, and `The review comments from #7 follow.` starts the others'.
@@ -92,6 +95,18 @@ pub fn summary(text: &str) -> Option<String> {
         _ => "1",
     };
     Some(format!("{theirs} and {own} of yours"))
+}
+
+/// The user's `text` of what to do with a pull request's comments, as it
+/// goes between the line that starts them and the first. One with lines that
+/// would be read as either is indented by a space, so that they aren't.
+pub fn asks(text: &str) -> String {
+    let starts = |line| only_theirs(line).or_else(|| theirs_follow(line)).is_some();
+    if heads(text) == 0 && !text.lines().any(starts) {
+        return text.to_owned();
+    }
+    let lines: Vec<_> = text.lines().map(|line| format!(" {line}")).collect();
+    lines.join("\n")
 }
 
 /// How many comments of others `text` lists: each has its number and place on

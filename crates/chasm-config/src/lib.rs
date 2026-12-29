@@ -431,11 +431,19 @@ pub struct Changes {
     /// on one line or several. Default, also when empty:
     /// [`Changes::COMMIT_PROMPT`], as `None`.
     pub commit_prompt: Option<String>,
+    /// `changes.review_prompt`: what the agent is asked to do with a pull
+    /// request's review comments, on one line or several. Default, also when
+    /// empty: [`Changes::REVIEW_PROMPT`], as `None`.
+    pub review_prompt: Option<String>,
 }
 
 impl Changes {
     /// What Commit sends without `changes.commit_prompt`.
     pub const COMMIT_PROMPT: &str = "Commit the uncommitted changes.";
+
+    /// What review comments ask without `changes.review_prompt`. The prompt
+    /// itself also names the pull request.
+    pub const REVIEW_PROMPT: &str = "Address these review comments. Don't reply on GitHub.";
 }
 
 /// `agents`: session defaults, model choices and agent lifecycle.
@@ -1838,6 +1846,16 @@ const KEYS: &[Key] = &[
         },
         get: |c| c.changes.commit_prompt.clone(),
         default: Changes::COMMIT_PROMPT,
+    },
+    Key {
+        path: "changes.review_prompt",
+        set: |c, n, _| {
+            let text = scalar(n, "a prompt")?.trim().to_owned();
+            c.changes.review_prompt = (!text.is_empty()).then_some(text);
+            Ok(())
+        },
+        get: |c| c.changes.review_prompt.clone(),
+        default: Changes::REVIEW_PROMPT,
     },
     Key {
         path: "notifications.banners",

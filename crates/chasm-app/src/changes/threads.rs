@@ -1111,6 +1111,7 @@ impl ChangesView {
         &self,
         own: &[Comment],
         keys: &[u64],
+        cx: &gpui::App,
     ) -> Option<(String, (PullRef, Vec<ThreadSeen>))> {
         let pull = self.review()?.pull.clone()?;
         let going: Vec<_> = (self.threads_in_order().into_iter())
@@ -1144,6 +1145,8 @@ impl ChangesView {
                 },
             })
             .collect();
-        (!cited.is_empty()).then(|| (cited::prompt(own, &pull, &cited), (pull, seen)))
+        let asks = cx.try_global::<cited::ReviewPrompt>();
+        let asks = asks.and_then(|asks| asks.0.as_deref());
+        (!cited.is_empty()).then(|| (cited::prompt(own, &pull, &cited, asks), (pull, seen)))
     }
 }

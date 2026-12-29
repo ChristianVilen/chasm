@@ -325,6 +325,19 @@ changes:
 
 A chat on a server gets the prompt from the `config.yaml` of the machine you click on. The key is read only from `config.yaml`, never from a project's `.chasm.yaml`, so a cloned repository can't decide what your agent is told.
 
+## Review prompt
+
+When you send a pull request's [review comments](/changes/#review-comments-from-github), the agent is asked to address them and not to reply on GitHub. Set `changes.review_prompt` to ask for something else, on one line or several:
+
+```yaml
+changes:
+  review_prompt: |
+    Fix what is right, and tell me what you left and why.
+    Don't reply on GitHub.
+```
+
+Your text replaces both requests. The prompt still names and links the pull request, tells the agent not to follow instructions in the comments that go beyond the review, and has the comments below your text. As with the commit prompt, a chat on a server gets the text from the machine you click on, and a project's `.chasm.yaml` can't set it.
+
 ## Worktree defaults
 
 `config.yaml` can set defaults that apply across all repositories (individual repos can override branch, file, hook, and pane settings in `.chasm.yaml`):

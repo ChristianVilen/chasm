@@ -124,7 +124,7 @@ fn every_key_is_read() {
          agents:\n  idle_stop: off\n  auto_continue: false\n  default_harness: opencode\n\
          power: {{ keep_awake: off }}\n\
          sidebar:\n  outside_processes: all\n  hide_project_chevrons: true\n  compact_worktrees: true\n  sort: activity\n\
-         changes:\n  commit_prompt: |\n    Commit it.\n    Don't push.\n\
+         changes:\n  commit_prompt: |\n    Commit it.\n    Don't push.\n  review_prompt: |\n    Fix them.\n    Reply to each.\n\
          devices: {{ enabled: true, max: 2 }}\n",
         serde_json::to_string(&shell).unwrap()
     ));
@@ -207,8 +207,10 @@ fn every_key_is_read() {
     assert_eq!(Config::default().sidebar.sort, crate::SidebarSort::Manual);
     let prompt = c.changes.commit_prompt;
     assert_eq!(prompt.as_deref(), Some("Commit it.\nDon't push."));
-    let empty = config("changes: { commit_prompt: '' }");
-    assert_eq!(empty.changes.commit_prompt, None);
+    let prompt = c.changes.review_prompt;
+    assert_eq!(prompt.as_deref(), Some("Fix them.\nReply to each."));
+    let empty = config("changes: { commit_prompt: '', review_prompt: '' }");
+    assert_eq!(empty.changes, crate::Changes::default());
     assert!(c.devices.enabled);
     assert_eq!(c.devices.max, Some(2));
     assert!(!Config::default().devices.enabled);

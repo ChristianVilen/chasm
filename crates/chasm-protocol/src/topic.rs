@@ -296,6 +296,10 @@ pub struct AppConfig {
     /// the default.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub commit_prompt: Option<String>,
+    /// `changes.review_prompt`, what is asked with a pull request's review
+    /// comments; `None` for the default.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub review_prompt: Option<String>,
     /// `sidebar.sort`, the sidebar's order unless the user overrides it.
     #[serde(
         default,

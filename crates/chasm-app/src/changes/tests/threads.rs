@@ -248,9 +248,9 @@ pub(super) fn checked(view: &Entity<ChangesView>, cx: &mut VisualTestContext) ->
 }
 
 /// The prompt that what is checked of the threads goes in.
-pub(super) fn prompt(view: &ChangesView) -> String {
+pub(super) fn prompt(view: &ChangesView, cx: &gpui::App) -> String {
     let keys: Vec<_> = view.checked_threads().map(|t| t.key).collect();
-    view.with_threads(&[], &keys).unwrap().0
+    view.with_threads(&[], &keys, cx).unwrap().0
 }
 
 fn acted(cx: &mut VisualTestContext) -> Vec<(ActionId, Action)> {
@@ -421,12 +421,12 @@ fn threads_go_with_a_renamed_file(cx: &mut TestAppContext) {
     assert_eq!(at(&view, "old", cx), At::Lines(row(1), Side::Old));
     assert_eq!(at(&view, "file", cx), At::Top(None));
     assert_eq!(at(&view, "other", cx), At::Away);
-    view.read_with(cx, |view, _| {
+    view.read_with(cx, |view, cx| {
         let on = |path| view.checked_on(path);
         assert_eq!((on("a.txt"), on("first.txt")), (3, 0));
         assert_eq!(named_at(view, 0), "a.txt:2");
         assert_eq!(named_at(view, 1), "a.txt:2 (removed)");
-        let text = prompt(view);
+        let text = prompt(view, cx);
         assert!(text.contains("\n3. a.txt:2\n"), "{text}");
         assert!(text.contains("\n4. b.txt:1 (file gone)\n"));
     });
@@ -627,9 +627,7 @@ fn threads_go_to_a_new_chat_once_it_started(cx: &mut TestAppContext) {
 fn the_prompt_names_lines_only_as_they_are_now(cx: &mut TestAppContext) {
     let (view, mut cx) = with_threads(cx);
     let cx = &mut cx;
-    let text = |view: &Entity<ChangesView>, cx: &mut VisualTestContext| {
-        view.read_with(cx, |view, _| prompt(view))
-    };
+    let text = |view: &Entity<ChangesView>, cx: &mut VisualTestContext| view.read_with(cx, prompt);
     assert!(text(&view, cx).contains(" a.txt:2\n"));
     view.update(cx, |view, cx| view.refresh(cx));
     listed(&view, cx);

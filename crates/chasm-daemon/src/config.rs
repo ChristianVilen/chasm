@@ -231,6 +231,7 @@ impl Settings {
             github_issue_actions: current.config.github.issue_actions.clone(),
             github_pr_actions: current.config.github.pr_actions.clone(),
             commit_prompt: current.config.changes.commit_prompt.clone(),
+            review_prompt: current.config.changes.review_prompt.clone(),
             banners: current.config.banners,
             notification_sounds: current.config.notification_sounds.clone(),
             default_modes: current.config.agents.default_mode.clone(),

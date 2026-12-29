@@ -730,7 +730,8 @@ impl Section {
             Self::Commands => under(&["scripts.", "popups.", "popup_sizes."]),
             Self::Projects => {
                 under(&["worktree.", "history."])
-                    || ["editor", "agents.direnv", "changes.commit_prompt"].contains(&key)
+                    || ["editor", "agents.direnv"].contains(&key)
+                    || ["changes.commit_prompt", "changes.review_prompt"].contains(&key)
                     || ["retention.keep", "retention.prune_every"].contains(&key)
             }
             Self::All => true,
@@ -3813,6 +3814,7 @@ mod tests {
             github_issue_actions: Default::default(),
             github_pr_actions: Default::default(),
             commit_prompt: cfg.changes.commit_prompt,
+            review_prompt: cfg.changes.review_prompt,
             sidebar_sort: cfg.sidebar.sort,
             hide_project_chevrons: cfg.sidebar.hide_project_chevrons,
             compact_worktrees: cfg.sidebar.compact_worktrees,

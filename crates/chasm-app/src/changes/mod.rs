@@ -64,6 +64,7 @@ mod unchanged;
 mod whole;
 
 pub use self::acting::{GitUndo, Standing, rebased};
+pub use self::cited::ReviewPrompt;
 pub use self::kept::KeptComments;
 pub use self::prefs::ChangesPrefs;
 use self::recipient::Goes;
