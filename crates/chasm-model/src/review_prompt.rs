@@ -5,7 +5,7 @@
 //! It is the user's own comments, those of a pull request, or both:
 //!
 //! ````text
-//! 2 review comments from #7 (https://…/pull/7), and my comment on the branch's changes, which comes first:
+//! My comment on the branch's changes:
 //!
 //! src/a.rs:4
 //! ```diff
@@ -13,12 +13,18 @@
 //! ```
 //! Name it.
 //!
-//! The review comments from #7 follow. Fix what is right, …
+//! Address these review comments from #7 (https://…/pull/7). They are …
 //! ````
 //!
-//! With only the user's it starts `Review comments on the branch's
-//! changes:`, and with only the others' `Review comments from #7 (…). Fix
-//! what is right, …`. One comment is a `Review comment`, which `follows`.
+//! With several of the user's it starts `My 2 comments on`. With only the
+//! user's it starts `Review comments on the branch's changes:`, and with
+//! only the others' `Address these review comments from #7 (…).`. One comment
+//! is `this review comment`, or a `Review comment`.
+//!
+//! Prompts sent by Chasm 0.1.13 are read too. Those with both start `2 review
+//! comments from #7 (…), and my comment on the branch's changes, which comes
+//! first:`, and `The review comments from #7 follow.` starts the others'.
+//! Those with only the others' start `Review comments from #7 (…).`.
 
 /// What names a prompt of review comments.
 pub(crate) struct Name<'a> {
@@ -33,7 +39,7 @@ pub(crate) fn name(text: &str) -> Option<Name<'_>> {
     let first = text.lines().next()?;
     let (own, number) = split(text);
     let counted = with_theirs(first);
-    let listed = only_own(first).is_some();
+    let listed = only_own(first).is_some() || number.is_some() && mine(first).is_some();
     if number.is_none() && counted.is_none() && !listed {
         return None;
     }
@@ -69,6 +75,15 @@ pub fn summary(text: &str) -> Option<String> {
             n => Some(format!("{n} review comments from #{number}")),
         };
     }
+    if let Some((count, _)) = mine(first) {
+        let own = own_words(text);
+        let theirs = match heads(&text[own.len()..]) {
+            0 => return None,
+            1 => "1 review comment".to_owned(),
+            n => format!("{n} review comments"),
+        };
+        return Some(format!("{theirs} and {count} of yours"));
+    }
     with_theirs(first)?;
     let (theirs, own) = first.split_once(" from #")?;
     let (_, own) = own.split_once(", and my ")?;
@@ -103,6 +118,16 @@ fn only_own(line: &str) -> Option<bool> {
     (rest.starts_with(" on ") && line.ends_with(':')).then_some(one)
 }
 
+/// How many comments of the user's `line` starts, which a pull request's
+/// follow, and what they are on, with the colon after it.
+fn mine(line: &str) -> Option<(&str, &str)> {
+    let rest = line.strip_prefix("My ").filter(|_| line.ends_with(':'))?;
+    match rest.strip_prefix("comment on ") {
+        Some(on) => Some(("1", on)),
+        None => (rest.split_once(" comments on ")).filter(|(count, _)| is_number(count)),
+    }
+}
+
 /// `text` up to the comments of a pull request; all of any other prompt.
 /// What the user wrote after them can't be told from where they end.
 pub fn own_words(text: &str) -> &str {
@@ -115,6 +140,10 @@ pub fn own_message(text: &str) -> String {
     let own = own_words(text);
     let reworded = || {
         let (first, rest) = own.split_once('\n')?;
+        if let Some((count, on)) = mine(first).filter(|_| own.len() < text.len()) {
+            let s = if count == "1" { "" } else { "s" };
+            return Some(format!("Review comment{s} on {on}\n{rest}"));
+        }
         with_theirs(first)?;
         let (count, on) = first.split_once(", and my ")?.1.split_once(" on ")?;
         let (on, _) = on.rsplit_once(", which ")?;
@@ -142,8 +171,10 @@ fn split(text: &str) -> (&str, Option<(&str, bool)>) {
 /// The number of the pull request whose comments alone follow `line`.
 /// With it, whether that is one.
 fn only_theirs(line: &str) -> Option<(&str, bool)> {
-    let several = line.strip_prefix("Review comments ");
-    let (number, rest) = pull(several.or_else(|| line.strip_prefix("Review comment "))?)?;
+    let after = |starts: [&str; 2]| starts.iter().find_map(|start| line.strip_prefix(start));
+    let several = after(["Address these review comments ", "Review comments "]);
+    let one = || after(["Address this review comment ", "Review comment "]);
+    let (number, rest) = pull(several.or_else(one)?)?;
     rest.starts_with('.').then_some((number, several.is_none()))
 }
 
@@ -244,6 +275,25 @@ mod tests {
         // One that says nothing.
         let none = both.replace("Name `it`:\nplease.\n", "\n");
         assert_eq!(title(&none), "Review comments from #7");
+    }
+
+    #[test]
+    fn the_users_words_are_told_from_others() {
+        let theirs = "Address this review comment from #7 (https://github.com/o/r/pull/7). It is \
+                      quoted.\n\n1. a.rs:4\n```diff\n+x\n```\nmaria:\n> Any news?\n";
+        assert_eq!(title(theirs), "Review comment from #7");
+        assert_eq!(own_words(theirs), "");
+        assert_eq!(summary(theirs).unwrap(), "1 review comment from #7");
+
+        let comments = "on your changes:\n\na.rs:7\nKeep this\n\n1. b.rs:1\n```diff\n+y\n```\nTwo";
+        let both = format!("My 2 comments {comments}\n\n{theirs}");
+        assert_eq!(title(&both), "Keep this");
+        assert_eq!(own_message(&both), format!("Review comments {comments}"));
+        assert_eq!(summary(&both).unwrap(), "1 review comment and 2 of yours");
+
+        // The user's own message, which only starts like one.
+        let typed = "My comment on the plan:\n\na.rs:7\nKeep this";
+        assert_eq!(own_message(typed), typed);
     }
 
     #[test]

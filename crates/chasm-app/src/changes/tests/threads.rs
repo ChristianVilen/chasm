@@ -428,7 +428,7 @@ fn threads_go_with_a_renamed_file(cx: &mut TestAppContext) {
         assert_eq!(named_at(view, 1), "a.txt:2 (removed)");
         let text = prompt(view);
         assert!(text.contains("\n3. a.txt:2\n"), "{text}");
-        assert!(text.contains("\n4. b.txt:1 (the file isn’t here any more)\n"));
+        assert!(text.contains("\n4. b.txt:1 (file gone)\n"));
     });
 }
 
@@ -567,13 +567,13 @@ fn what_is_checked_goes_as_one_prompt(cx: &mut TestAppContext) {
     assert_eq!(session, recipient(false).id);
     let ids: Vec<_> = threads.iter().map(|t| t.thread.as_str()).collect();
     assert_eq!(ids, ["file", "moved", "old", "new"]);
-    let lead = "4 review comments from #219 (https://github.com/o/r/pull/219), and my comment on \
-                the branch's changes, which comes first:\n\na.txt:1\nmine\n\nThe review comments from ";
+    let lead = "My comment on the branch's changes:\n\na.txt:1\nmine\n\nAddress these review comments \
+                from #219 (https://github.com/o/r/pull/219).";
     assert!(text.starts_with(lead), "{text}");
     assert!(!text.contains("later") && !text.contains("docs/b.md"));
     assert!(text.contains("\n4. a.txt:2\n```diff\n+new\n```\nmaria:\n> About new.\n"));
     assert!(text.contains("\n3. a.txt:2 (removed)\n```diff\n-old\n```\n"));
-    assert!(text.contains("\n2. a.txt:9 (the line has changed since)\n```diff\n+was\n```\n"));
+    assert!(text.contains("\n2. a.txt:9 (changed since)\n```diff\n+was\n```\n"));
     // It can't go twice while it is on its way.
     let sent = acted(cx).len();
     cx.simulate_keystrokes(SEND_COMMENT);
@@ -633,7 +633,7 @@ fn the_prompt_names_lines_only_as_they_are_now(cx: &mut TestAppContext) {
     assert!(text(&view, cx).contains(" a.txt:2\n"));
     view.update(cx, |view, cx| view.refresh(cx));
     listed(&view, cx);
-    let unsure = " a.txt:2 (as numbered in the pull request)\n";
+    let unsure = " a.txt:2 (as in the pull request)\n";
     assert!(text(&view, cx).contains(unsure), "{}", text(&view, cx));
     placed(&view, &[("new", line("b2", ReviewSide::New, 7, 7))], cx);
     assert!(text(&view, cx).contains(" a.txt:7\n"));

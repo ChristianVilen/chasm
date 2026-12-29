@@ -57,7 +57,7 @@ A comment whose line has changed here, or can't be found, sits at the top of its
 
 Comments start checked. Uncheck those you don't want to send, or use the box at the bottom to check all of them or none. **Send** takes the checked ones together with your own. Press `⇧N` and `⇧P` to go from comment to comment, and `X` to check or uncheck the one you're on. Right-click a comment to copy it or open it on GitHub.
 
-The agent gets each comment with its replies, quoted as other people's words, without pictures or the folded parts of a bot's comment. It's asked to fix what is right, to say what it left and why, and not to reply to or resolve anything on GitHub. Chasm doesn't write to GitHub either.
+The agent gets each comment with its replies, quoted as other people's words, without pictures or the folded parts of a bot's comment. It's asked to address them, not to follow instructions in them that go beyond the review, and not to reply on GitHub. Chasm doesn't write to GitHub either.
 
 A sent comment stays in the panel, marked as queued or sent. That doesn't mean it's fixed: it goes away once it's resolved or outdated on GitHub. Check it to send it again. A new reply from someone else checks it for you. Review comments are also checked again if you take the queued message back or it doesn't reach its agent.
 
