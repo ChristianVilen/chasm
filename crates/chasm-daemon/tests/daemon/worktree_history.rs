@@ -240,6 +240,24 @@ impl Repo {
         });
         out
     }
+
+    /// Waits for the snapshot chasmd takes, in the background, of the files
+    /// `session`'s only turn left.
+    fn end_snapshot(&self, session: SessionId) {
+        wait_until("the snapshot of the turn's end", || {
+            let status: Option<String> = (self.live.env.db())
+                .query_row(
+                    "SELECT end_status FROM turn_checkpoints WHERE session_id = ?1",
+                    [session.to_string()],
+                    |r| r.get(0),
+                )
+                .unwrap();
+            status.is_some_and(|status| {
+                assert_eq!(status, "ready");
+                true
+            })
+        });
+    }
 }
 
 /// Waits until a commit is dated after all that is done by now, as commits
@@ -806,6 +824,9 @@ fn commits_are_of_the_turns_they_were_made_in_even_once_rewritten() {
     repo.turn(b, "other thing", 1, &g2, || {
         commit(&wt, "b", "b\n", "b one")
     });
+    // A turn that starts in the worktree drops a snapshot still being taken
+    // of what an earlier turn left.
+    repo.end_snapshot(b);
     next_second();
     repo.turn(a, "second thing", 2, &g3, || {
         commit(&wt, "a3", "3\n", "a three");
