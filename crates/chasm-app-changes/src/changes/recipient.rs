@@ -147,7 +147,7 @@ impl ChangesView {
         self.recipients.picked.insert(worktree, to);
     }
 
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     pub fn pick_for_test(
         &mut self,
         worktree: WorktreeRef,

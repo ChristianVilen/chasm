@@ -24,6 +24,7 @@ async-channel.workspace = true
 chrono = { workspace = true, features = ["clock"] }
 futures-lite.workspace = true
 chasm-app-base = { path = "../chasm-app-base" }
+chasm-app-changes = { path = "../chasm-app-changes" }
 chasm-app-chat = { path = "../chasm-app-chat" }
 chasm-app-state = { path = "../chasm-app-state" }
 chasm-build = { path = "../chasm-build" }
@@ -97,6 +98,7 @@ raw-window-handle.workspace = true
 
 [dev-dependencies]
 chasm-app-base = { path = "../chasm-app-base", features = ["test-support"] }
+chasm-app-changes = { path = "../chasm-app-changes", features = ["test-support"] }
 chasm-app-chat = { path = "../chasm-app-chat", features = ["test-support"] }
 chasm-app-state = { path = "../chasm-app-state", features = ["test-support"] }
 chasm-device-shim = { path = "../chasm-device-shim" }

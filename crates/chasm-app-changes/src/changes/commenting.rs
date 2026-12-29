@@ -478,7 +478,7 @@ impl ChangesView {
     /// as one prompt. The comments leave the list while on their way, and
     /// come back if chasmd refuses them; what becomes of the threads chasmd
     /// tells. Not while one of the comments is being edited.
-    pub(crate) fn send(&mut self, cx: &mut Context<Self>) {
+    pub fn send(&mut self, cx: &mut Context<Self>) {
         let Some(worktree) = self.worktree.clone() else {
             return;
         };

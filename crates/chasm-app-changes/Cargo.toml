@@ -1,0 +1,47 @@
+[package]
+name = "chasm-app-changes"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+license.workspace = true
+
+[features]
+# For the tests of the crates above. Code that runs in the app never needs
+# it: it asks `App::is_test`.
+test-support = [
+    "chasm-app-base/test-support",
+    "chasm-app-chat/test-support",
+    "chasm-app-state/test-support",
+    "chasm-ui/test-support",
+    "gpui/test-support",
+]
+
+[dependencies]
+chasm-app-base = { path = "../chasm-app-base" }
+chasm-app-chat = { path = "../chasm-app-chat" }
+chasm-app-state = { path = "../chasm-app-state" }
+chasm-client = { path = "../chasm-client" }
+chasm-config = { path = "../chasm-config" }
+chasm-core = { path = "../chasm-core" }
+chasm-editor = { path = "../chasm-editor" }
+chasm-markup-view = { path = "../chasm-markup-view" }
+chasm-model = { path = "../chasm-model" }
+chasm-protocol = { path = "../chasm-protocol" }
+chasm-ui = { path = "../chasm-ui" }
+chrono = { workspace = true, features = ["clock"] }
+gpui.workspace = true
+markup = { package = "chasm-markup", path = "../chasm-markup" }
+serde = { workspace = true, features = ["derive"] }
+serde_json.workspace = true
+
+[target.'cfg(unix)'.dependencies]
+libc.workspace = true
+
+[dev-dependencies]
+chasm-app-base = { path = "../chasm-app-base", features = ["test-support"] }
+chasm-app-chat = { path = "../chasm-app-chat", features = ["test-support"] }
+chasm-app-state = { path = "../chasm-app-state", features = ["test-support"] }
+chasm-ui = { path = "../chasm-ui", features = ["test-support"] }
+gpui = { workspace = true, features = ["test-support"] }
+image = { workspace = true, features = ["png", "jpeg", "gif", "webp", "tiff", "bmp", "ico"] }
+tempfile.workspace = true

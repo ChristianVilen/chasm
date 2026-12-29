@@ -1,0 +1,7 @@
+# These read the last frame's dispatch tree and panic in a window that hasn't
+# drawn one, as while its first frame renders.
+disallowed-methods = [
+    { path = "gpui::Window::context_stack", reason = "ask with app_window::key_contexts" },
+    { path = "gpui::Window::available_actions", reason = "panics before a window's first frame" },
+    { path = "gpui::Window::possible_bindings_for_input", reason = "panics before a window's first frame" },
+]

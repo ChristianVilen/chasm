@@ -801,12 +801,12 @@ impl ChangesView {
         }
     }
 
-    #[cfg(test)]
-    pub(crate) fn rendered_selection(&self) -> Entity<TextSelection> {
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn rendered_selection(&self) -> Entity<TextSelection> {
         self.rendered().unwrap().selection.clone()
     }
 
-    pub(crate) fn set_quote_target(&mut self, target: Option<SessionId>, cx: &mut Context<Self>) {
+    pub fn set_quote_target(&mut self, target: Option<SessionId>, cx: &mut Context<Self>) {
         if self.quote_target != target {
             self.quote_target = target;
             if let Some(rendered) = self.viewing.as_ref().and_then(|v| v.rendered.as_ref()) {

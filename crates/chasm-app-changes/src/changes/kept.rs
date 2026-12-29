@@ -92,7 +92,7 @@ impl ChangesView {
         (store.keep_now)(&host, kept, cx);
     }
 
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     pub fn drop_comments_for_test(&mut self) {
         self.comments.clear();
     }

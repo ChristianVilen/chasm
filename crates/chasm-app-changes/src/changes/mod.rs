@@ -42,7 +42,7 @@ mod drafts;
 mod file_list;
 mod file_mode;
 pub mod find;
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 pub mod fixtures;
 mod items;
 mod kept;
@@ -76,7 +76,7 @@ pub use self::sent::ChatName;
 pub use self::timeline::CommitMenu;
 pub use self::tree_split::TreeShare;
 pub use crate::file_actions::Discards;
-pub(crate) use crate::file_menu::WHOLE_KEY;
+pub use crate::file_menu::WHOLE_KEY;
 
 use crate::style::Pressable;
 use chasm_ui::tip::Beside as _;
@@ -750,7 +750,7 @@ impl ChangesView {
         self.web_links = Some(links);
     }
 
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     pub fn new(actions: Entity<Actions>, cx: &mut Context<Self>) -> Self {
         let hub = SyncHub::global(cx);
         Self::new_for_host_parts(hub, actions, cx)
@@ -1049,7 +1049,7 @@ impl ChangesView {
 
     /// Whether it has the button that merges `worktree`, or is about to: it
     /// has none where the branch must be rebased first.
-    pub(crate) fn merges(&self, worktree: &WorktreeRef) -> bool {
+    pub fn merges(&self, worktree: &WorktreeRef) -> bool {
         self.worktree.as_ref() == Some(worktree)
             && match self.toward_base() {
                 Some((toward, _)) => toward == acting::bar::Toward::Merge,
@@ -1057,7 +1057,7 @@ impl ChangesView {
             }
     }
 
-    pub(crate) fn worktree_path(&self) -> Option<&str> {
+    pub fn worktree_path(&self) -> Option<&str> {
         Some(&self.worktree.as_ref()?.path)
     }
 
@@ -1419,8 +1419,8 @@ impl ChangesView {
     }
 
     /// The worktree shown and the scope of its changes.
-    #[cfg(test)]
-    pub(crate) fn showing(&self) -> (Option<&WorktreeRef>, &ChangeScope) {
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn showing(&self) -> (Option<&WorktreeRef>, &ChangeScope) {
         (self.worktree.as_ref(), self.scope_picked())
     }
 

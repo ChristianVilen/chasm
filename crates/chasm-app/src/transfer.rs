@@ -21,7 +21,7 @@ pub(crate) mod machine;
 pub(crate) mod runner;
 pub(crate) mod sheet;
 
-pub(crate) use chasm_app_state::transfer::{TransferOrigin, TransferOriginStore, origin};
+pub(crate) use chasm_app_state::transfer::{TransferOriginStore, origin};
 pub(crate) use machine::{
     BringBackContext, LocalGitProject, SeedContext, UseCurrentFilesContext, local_git_projects,
 };

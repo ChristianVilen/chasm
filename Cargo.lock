@@ -995,6 +995,7 @@ dependencies = [
  "block-buffer 0.12.2",
  "cc",
  "chasm-app-base",
+ "chasm-app-changes",
  "chasm-app-chat",
  "chasm-app-state",
  "chasm-build",
@@ -1078,6 +1079,31 @@ dependencies = [
  "resvg",
  "serde_json",
  "url",
+]
+
+[[package]]
+name = "chasm-app-changes"
+version = "0.1.13"
+dependencies = [
+ "chasm-app-base",
+ "chasm-app-chat",
+ "chasm-app-state",
+ "chasm-client",
+ "chasm-config",
+ "chasm-core",
+ "chasm-editor",
+ "chasm-markup",
+ "chasm-markup-view",
+ "chasm-model",
+ "chasm-protocol",
+ "chasm-ui",
+ "chrono",
+ "gpui",
+ "image",
+ "libc",
+ "serde",
+ "serde_json",
+ "tempfile",
 ]
 
 [[package]]

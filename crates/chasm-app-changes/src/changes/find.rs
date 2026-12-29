@@ -158,7 +158,7 @@ impl ChangesView {
     }
 
     /// Whether the find bar is open.
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     pub fn finding(&self) -> bool {
         self.find.is_some()
     }

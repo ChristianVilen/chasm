@@ -10,7 +10,6 @@ mod bindings;
 mod branch_picker;
 #[cfg(target_os = "linux")]
 mod browser_engine;
-mod changes;
 mod chooser;
 mod cleanup;
 mod close_project;
@@ -43,7 +42,6 @@ mod reconnect;
 mod relaunch;
 mod remove_worktree;
 mod resources;
-mod review_failure;
 mod root_sheet;
 mod search;
 mod servers;
@@ -73,10 +71,13 @@ use anyhow::{Result, bail};
 #[cfg(test)]
 use chasm_app_base::svg_draw;
 use chasm_app_base::{
-    control, desktop, display_blob, fmt, folder_dialog, icons, image_clipboard, image_stage,
-    link_policy, links, paths, prefix, sheet, side_line, times, titlebar, tooltip, ui, window,
+    control, desktop, display_blob, fmt, folder_dialog, icons, image_clipboard, link_policy, links,
+    paths, prefix, sheet, side_line, times, titlebar, tooltip, ui, window,
 };
-use chasm_app_chat::{automation_acts, branches, chat, commit_menu, file_menu, pickers};
+use chasm_app_changes::{changes, review_failure};
+#[cfg(test)]
+use chasm_app_chat::commit_menu;
+use chasm_app_chat::{automation_acts, branches, chat, file_menu, pickers};
 #[cfg(test)]
 use chasm_app_state::fixtures;
 use chasm_app_state::{
@@ -92,7 +93,7 @@ mod keymap {
 }
 
 mod style {
-    pub use crate::chat::prose::{chat_markup, prompt_markup, review_markup, table_tools};
+    pub use crate::chat::prose::{chat_markup, prompt_markup};
     pub use chasm_app_base::style::*;
 }
 
