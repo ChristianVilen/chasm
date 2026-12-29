@@ -50,6 +50,8 @@ pub(crate) enum ToastAction {
     ShowAutomationChanges(AutomationKey),
     /// Shuts the worktree's device down.
     CloseDevice(WorktreeRef),
+    /// Brings `session`'s chat into view and focuses it.
+    OpenChat(SessionId),
 }
 
 impl ToastAction {
@@ -67,6 +69,7 @@ impl ToastAction {
             ToastAction::ShowAutomationChanges(_) => "Show",
             ToastAction::SystemNotifications => "Open System Settings",
             ToastAction::CloseDevice(_) => "Close device",
+            ToastAction::OpenChat(_) => "Open chat",
         }
     }
 
@@ -280,6 +283,13 @@ impl Shell {
                 crate::notifications::Notifier::open_system_settings(cx)
             }
             Some(ToastAction::CloseDevice(worktree)) => self.shut_device(&worktree, cx),
+            Some(ToastAction::OpenChat(session)) => {
+                self.uncover_panes(cx);
+                if self.chat_in_view() != Some(session) {
+                    self.show(Selection::Agent(session), cx);
+                }
+                self.focus_selected = true;
+            }
             None => {}
         }
         cx.notify();

@@ -1205,4 +1205,206 @@ mod in_the_shell {
         #[cfg(target_os = "linux")]
         assert!(!draws(&browser, cx));
     }
+
+    /// Sending a note from a maximised browser keeps it maximised, on the
+    /// same live page, with a toast naming the agent and a way back to the
+    /// chat. Failure keeps the note and shows no confirmation.
+    #[gpui::test]
+    fn sending_from_a_maximised_browser_keeps_it_maximised(cx: &mut TestAppContext) {
+        let home = tempfile::tempdir().unwrap();
+        let (shell, browser, mut cx) = shown(cx);
+        let cx = &mut cx;
+        let hub = cx.update(|_, cx| {
+            attachments::init(
+                ChannelPaths::new(Channel::parse("dev-notes").unwrap(), home.path(), 501),
+                cx,
+            );
+            SyncHub::global(cx)
+        });
+        load(&browser, cx);
+        let agent = id(0);
+        let agent_name = shell.read_with(cx, |s, _| sidebar::model::agent_name(s.all.agent(agent)));
+        let composer = shell.read_with(cx, |s, cx| {
+            s.slots[&id(1)]
+                .chat
+                .as_ref()
+                .unwrap()
+                .read(cx)
+                .composer_focus(cx)
+                .unwrap()
+        });
+        let live_toasts = |cx: &mut VisualTestContext| {
+            shell.read_with(cx, |s, _| {
+                s.toasts
+                    .toasts
+                    .iter()
+                    .filter(|t| t.leaving.is_none())
+                    .map(|t| (t.id, t.text.to_string()))
+                    .collect::<Vec<_>>()
+            })
+        };
+        let ack = |result: ActResult, cx: &mut VisualTestContext| {
+            let action_id = cx.update(|_, cx| {
+                Actions::global(cx)
+                    .read(cx)
+                    .prompts
+                    .all(agent)
+                    .last()
+                    .expect("sent prompt")
+                    .id
+            });
+            hub.update(cx, |h, cx| {
+                h.apply_events(vec![Event::Ack { action_id, result }], cx)
+            });
+            settle(cx);
+        };
+
+        // Maximise the browser over the chat.
+        run(&shell, prefix::Cmd::MaximiseBrowser, cx);
+        assert!(maximised(&shell, cx));
+
+        // 1. Marked area: a rejected send keeps the note and shows no toast.
+        freeze_pane(&browser, cx);
+        mark(&browser, (10., 10.), (160., 80.), cx);
+        cx.simulate_keystrokes("f i x space g a p");
+        cx.simulate_keystrokes(chasm_editor::secondary!("enter"));
+        settle(cx);
+        ack(
+            ActResult::Rejected {
+                reason: Rejection::RunUnavailable {},
+            },
+            cx,
+        );
+        assert!(maximised(&shell, cx));
+        assert!(live_toasts(cx).is_empty());
+        browser.read_with(cx, |b, cx| {
+            assert!(b.error.is_some());
+            assert_eq!(b.editor.read(cx).text(), "fix gap");
+            assert!(matches!(b.mode, Mode::Frozen { crop: Some(_), .. }));
+        });
+
+        // 2. Sending the marked area succeeds: stays maximised, live, focused,
+        // and confirms in a toast naming the agent.
+        cx.simulate_keystrokes(chasm_editor::secondary!("enter"));
+        settle(cx);
+        ack(
+            ActResult::Done {
+                created: None,
+                draft_rev: None,
+            },
+            cx,
+        );
+        assert!(maximised(&shell, cx));
+        assert!(has_keys(&shell, cx));
+        assert!(!cx.update(|w, _| composer.is_focused(w)));
+        browser.read_with(cx, |b, _| assert!(matches!(b.mode, Mode::Live)));
+        assert_eq!(
+            live_toasts(cx)
+                .iter()
+                .map(|(_, t)| t.as_str())
+                .collect::<Vec<_>>(),
+            vec![format!("Sent note to {agent_name}")]
+        );
+
+        // 3. Selected text: stays maximised and confirms in a toast.
+        let text_frame = Frame::new(
+            600,
+            400,
+            vec![255; 600 * 400 * 4],
+            br#"{"width":600,"height":400,"elements":[],"selection":{"text":"Ask in any chat","length":15,
+                "heading":"Agents","before":"","after":"","region":[20,20,100,18]}}"#,
+        )
+        .unwrap();
+        browser.update_in(cx, |b, w, cx| {
+            let size = size(px(600.), px(400.));
+            let (rect, crop) = text_frame.quote(size, b.page.as_deref()).unwrap();
+            b.mode = Mode::Frozen {
+                frame: text_frame,
+                size,
+                drag: Some((rect.origin, rect.bottom_right())),
+                crop: Some(crop),
+            };
+            b.focus(w, cx);
+            cx.notify();
+        });
+        settle(cx);
+        cx.simulate_keystrokes("r e w o r d");
+        cx.simulate_keystrokes(chasm_editor::secondary!("enter"));
+        settle(cx);
+        ack(
+            ActResult::Done {
+                created: None,
+                draft_rev: None,
+            },
+            cx,
+        );
+        assert!(maximised(&shell, cx));
+        assert!(!cx.update(|w, _| composer.is_focused(w)));
+        browser.read_with(cx, |b, _| assert!(matches!(b.mode, Mode::Live)));
+        assert_eq!(
+            live_toasts(cx)
+                .iter()
+                .map(|(_, t)| t.as_str())
+                .collect::<Vec<_>>(),
+            vec![format!("Sent note to {agent_name}")]
+        );
+
+        // 4. Notes kept in the tray ("Add note") and sent from the tray
+        // while maximised stay maximised and report the count.
+        freeze_pane(&browser, cx);
+        mark(&browser, (10., 10.), (120., 60.), cx);
+        cx.simulate_keystrokes("o n e alt-enter");
+        mark(&browser, (200., 100.), (320., 160.), cx);
+        cx.simulate_keystrokes("t w o alt-enter");
+        cx.simulate_keystrokes("escape");
+        browser.read_with(cx, |b, _| {
+            assert!(matches!(b.mode, Mode::Live));
+            assert_eq!(b.notes.notes.len(), 2);
+        });
+        browser.update_in(cx, |b, w, cx| b.show_notes(w, cx));
+        settle(cx);
+        cx.simulate_keystrokes(chasm_editor::secondary!("enter"));
+        settle(cx);
+        ack(
+            ActResult::Done {
+                created: None,
+                draft_rev: None,
+            },
+            cx,
+        );
+        assert!(maximised(&shell, cx));
+        assert!(!cx.update(|w, _| composer.is_focused(w)));
+        browser.read_with(cx, |b, _| {
+            assert!(matches!(b.mode, Mode::Live));
+            assert!(b.notes.notes.is_empty());
+        });
+        let toasts = live_toasts(cx);
+        let (toast_id, _) = toasts
+            .iter()
+            .find(|(_, text)| text == &format!("Sent 2 notes to {agent_name}"))
+            .expect("multi-note toast");
+
+        // 5. Taking the toast's Open chat action returns to the chat and focuses it.
+        shell.update(cx, |s, cx| s.take_toast_action(*toast_id, cx));
+        settle(cx);
+        assert!(!maximised(&shell, cx));
+        assert!(cx.update(|w, _| composer.is_focused(w)));
+
+        // 6. Beside its chat (not maximised), sending stays quiet (no toast).
+        let before = live_toasts(cx).len();
+        freeze_pane(&browser, cx);
+        mark(&browser, (10., 10.), (120., 60.), cx);
+        cx.simulate_keystrokes("b e s i d e");
+        cx.simulate_keystrokes(chasm_editor::secondary!("enter"));
+        settle(cx);
+        ack(
+            ActResult::Done {
+                created: None,
+                draft_rev: None,
+            },
+            cx,
+        );
+        assert!(!maximised(&shell, cx));
+        assert_eq!(live_toasts(cx).len(), before);
+    }
 }

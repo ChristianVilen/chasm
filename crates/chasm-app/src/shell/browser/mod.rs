@@ -250,14 +250,19 @@ impl Shell {
             shell.maximise_beside(Some(max), window, cx)
         })
         .detach();
-        // The chat shows the notes it took.
-        cx.subscribe(&browser, move |shell, _, _: &NotesSent, cx| {
+        // Keep a maximised browser open and confirm where the notes went.
+        cx.subscribe(&browser, move |shell, _, NotesSent(count), cx| {
             if shell
                 .beside_max
                 .as_ref()
                 .is_some_and(|m| m.owner == Beside::Browser(id))
             {
-                shell.unmaximise_beside(cx)
+                let name = sidebar::model::agent_name(shell.all.agent(id));
+                let text = match count {
+                    1 => format!("Sent note to {name}"),
+                    n => format!("Sent {n} notes to {name}"),
+                };
+                shell.toast(text, Some(ToastAction::OpenChat(id)), cx);
             }
         })
         .detach();
@@ -736,8 +741,8 @@ impl EventEmitter<Close> for Browser {}
 struct Maximise(bool);
 impl EventEmitter<Maximise> for Browser {}
 
-/// The chat took the notes sent to it.
-struct NotesSent;
+/// The chat took this many notes sent to it.
+struct NotesSent(usize);
 impl EventEmitter<NotesSent> for Browser {}
 
 /// Kept notes were removed, this many: a toast offers to put them back.
@@ -783,7 +788,7 @@ enum Restore {
 enum Delivery {
     Idle,
     Encoding,
-    Sending(ActionId),
+    Sending(ActionId, usize),
 }
 
 pub(super) struct Browser {
@@ -936,7 +941,10 @@ impl Browser {
             owner_host.hub(),
             window,
             |b, _, acked: &Acked, window, cx| {
-                if b.delivery != Delivery::Sending(acked.id) {
+                let Delivery::Sending(id, count) = b.delivery else {
+                    return;
+                };
+                if id != acked.id {
                     return;
                 }
                 b.delivery = Delivery::Idle;
@@ -950,7 +958,7 @@ impl Browser {
                             b.restore = None;
                             b.resume(cx)
                         }
-                        cx.emit(NotesSent)
+                        cx.emit(NotesSent(count))
                     }
                     ActResult::Rejected { reason } => b.failed(describe(reason).to_string(), cx),
                 }
@@ -1749,6 +1757,7 @@ impl Browser {
         let Some(paths) = attachments::paths(cx) else {
             return self.failed("Image storage unavailable.".into(), cx);
         };
+        let count = sent.len();
         let texts: Vec<(&str, Option<&str>)> = (sent.iter())
             .map(|(text, page, _)| (text.as_str(), page.as_deref()))
             .collect();
@@ -1805,7 +1814,7 @@ impl Browser {
                     )
                 });
                 match id {
-                    Some(id) => b.delivery = Delivery::Sending(id),
+                    Some(id) => b.delivery = Delivery::Sending(id, count),
                     None => b.failed("Try again when connected.".into(), cx),
                 }
             });
