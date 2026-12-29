@@ -1971,6 +1971,53 @@ fn linked(files: &Files) -> impl Iterator<Item = &String> {
     files.symlink.iter().filter(|_| cfg!(unix))
 }
 
+/// Copies and symlinks `files` from `main_root` (scoped to `rel_dir`) into
+/// the fresh worktree at `worktree_path`.
+pub(crate) fn apply_files(
+    worktree_path: &Path,
+    main_root: &Path,
+    git_dir: &Path,
+    rel_dir: &Path,
+    files: &Files,
+    ctx: &mut StepCtx<'_>,
+) -> Result<(), StepError> {
+    let src_root = match rel_dir.as_os_str().is_empty() {
+        true => main_root.to_owned(),
+        false => main_root.join(rel_dir),
+    };
+    let dest_root = match rel_dir.as_os_str().is_empty() {
+        true => worktree_path.to_owned(),
+        false => worktree_path.join(rel_dir),
+    };
+    let fence = chasm_core::os::canonicalize(worktree_path).map_err(|e| e.to_string())?;
+    let mut copier = Copier::new(worktree_path, git_dir, ctx.stop);
+    for pattern in copied(files) {
+        for source in matches(&src_root, pattern)? {
+            let rel = source.strip_prefix(&src_root).map_err(|e| e.to_string())?;
+            let dest = dest_root.join(rel);
+            prepare(&dest, &fence)?;
+            if let (Ok(real), Some(parent)) = (chasm_core::os::canonicalize(&source), dest.parent())
+                && real.is_dir()
+                && chasm_core::os::canonicalize(parent).is_ok_and(|p| p.starts_with(&real))
+            {
+                return Err(format!("{} holds the new worktree", rel.display()).into());
+            }
+            copy(ctx, &mut copier, &source, &dest, rel, true)?;
+        }
+    }
+    #[cfg(unix)]
+    for pattern in linked(files) {
+        for source in matches(&src_root, pattern)? {
+            let rel = source.strip_prefix(&src_root).map_err(|e| e.to_string())?;
+            let dest = dest_root.join(rel);
+            prepare(&dest, &fence)?;
+            remove_any(&dest).map_err(|e| format!("cannot replace {}: {e}", dest.display()))?;
+            link(&source, &dest)?;
+        }
+    }
+    Ok(())
+}
+
 /// How long [`missing_env`] may look through the main checkout.
 const ENV_TIMEOUT: Duration = Duration::from_secs(5);
 

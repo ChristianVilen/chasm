@@ -29,7 +29,7 @@ use std::sync::Arc;
 
 pub use diff::{DiffBasis, DiffRead, DiffRequest, DiffStat, Target, WorktreeStat};
 pub use git::{
-    Catalog, CatalogError, Project, Worktree, list_worktrees, list_worktrees_by,
+    Catalog, CatalogError, MERGE_TRAIN_LOCK, Project, Worktree, list_worktrees, list_worktrees_by,
     parse_worktree_list,
 };
 pub use proc::Log;

@@ -66,6 +66,7 @@ pub mod remove;
 mod repo_config;
 pub mod size;
 pub mod snapshot;
+pub mod train;
 pub mod transfer;
 pub mod trash;
 pub mod turn;

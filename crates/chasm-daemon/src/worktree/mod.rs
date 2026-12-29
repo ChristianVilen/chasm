@@ -122,6 +122,7 @@ mod reconcile;
 mod store;
 #[cfg(test)]
 mod tests;
+mod train;
 
 pub(crate) use board::settle as settle_merges;
 use exec::*;
@@ -195,9 +196,8 @@ pub struct Running {
     runs: Mutex<HashMap<ActionId, Waiters>>,
     /// The checkouts each rebase, merge or unlock works in, by its action.
     held: Mutex<HashMap<ActionId, Vec<HeldCheckout>>>,
-    /// The front of each queue owns the target, even between releasing
-    /// the previous merge's checkouts and acquiring the next pair.
-    merges: Mutex<HashMap<MergeTarget, VecDeque<ActionId>>>,
+    /// Per-target merge queue and active train state.
+    merges: Mutex<HashMap<MergeTarget, train::TargetQueue>>,
     merge_changed: Condvar,
     /// The merges the Index shows. Locked last.
     board: Mutex<board::Board>,
@@ -218,8 +218,12 @@ struct HeldCheckout {
 impl Running {
     pub(crate) fn connection_closed(&self) {
         // Pair with the check of is_closed under this lock so a waiter
-        // can't miss its disconnect just before going to sleep.
-        let _queues = self.merges.lock().unwrap();
+        // can't miss its disconnect just before going to sleep, and stop an
+        // active merge train immediately if one of its members disconnected.
+        let queues = self.merges.lock().unwrap();
+        for queue in queues.values() {
+            queue.check_disconnects();
+        }
         self.merge_changed.notify_all();
     }
 }

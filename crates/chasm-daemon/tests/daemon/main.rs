@@ -25,6 +25,7 @@ mod github_inbox;
 mod jobs;
 mod last_pick;
 mod live;
+mod merge_train;
 mod moves;
 mod opencode;
 mod pi;

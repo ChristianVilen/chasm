@@ -252,6 +252,10 @@ If the branch [started from newer remote commits](#where-a-new-branch-starts) th
 
 Because multiple agents often finish work around the same time, Chasm **serializes merges targeting the same branch**. If two worktrees merge into `main` at once, they take turns cleanly: the second waits for the first to finish, rebases onto the updated `main`, runs its `pre_merge` checks, and then fast-forwards, preventing race conditions and broken merges.
 
+If your repository's `pre_merge` hooks are slow tree checks (such as compiling and running tests), you can opt in to **batched merges** by setting `worktree.batch_merge: true` in `.chasm.yaml` (or in your `config.yaml` defaults). When several eligible branches (`rebase: true`, verification enabled, and the same `pre_merge` hooks, scope directory, and hook shell) wait in the queue for the same target, Chasm stacks them in a scratch worktree without modifying any member branch, runs `pre_merge` once on the combined tip (passing `CHASM_MERGE_BRANCHES` with all member names), and fast-forwards them together if checks pass. If checks fail, Chasm splits the stack to find and report only the failing branch (or the later branch of an incompatible pair) and lands the rest. A single waiting branch behaves identically to serial merges.
+
+Do **not** enable `worktree.batch_merge` if your `pre_merge` hooks rely on running once per branch, inspect `$CHASM_BRANCH`, `$CHASM_WORKTREE`, or `$CHASM_HANDLE` for branch-specific logic or side effects, depend on `post_create` state not listed under `worktree.files`, or commit to the branch (a hook that moves `HEAD` falls back to serial execution).
+
 Stopping the `chasm worktree merge` command, or interrupting the agent that runs it, cancels the merge. The running hook stops, the target branch stays where it was, and the next merge in the queue starts. The worktree keeps its branch and commits, though the branch may already be rebased onto the target. A merge that is already updating the target branch completes. If the agent didn't see it land, Chasm tells it with your next message, and that its worktree wasn't removed. Merges you start in the app continue if you quit it.
 
 While a worktree merges, its line in the sidebar says where it stands: its place in the queue, how long the checks have run, or why an agent's last try failed. Hover the line for the hook that is running, its latest output and the queue ahead. The target branch's line counts what landed, until 30 seconds after the last merge.
@@ -380,8 +384,9 @@ Hooks run in `bash -c` by default (customizable via `worktree.hook_shell`) with 
 | `CHASM_WORKTREE` | Absolute path to the worktree |
 | `CHASM_PROJECT_ROOT` | Absolute path to the repository's main checkout |
 | `CHASM_CONFIG_DIR` | Directory containing the active `.chasm.yaml` |
-| `CHASM_BRANCH` | Current branch name (in `pre_merge` hooks) |
+| `CHASM_BRANCH` | Current branch name (in `pre_merge` hooks; tip branch when batched) |
 | `CHASM_TARGET_BRANCH` | Target branch being merged into (in `pre_merge` hooks) |
+| `CHASM_MERGE_BRANCHES` | Space-separated member branches in queue order (in batched `pre_merge` hooks) |
 
 See [Configuration](/configuration/#project-configuration-chasmyaml) for the full list of `.chasm.yaml` options and how they combine with your `config.yaml` defaults.
 

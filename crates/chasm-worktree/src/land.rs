@@ -841,7 +841,12 @@ fn stands_for(
 
 /// Fails unless `dir` has no uncommitted changes to tracked files, no
 /// conflicts and no operation under way.
-fn ensure_clean(tools: &Tools, dir: &Path, branch: Option<&str>, what: &str) -> Result<(), String> {
+pub fn ensure_clean(
+    tools: &Tools,
+    dir: &Path,
+    branch: Option<&str>,
+    what: &str,
+) -> Result<(), String> {
     check_clean(tools, dir, branch, what, "commit them first")
 }
 
@@ -869,7 +874,7 @@ pub(crate) fn check_clean(
 }
 
 /// Fails unless `branch` is checked out in `dir`.
-fn ensure_on(tools: &Tools, dir: &Path, branch: &str) -> Result<(), String> {
+pub fn ensure_on(tools: &Tools, dir: &Path, branch: &str) -> Result<(), String> {
     let on = git::maybe(tools, dir, ["symbolic-ref", "--quiet", "HEAD"])?;
     match on.is_some_and(|on| on == format!("refs/heads/{branch}")) {
         true => Ok(()),
@@ -904,17 +909,17 @@ pub fn operation_under_way(tools: &Tools, dir: &Path) -> Result<Option<&'static 
 
 /// The commit of the remote's copy of local branch `target`, if that has
 /// commits `target` lacks.
-fn theirs(tools: &Tools, dir: &Path, target: &str) -> Result<Option<String>, String> {
+pub(crate) fn theirs(tools: &Tools, dir: &Path, target: &str) -> Result<Option<String>, String> {
     upstream::unmerged(tools, dir, target, Instant::now() + COMPARE)
 }
 
 /// [`upstream::not_own`], of the branch `target` names.
-fn not_own(tools: &Tools, dir: &Path, target: &str) -> Result<Vec<String>, String> {
+pub(crate) fn not_own(tools: &Tools, dir: &Path, target: &str) -> Result<Vec<String>, String> {
     upstream::not_own(tools, dir, target, Instant::now() + COMPARE)
 }
 
 /// [`history::replay_from`], for a rebase about to run.
-fn replay_from(
+pub(crate) fn replay_from(
     tools: &Tools,
     dir: &Path,
     head: &str,
@@ -928,7 +933,7 @@ fn replay_from(
 /// Rebases the branch checked out in `dir` onto `onto`, only its commits
 /// after `from` where given. A conflict leaves the rebase stopped in `dir`
 /// for the user; `then` says what to do after resolving it.
-fn rebase_onto(
+pub(crate) fn rebase_onto(
     tools: &Tools,
     dir: &Path,
     onto: &str,
@@ -1295,7 +1300,7 @@ pub fn changed_paths(
 }
 
 /// Moves `target` from `before` to `after`, in its worktree if it has one.
-fn advance(
+pub(crate) fn advance(
     tools: &Tools,
     project: &Project,
     target: &str,

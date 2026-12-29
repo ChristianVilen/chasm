@@ -372,6 +372,7 @@ worktree:
   main_branch: main          # repository's main branch
   base_branch: main          # default base branch for new worktrees
   rebase: true               # rebase before fast-forward merging (default: true)
+  batch_merge: false         # check and land queued branches together as a merge train (default: false)
 
   files:
     copy:                    # relative paths or globs copied from the main checkout

@@ -190,7 +190,7 @@ impl Board {
     }
 
     /// Tells the merges waiting in `queue` which go before them.
-    fn requeue(&mut self, shared: &Shared, queue: &VecDeque<ActionId>) {
+    fn requeue(&mut self, shared: &Shared, queue: &[ActionId]) {
         let mut before = Vec::new();
         for id in queue {
             let Some(entry) = self.rows.get_mut(id) else {
@@ -296,12 +296,7 @@ pub(super) fn refused_conflict(
 /// Shows a merge that joined the end of `queue`, in place of the last try
 /// at it. A failed merge of its worktree into another branch still stands;
 /// one of a branch it has no more doesn't.
-pub(super) fn asked(
-    shared: &Shared,
-    target: &MergeTarget,
-    queue: &VecDeque<ActionId>,
-    asked: Asked<'_>,
-) {
+pub(super) fn asked(shared: &Shared, target: &MergeTarget, queue: &[ActionId], asked: Asked<'_>) {
     let mut board = board(shared);
     let (attempt, last) = board.take_failed(shared, target, &asked);
     let state = match queue.len() {
@@ -343,9 +338,43 @@ pub(super) fn started(shared: &Shared, id: ActionId) {
     };
     let running = board.running(&target);
     if let Some(entry) = board.rows.get_mut(&id) {
+        entry.printed.clear();
         entry.row.state = running;
     }
     board.publish(shared, id);
+}
+
+/// Transitions every merge in `ids` to `Running` so the UI shows they are
+/// being checked together, and updates the `ahead` lists of remaining rows.
+pub(super) fn started_batch(
+    shared: &Shared,
+    target: &MergeTarget,
+    ids: &[ActionId],
+    queue: &[ActionId],
+) {
+    let mut board = board(shared);
+    let running = board.running(target);
+    for &id in ids {
+        if let Some(entry) = board.rows.get_mut(&id) {
+            entry.printed.clear();
+            entry.row.state = running.clone();
+            board.publish(shared, id);
+        }
+    }
+    board.requeue(shared, queue);
+}
+
+/// Moves `ids` back to `Queued` (e.g. while another half of a split train
+/// runs or after falling back to serial) and updates `ahead` lists.
+pub(super) fn requeue_members(shared: &Shared, ids: &[ActionId], queue: &[ActionId]) {
+    let mut board = board(shared);
+    for &id in ids {
+        if let Some(entry) = board.rows.get_mut(&id) {
+            entry.printed.clear();
+            entry.row.state = MergeState::Queued { ahead: Vec::new() };
+        }
+    }
+    board.requeue(shared, queue);
 }
 
 /// The merge `id` left `queue`, having `ended` so; `None` if it was given
@@ -355,14 +384,16 @@ pub(super) fn ended(
     target: &MergeTarget,
     id: ActionId,
     ended: Option<Ended>,
-    queue: &VecDeque<ActionId>,
+    queue: &[ActionId],
+    record_time: bool,
 ) {
     let mut board = board(shared);
     let now = now_ms();
     let state = (board.rows.get(&id)).and_then(|e| concluded(e, ended, now));
     match state {
         Some(state) => {
-            if matches!(state, MergeState::Landed { .. })
+            if record_time
+                && matches!(state, MergeState::Landed { .. })
                 && let Some(entry) = board.rows.get(&id)
                 && let MergeState::Running { started_ms, .. } = entry.row.state
             {
@@ -431,7 +462,7 @@ fn concluded(entry: &Entry, ended: Option<Ended>, now: i64) -> Option<MergeState
         MergeState::Running {
             started_ms, hook, ..
         } => ((now - started_ms).max(0), hook.as_ref()),
-        MergeState::Queued { .. } if matches!(ended, Ended::Conflict(_)) => (0, None),
+        MergeState::Queued { .. } => (0, None),
         _ => return last(),
     };
     let why = match ended {
@@ -520,66 +551,78 @@ pub(super) fn gone(shared: &Shared, path: &Path) {
     }
 }
 
-/// The row of a merge at work.
+/// The row (or rows, for a merge train) of a merge at work.
 pub(super) struct Running<'a> {
     shared: &'a Shared,
-    id: ActionId,
+    ids: Vec<ActionId>,
 }
 
 impl<'a> Running<'a> {
     pub(super) fn new(shared: &'a Shared, id: ActionId) -> Self {
-        Self { shared, id }
+        Self {
+            shared,
+            ids: vec![id],
+        }
+    }
+
+    pub(super) fn batch(shared: &'a Shared, ids: Vec<ActionId>) -> Self {
+        Self { shared, ids }
     }
 
     /// Notes its hook's latest line, published by [`Self::publishing`].
     pub(super) fn line(&self, text: &str) {
         let Some(text) = shown(text) else { return };
-        if let Some(entry) = board(self.shared).rows.get_mut(&self.id)
-            && let MergeState::Running {
-                hook: Some(hook), ..
-            } = &mut entry.row.state
-        {
-            hook.line = Some(text.clone());
-            entry.printed.push_back(text);
-            if entry.printed.len() > FAILED_LINES {
-                entry.printed.pop_front();
+        let mut board = board(self.shared);
+        for &id in &self.ids {
+            if let Some(entry) = board.rows.get_mut(&id)
+                && let MergeState::Running {
+                    hook: Some(hook), ..
+                } = &mut entry.row.state
+            {
+                hook.line = Some(text.clone());
+                entry.printed.push_back(text.clone());
+                if entry.printed.len() > FAILED_LINES {
+                    entry.printed.pop_front();
+                }
+                entry.dirty = true;
             }
-            entry.dirty = true;
         }
     }
 
     /// Publishes a step it took, at once.
     pub(super) fn step(&self, step: Step<'_>) {
         let mut board = board(self.shared);
-        if let Some(entry) = board.rows.get_mut(&self.id)
-            && let MergeState::Running {
-                rebased,
-                checks_ms,
-                hook,
-                ..
-            } = &mut entry.row.state
-        {
-            match step {
-                Step::Rebased => *rebased = true,
-                Step::Hook {
-                    command,
-                    index,
-                    count,
-                } => {
-                    let now = now_ms();
-                    checks_ms.get_or_insert(now);
-                    entry.printed.clear();
-                    *hook = Some(MergeHook {
-                        command: shown(command).unwrap_or_default(),
-                        index: index as u32,
-                        count: count as u32,
-                        started_ms: now,
-                        line: None,
-                    });
+        let now = now_ms();
+        for &id in &self.ids {
+            if let Some(entry) = board.rows.get_mut(&id)
+                && let MergeState::Running {
+                    rebased,
+                    checks_ms,
+                    hook,
+                    ..
+                } = &mut entry.row.state
+            {
+                match step {
+                    Step::Rebased => *rebased = true,
+                    Step::Hook {
+                        command,
+                        index,
+                        count,
+                    } => {
+                        checks_ms.get_or_insert(now);
+                        entry.printed.clear();
+                        *hook = Some(MergeHook {
+                            command: shown(command).unwrap_or_default(),
+                            index: index as u32,
+                            count: count as u32,
+                            started_ms: now,
+                            line: None,
+                        });
+                    }
+                    Step::HookPassed => *hook = None,
                 }
-                Step::HookPassed => *hook = None,
+                board.publish(self.shared, id);
             }
-            board.publish(self.shared, self.id);
         }
     }
 
@@ -593,8 +636,10 @@ impl<'a> Running<'a> {
                     ended.recv_timeout(PUBLISH_INTERVAL)
                 {
                     let mut board = board(self.shared);
-                    if board.rows.get(&self.id).is_some_and(|e| e.dirty) {
-                        board.publish(self.shared, self.id);
+                    for &id in &self.ids {
+                        if board.rows.get(&id).is_some_and(|e| e.dirty) {
+                            board.publish(self.shared, id);
+                        }
                     }
                 }
             });

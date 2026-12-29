@@ -24,9 +24,11 @@ pub(crate) fn land(
         shared,
         action: action_id,
         target: None,
+        active_target: None,
         turn: asker.and_then(|a| crate::report::turn(shared, a)),
         canceled: false,
         ended: None,
+        record_board: true,
         wait: matches!(action, Action::MergeWorktree { wait: true, .. }).then_some(conn),
     };
     hold.add(Path::new(&worktree.path), CheckoutRole::Source)?;
@@ -65,7 +67,8 @@ pub(crate) fn land(
                 &mut head,
                 &mut subjects,
             );
-            hold.ended = (!hold.canceled).then(|| board::Ended::of(&result, head.as_deref()));
+            hold.ended = (!hold.canceled && hold.record_board)
+                .then(|| board::Ended::of(&result, head.as_deref()));
             crate::report::merged(
                 shared,
                 crate::report::Merge {
@@ -111,17 +114,45 @@ pub(crate) fn land(
 pub(super) struct Hold<'a> {
     shared: &'a Arc<Shared>,
     action: ActionId,
-    /// The queue it is in.
+    /// The queue `self.action` is still listed in (cleared if a train already
+    /// removed and published its row).
     target: Option<MergeTarget>,
+    /// The queue whose `active` slot this hold owns (must be cleared on drop).
+    active_target: Option<MergeTarget>,
     /// The turn that asked for the merge.
     turn: Option<chasm_model::TurnId>,
     /// The merge was given up before its target moved.
     canceled: bool,
     /// How the merge ended, for its row to say.
     ended: Option<board::Ended>,
+    /// Whether to record a failure on the merge board (false for non-code
+    /// batch failures that blame nobody).
+    record_board: bool,
     /// The connection of a command that waits for the merge, which is
     /// canceled if it closes. None for the app's, which outlives the app.
     wait: Option<&'a Conn>,
+}
+
+/// How [`Hold::join`] ended for a merge.
+enum JoinTurn {
+    /// Queue was idle when we arrived: run single-branch immediately.
+    ImmediateSingle,
+    /// We waited and now own the front solo: re-inspect and run single-branch.
+    WaitedSingle,
+    /// We waited and claimed a batch of 2+ entries (ourselves at index 0).
+    Batch {
+        key: MergeTarget,
+        base_config: Box<chasm_worktree::config::Config>,
+        members: Vec<Arc<train::QueuedMerge>>,
+        stop: Arc<AtomicBool>,
+    },
+    /// A train leader already resolved our merge.
+    ResolvedByTrain {
+        result: ActResult,
+        head: Option<String>,
+        subjects: Vec<String>,
+        canceled: bool,
+    },
 }
 
 impl<'a> Hold<'a> {
@@ -131,10 +162,36 @@ impl<'a> Hold<'a> {
             shared,
             action,
             target: None,
+            active_target: None,
             turn: None,
             canceled: false,
             ended: None,
+            record_board: true,
             wait: None,
+        }
+    }
+
+    pub(super) fn clear_queued_target(&mut self) {
+        self.target = None;
+    }
+
+    /// Releases a single held checkout path early (e.g. after a follower
+    /// finishes inside a merge train so its CLI can remove the worktree).
+    pub(super) fn release_path(&self, path: &Path) {
+        let path = chasm_core::os::canonicalize(path).unwrap_or_else(|_| path.to_owned());
+        let mut held = (self.shared.worktree_ops.held.lock()).unwrap_or_else(|e| e.into_inner());
+        let mut released = false;
+        if let Some(list) = held.get_mut(&self.action) {
+            let before = list.len();
+            list.retain(|h| h.path != path);
+            released = list.len() != before;
+            if list.is_empty() {
+                held.remove(&self.action);
+            }
+        }
+        drop(held);
+        if released {
+            self.shared.engine().poke_all();
         }
     }
 
@@ -165,21 +222,27 @@ impl<'a> Hold<'a> {
         Ok(())
     }
 
-    /// Queues the merge of `branch` in `worktree` for its turn. Returns
-    /// whether we waited and must inspect both checkouts again. When another
+    /// Queues the merge of `branch` in `worktree` for its turn. When another
     /// merge already owns the target, checks for rebase conflicts before
-    /// joining and again whenever the target advances while waiting.
+    /// joining and again whenever the target advances while waiting. When the
+    /// active merge ends and 2+ eligible branches wait with `batch_merge`
+    /// enabled, the front waiter claims them as a merge train.
+    #[allow(clippy::too_many_arguments)]
     fn join(
         &mut self,
         project: &Project,
+        tools: &Tools,
+        found: &chasm_catalog::Worktree,
         asked: board::Asked<'_>,
         into: &str,
+        options: &chasm_worktree::land::MergeOptions<'_>,
+        agents: Agents,
         mut check_conflicts: impl FnMut(Option<&str>) -> Result<Option<String>, Vec<String>>,
-    ) -> Result<bool, ActResult> {
+    ) -> Result<JoinTurn, ActResult> {
         let ops = &self.shared.worktree_ops;
         let key = (project.git_dir.clone(), into.to_owned());
         let mut queues = ops.merges.lock().unwrap();
-        let busy = queues.get(&key).is_some_and(|q| !q.is_empty());
+        let busy = queues.get(&key).is_some_and(train::TargetQueue::is_busy);
         let mut checked_tip = None;
         if busy {
             drop(queues);
@@ -199,14 +262,35 @@ impl<'a> Hold<'a> {
             }
             queues = ops.merges.lock().unwrap();
         }
+        let me = Arc::new(train::QueuedMerge {
+            action: self.action,
+            worktree: asked.worktree.clone(),
+            branch: asked.branch.to_owned(),
+            into_explicit: options.into.map(str::to_owned),
+            rebase: options.rebase,
+            no_verify: options.no_verify,
+            rebase_busy: options.rebase_busy,
+            agents,
+            gone: self.wait.map(Conn::gone_flag),
+            in_train: AtomicBool::new(false),
+            force_serial: AtomicBool::new(false),
+            batch_attempts: std::sync::atomic::AtomicU32::new(0),
+            outcome: Mutex::new(None),
+        });
         let queue = queues.entry(key.clone()).or_default();
-        let ahead = queue.len();
-        queue.push_back(self.action);
+        let ahead = queue.entries.len();
+        let immediate = !queue.active && ahead == 0;
+        if immediate {
+            queue.active = true;
+            self.active_target = Some(key.clone());
+        }
+        queue.entries.push_back(Arc::clone(&me));
         self.target = Some(key.clone());
-        board::asked(self.shared, &key, queue, asked);
+        let ids = queue.ids();
+        board::asked(self.shared, &key, &ids, asked);
         drop(queues);
-        if ahead == 0 {
-            return Ok(false);
+        if immediate {
+            return Ok(JoinTurn::ImmediateSingle);
         }
 
         self.release();
@@ -219,22 +303,101 @@ impl<'a> Hold<'a> {
         }
         let mut queues = ops.merges.lock().unwrap();
         loop {
-            if self.wait.is_some_and(Conn::is_closed) {
-                self.canceled = true;
-                return Err(check_failed("merge canceled while waiting".into(), None));
+            if let Some(outcome) = me.outcome.lock().unwrap().take() {
+                match outcome {
+                    train::TrainOutcome::Finished {
+                        result,
+                        head,
+                        subjects,
+                    } => {
+                        self.target = None;
+                        return Ok(JoinTurn::ResolvedByTrain {
+                            result,
+                            head,
+                            subjects,
+                            canceled: false,
+                        });
+                    }
+                    train::TrainOutcome::Canceled => {
+                        self.target = None;
+                        self.canceled = true;
+                        return Ok(JoinTurn::ResolvedByTrain {
+                            result: check_failed("merge canceled while waiting".into(), None),
+                            head: None,
+                            subjects: Vec::new(),
+                            canceled: true,
+                        });
+                    }
+                    train::TrainOutcome::Requeue => {}
+                }
             }
-            if queues[&key].front() == Some(&self.action) {
-                board::started(self.shared, self.action);
-                return Ok(true);
+            if !me.in_train.load(Ordering::Acquire) {
+                if self.wait.is_some_and(Conn::is_closed) {
+                    self.canceled = true;
+                    return Err(check_failed("merge canceled while waiting".into(), None));
+                }
+                let queue = queues.get_mut(&key).expect("queue exists while queued");
+                if !queue.active
+                    && queue
+                        .entries
+                        .front()
+                        .is_some_and(|e| e.action == self.action)
+                {
+                    queue.active = true;
+                    self.active_target = Some(key.clone());
+                    let maybe_batch = queue.entries.len() >= 2 && me.can_batch();
+                    if !maybe_batch {
+                        board::started(self.shared, self.action);
+                        return Ok(JoinTurn::WaitedSingle);
+                    }
+                    // Drop the queue lock before reading `.chasm.yaml` from disk.
+                    drop(queues);
+                    let base_config = train::leader_batch_config(tools, found, options);
+                    queues = ops.merges.lock().unwrap();
+                    let Some(base_config) = base_config else {
+                        board::started(self.shared, self.action);
+                        return Ok(JoinTurn::WaitedSingle);
+                    };
+                    let queue = queues.get_mut(&key).expect("queue exists");
+                    let candidates: Vec<Arc<train::QueuedMerge>> = queue
+                        .entries
+                        .iter()
+                        .take_while(|e| e.can_batch())
+                        .cloned()
+                        .collect();
+                    if candidates.len() < 2 {
+                        board::started(self.shared, self.action);
+                        return Ok(JoinTurn::WaitedSingle);
+                    }
+                    let stop = Arc::new(AtomicBool::new(false));
+                    let cand_ids: Vec<ActionId> = candidates.iter().map(|e| e.action).collect();
+                    for c in &candidates {
+                        c.in_train.store(true, Ordering::Release);
+                    }
+                    queue.train_stop = Some(Arc::clone(&stop));
+                    let all_ids = queue.ids();
+                    board::started_batch(self.shared, &key, &cand_ids, &all_ids);
+                    return Ok(JoinTurn::Batch {
+                        key,
+                        base_config: Box::new(base_config),
+                        members: candidates,
+                        stop,
+                    });
+                }
             }
             queues = ops.merge_changed.wait(queues).unwrap();
+            if me.in_train.load(Ordering::Acquire) || me.outcome.lock().unwrap().is_some() {
+                continue;
+            }
             if self.wait.is_some_and(Conn::is_closed) {
                 self.canceled = true;
                 return Err(check_failed("merge canceled while waiting".into(), None));
             }
-            if queues[&key].front() == Some(&self.action) {
-                board::started(self.shared, self.action);
-                return Ok(true);
+            let is_my_turn = queues.get(&key).is_some_and(|q| {
+                !q.active && q.entries.front().is_some_and(|e| e.action == self.action)
+            });
+            if is_my_turn {
+                continue;
             }
             drop(queues);
             match check_conflicts(checked_tip.as_deref()) {
@@ -265,17 +428,35 @@ impl<'a> Hold<'a> {
 impl Drop for Hold<'_> {
     fn drop(&mut self) {
         self.release();
-        if let Some(key) = &self.target {
-            let ops = &self.shared.worktree_ops;
-            let mut queues = ops.merges.lock().unwrap_or_else(|e| e.into_inner());
-            let queue = queues.get_mut(key).unwrap();
-            queue.retain(|id| *id != self.action);
-            board::ended(self.shared, key, self.action, self.ended.take(), queue);
-            if queue.is_empty() {
-                queues.remove(key);
+        let target_key = self.target.take();
+        let active_key = self.active_target.take();
+        let Some(key) = target_key.as_ref().or(active_key.as_ref()).cloned() else {
+            return;
+        };
+        let ops = &self.shared.worktree_ops;
+        let mut queues = ops.merges.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(queue) = queues.get_mut(&key) {
+            if target_key.is_some() {
+                queue.entries.retain(|e| e.action != self.action);
+                let ids = queue.ids();
+                board::ended(
+                    self.shared,
+                    &key,
+                    self.action,
+                    self.ended.take(),
+                    &ids,
+                    true,
+                );
             }
-            ops.merge_changed.notify_all();
+            if active_key.is_some() {
+                queue.active = false;
+                queue.train_stop = None;
+            }
+            if !queue.is_busy() {
+                queues.remove(&key);
+            }
         }
+        ops.merge_changed.notify_all();
     }
 }
 
@@ -368,10 +549,10 @@ pub(super) enum CheckoutRole {
 #[derive(Clone, Copy)]
 pub(super) struct Agents {
     /// The one asking for it, which doesn't count.
-    from: Option<SessionId>,
+    pub(super) from: Option<SessionId>,
     /// Any other refuses it: an agent asks for it, or the worktree goes
     /// next. Else one refuses only a rebase the user didn't agree to.
-    refuse: bool,
+    pub(super) refuse: bool,
 }
 
 /// The first agent at `path` but `from` that runs a turn or waits on a
@@ -441,7 +622,11 @@ pub(super) fn busy_with(
 /// checkout isn't checked: a fast-forward only moves its files forward,
 /// the same under an agent waiting on a question or an approval as under
 /// one running a turn.
-fn agents_busy(shared: &Shared, path: &Path, from: Option<SessionId>) -> Result<(), ActResult> {
+pub(super) fn agents_busy(
+    shared: &Shared,
+    path: &Path,
+    from: Option<SessionId>,
+) -> Result<(), ActResult> {
     match agent_at_work(shared, path, from).map_err(|e| check_failed(e, None))? {
         Some(at_work) => Err(busy_with(path, at_work, None)),
         None => Ok(()),
@@ -482,7 +667,7 @@ pub(super) struct Tail {
 }
 
 impl Tail {
-    fn push(&mut self, line: &str) {
+    pub(super) fn push(&mut self, line: &str) {
         self.bytes += line.len();
         self.lines.push_back(line.to_owned());
         while self.lines.len() > LOG_LINES || (self.bytes > LOG_BYTES && self.lines.len() > 1) {
@@ -492,8 +677,12 @@ impl Tail {
         }
     }
 
+    pub(super) fn contains(&self, needle: &str) -> bool {
+        self.lines.iter().any(|l| l.contains(needle))
+    }
+
     /// `e` as a rejection, with this output.
-    fn failed(self, e: StepError) -> ActResult {
+    pub(super) fn failed(self, e: StepError) -> ActResult {
         let mut failure = step_failure(WorktreeStage::Check, e);
         failure.output = Vec::from(self.lines).join("\n");
         failure.truncated = self.truncated;
@@ -588,12 +777,16 @@ pub(super) fn merge(
                 .map_err(|e| check_failed(e, None))?;
         Ok((catalog, found, tools, base))
     };
+    let mut early_result: Option<ActResult> = None;
     let prepare = (|| {
         let (catalog, found, tools, base) = inspect()?;
         if let Some(into) = &base
             && let Some(branch) = found.branch_name()
-            && hold.join(
+        {
+            let turn = hold.join(
                 &catalog.project,
+                &tools,
+                &found,
                 board::Asked {
                     id: hold.action,
                     worktree,
@@ -602,6 +795,8 @@ pub(super) fn merge(
                     turn: hold.turn,
                 },
                 into,
+                options,
+                agents,
                 |skip_tip| match chasm_worktree::land::rebase_conflicts(
                     &tools,
                     &catalog.project,
@@ -614,8 +809,61 @@ pub(super) fn merge(
                     Ok(Some(check)) => Ok(Some(check.target_tip)),
                     Ok(None) | Err(_) => Ok(None),
                 },
-            )?
-        {
+            )?;
+            match turn {
+                JoinTurn::ImmediateSingle => return Ok((catalog, found, tools, base)),
+                JoinTurn::ResolvedByTrain {
+                    result,
+                    head: h,
+                    subjects: s,
+                    canceled,
+                } => {
+                    *head = h;
+                    *subjects = s;
+                    hold.canceled = canceled;
+                    early_result = Some(result);
+                    return Ok((catalog, found, tools, base));
+                }
+                JoinTurn::Batch {
+                    key,
+                    base_config,
+                    members,
+                    stop,
+                } => {
+                    match train::run_batch(
+                        shared,
+                        hold,
+                        train::BatchRun {
+                            key,
+                            project: catalog.project.clone(),
+                            tools: tools.clone(),
+                            target: into.clone(),
+                            base_config: *base_config,
+                            claimed: members,
+                            stop,
+                        },
+                    ) {
+                        train::BatchLeaderOutcome::Resolved {
+                            result,
+                            head: h,
+                            subjects: s,
+                            canceled,
+                            record_board,
+                        } => {
+                            *head = h;
+                            *subjects = s;
+                            hold.canceled = canceled;
+                            hold.record_board = record_board;
+                            early_result = Some(result);
+                            return Ok((catalog, found, tools, base));
+                        }
+                        train::BatchLeaderOutcome::FallbackSingle => {
+                            board::started(shared, hold.action);
+                        }
+                    }
+                }
+                JoinTurn::WaitedSingle => {}
+            }
             if let Some(reason) = shared.state().rejection() {
                 hold.canceled = true;
                 return Err(rejected(reason));
@@ -635,6 +883,9 @@ pub(super) fn merge(
         }
         Ok((catalog, found, tools, base))
     })();
+    if let Some(result) = early_result {
+        return result;
+    }
     let (catalog, found, tools, base) = match prepare {
         Ok(found) => found,
         Err(result) => return result,

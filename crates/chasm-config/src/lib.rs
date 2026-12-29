@@ -1165,6 +1165,15 @@ const KEYS: &[Key] = &[
         default: "true",
     },
     Key {
+        path: "worktree.batch_merge",
+        set: |c, n, _| worktree::set(&mut c.worktree.defaults, "worktree.batch_merge", n),
+        get: |c| {
+            let d = &c.worktree.defaults;
+            Some(d.batch_merge.unwrap_or(false).to_string())
+        },
+        default: "false",
+    },
+    Key {
         path: "worktree.panes",
         set: |c, n, _| worktree::set(&mut c.worktree.defaults, "worktree.panes", n),
         get: |c| {

@@ -11,7 +11,7 @@ use chasm_core::ipc::IpcStream;
 use std::io::BufReader;
 use std::net::Shutdown;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::{Condvar, Mutex, MutexGuard};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
 use chasm_protocol::queue::{Limits, OutQueue, Overflow, Pop, Pushed};
@@ -36,7 +36,7 @@ pub struct Conn {
     /// Whether the app is at the other end, not a `Ctl` client.
     app: AtomicBool,
     /// Set for good once it is closed or closing.
-    gone: AtomicBool,
+    gone: Arc<AtomicBool>,
 }
 
 struct OutState {
@@ -60,7 +60,7 @@ impl Conn {
             wake: Condvar::new(),
             stream,
             app: AtomicBool::new(false),
-            gone: AtomicBool::new(false),
+            gone: Arc::new(AtomicBool::new(false)),
         }
     }
 
@@ -161,6 +161,11 @@ impl Conn {
     /// stop.
     pub fn gone(&self) -> &AtomicBool {
         &self.gone
+    }
+
+    /// A shared handle to [`Self::gone`], for work running on another thread.
+    pub fn gone_flag(&self) -> Arc<AtomicBool> {
+        Arc::clone(&self.gone)
     }
 
     /// Closes the connection now, dropping what is queued.

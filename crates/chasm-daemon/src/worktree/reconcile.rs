@@ -125,7 +125,33 @@ pub fn reconcile(shared: &Shared) -> Vec<String> {
             Err(e) => errors.push(format!("cannot interrupt worktree operation {op_id}: {e}")),
         }
     }
+    prune_train_worktrees(shared);
     errors
+}
+
+/// Removes any merge-train scratch worktrees left behind by an earlier
+/// interrupted chasmd process.
+fn prune_train_worktrees(shared: &Shared) {
+    let projects: rusqlite::Result<Vec<(String, String, String)>> = shared.with_db(|db| {
+        db.prepare(
+            "SELECT project_id, root, common_git_dir FROM projects WHERE common_git_dir IS NOT NULL",
+        )?
+        .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?
+        .collect()
+    });
+    let Ok(projects) = projects else { return };
+    for (project_id, root, git_dir) in projects {
+        let project = Project {
+            root: PathBuf::from(&root),
+            git_dir: PathBuf::from(&git_dir),
+        };
+        if let Ok(profile) = crate::profile::of_project(shared, &ProjectId(project_id))
+            && let Ok(tools) = tools_for(shared, &profile)
+            && let Err(e) = chasm_worktree::train::prune_stale(&tools, &project)
+        {
+            eprintln!("chasmd: cannot prune merge-train worktree in {root}: {e}");
+        }
+    }
 }
 
 /// The removals in the project at `root` running now: their plans and

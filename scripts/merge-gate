@@ -127,6 +127,10 @@ case $status in
     say "skipped the checks: $why"
     exit 0
     ;;
+  78 | 125)
+    say "could not check Linux worker availability (rroute status $status)"
+    exit "$status"
+    ;;
   *) refuse "could not check Linux worker availability (rroute status $status)" ;;
 esac
 
@@ -176,11 +180,15 @@ done
 
 run() {
   say "running: $*"
-  local start=$SECONDS
-  "$@" || {
+  local start=$SECONDS rc=0
+  "$@" || rc=$?
+  if ((rc != 0)); then
     say "'$*' failed after $((SECONDS - start))s; the logs are in target/check-logs"
+    if ((rc == 78 || rc == 125)); then
+      exit "$rc"
+    fi
     exit 1
-  }
+  fi
   say "passed: $* ($((SECONDS - start))s)"
 }
 
@@ -222,10 +230,12 @@ for log in target/check-logs/*.log; do
   [[ ! $log -nt $started ]] || steps+=("$log")
 done
 common=$(git rev-parse --path-format=absolute --git-common-dir)
+branch_label=${CHASM_MERGE_BRANCHES:-$(git branch --show-current)}
+branch_label=${branch_label// /+}
 busy=$'\t'
 [[ ! target/check-logs/load.log -nt $started ]] || busy=$(tr ' ' '\t' <target/check-logs/load.log)
 # Cargo ends with `Finished ... in 1m 46s`, nextest with `Summary [  15.936s]`.
-awk -v before="$(date +%Y-%m-%dT%H:%M:%S)"$'\t'"$(git branch --show-current)"$'\t'"$group" \
+awk -v before="$(date +%Y-%m-%dT%H:%M:%S)"$'\t'"$branch_label"$'\t'"$group" \
   -v busy="$busy" -v took="$took" '
   function seconds(text,  parts, n, i, sum) {
     n = split(text, parts, " ")
@@ -260,7 +270,7 @@ flaky=$(sed -nE 's/^(\[[a-z]+\])? *FLAKY ([0-9]+)\/[0-9]+ \[[^]]*\] (.*[^ ]) *$/
   sort -u) || true
 if [[ -n $flaky ]]; then
   list=$common/flaky-tests.tsv
-  before=$(date +%Y-%m-%dT%H:%M:%S)$tab$(git branch --show-current)
+  before=$(date +%Y-%m-%dT%H:%M:%S)$tab$branch_label
   while IFS= read -r line; do
     printf '%s\t%s\n' "$before" "$line" >>"$list"
     say "flaky, passed on a retry: ${line%"$tab"*}"

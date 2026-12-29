@@ -122,6 +122,9 @@ impl Catalog {
     }
 }
 
+/// Lock reason marking internal scratch worktrees managed by merge trains.
+pub const MERGE_TRAIN_LOCK: &str = "chasm-merge-train";
+
 /// Lists the project's worktrees, main worktree first. An error if git finds
 /// no repository at its root, even if another repository holds the root.
 pub fn list_worktrees(tools: &Tools, project: &Project) -> Result<Vec<Worktree>, CatalogError> {
@@ -156,6 +159,7 @@ fn list(
         deadline,
     )?;
     let mut worktrees = parse_worktree_list(&stdout)?;
+    worktrees.retain(|w| w.locked.as_deref() != Some(MERGE_TRAIN_LOCK));
     for worktree in &mut worktrees {
         if let Ok(path) = chasm_core::os::canonicalize(&worktree.path) {
             worktree.path = path;

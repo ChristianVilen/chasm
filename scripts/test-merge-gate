@@ -279,6 +279,16 @@ if [[ $got != "flaky|check|all|N|||,flaky|check|test|106.25|15.936||" ]]; then
   failures=$((failures + 1))
 fi
 
+rm -f "$times" "$list"
+CHASM_MERGE_BRANCHES="one two" FLAKY_NAME=test FLAKY_LOG=$flaky_log \
+  gate "batched merges name all members in TSVs" 0 "check"
+recorded "one+two|chasm-lone other|3,one+two|chasm-lone::it waits::for_it|2"
+got=$(cut -f2- "$times" | sed -E 's/(\tall\t)[0-9]+/\1N/' | tr '\t' '|' | paste -sd, -)
+if [[ $got != "one+two|check|all|N|||" ]]; then
+  echo "FAIL: recorded batched times $got" >&2
+  failures=$((failures + 1))
+fi
+
 branch shared
 change assets/icon
 CHASM_BLESS=1 gate "a change outside crates runs both without rewriting fixtures" 0 "gate"
@@ -306,7 +316,7 @@ branch off
 change crates/chasm-daemon/src/lib.rs
 RROUTE=invalid gate "invalid routing blocks before probing" 1 "" "RROUTE must be"
 probes ""
-BROKEN_ALIAS=wake-relay PROBE_STATUS=1 gate "bad relay discovery blocks wake" 1 "" "bad SSH configuration"
+BROKEN_ALIAS=wake-relay PROBE_STATUS=1 gate "bad relay discovery blocks wake" 125 "" "bad SSH configuration"
 probes $'status host=fake relay=\nwake-relay'
 sent='rroute: sent wake-up to "fake"; waiting up to 60s'
 timeout="$sent"$'\nrroute: "fake" did not wake within 60s'
@@ -328,12 +338,12 @@ probes "$wake_probes"
 for error in "Permission denied (publickey)" "Host key verification failed." \
   'rroute: worker query failed: "fake" is unreachable' "rroute: could not send a wake-up to fake: $changed_key" \
   "rroute: wake relay outcome unknown for fake: $changed_key" $'rroute: "bad"\n"fake" is unreachable'; do
-  PROBE_STATUS=1 WAKE_STATUS=125 WAKE_ERROR="$error" gate "wake error blocks the merge" 1 "" "rroute status 125"
+  PROBE_STATUS=1 WAKE_STATUS=125 WAKE_ERROR="$error" gate "wake error blocks the merge" 125 "" "rroute status 125"
   probes "$wake_probes"
 done
-PROBE_STATUS=1 WAKE_STATUS=1 gate "unexpected wake status blocks the merge" 1 "" "rroute status 125"
+PROBE_STATUS=1 WAKE_STATUS=1 gate "unexpected wake status blocks the merge" 125 "" "rroute status 125"
 for error in "worker command not found" "Permission denied (publickey)" "Host key verification failed."; do
-  PROBE_STATUS=125 PROBE_ERROR="$error" gate "$error blocks the merge" 1 "" "$error"
+  PROBE_STATUS=125 PROBE_ERROR="$error" gate "$error blocks the merge" 125 "" "$error"
   probes "status host=fake relay="
 done
 PROBE_STATUS=2 gate "an unexpected probe status blocks the merge" 1 "" "rroute status 2"
@@ -364,7 +374,7 @@ done
 PATH=$without_rroute gate "a missing rroute client blocks the merge" 1 "" "rroute status 127"
 probes ""
 
-ROUTE_LOST=check gate "a sync error blocks the merge" 1 "" "nothing ran on this machine"
+ROUTE_LOST=check gate "a sync error blocks the merge" 125 "" "nothing ran on this machine"
 
 RROUTE_SIDE=local gate "an enclosing route cannot bypass the gate" 1 "" "outside a routed command"
 RROUTE=0 gate "RROUTE=0 skips discovery and runs locally" 0 "local-check"
@@ -379,7 +389,7 @@ ROUTE_FAIL=check gate "a failing check blocks the merge with rroute disabled" 1 
 rm "$RROUTE_CLIENT_STATE/disabled"
 (
   unset RROUTE_HOST
-  BROKEN_ALIAS=cachy-remote gate "bad host discovery blocks the merge" 1 "" "bad SSH configuration"
+  BROKEN_ALIAS=cachy-remote gate "bad host discovery blocks the merge" 125 "" "bad SSH configuration"
   probes "cachy-remote"
   ALIAS_HOST=192.0.2.1 gate "a ready worker needs no relay discovery" 0 "check"
   probes $'cachy-remote\nstatus host=cachy-remote relay=\ncachy-remote'
