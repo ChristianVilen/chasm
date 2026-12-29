@@ -117,8 +117,7 @@ fn a_worktree_without_an_agent_gets_one_that_is_asked_to_commit(cx: &mut TestApp
     let sent = acted(cx, |a| matches!(a, Action::Send { .. }));
     assert!(matches!(
         &sent[..],
-        [(_, Action::Send { session, text, .. })]
-            if *session == super::tests::id(1) && text.starts_with("Commit what is uncommitted")
+        [(_, Action::Send { session, .. })] if *session == super::tests::id(1)
     ));
     assert!(asked(cx).is_some());
 }

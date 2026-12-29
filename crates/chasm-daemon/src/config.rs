@@ -230,6 +230,7 @@ impl Settings {
             keep_running: current.config.ui.keep_running,
             github_issue_actions: current.config.github.issue_actions.clone(),
             github_pr_actions: current.config.github.pr_actions.clone(),
+            commit_prompt: current.config.changes.commit_prompt.clone(),
             banners: current.config.banners,
             notification_sounds: current.config.notification_sounds.clone(),
             default_modes: current.config.agents.default_mode.clone(),

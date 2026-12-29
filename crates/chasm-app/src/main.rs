@@ -275,6 +275,7 @@ fn run_shell(links: Vec<String>) -> Result<()> {
         background::init(&paths, (!controlled).then(|| title.to_string()), cx);
         window_state::init(&paths.data_dir, cx);
         last_place::init(&paths.data_dir, cx);
+        actions::commit::init(&paths.data_dir, cx);
         instance::listen(show_requests.clone(), cx);
         #[cfg(target_os = "macos")]
         if let Some(opened) = NATIVE_OPENS.with(|n| n.borrow_mut().take()) {

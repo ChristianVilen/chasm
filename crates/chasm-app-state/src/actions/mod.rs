@@ -9,7 +9,7 @@
 //! holds the sidebar's [`FocusActions`]: snoozes and archives, which wait
 //! for a session's draft to be saved, and their undo.
 
-mod commit;
+pub mod commit;
 pub mod draft;
 mod editing;
 pub mod focus;
@@ -1252,7 +1252,7 @@ impl Actions {
         {
             if draft_rev.is_some() {
                 self.prompts.remove(session, prompt);
-                self.commit_dropped(prompt);
+                self.commit_dropped(prompt, cx);
             } else {
                 self.stopped_prompts.insert((session, prompt));
             }

@@ -312,6 +312,19 @@ An action opens a new chat with its prompt, agent, model, and effort filled in, 
 
 An action with an error is left out, and `chasm config check` says why. A `channels` entry's list replaces the whole list. Actions are read only from `config.yaml`, never from a project's `.chasm.yaml`, so a cloned repository can't decide what they run.
 
+## Commit prompt
+
+The **Commit** button in the [Changes panel](/changes/#change-the-branch) sends the agent `Commit the uncommitted changes.` Set `changes.commit_prompt` to send your own text, on one line or several:
+
+```yaml
+changes:
+  commit_prompt: |
+    Commit the uncommitted changes, in separate commits where they are unrelated.
+    Don't push.
+```
+
+A chat on a server gets the prompt from the `config.yaml` of the machine you click on. The key is read only from `config.yaml`, never from a project's `.chasm.yaml`, so a cloned repository can't decide what your agent is told.
+
 ## Worktree defaults
 
 `config.yaml` can set defaults that apply across all repositories (individual repos can override branch, file, hook, and pane settings in `.chasm.yaml`):

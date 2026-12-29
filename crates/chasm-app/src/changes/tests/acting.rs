@@ -836,11 +836,6 @@ fn the_agent_is_asked_to_commit_once(cx: &mut TestAppContext) {
     let asked = prompts(cx);
     assert_eq!(asked.len(), 1);
     assert_eq!(asked[0].1, recipient(false).id);
-    assert!(
-        asked[0]
-            .2
-            .starts_with("Commit what is uncommitted, following")
-    );
 
     // It committed some of it: asked until the turn ends.
     let prompt = asked[0].0;
@@ -850,6 +845,53 @@ fn the_agent_is_asked_to_commit_once(cx: &mut TestAppContext) {
     tells(&in_turn(2, None), cx);
     assert_eq!(commit_says(&view, cx), Some("Commit"));
     assert_eq!(commit_says(&second, cx), Some("Commit"));
+}
+
+/// By a text of the user's own on several lines, whose title others can have
+/// and which the config has replaced by then.
+#[gpui::test]
+fn an_app_started_since_knows_the_agent_was_asked_to_commit(cx: &mut TestAppContext) {
+    use crate::actions::commit;
+    let dir = tempfile::tempdir().unwrap();
+    let (view, _, mut cx) = uncommitted(cx);
+    let cx = &mut cx;
+    let own = "Before you go:\n\n- commit";
+    cx.update(|_, cx| {
+        commit::init(dir.path(), cx);
+        cx.set_global(commit::CommitPrompt(Some(own.into())));
+    });
+    let a = || vec![file("a.txt", 'M', None)];
+    let dirty = state(&["a.txt"]);
+    view.update(cx, |view, cx| {
+        view.set_target(Some(worktree()), Some(recipient(false)), cx)
+    });
+    settle(&view, &dirty, history(2, 1), a(), cx);
+    tells(&in_turn(1, None), cx);
+    view.update(cx, |view, cx| view.ask_to_commit(cx));
+    let (prompt, _, text) = prompts(cx)[0].clone();
+    assert_eq!(text, own);
+
+    let restarted = |cx: &mut VisualTestContext| {
+        let view = cx.update(|_, cx| {
+            commit::init(dir.path(), cx);
+            cx.set_global(commit::CommitPrompt(None));
+            let hub = SyncHub::global(cx);
+            let actions = Actions::start(crate::hosts::HostId::Local, hub, cx);
+            cx.new(|cx| ChangesView::new(actions, cx))
+        });
+        view.update(cx, |view, cx| {
+            view.set_target(Some(worktree()), Some(recipient(false)), cx)
+        });
+        settle(&view, &dirty, history(2, 1), a(), cx);
+        view
+    };
+    tells(&in_turn(2, Some(prompt)), cx);
+    let view = restarted(cx);
+    assert_eq!(commit_says(&view, cx), Some("Asked"));
+    tells(&in_turn(3, Some(action(8))), cx);
+    assert_eq!(commit_says(&view, cx), Some("Commit"));
+    let view = restarted(cx);
+    assert_eq!(commit_says(&view, cx), Some("Commit"));
 }
 
 #[gpui::test]

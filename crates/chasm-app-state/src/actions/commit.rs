@@ -4,26 +4,102 @@
 //! waits or its turn runs, and goes by the agent's `Live` alone: removed
 //! from the queue, refused, stopped, failed or finished, it is over. The
 //! asks are the app's, not a panel's, so every window shows the same one.
-//! An app started since finds the prompt again by its text
-//! ([`Actions::find_commit`]).
+//! An app started since finds the prompt again ([`Actions::find_commit`]) by
+//! its ID, which [`FILE`] keeps, as its text is the user's to choose and to
+//! change.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
+use std::path::{Path, PathBuf};
 
 use chasm_client::View;
 use chasm_model::{ActionId, RunState, SessionId, TurnCause, TurnId, TurnState, prompt_title};
 use chasm_protocol::{
     ActResult, Action, Created, LastTurn, LiveSnapshot, SendMode, Topic, WorktreeRef,
 };
-use gpui::{Context, Subscription};
+use gpui::{App, Context, Global, Subscription};
+use serde::{Deserialize, Serialize};
 
 use super::prompts::needs_recovery;
 use super::{Acked, Actions};
 use crate::sync::Lease;
 use crate::times::now_ms;
 
-pub const PROMPT: &str = "Commit what is uncommitted, following the project's commit \
+/// What Commit sends unless the user set their own.
+const PROMPT: &str = chasm_config::Changes::COMMIT_PROMPT;
+
+/// What versions sent that kept no [`FILE`].
+const UNKEPT_PROMPT: &str = "Commit what is uncommitted, following the project's commit \
      conventions, in separate commits where the changes are unrelated. Don't merge, push or open \
      a pull request. Leave out what looks unintended, such as secrets or build output, and say so.";
+
+/// `changes.commit_prompt` in this machine's config, which also goes to
+/// agents on a server.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct CommitPrompt(pub Option<String>);
+
+impl Global for CommitPrompt {}
+
+/// The user's own text.
+fn own_prompt(cx: &App) -> Option<&str> {
+    cx.try_global::<CommitPrompt>()?.0.as_deref()
+}
+
+/// The prompts asked and not known to be over, in the channel's data
+/// directory.
+pub const FILE: &str = "commit-prompts.json";
+
+/// A prompt that asks to commit, as it was sent.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+struct Asked {
+    prompt: ActionId,
+    text: String,
+}
+
+struct Kept {
+    dir: PathBuf,
+    /// The latest of each session.
+    asked: BTreeMap<SessionId, Asked>,
+}
+
+impl Global for Kept {}
+
+/// Reads what was kept in `data_dir`.
+pub fn init(data_dir: &Path, cx: &mut App) {
+    let asked = (std::fs::read(data_dir.join(FILE)).ok())
+        .and_then(|bytes| serde_json::from_slice(&bytes).ok())
+        .unwrap_or_default();
+    let dir = data_dir.to_owned();
+    cx.set_global(Kept { dir, asked });
+}
+
+impl Kept {
+    fn write(&self) {
+        let written = serde_json::to_vec(&self.asked)
+            .map_err(std::io::Error::other)
+            .and_then(|bytes| chasm_run::session_dir::write_atomic(&self.dir, FILE, &bytes));
+        if let Err(err) = written {
+            eprintln!("chasm-app: save {FILE}: {err}");
+        }
+    }
+}
+
+fn keep(session: SessionId, asked: Asked, cx: &mut App) {
+    if cx.has_global::<Kept>() {
+        let kept = cx.global_mut::<Kept>();
+        kept.asked.insert(session, asked);
+        kept.write();
+    }
+}
+
+/// The prompt of `ask` is over.
+fn forget(ask: &Ask, cx: &mut App) {
+    let of = |kept: &Kept| kept.asked.get(&ask.session).map(|a| a.prompt);
+    if cx.try_global::<Kept>().and_then(of) == Some(ask.track.prompt) {
+        let kept = cx.global_mut::<Kept>();
+        kept.asked.remove(&ask.session);
+        kept.write();
+    }
+}
 
 /// Where the prompt is.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -39,9 +115,10 @@ enum Stage {
     In(TurnId),
 }
 
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Debug)]
 struct Track {
     prompt: ActionId,
+    text: String,
     sent_ms: i64,
     stage: Stage,
 }
@@ -51,6 +128,12 @@ fn action_of(cause: &TurnCause) -> Option<ActionId> {
         TurnCause::Prompt { action, .. } | TurnCause::Steer { action } => *action,
         _ => None,
     }
+}
+
+/// Whether `draft` has the prompt `text` back, which stands between blank
+/// lines there: a short one can also be part of what the user types.
+fn in_draft(draft: &str, text: &str) -> bool {
+    format!("\n\n{draft}\n\n").contains(&format!("\n\n{text}\n\n"))
 }
 
 impl Track {
@@ -90,7 +173,7 @@ impl Track {
         }
         let run_over = matches!(state.run, RunState::Ended { at_ms, .. } if at_ms >= self.sent_ms);
         // Stopped before it was written, it is in the draft again.
-        let gone = run_over || live.draft.text.contains(PROMPT);
+        let gone = run_over || in_draft(&live.draft.text, &self.text);
         let written = |before: Option<TurnId>| match running {
             // The turn of another prompt: this one was taken out.
             Some((_, Some(_))) => None,
@@ -112,26 +195,50 @@ impl Track {
 }
 
 /// The prompt that asks to commit, where `live` still has it: waiting, or
-/// in the running turn, which `last` tells of.
-fn find(live: &LiveSnapshot, last: Option<&LastTurn>) -> Option<(ActionId, Stage)> {
+/// in the running turn, which `last` tells of. It is the one `kept`, else one
+/// found by its text, `own` being what the user set.
+fn find(
+    live: &LiveSnapshot,
+    last: Option<&LastTurn>,
+    kept: Option<&Asked>,
+    own: Option<&str>,
+) -> Option<Track> {
+    let track = |prompt, text: &str, stage| Track {
+        prompt,
+        text: text.to_owned(),
+        sent_ms: now_ms(),
+        stage,
+    };
+    if let Some(Asked { prompt, text }) = kept {
+        let sent = track(*prompt, text, Stage::Sent);
+        if let Some(stage) = sent.next(live).filter(|stage| *stage != Stage::Sent) {
+            return Some(Track { stage, ..sent });
+        }
+    }
+    let asks = |text: &str| [PROMPT, UNKEPT_PROMPT].contains(&text) || own == Some(text);
     let turn = live.state.last_turn;
-    if let Some(queued) = live.queued.iter().find(|q| q.text == PROMPT) {
+    if let Some(queued) = live.queued.iter().find(|q| asks(&q.text)) {
         let steer = queued.mode == SendMode::Steer;
-        return Some((queued.action, Stage::Waiting { steer, last: turn }));
+        let stage = Stage::Waiting { steer, last: turn };
+        return Some(track(queued.action, &queued.text, stage));
     }
     let running = match &live.state.turn {
         TurnState::Running { turn, cause, .. } => Some((*turn, action_of(cause)?)),
         TurnState::Idle {} => None,
     };
-    let sent =
-        |r: &&chasm_protocol::OutboxRow| r.text.as_deref() == Some(PROMPT) && !needs_recovery(r);
-    if let Some(action) = live.outbox.iter().find(sent).and_then(|r| r.action) {
+    let sent = live.outbox.iter().filter(|r| !needs_recovery(r));
+    let mut sent = sent.filter_map(|r| Some((r.action?, r.text.as_deref()?)));
+    if let Some((action, text)) = sent.find(|(_, text)| asks(text)) {
         let steer = running.is_some();
-        return Some((action, Stage::Waiting { steer, last: turn }));
+        return Some(track(action, text, Stage::Waiting { steer, last: turn }));
     }
     let (turn, action) = running?;
     let last = last.filter(|l| l.prompt == action)?;
-    (Some(&last.title) == prompt_title(PROMPT).as_ref()).then_some((action, Stage::In(turn)))
+    // Other prompts can share the title of the user's own text.
+    let text = [PROMPT, UNKEPT_PROMPT]
+        .into_iter()
+        .find(|text| prompt_title(text).as_ref() == Some(&last.title))?;
+    Some(track(action, text, Stage::In(turn)))
 }
 
 struct Ask {
@@ -178,11 +285,18 @@ impl Actions {
         agent: &'static str,
         cx: &mut Context<Self>,
     ) -> bool {
-        let Some(prompt) = self.send_text(session, PROMPT.to_owned(), cx) else {
+        let text = own_prompt(cx).unwrap_or(PROMPT).to_owned();
+        let Some(prompt) = self.send_text(session, text.clone(), cx) else {
             return false;
         };
+        let asked = Asked {
+            prompt,
+            text: text.clone(),
+        };
+        keep(session, asked, cx);
         let track = Track {
             prompt,
+            text,
             sent_ms: now_ms(),
             stage: Stage::Sent,
         };
@@ -240,9 +354,16 @@ impl Actions {
         };
         // None once the session is deleted.
         if !live.as_ref().is_some_and(|live| ask.track.follow(live)) {
-            self.commits.asks.remove(worktree);
-            cx.notify();
+            self.commit_over(worktree, cx);
         }
+    }
+
+    /// What was asked in `worktree` is over.
+    fn commit_over(&mut self, worktree: &WorktreeRef, cx: &mut Context<Self>) -> Option<Ask> {
+        let ask = self.commits.asks.remove(worktree)?;
+        forget(&ask, cx);
+        cx.notify();
+        Some(ask)
     }
 
     /// Takes up a prompt to commit that `session`, whose `Live` some view
@@ -259,15 +380,13 @@ impl Actions {
             return;
         }
         let found = match self.hub.read(cx).followed_view(&Topic::Live { session }) {
-            Some(View::Live(Some(live))) => find(live, last),
+            Some(View::Live(Some(live))) => {
+                let kept = (cx.try_global::<Kept>()).and_then(|kept| kept.asked.get(&session));
+                find(live, last, kept, own_prompt(cx))
+            }
             _ => None,
         };
-        if let Some((prompt, stage)) = found.filter(|(id, _)| !self.commits.settled.contains(id)) {
-            let track = Track {
-                prompt,
-                sent_ms: now_ms(),
-                stage,
-            };
+        if let Some(track) = found.filter(|t| !self.commits.settled.contains(&t.prompt)) {
             self.follow_commit(worktree.clone(), session, agent, track, cx);
         }
     }
@@ -277,10 +396,9 @@ impl Actions {
     pub fn commit_settled(&mut self, worktree: &WorktreeRef, cx: &mut Context<Self>) {
         let done = |ask: &Ask| matches!(ask.track.stage, Stage::In(_));
         if self.commits.asks.get(worktree).is_some_and(done)
-            && let Some(ask) = self.commits.asks.remove(worktree)
+            && let Some(ask) = self.commit_over(worktree, cx)
         {
             self.commits.settled.insert(ask.track.prompt);
-            cx.notify();
         }
     }
 
@@ -292,8 +410,11 @@ impl Actions {
     }
 
     /// The prompt `id` was taken back.
-    pub(super) fn commit_dropped(&mut self, id: ActionId) {
-        self.commits.asks.retain(|_, ask| ask.track.prompt != id);
+    pub(super) fn commit_dropped(&mut self, id: ActionId, cx: &mut Context<Self>) {
+        let of = (self.commits.asks.iter()).find(|(_, ask)| ask.track.prompt == id);
+        if let Some(worktree) = of.map(|(worktree, _)| worktree.clone()) {
+            self.commit_over(&worktree, cx);
+        }
     }
 
     pub(super) fn commit_acked(&mut self, acked: &Acked, cx: &mut Context<Self>) {
@@ -310,7 +431,7 @@ impl Actions {
         }
         if let Some(prompt) = self.commits.removing.remove(&acked.id) {
             if let ActResult::Done { .. } = acked.result {
-                self.commit_dropped(prompt);
+                self.commit_dropped(prompt, cx);
             }
             return;
         }
@@ -321,7 +442,7 @@ impl Actions {
         let worktree = worktree.clone();
         match acked.result {
             ActResult::Rejected { .. } => {
-                self.commits.asks.remove(&worktree);
+                self.commit_over(&worktree, cx);
             }
             // chasmd tells what became of it before it answers, so `Live`
             // has had it from here on.
@@ -407,6 +528,7 @@ mod tests {
     fn follow(lives: &[LiveSnapshot]) -> Vec<bool> {
         let mut track = Track {
             prompt: id(1),
+            text: PROMPT.into(),
             sent_ms: 100,
             stage: Stage::Waiting {
                 steer: false,
@@ -444,6 +566,24 @@ mod tests {
         // The turn came and went unseen.
         let missed = [queued(idle(1), SendMode::Queue), idle(2)];
         assert_eq!(follow(&missed), [true, false]);
+    }
+
+    #[test]
+    fn the_prompt_of_a_version_that_kept_none_is_found_by_its_text() {
+        let mut waits = queued(idle(1), SendMode::Queue);
+        waits.queued[0].text = UNKEPT_PROMPT.into();
+        assert_eq!(find(&waits, None, None, None).unwrap().prompt, id(1));
+        let mut last = LastTurn {
+            prompt: id(1),
+            title: prompt_title(UNKEPT_PROMPT).unwrap(),
+            at_ms: 0,
+            changed: None,
+            unavailable: None,
+        };
+        let live = running(2, Some(id(1)));
+        assert!(find(&live, Some(&last), None, None).is_some());
+        last.title = "Fix it".into();
+        assert!(find(&live, Some(&last), None, None).is_none());
     }
 
     #[test]

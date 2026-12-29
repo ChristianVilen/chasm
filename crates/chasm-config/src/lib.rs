@@ -110,6 +110,7 @@ pub struct Config {
     pub sidebar: Sidebar,
     pub status_bar: StatusBar,
     pub github: Github,
+    pub changes: Changes,
     /// `notifications.banners`: which alerts show a banner.
     pub banners: BannerScope,
     pub notification_sounds: NotificationSounds,
@@ -419,6 +420,22 @@ pub struct Github {
     pub issue_actions: Vec<GithubAction>,
     /// `github.pr_actions`: the same for a pull request's row.
     pub pr_actions: Vec<GithubAction>,
+}
+
+/// `changes`: the Changes panel. Only the config file sets it, never a
+/// project's `.chasm.yaml`, so a cloned repository can't decide what an
+/// agent is told.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Changes {
+    /// `changes.commit_prompt`: what the Commit button sends to the agent,
+    /// on one line or several. Default, also when empty:
+    /// [`Changes::COMMIT_PROMPT`], as `None`.
+    pub commit_prompt: Option<String>,
+}
+
+impl Changes {
+    /// What Commit sends without `changes.commit_prompt`.
+    pub const COMMIT_PROMPT: &str = "Commit the uncommitted changes.";
 }
 
 /// `agents`: session defaults, model choices and agent lifecycle.
@@ -788,6 +805,7 @@ impl Default for Config {
             sidebar: Sidebar::default(),
             status_bar: StatusBar::default(),
             github: Github::default(),
+            changes: Changes::default(),
             banners: BannerScope::default(),
             notification_sounds: NotificationSounds::default(),
             agents: Agents::default(),
@@ -1810,6 +1828,16 @@ const KEYS: &[Key] = &[
             Some(level.map_or("auto", GithubLevel::as_str).to_owned())
         },
         default: "",
+    },
+    Key {
+        path: "changes.commit_prompt",
+        set: |c, n, _| {
+            let text = scalar(n, "a prompt")?.trim().to_owned();
+            c.changes.commit_prompt = (!text.is_empty()).then_some(text);
+            Ok(())
+        },
+        get: |c| c.changes.commit_prompt.clone(),
+        default: Changes::COMMIT_PROMPT,
     },
     Key {
         path: "notifications.banners",

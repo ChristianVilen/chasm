@@ -2148,6 +2148,10 @@ impl Shell {
             if cx.try_global() != Some(&editor) {
                 cx.set_global(editor);
             }
+            let prompt = crate::actions::commit::CommitPrompt(config.commit_prompt);
+            if cx.try_global() != Some(&prompt) {
+                cx.set_global(prompt);
+            }
         }
         let hub = self.hub.read(cx);
         let Some((View::Workspace(view), _)) = hub.view(&self.workspace) else {
@@ -8731,6 +8735,7 @@ pub(crate) mod tests {
             outside_processes: Default::default(),
             github_issue_actions: Default::default(),
             github_pr_actions: Default::default(),
+            commit_prompt: None,
             sidebar_sort: Default::default(),
             hide_project_chevrons: false,
             compact_worktrees: false,

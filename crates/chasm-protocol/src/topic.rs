@@ -292,6 +292,10 @@ pub struct AppConfig {
     /// `github.pr_actions`, what a pull request's row offers.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub github_pr_actions: Vec<chasm_model::config::GithubAction>,
+    /// `changes.commit_prompt`, what the Commit button sends; `None` for
+    /// the default.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub commit_prompt: Option<String>,
     /// `sidebar.sort`, the sidebar's order unless the user overrides it.
     #[serde(
         default,
