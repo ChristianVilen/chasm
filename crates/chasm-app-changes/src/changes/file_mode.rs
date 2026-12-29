@@ -1519,7 +1519,7 @@ impl ChangesView {
             } else {
                 "Maximise over the chat"
             };
-            crate::tooltip::command(label, Cmd::MaximiseChanges, cx)
+            crate::tooltip::any_command(label, &[Cmd::MaximiseChanges, Cmd::ToggleZoom], cx)
         })
         .on_click(cx.listener(move |_, _, _, cx| cx.emit(ChangesEvent::Maximise(!max))));
         let close = button("changes-close", Icon::X, false, true)

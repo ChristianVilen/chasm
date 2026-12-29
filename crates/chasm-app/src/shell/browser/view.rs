@@ -218,7 +218,12 @@ impl Browser {
                 _ => return,
             }
         }
-        if key.key == "enter" && key.modifiers.secondary(cx) && self.sends_from_here(window, cx) {
+        if key.key == "enter"
+            && key.modifiers.secondary(cx)
+            && !key.modifiers.shift
+            && !key.modifiers.alt
+            && self.sends_from_here(window, cx)
+        {
             cx.stop_propagation();
             if !event.is_held {
                 self.send(cx)
@@ -295,7 +300,14 @@ impl Browser {
                 } else {
                     "Maximise over the chat"
                 };
-                crate::tooltip::command(label, crate::prefix::Cmd::MaximiseBrowser, cx)
+                crate::tooltip::any_command(
+                    label,
+                    &[
+                        crate::prefix::Cmd::MaximiseBrowser,
+                        crate::prefix::Cmd::ToggleZoom,
+                    ],
+                    cx,
+                )
             })
             .on_click(cx.listener(move |_, _: &ClickEvent, _, cx| cx.emit(Maximise(!max))));
             div()

@@ -52,8 +52,10 @@ If you prefer direct shortcuts only, you can disable the prefix key by setting `
 | Move / swap pane | `m` then `h`/`j`/`k`/`l` (or `{` / `}`) | `⌥⇧⌘Arrows` | - |
 | Resize pane | `r` then `h`/`j`/`k`/`l` (or arrows) | `⌃⇧⌘Arrows` | - |
 | Next layout | `.` | - | - |
-| Zoom / unzoom pane | `z` | `⌃⌘Z` or `⇧⌘↩` | `Ctrl+Shift+Enter` |
+| Zoom / unzoom pane or panel | `z` | `⌃⌘Z` or `⇧⌘↩` | `Ctrl+Shift+Enter` |
 | Close pane | `x` | `⌘W` | `Ctrl+Shift+W` |
+
+**Zoom** expands whatever has the keyboard — a split pane, the browser preview, a device, or the Changes panel — or the panel open beside a single-pane tab. Pressing it again puts it back, wherever the keyboard is.
 
 **Next layout** rearranges all panes in the tab, stepping through side by side, stacked, main left (a large first pane with the others stacked beside it), main top and grid. With two panes, it switches between side by side and stacked and keeps their sizes. Panes keep their order, and a zoomed pane is unzoomed.
 

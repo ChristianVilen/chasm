@@ -378,7 +378,7 @@ const SPECS: &[Spec] = &[
         "Zoom pane",
         "Unzoom pane",
         Group::Panes,
-        "maximise fullscreen",
+        "maximise fullscreen expand panel browser changes",
     ),
     spec("close-pane", "Close pane", Group::Panes, "kill"),
     spec(
@@ -1159,7 +1159,7 @@ pub fn items(
     let commands = SPECS.iter().filter_map(|spec| {
         let cmd = Cmd::from_name(spec.name)?;
         let on = match spec.name {
-            "toggle-zoom" => state.zoomed,
+            "toggle-zoom" => state.zoomed || state.beside_max || state.changes_max,
             "toggle-changes" => state.changes_open,
             "maximise-changes" => state.changes_max,
             "maximise-browser" => state.beside_max,
@@ -1175,6 +1175,9 @@ pub fn items(
         let chosen = state.chosen.iter().find(|(name, _)| *name == spec.name);
         let title = match (spec.on_title, &state.base) {
             _ if let Some((_, title)) = chosen => title.clone(),
+            _ if spec.name == "toggle-zoom" && (state.beside_max || state.changes_max) => {
+                "Unzoom".to_owned()
+            }
             _ if spec.name == "maximise-browser" && state.device => match on {
                 true => "Put the device beside the chat".to_owned(),
                 false => "Maximise the device".to_owned(),

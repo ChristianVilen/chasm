@@ -19,8 +19,12 @@ impl Shell {
 
     /// Where the armed prefix's keys act, for its card.
     pub(super) fn prefix_here(&self, cx: &App) -> prefix::Here {
+        let zooms = self.blocked(prefix::Cmd::ToggleZoom, cx).is_none();
         if self.panes_covered() {
-            return prefix::Here::default();
+            return prefix::Here {
+                zooms,
+                ..prefix::Here::default()
+            };
         }
         let title = |binding: Option<&Binding>| match binding {
             Some(Binding::Terminal { terminal }) => Some(
@@ -42,10 +46,14 @@ impl Shell {
                 panes: 1,
                 window: None,
                 closes: loose.terminal().is_some(),
+                zooms,
             };
         }
         let Some(tab) = &self.tab else {
-            return prefix::Here::default();
+            return prefix::Here {
+                zooms,
+                ..prefix::Here::default()
+            };
         };
         let layout = match (self.hub.read(cx).view(&self.workspace), &self.worktree) {
             (Some((View::Workspace(view), _)), Some(worktree)) => view.layouts.get(worktree),
@@ -60,6 +68,7 @@ impl Shell {
             panes: tab.window.root.leaves().len(),
             window,
             closes: true,
+            zooms,
         }
     }
 

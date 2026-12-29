@@ -386,6 +386,8 @@ enum Needs {
     Always,
     /// A window of more than one pane.
     Panes,
+    /// A second pane or a panel beside the tabs.
+    Zoom,
     /// A worktree of more than one window.
     Windows,
     /// A pane to close.
@@ -460,7 +462,7 @@ const GROUPS: &[(&str, &[Row])] = &[
             )
             .needs(Needs::Panes),
             row(&["next-pane"], &["o"], "next pane").needs(Needs::Panes),
-            row(&["toggle-zoom"], &["z"], "zoom").needs(Needs::Panes),
+            row(&["toggle-zoom"], &["z"], "zoom").needs(Needs::Zoom),
             row(
                 &["resize-left", "resize-right", "resize-up", "resize-down"],
                 &["r"],
@@ -591,7 +593,7 @@ const DIRECT_GROUPS: &[(&str, &[Row])] = &[
                 "resize",
             )
             .needs(Needs::Panes),
-            row(&["toggle-zoom"], &["⌃⌘Z", "⇧⌘↩"], "zoom").needs(Needs::Panes),
+            row(&["toggle-zoom"], &["⌃⌘Z", "⇧⌘↩"], "zoom").needs(Needs::Zoom),
             row(&["close-pane"], &["⌘W"], "close pane").needs(Needs::Closes),
             row(&["annotate-page"], &["⇧⌘M"], "annotate the local page"),
         ],
@@ -908,6 +910,8 @@ pub struct Here {
     pub window: Option<(usize, usize)>,
     /// Whether there is a pane for `x` to close.
     pub closes: bool,
+    /// Whether `toggle-zoom` has a pane or panel to expand or put back.
+    pub zooms: bool,
 }
 
 impl Here {
@@ -915,6 +919,7 @@ impl Here {
         match needs {
             Needs::Always => true,
             Needs::Panes => self.panes > 1,
+            Needs::Zoom => self.zooms || self.panes > 1,
             Needs::Windows => self.window.is_some_and(|(_, n)| n > 1),
             Needs::Closes => self.closes,
         }
@@ -1591,6 +1596,9 @@ fn dim_note(needs: &[Needs]) -> Option<String> {
             words.push(word);
         }
     }
+    if needs.contains(&Needs::Zoom) && !needs.contains(&Needs::Panes) {
+        words.push("a second pane or an open panel");
+    }
     let list = match words.as_slice() {
         [] => return None,
         [one] => (*one).to_owned(),
@@ -1854,6 +1862,7 @@ mod tests {
         panes: 2,
         window: Some((1, 3)),
         closes: true,
+        zooms: true,
     };
 
     #[test]

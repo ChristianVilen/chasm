@@ -30,7 +30,12 @@ impl ChangesView {
             true => (Icon::Restore, "Back beside the chat"),
             false => (Icon::Maximise, "Maximise over the chat"),
         };
-        let maximise = keyed("changes-maximise", glyph, tip, Cmd::MaximiseChanges)
+        let maximise = timeline::bar_button("changes-maximise", glyph, style::icon::I14)
+            .cursor_pointer()
+            .tinted()
+            .tooltip_beside(move |_, cx| {
+                crate::tooltip::any_command(tip, &[Cmd::MaximiseChanges, Cmd::ToggleZoom], cx)
+            })
             .on_click(cx.listener(move |_, _, _, cx| cx.emit(ChangesEvent::Maximise(!max))));
         let close = keyed("changes-close", Icon::X, "Close", Cmd::ToggleChanges)
             .on_click(cx.listener(|_, _, _, cx| cx.emit(ChangesEvent::Close)));

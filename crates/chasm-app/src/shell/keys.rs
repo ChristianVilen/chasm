@@ -218,6 +218,7 @@ fn needs_panes(cmd: Cmd) -> bool {
                 | Cmd::CopySessionLink
                 | Cmd::CopyDebugInfo
                 | Cmd::CopyLastCommand
+                | Cmd::ToggleZoom
                 | Cmd::ToggleChanges
                 | Cmd::MaximiseChanges
                 | Cmd::AnnotatePage
@@ -413,6 +414,7 @@ impl Shell {
                 }
                 return;
             }
+            Cmd::ToggleZoom => return self.toggle_zoom(window, cx),
             Cmd::ToggleChanges => return self.toggle_changes(window, cx),
             Cmd::AnnotatePage => return self.annotate_page(window, cx),
             Cmd::ToggleBrowserNotes => return self.show_browser_notes(window, cx),
@@ -647,6 +649,63 @@ impl Shell {
     /// Runs a command on the selected worktree's tabs or its active tab.
     fn run_in_tab(&mut self, cmd: Cmd, window: &mut Window, cx: &mut Context<Self>) {
         self.run_in_pane(cmd, None, window, cx);
+    }
+
+    /// Whether the active tab has more than one pane to zoom.
+    pub(super) fn is_split_tab(&self) -> bool {
+        self.loose.is_none()
+            && self
+                .tab
+                .as_ref()
+                .is_some_and(|t| matches!(t.window.root, Node::Split { .. }))
+    }
+
+    /// Whether a pane of the active tab is zoomed.
+    pub(super) fn tab_zoomed(&self) -> bool {
+        self.loose.is_none() && self.tab.as_ref().is_some_and(|t| t.window.zoomed)
+    }
+
+    /// Expands what the keyboard is in — the browser, device, changes panel
+    /// or a split pane — or the open panel beside a single-pane tab; puts
+    /// back whatever is already expanded, keeping the keyboard where it is.
+    fn toggle_zoom(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.beside_maximised() {
+            return self.unmaximise_beside(cx);
+        }
+        if self.changes_maximised() {
+            self.unmaximise_changes(cx);
+            return cx.notify();
+        }
+        if self.tab_zoomed() {
+            return self.run_in_pane(Cmd::ToggleZoom, None, window, cx);
+        }
+        if self.browser_has_keys(window, cx) || self.device_has_keys(window, cx) {
+            if let Some(why) = self.beside_maximise_blocked(cx) {
+                return self.hint(why, cx);
+            }
+            return self.maximise_beside(Some(true), window, cx);
+        }
+        if self.panel_has_keys(window, cx) {
+            return self.maximise_changes(Some(true), window, cx);
+        }
+        if self.is_split_tab() {
+            if !self.hub.read(cx).state().can_act() {
+                return self.hint(super::commands::CHASMD_AWAY, cx);
+            }
+            if self.stage().is_some() {
+                return self.hint("What you opened isn't there yet.", cx);
+            }
+            return self.run_in_pane(Cmd::ToggleZoom, None, window, cx);
+        }
+        if self.browser_shown_for(cx).is_some() || self.device_shown(cx) {
+            if let Some(why) = self.beside_maximise_blocked(cx) {
+                return self.hint(why, cx);
+            }
+            return self.maximise_beside(Some(true), window, cx);
+        }
+        if self.shown_changes().is_some() {
+            self.maximise_changes(Some(true), window, cx);
+        }
     }
 
     /// Runs a command on the selected worktree's tabs or its active tab,

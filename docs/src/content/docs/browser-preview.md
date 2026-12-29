@@ -19,7 +19,7 @@ Your agent can open pages beside your chat too, and use the same page to check i
 
 ## Size and appearance
 
-Drag the divider to share the space between the chat and the page. For more room, click the maximise button beside close (or run **Maximise the local page** from the command palette): the page fills the main area while the sidebar stays. The same button puts it back beside the chat at the share it had. Selecting a chat, tab or worktree also brings the chat back, as does opening the changes panel. Sending notes keeps the page maximised and confirms in a toast with a button to open the chat. To give it a key, bind `maximise-browser` in your [configuration](/configuration/).
+Drag the divider to share the space between the chat and the page. For more room, press `⇧⌘↩` (`⌃⌘Z`, `<prefix> z`, or `Ctrl+Shift+Enter` on Linux) from the page or from a single-pane chat, click the maximise button beside close, or run **Maximise the local page** from the command palette: the page fills the main area while the sidebar stays. The same key or button puts it back beside the chat at the share it had. Selecting a chat, tab or worktree also brings the chat back, as does opening the changes panel. Sending notes keeps the page maximised and confirms in a toast with a button to open the chat. To give **Maximise the local page** its own key (which also opens the page if hidden), bind `maximise-browser` in your [configuration](/configuration/).
 
 Pages see light or dark as your system is set, whatever Chasm's theme. The button beside **Annotate** switches every preview between **Auto**, **Light** and **Dark**.
 

@@ -161,6 +161,25 @@ impl Shell {
             Cmd::StepProject { .. } => {
                 return self.project_blocked(cmd, cx).and_then(why);
             }
+            Cmd::ToggleZoom => {
+                if self.beside_maximised() || self.changes_maximised() {
+                    return None;
+                }
+                if !self.tab_zoomed() {
+                    if self.shown_changes().is_some() {
+                        return None;
+                    }
+                    if self.browser_shown_for(cx).is_some() || self.device_shown(cx) {
+                        if self.is_split_tab()
+                            && self.hub.read(cx).state().can_act()
+                            && self.stage().is_none()
+                        {
+                            return None;
+                        }
+                        return self.beside_maximise_blocked(cx).and_then(why);
+                    }
+                }
+            }
             Cmd::ToggleChanges | Cmd::MaximiseChanges | Cmd::ShowProcesses => return None,
             Cmd::StepComment { .. }
             | Cmd::OpenComment

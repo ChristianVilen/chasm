@@ -435,7 +435,9 @@ impl DevicePane {
             false => ("device-maximise", Icon::Maximise, "Maximise over the chat"),
         };
         ui::icon_button(id, glyph, true)
-            .tooltip_beside(move |_, cx| crate::tooltip::command(label, Cmd::MaximiseBrowser, cx))
+            .tooltip_beside(move |_, cx| {
+                crate::tooltip::any_command(label, &[Cmd::MaximiseBrowser, Cmd::ToggleZoom], cx)
+            })
             .on_click(
                 cx.listener(move |_, _: &ClickEvent, _, cx| cx.emit(DeviceEvent::Maximise(!max))),
             )

@@ -20,6 +20,16 @@ pub fn command(label: impl Into<SharedString>, cmd: Cmd, cx: &mut App) -> AnyVie
     keyed(label, key, cx)
 }
 
+/// `label`, with the key that runs the first command in `cmds` with a
+/// direct shortcut, else the first with any shortcut.
+pub fn any_command(label: impl Into<SharedString>, cmds: &[Cmd], cx: &mut App) -> AnyView {
+    let key = cmds
+        .iter()
+        .find_map(|&cmd| keymap::direct_shortcut(cmd, cx))
+        .or_else(|| cmds.iter().find_map(|&cmd| keymap::shortcut(cmd, cx)));
+    keyed(label, key, cx)
+}
+
 /// `label`, with `key` as it is shown (`⇧⌘D`, `esc`, or a sequence such
 /// as `⌃F O` with its steps apart) when there is one.
 pub fn keyed(

@@ -1585,4 +1585,261 @@ mod in_the_shell {
         run(&shell, prefix::Cmd::ToggleBrowser, cx);
         assert_eq!(shell.read_with(cx, |s, cx| s.browser_shown_for(cx)), None);
     }
+
+    /// `toggle-zoom` expands whatever has the keyboard (browser, device,
+    /// changes panel, or a split pane), or the panel open beside a
+    /// single-pane tab, and puts back whatever is already expanded while
+    /// keeping the keyboard where it is.
+    #[gpui::test]
+    fn toggle_zoom_chooses_target_and_puts_it_back(cx: &mut TestAppContext) {
+        let (shell, browser, mut cx) = shown(cx);
+        let cx = &mut cx;
+        load(&browser, cx);
+        cx.update(|_, cx| crate::keymap::apply(&crate::keymap::Keymap::default(), cx));
+
+        let zoom_key = chasm_editor::by_platform!("shift-cmd-enter", "ctrl-shift-enter");
+        let sidebar_focus = shell.read_with(cx, |s, _| s.focus.clone());
+
+        // Single-pane (loose) chat with browser open: from the chat,
+        // `toggle-zoom` expands the browser.
+        assert_eq!(
+            shell.read_with(cx, |s, cx| s.blocked(prefix::Cmd::ToggleZoom, cx)),
+            None
+        );
+        assert!(shell.read_with(cx, |s, cx| s.prefix_here(cx).zooms));
+        focus_composer(&shell, cx);
+        assert!(!has_keys(&shell, cx));
+        run(&shell, prefix::Cmd::ToggleZoom, cx);
+        assert!(maximised(&shell, cx));
+        assert!(has_keys(&shell, cx));
+        // While maximised, the prefix card and palette both treat zoom as
+        // available to put it back.
+        assert!(shell.read_with(cx, |s, cx| s.prefix_here(cx).zooms));
+        let palette_title = shell.read_with(cx, |s, cx| {
+            let origin = s.palette_origin(false, cx);
+            s.palette_items(&origin, cx)
+                .into_iter()
+                .find(|i| i.name == "toggle-zoom")
+                .map(|i| (i.title, i.blocked))
+        });
+        assert_eq!(palette_title, Some(("Unzoom".to_owned(), None)));
+
+        // Pressing the shortcut key from the browser puts it back and
+        // keeps the keyboard in the browser.
+        cx.simulate_keystrokes(zoom_key);
+        settle(cx);
+        assert!(!maximised(&shell, cx));
+        assert!(has_keys(&shell, cx));
+
+        // Pressing the shortcut key from the browser page expands it again.
+        cx.simulate_keystrokes(zoom_key);
+        settle(cx);
+        assert!(maximised(&shell, cx));
+        assert!(has_keys(&shell, cx));
+
+        // Moving the keyboard elsewhere while maximised, `toggle-zoom`
+        // still puts it back and leaves the keyboard where it was.
+        cx.update(|w, cx| w.focus(&sidebar_focus, cx));
+        settle(cx);
+        run(&shell, prefix::Cmd::ToggleZoom, cx);
+        assert!(!maximised(&shell, cx));
+        assert!(cx.update(|w, _| sidebar_focus.is_focused(w)));
+
+        // Closing the browser leaves one pane and no panel: blocked.
+        run(&shell, prefix::Cmd::ToggleBrowser, cx);
+        assert!(
+            shell
+                .read_with(cx, |s, cx| s.blocked(prefix::Cmd::ToggleZoom, cx))
+                .is_some()
+        );
+        assert!(!shell.read_with(cx, |s, cx| s.prefix_here(cx).zooms));
+
+        // Opening the changes panel beside the single pane: `toggle-zoom`
+        // expands it from the chat, and puts it back keeping focus in it.
+        run(&shell, prefix::Cmd::ToggleChanges, cx);
+        focus_composer(&shell, cx);
+        run(&shell, prefix::Cmd::ToggleZoom, cx);
+        assert!(shell.read_with(cx, |s, _| s.changes_maximised()));
+        assert!(cx.update(|w, cx| shell.read(cx).panel_has_keys(w, cx)));
+        run(&shell, prefix::Cmd::ToggleZoom, cx);
+        assert!(!shell.read_with(cx, |s, _| s.changes_maximised()));
+        assert!(cx.update(|w, cx| shell.read(cx).panel_has_keys(w, cx)));
+        run(&shell, prefix::Cmd::ToggleChanges, cx);
+
+        // Device beside the single pane: `toggle-zoom` expands it and puts
+        // it back keeping focus in the device.
+        shell
+            .update_in(cx, |s, w, cx| s.drive_device(&["booting", "it"], w, cx))
+            .unwrap();
+        settle(cx);
+        focus_composer(&shell, cx);
+        run(&shell, prefix::Cmd::ToggleZoom, cx);
+        assert!(maximised(&shell, cx));
+        assert!(cx.update(|w, cx| shell.read(cx).device_has_keys(w, cx)));
+        run(&shell, prefix::Cmd::ToggleZoom, cx);
+        assert!(!maximised(&shell, cx));
+        assert!(cx.update(|w, cx| shell.read(cx).device_has_keys(w, cx)));
+    }
+
+    /// In a split tab with a panel open beside it, `toggle-zoom` expands
+    /// the panel when it has the keyboard and zooms the pane otherwise;
+    /// once a pane is zoomed, `toggle-zoom` unzooms it even from the panel.
+    #[gpui::test]
+    fn toggle_zoom_in_split_tab_with_panel(cx: &mut TestAppContext) {
+        let (shell, mut window_cx) = mount(cx);
+        let cx = &mut window_cx;
+        cx.update(|_, cx| crate::shell::init(cx));
+        let worktree = WorktreeRef {
+            project: ProjectId("p".into()),
+            path: "/w/0".into(),
+        };
+        let mut layout = WorktreeLayout::new(worktree.clone(), LayoutRev(1));
+        layout.windows.push(chasm_protocol::layout::Window {
+            id: id(50),
+            name: None,
+            root: Node::Split {
+                divider: id(99),
+                axis: chasm_protocol::layout::Axis::LeftRight,
+                ratio: chasm_protocol::layout::Ratio::HALF,
+                first: Box::new(Node::leaf(id(1), Binding::Agent { session: id(0) })),
+                second: Box::new(Node::leaf(id(2), Binding::Terminal { terminal: id(10) })),
+            },
+            selected: id(1),
+            zoomed: false,
+        });
+        layout.active = Some(id(50));
+        let layout_rows = vec![
+            Row::WorktreeLayout(layout),
+            Row::WorkspaceSelection(WorkspaceSelection {
+                rev: LayoutRev(1),
+                worktree: Some(worktree.clone()),
+            }),
+        ];
+        let hub = cx.update(|_, cx| SyncHub::global(cx));
+        let index = hub.read_with(cx, |hub, _| hub.handle(&Topic::Index {}).unwrap());
+        let workspace = workspace_events(cx, 0, layout_rows);
+        let mut index_rows = rows(1, 0);
+        for row in &mut index_rows {
+            if let Row::Session(s) = row {
+                s.worktree = Some(worktree.clone());
+            }
+        }
+        hub.update(cx, |hub, cx| {
+            hub.apply_events(index_events(index, true, 0, index_rows), cx);
+            hub.apply_events(workspace, cx);
+        });
+        cx.run_until_parked_with_frame();
+        serve_chats(cx);
+
+        let last_zoom = |cx: &mut VisualTestContext| {
+            hub.read_with(cx, |h, _| {
+                h.acted().iter().rev().find_map(|(_, a)| match a {
+                    chasm_protocol::Action::Layout(LayoutAction::SetZoom { zoomed, .. }) => {
+                        Some(*zoomed)
+                    }
+                    _ => None,
+                })
+            })
+        };
+
+        // Open browser beside the split tab; keyboard is in the browser,
+        // so `toggle-zoom` expands the browser, not the pane.
+        run(&shell, prefix::Cmd::ToggleBrowser, cx);
+        assert!(has_keys(&shell, cx));
+        run(&shell, prefix::Cmd::ToggleZoom, cx);
+        assert!(maximised(&shell, cx));
+        assert_eq!(last_zoom(cx), None);
+
+        // Put the browser back; focus stays in the browser.
+        run(&shell, prefix::Cmd::ToggleZoom, cx);
+        assert!(!maximised(&shell, cx));
+        assert!(has_keys(&shell, cx));
+
+        // Move focus to the chat pane: `toggle-zoom` zooms the pane while
+        // the browser stays open beside it.
+        focus_composer(&shell, cx);
+        run(&shell, prefix::Cmd::ToggleZoom, cx);
+        assert!(!maximised(&shell, cx));
+        assert_eq!(last_zoom(cx), Some(true));
+
+        let ws_handle = hub.read_with(cx, |hub, _| hub.handle(&Topic::Workspace {}).unwrap());
+        let set_zoomed = |zoomed: bool, seq: u64, cx: &mut VisualTestContext| {
+            let mut layout = WorktreeLayout::new(worktree.clone(), LayoutRev(seq + 1));
+            layout.windows.push(chasm_protocol::layout::Window {
+                id: id(50),
+                name: None,
+                root: Node::Split {
+                    divider: id(99),
+                    axis: chasm_protocol::layout::Axis::LeftRight,
+                    ratio: chasm_protocol::layout::Ratio::HALF,
+                    first: Box::new(Node::leaf(id(1), Binding::Agent { session: id(0) })),
+                    second: Box::new(Node::leaf(id(2), Binding::Terminal { terminal: id(10) })),
+                },
+                selected: id(1),
+                zoomed,
+            });
+            layout.active = Some(id(50));
+            let ack = hub.read_with(cx, |h, _| {
+                h.acted()
+                    .last()
+                    .map(|(action_id, _)| chasm_client::Event::Ack {
+                        action_id: *action_id,
+                        result: chasm_protocol::ActResult::Done {
+                            created: None,
+                            draft_rev: None,
+                        },
+                    })
+            });
+            let event = chasm_client::Event::Topic {
+                handle: ws_handle,
+                msg: chasm_protocol::ServerMsg::Delta {
+                    sub: chasm_protocol::SubId(2),
+                    seq,
+                    ops: vec![chasm_protocol::Op::Upsert(Box::new(Row::WorktreeLayout(
+                        layout,
+                    )))],
+                },
+            };
+            let mut events = Vec::new();
+            if let Some(ack) = ack {
+                events.push(ack);
+            }
+            events.push(event);
+            hub.update(cx, |hub, cx| hub.apply_events(events, cx));
+            settle(cx);
+        };
+
+        // Simulate chasmd applying the zoom, move focus to the browser,
+        // and press `toggle-zoom`: it unzooms the pane and keeps focus in
+        // the browser.
+        set_zoomed(true, 1, cx);
+        assert!(shell.read_with(cx, |s, _| s.tab_zoomed()));
+        let browser = shell.read_with(cx, |s, _| s.browsers[&id(0)].clone());
+        browser.update_in(cx, |b, w, cx| b.focus(w, cx));
+        settle(cx);
+        assert!(has_keys(&shell, cx));
+        run(&shell, prefix::Cmd::ToggleZoom, cx);
+        assert!(!maximised(&shell, cx));
+        assert_eq!(last_zoom(cx), Some(false));
+        assert!(has_keys(&shell, cx));
+
+        // Reset zoom and open changes panel beside the split tab: from
+        // changes it expands changes; from the chat it zooms the pane.
+        set_zoomed(false, 2, cx);
+        run(&shell, prefix::Cmd::ToggleChanges, cx);
+        let changes_focus =
+            shell.read_with(cx, |s, cx| s.shown_changes().unwrap().focus_handle(cx));
+        cx.update(|w, cx| w.focus(&changes_focus, cx));
+        settle(cx);
+        run(&shell, prefix::Cmd::ToggleZoom, cx);
+        assert!(shell.read_with(cx, |s, _| s.changes_maximised()));
+        run(&shell, prefix::Cmd::ToggleZoom, cx);
+        assert!(!shell.read_with(cx, |s, _| s.changes_maximised()));
+        assert!(cx.update(|w, cx| shell.read(cx).panel_has_keys(w, cx)));
+
+        focus_composer(&shell, cx);
+        run(&shell, prefix::Cmd::ToggleZoom, cx);
+        assert!(!shell.read_with(cx, |s, _| s.changes_maximised()));
+        assert_eq!(last_zoom(cx), Some(true));
+    }
 }
