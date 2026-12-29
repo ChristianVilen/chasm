@@ -25,10 +25,10 @@ pub enum Resume<'a> {
 
 /// The arguments after the binary, for a run in the run's directory: Pi
 /// continues the session `resume` names, or starts a new one. `skills`
-/// are directories of skills Pi loads besides the user's own. Pi loads
-/// the user's settings, extensions and skills as its own terminal UI
-/// would.
-pub fn args(resume: Option<Resume<'_>>, skills: &[String]) -> Vec<String> {
+/// are directories of skills and `extensions` are extension paths Pi loads
+/// besides the user's own. Pi loads the user's settings, extensions and
+/// skills as its own terminal UI would.
+pub fn args(resume: Option<Resume<'_>>, skills: &[String], extensions: &[String]) -> Vec<String> {
     let mut args = vec!["--mode".to_owned(), "rpc".to_owned()];
     match resume {
         Some(Resume::Id(id)) => args.extend(["--session-id".to_owned(), id.to_owned()]),
@@ -39,6 +39,10 @@ pub fn args(resume: Option<Resume<'_>>, skills: &[String]) -> Vec<String> {
     for skill in skills {
         args.push("--skill".to_owned());
         args.push(skill.clone());
+    }
+    for extension in extensions {
+        args.push("--extension".to_owned());
+        args.push(extension.clone());
     }
     args
 }

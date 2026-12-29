@@ -151,9 +151,9 @@ fn the_status_opens_the_agent_it_names() {
     working.live.open_requests.clear();
     assert_eq!(opens(&working), None);
     assert_eq!(opens(&one(State::Working).lead_busy()), None);
-    // A harness that keeps no subagent transcript has none to open.
+    // Pi now keeps subagent transcripts too.
     let pi = Crew::of_live(&one(State::Working).live, LEAD, Harness::Pi);
-    assert_eq!(pi.status().unwrap().opens, None);
+    assert_eq!(pi.status().unwrap().opens, Some(task_id("a")));
 }
 
 #[test]

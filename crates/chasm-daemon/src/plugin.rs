@@ -87,7 +87,7 @@ pub const OPENCODE: Bundle = Bundle {
     ],
 };
 
-/// Pi's directory of skills.
+/// Pi's directory of skills and chasm's subagent extension.
 pub const PI: Bundle = Bundle {
     dir: "pi-guide",
     what: "Pi's chasm skill",
@@ -98,8 +98,15 @@ pub const PI: Bundle = Bundle {
             "skills/chasm-coordinator/SKILL.md",
             crate::skill::COORDINATOR_SKILL_MD,
         ),
+        (
+            PI_SUBAGENT_EXTENSION,
+            include_str!("../pi-guide/extensions/chasm-subagent.js"),
+        ),
     ],
 };
+
+/// Path of chasm's Pi subagent extension, relative to [`PI`]'s directory.
+pub const PI_SUBAGENT_EXTENSION: &str = "extensions/chasm-subagent.js";
 
 /// Codex's directory of skills.
 pub const CODEX: Bundle = Bundle {

@@ -1,0 +1,49 @@
+{"at":"in:1","event":{"RunStarted":{"run":1}}}
+{"at":"in:4","event":{"TurnStarted":{"cause":{"Prompt":{"message":"chasm-p1"}},"turn":{"n":1,"run":1}}}}
+{"at":"in:4","event":{"ItemCompleted":{"item":{"at_ms":0,"body":{"UserMessage":{"text":"SCENARIO_TOOLS"}},"id":"user:1-chasm-p1","scope":{"Main":{}},"status":"Complete","turn":{"n":1,"run":1}}}}}
+{"at":"out:0","event":{"Models":{"models":[{"efforts":["off","minimal","low","medium","high"],"id":"local/lead-model","name":"Lead Model","provider":"local"},{"efforts":["off","minimal","low","medium","high"],"id":"local/worker-model","name":"Worker Model","provider":"local"}]}}}
+{"at":"out:626","event":{"Commands":{"commands":[]}}}
+{"at":"out:731","event":{"RunStarted":{"provider_session":"01a24d60-0000-7000-8000-000000000010","run":1}}}
+{"at":"out:731","event":{"Handshake":{"stage":{"Ready":{"session":"01a24d60-0000-7000-8000-000000000010"}}}}}
+{"at":"out:731","event":{"Context":{"model":"local/lead-model","window":128000}}}
+{"at":"out:731","event":{"Effort":{"effort":"medium"}}}
+{"at":"out:3676","event":{"Usage":{"usage":{"cache_creation_tokens":0,"cache_read_tokens":0,"context_window":128000,"cost_usd":0.0,"input_tokens":120,"output_tokens":35}}}}
+{"at":"out:3676","event":{"Context":{"tokens":155,"window":128000}}}
+{"at":"out:4534","event":{"ItemStarted":{"id":"tool:1:call_tools_1","kind":{"Subagent":{}},"scope":{"Main":{}}}}}
+{"at":"out:4534","event":{"ItemCompleted":{"item":{"at_ms":4339,"body":{"Subagent":{"agent":{"effort":"low","requested_model":"local/worker-model"},"description":"Read and edit note","prompt":"CHILD_TOOLS","task":"call_tools_1"}},"id":"tool:1:call_tools_1","scope":{"Main":{}},"status":"Complete","turn":{"n":1,"run":1}}}}}
+{"at":"out:4534","event":{"TaskUpdated":{"task":{"description":"Read and edit note","id":"call_tools_1","item":"tool:1:call_tools_1","kind":"Subagent","model":"local/worker-model","started_ms":4339,"status":"Running"}}}}
+{"at":"out:4908","event":{"TaskProgress":{"progress":{"tokens":155},"task":"call_tools_1"}}}
+{"at":"out:5354","event":{"ItemStarted":{"id":"tool:1:call_tools_1:ct_read","kind":{"ToolCall":{"name":"read","tool":"Read"}},"parent":"tool:1:call_tools_1","scope":{"Agent":{"task":"call_tools_1"}}}}}
+{"at":"out:5354","event":{"ItemCompleted":{"item":{"at_ms":5354,"body":{"ToolCall":{"input":{"file_path":"note.txt"},"name":"read","tool":"Read"}},"id":"tool:1:call_tools_1:ct_read","parent":"tool:1:call_tools_1","scope":{"Agent":{"task":"call_tools_1"}},"status":"Complete","turn":{"n":1,"run":1}}}}}
+{"at":"out:5354","event":{"TaskStep":{"kind":"Read","state":"Running","step":"tool:1:call_tools_1:ct_read","task":"call_tools_1"}}}
+{"at":"out:5354","event":{"TaskProgress":{"progress":{"activity":"Reading note.txt","steps":1,"tokens":155,"tool":"read"},"task":"call_tools_1"}}}
+{"at":"out:5699","event":{"ItemResult":{"id":"tool:1:call_tools_1:ct_read","result":{"outcome":"Success","preview":"alpha\n"}}}}
+{"at":"out:5699","event":{"TaskStep":{"state":"Done","step":"tool:1:call_tools_1:ct_read","task":"call_tools_1"}}}
+{"at":"out:6048","event":{"TaskProgress":{"progress":{"tokens":310},"task":"call_tools_1"}}}
+{"at":"out:6494","event":{"ItemStarted":{"id":"tool:1:call_tools_1:ct_edit","kind":{"ToolCall":{"name":"edit","tool":"Edit"}},"parent":"tool:1:call_tools_1","scope":{"Agent":{"task":"call_tools_1"}}}}}
+{"at":"out:6494","event":{"ItemCompleted":{"item":{"at_ms":6494,"body":{"ToolCall":{"input":{"file_path":"note.txt","new_string":"beta","old_string":"alpha"},"name":"edit","tool":"Edit"}},"id":"tool:1:call_tools_1:ct_edit","parent":"tool:1:call_tools_1","scope":{"Agent":{"task":"call_tools_1"}},"status":"Complete","turn":{"n":1,"run":1}}}}}
+{"at":"out:6494","event":{"TaskStep":{"kind":"Edit","state":"Running","step":"tool:1:call_tools_1:ct_edit","task":"call_tools_1"}}}
+{"at":"out:6494","event":{"TaskProgress":{"progress":{"activity":"Editing note.txt","steps":2,"tokens":310,"tool":"edit"},"task":"call_tools_1"}}}
+{"at":"out:6874","event":{"ItemResult":{"id":"tool:1:call_tools_1:ct_edit","result":{"outcome":"Success","preview":"Successfully replaced 1 block(s) in note.txt."}}}}
+{"at":"out:6874","event":{"TaskStep":{"state":"Done","step":"tool:1:call_tools_1:ct_edit","task":"call_tools_1"}}}
+{"at":"out:7261","event":{"TaskProgress":{"progress":{"tokens":465},"task":"call_tools_1"}}}
+{"at":"out:7707","event":{"ItemStarted":{"id":"tool:1:call_tools_1:ct_bash","kind":{"ToolCall":{"name":"bash","tool":"Bash"}},"parent":"tool:1:call_tools_1","scope":{"Agent":{"task":"call_tools_1"}}}}}
+{"at":"out:7707","event":{"ItemCompleted":{"item":{"at_ms":7707,"body":{"ToolCall":{"input":{"command":"echo tool-ok"},"name":"bash","tool":"Bash"}},"id":"tool:1:call_tools_1:ct_bash","parent":"tool:1:call_tools_1","scope":{"Agent":{"task":"call_tools_1"}},"status":"Complete","turn":{"n":1,"run":1}}}}}
+{"at":"out:7707","event":{"TaskStep":{"kind":"Command","state":"Running","step":"tool:1:call_tools_1:ct_bash","task":"call_tools_1"}}}
+{"at":"out:7707","event":{"TaskProgress":{"progress":{"activity":"Running echo tool-ok","steps":3,"tokens":465,"tool":"bash"},"task":"call_tools_1"}}}
+{"at":"out:8059","event":{"ToolProgress":{"id":"tool:1:call_tools_1:ct_bash","tail":"tool-ok\n"}}}
+{"at":"out:8379","event":{"ItemResult":{"id":"tool:1:call_tools_1:ct_bash","result":{"outcome":"Success","preview":"tool-ok\n"}}}}
+{"at":"out:8379","event":{"TaskStep":{"state":"Done","step":"tool:1:call_tools_1:ct_bash","task":"call_tools_1"}}}
+{"at":"out:8730","event":{"TaskProgress":{"progress":{"tokens":620},"task":"call_tools_1"}}}
+{"at":"out:8730","event":{"ItemCompleted":{"item":{"at_ms":8730,"body":{"AssistantText":{"text":"Updated note.txt to beta and verified with bash."}},"id":"text:1:out:8730","parent":"tool:1:call_tools_1","scope":{"Agent":{"task":"call_tools_1"}},"status":"Complete","turn":{"n":1,"run":1}}}}}
+{"at":"out:9221","event":{"SubagentInfo":{"agent":{"effort":"low","model":"local/worker-model"},"id":"tool:1:call_tools_1"}}}
+{"at":"out:9221","event":{"SubagentReported":{"stats":{"duration_ms":250,"files":[{"added":1,"path":"note.txt","removed":1}],"steps":3,"tokens":620},"task":"call_tools_1"}}}
+{"at":"out:9221","event":{"TaskUpdated":{"task":{"description":"Read and edit note","id":"call_tools_1","item":"tool:1:call_tools_1","kind":"Subagent","model":"local/worker-model","started_ms":4339,"status":"Completed"}}}}
+{"at":"out:9221","event":{"ItemResult":{"id":"tool:1:call_tools_1","result":{"outcome":"Success","preview":"Updated note.txt to beta and verified with bash."}}}}
+{"at":"out:12145","event":{"ItemStarted":{"id":"text:1:out:12145","kind":{"AssistantText":{}},"scope":{"Main":{}}}}}
+{"at":"out:12145","event":{"ItemDelta":{"delta":{"Text":{"text":"Tools done: Updated note.txt to beta and verified with bash."}},"id":"text:1:out:12145"}}}
+{"at":"out:12495","event":{"ItemCompleted":{"item":{"at_ms":12145,"body":{"AssistantText":{"text":"Tools done: Updated note.txt to beta and verified with bash."}},"id":"text:1:out:12145","scope":{"Main":{}},"status":"Complete","turn":{"n":1,"run":1}}}}}
+{"at":"out:12845","event":{"Usage":{"usage":{"cache_creation_tokens":0,"cache_read_tokens":0,"context_window":128000,"cost_usd":0.0,"input_tokens":240,"output_tokens":70}}}}
+{"at":"out:12845","event":{"Context":{"tokens":155,"window":128000}}}
+{"at":"out:14020","event":{"TurnEnded":{"outcome":{"Completed":{}},"turn":{"n":1,"run":1}}}}
+{"at":"end","event":{"RunEnded":{"outcome":{"Exited":{"status":0}}}}}

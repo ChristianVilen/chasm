@@ -72,6 +72,13 @@ impl HarnessDriver for Pi {
         }
         let mut argv = vec![bin(env)?];
         let guide = plugins.arg(&crate::plugin::PI);
+        let extension: Option<String> = guide.as_deref().and_then(|dir| {
+            Path::new(dir)
+                .join(crate::plugin::PI_SUBAGENT_EXTENSION)
+                .into_os_string()
+                .into_string()
+                .ok()
+        });
         // A session Pi has a file of continues from that file wherever it
         // is; Pi looks an ID up only in the run directory's sessions.
         let file = launch.resume.and_then(|id| session_file(env, id));
@@ -87,7 +94,11 @@ impl HarnessDriver for Pi {
             at => at,
         };
         let resume = resume(launch.resume, fork_at, file)?;
-        argv.extend(chasm_pi::launch::args(resume, guide.as_slice()));
+        argv.extend(chasm_pi::launch::args(
+            resume,
+            guide.as_slice(),
+            extension.as_slice(),
+        ));
         // Pi reads the text from the file its argument names, if there is one.
         if let Some(hint) = plugins.hint() {
             argv.extend(["--append-system-prompt".to_owned(), hint]);
@@ -742,7 +753,7 @@ mod tests {
     fn a_whole_session_forks_from_its_file() {
         let file = Some("/s/1_S.jsonl");
         let args =
-            |r: Result<Option<Resume<'_>>, String>| r.map(|r| chasm_pi::launch::args(r, &[]));
+            |r: Result<Option<Resume<'_>>, String>| r.map(|r| chasm_pi::launch::args(r, &[], &[]));
         assert_eq!(
             args(resume(Some("S"), Some(ForkAt::Whole), file)).unwrap(),
             ["--mode", "rpc", "--fork", "/s/1_S.jsonl"]

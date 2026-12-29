@@ -526,3 +526,293 @@ fn a_commands_dialogs_close_when_pi_answers_it() {
         ]
     );
 }
+
+#[test]
+fn chasm_subagent_maps_to_native_subagent_and_child_scope() {
+    let mut mapper = PiMapper::new(RunSeq(1));
+    let mut events = Vec::new();
+    let feed = |mapper: &mut PiMapper, at_ms: i64, offset: u64, msg: Value| {
+        let line = format!("{msg}\n");
+        mapper.evidence(RunEvidence::Out {
+            offset,
+            line: line.as_bytes(),
+            at_ms,
+        })
+    };
+
+    events.extend(feed(&mut mapper, 100, 0, json!({"type": "agent_start"})));
+    events.extend(feed(
+        &mut mapper,
+        110,
+        10,
+        json!({
+            "type": "tool_execution_start",
+            "toolCallId": "sub_1",
+            "toolName": "subagent",
+            "args": {"description": "Inspect readme", "prompt": "Read README.md"}
+        }),
+    ));
+    // Deferred until the first update confirms chasm's extension.
+    assert!(
+        !events
+            .iter()
+            .any(|e| matches!(e, CanonicalEvent::ItemStarted { .. }))
+    );
+
+    events.extend(feed(
+        &mut mapper,
+        115,
+        20,
+        json!({
+            "type": "tool_execution_update",
+            "toolCallId": "sub_1",
+            "toolName": "subagent",
+            "partialResult": {
+                "content": [],
+                "details": {
+                    "chasmSubagent": 1,
+                    "kind": "start",
+                    "description": "Inspect readme",
+                    "prompt": "Read README.md",
+                    "model": "openai/gpt-5-mini",
+                    "effort": "low"
+                }
+            }
+        }),
+    ));
+    events.extend(feed(
+        &mut mapper,
+        120,
+        30,
+        json!({
+            "type": "tool_execution_update",
+            "toolCallId": "sub_1",
+            "toolName": "subagent",
+            "partialResult": {
+                "content": [],
+                "details": {
+                    "chasmSubagent": 1,
+                    "kind": "tool_start",
+                    "toolCallId": "c1",
+                    "toolName": "read",
+                    "args": {"path": "README.md"}
+                }
+            }
+        }),
+    ));
+    events.extend(feed(
+        &mut mapper,
+        130,
+        40,
+        json!({
+            "type": "tool_execution_update",
+            "toolCallId": "sub_1",
+            "toolName": "subagent",
+            "partialResult": {
+                "content": [],
+                "details": {
+                    "chasmSubagent": 1,
+                    "kind": "tool_end",
+                    "toolCallId": "c1",
+                    "toolName": "read",
+                    "isError": false,
+                    "text": "# Chasm"
+                }
+            }
+        }),
+    ));
+    events.extend(feed(
+        &mut mapper,
+        140,
+        50,
+        json!({
+            "type": "tool_execution_update",
+            "toolCallId": "sub_1",
+            "toolName": "subagent",
+            "partialResult": {
+                "content": [],
+                "details": {
+                    "chasmSubagent": 1,
+                    "kind": "assistant_end",
+                    "model": "openai/gpt-5-mini",
+                    "thinking": "Checking title",
+                    "text": "The README title is Chasm.",
+                    "usage": {"totalTokens": 250}
+                }
+            }
+        }),
+    ));
+    events.extend(feed(
+        &mut mapper,
+        150,
+        60,
+        json!({
+            "type": "tool_execution_end",
+            "toolCallId": "sub_1",
+            "toolName": "subagent",
+            "isError": false,
+            "result": {
+                "content": [{"type": "text", "text": "The README title is Chasm."}],
+                "details": {
+                    "chasmSubagent": 1,
+                    "kind": "end",
+                    "status": "completed",
+                    "model": "openai/gpt-5-mini",
+                    "effort": "low",
+                    "durationMs": 40,
+                    "turns": 1,
+                    "toolCalls": 1,
+                    "tokens": 250
+                }
+            }
+        }),
+    ));
+
+    let task = chasm_model::TaskId("sub_1".to_owned());
+    let agent_scope = ScopeId::Agent { task: task.clone() };
+    assert!(events.iter().any(|e| matches!(
+        e,
+        CanonicalEvent::ItemCompleted { item }
+            if matches!(&item.body, ItemBody::Subagent { description, .. } if description == "Inspect readme")
+    )));
+    assert!(events.iter().any(|e| matches!(
+        e,
+        CanonicalEvent::ItemCompleted { item }
+            if item.scope == agent_scope
+                && matches!(&item.body, ItemBody::ToolCall { name, input, .. }
+                    if name == "read" && input["file_path"] == "README.md")
+    )));
+    assert!(events.iter().any(|e| matches!(
+        e,
+        CanonicalEvent::ItemCompleted { item }
+            if item.scope == agent_scope
+                && matches!(&item.body, ItemBody::AssistantText { text, .. } if text == "The README title is Chasm.")
+    )));
+    assert!(events.iter().any(|e| matches!(
+        e,
+        CanonicalEvent::TaskStep { task: t, state: chasm_model::StepState::Done, .. } if *t == task
+    )));
+    assert!(events.iter().any(|e| matches!(
+        e,
+        CanonicalEvent::TaskUpdated { task: t } if t.id == task && t.status == chasm_model::TaskStatus::Completed
+    )));
+    assert!(events.iter().any(|e| matches!(
+        e,
+        CanonicalEvent::ItemResult { id, result }
+            if *id == ItemId::tool(RunSeq(1), "sub_1") && result.outcome == ToolOutcome::Success
+    )));
+}
+
+#[test]
+fn user_subagent_extension_stays_plain_tool_call() {
+    let mut mapper = PiMapper::new(RunSeq(1));
+    let mut events = Vec::new();
+    let mut feed = |at_ms: i64, offset: u64, msg: Value| {
+        let line = format!("{msg}\n");
+        events.extend(mapper.evidence(RunEvidence::Out {
+            offset,
+            line: line.as_bytes(),
+            at_ms,
+        }));
+    };
+
+    feed(100, 0, json!({"type": "agent_start"}));
+    feed(
+        110,
+        10,
+        json!({
+            "type": "tool_execution_start",
+            "toolCallId": "u1",
+            "toolName": "subagent",
+            "args": {"agent": "scout", "task": "list files"}
+        }),
+    );
+    feed(
+        120,
+        20,
+        json!({
+            "type": "tool_execution_end",
+            "toolCallId": "u1",
+            "toolName": "subagent",
+            "isError": false,
+            "result": {
+                "content": [{"type": "text", "text": "found 3 files"}],
+                "details": {"mode": "single", "results": []}
+            }
+        }),
+    );
+
+    assert!(!events.iter().any(|e| matches!(
+        e,
+        CanonicalEvent::ItemCompleted { item } if matches!(item.body, ItemBody::Subagent { .. })
+    )));
+    assert!(events.iter().any(|e| matches!(
+        e,
+        CanonicalEvent::ItemCompleted { item }
+            if matches!(&item.body, ItemBody::ToolCall { name, .. } if name == "subagent")
+    )));
+}
+
+#[test]
+fn aborted_and_interrupted_subagent_ends_as_stopped() {
+    let mut mapper = PiMapper::new(RunSeq(1));
+    let mut events = Vec::new();
+    let mut feed = |at_ms: i64, offset: u64, msg: Value| {
+        let line = format!("{msg}\n");
+        events.extend(mapper.evidence(RunEvidence::Out {
+            offset,
+            line: line.as_bytes(),
+            at_ms,
+        }));
+    };
+
+    feed(100, 0, json!({"type": "agent_start"}));
+    feed(
+        110,
+        10,
+        json!({
+            "type": "tool_execution_start",
+            "toolCallId": "s_abort",
+            "toolName": "subagent",
+            "args": {"description": "Long task", "prompt": "Sleep"}
+        }),
+    );
+    feed(
+        115,
+        20,
+        json!({
+            "type": "tool_execution_update",
+            "toolCallId": "s_abort",
+            "toolName": "subagent",
+            "partialResult": {
+                "content": [],
+                "details": {"chasmSubagent": 1, "kind": "start", "description": "Long task", "prompt": "Sleep"}
+            }
+        }),
+    );
+    feed(
+        120,
+        30,
+        json!({
+            "type": "tool_execution_end",
+            "toolCallId": "s_abort",
+            "toolName": "subagent",
+            "isError": true,
+            "result": {
+                "content": [{"type": "text", "text": "Subagent was aborted"}],
+                "details": {"chasmSubagent": 1, "kind": "end", "status": "aborted"}
+            }
+        }),
+    );
+
+    let task = chasm_model::TaskId("s_abort".to_owned());
+    assert!(events.iter().any(|e| matches!(
+        e,
+        CanonicalEvent::TaskUpdated { task: t } if t.id == task && t.status == chasm_model::TaskStatus::Stopped
+    )));
+    assert!(events.iter().any(|e| matches!(
+        e,
+        CanonicalEvent::ItemResult { id, result }
+            if *id == ItemId::tool(RunSeq(1), "s_abort") && result.outcome == ToolOutcome::Interrupted
+    )));
+}

@@ -152,7 +152,7 @@ impl Harness {
 
     /// Whether chasm learns a subagent's steps one by one for its tape.
     pub fn tells_steps(self) -> bool {
-        matches!(self, Self::Claude | Self::Agy | Self::OpenCode)
+        matches!(self, Self::Claude | Self::Agy | Self::OpenCode | Self::Pi)
     }
 
     /// What chasm can do with a session of this harness, for the controls a
@@ -186,7 +186,7 @@ impl Harness {
             Self::Pi | Self::OpenCode => HarnessCaps {
                 interrupt_turn_scoped: false,
                 stop_task: false,
-                subagent_items: self == Self::OpenCode,
+                subagent_items: true,
                 context_split: false,
                 reported_models: true,
                 approvals_mode: false,

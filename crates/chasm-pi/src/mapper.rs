@@ -15,6 +15,9 @@ use serde_json::Value;
 use crate::tools::{normalise_input, tool_kind};
 use crate::wire;
 
+mod subagent;
+use subagent::{PendingSubagent, Subagent, is_chasm_subagent};
+
 /// Decodes one run of Pi: what chasm wrote to it and what it wrote back,
 /// in the order the shim observed them.
 ///
@@ -70,6 +73,10 @@ pub struct PiMapper {
     /// `(reasoning, index)`: what Pi says of one later changes nothing.
     done_blocks: Vec<(bool, Option<u64>)>,
     tools: HashMap<String, Tool>,
+    /// `subagent` calls held until their first update/end identifies them.
+    pending_subagents: HashMap<String, PendingSubagent>,
+    /// Native subagent calls from chasm's Pi extension.
+    subagents: HashMap<String, Subagent>,
     /// Extensions' dialogs awaiting an answer: their ID, the request chasm
     /// opened for each, and when Pi gives up on it, if it does.
     asks: Vec<(String, RequestId, Option<i64>, bool)>,
@@ -178,6 +185,8 @@ impl PiMapper {
             texts: Vec::new(),
             done_blocks: Vec::new(),
             tools: HashMap::new(),
+            pending_subagents: HashMap::new(),
+            subagents: HashMap::new(),
             asks: Vec::new(),
             commands: Vec::new(),
         }
@@ -758,16 +767,42 @@ impl PiMapper {
         let Some(call_id) = msg["toolCallId"].as_str() else {
             return;
         };
-        if self.tools.contains_key(call_id) {
+        if self.tools.contains_key(call_id)
+            || self.pending_subagents.contains_key(call_id)
+            || self.subagents.contains_key(call_id)
+        {
             return;
         }
         self.flush_text(ItemStatus::Complete, out);
         self.ensure_turn(out);
         let name = msg["toolName"].as_str().unwrap_or("tool");
+        if name == "subagent" {
+            self.pending_subagents.insert(
+                call_id.to_owned(),
+                PendingSubagent {
+                    args: msg["args"].clone(),
+                    at_ms: at.at_ms(),
+                    turn: self.turn,
+                },
+            );
+            return;
+        }
+        self.emit_plain_tool_start(call_id, name, &msg["args"], at.at_ms(), self.turn, out);
+    }
+
+    pub(super) fn emit_plain_tool_start(
+        &mut self,
+        call_id: &str,
+        name: &str,
+        args: &Value,
+        at_ms: i64,
+        turn: Option<TurnId>,
+        out: &mut Vec<CanonicalEvent>,
+    ) {
         let body = ItemBody::ToolCall {
             tool: tool_kind(name),
             name: name.to_owned(),
-            input: normalise_input(name, &msg["args"]),
+            input: normalise_input(name, args),
             result: None,
             ended_ms: None,
             live_tail: None,
@@ -784,9 +819,9 @@ impl PiMapper {
                 id,
                 scope: ScopeId::Main {},
                 parent: None,
-                turn: self.turn,
+                turn,
                 status: ItemStatus::Complete,
-                at_ms: at.at_ms(),
+                at_ms,
                 body,
             },
         });
@@ -805,6 +840,15 @@ impl PiMapper {
         let Some(call_id) = msg["toolCallId"].as_str() else {
             return;
         };
+        let details = &msg["partialResult"]["details"];
+        if is_chasm_subagent(details) {
+            self.subagent_update(call_id, details, at, out);
+            return;
+        }
+        if self.subagents.contains_key(call_id) {
+            return;
+        }
+        self.flush_pending_subagent(call_id, out);
         let Some(tool) = self.tools.get_mut(call_id).filter(|t| !t.done) else {
             return;
         };
@@ -830,8 +874,14 @@ impl PiMapper {
         let Some(call_id) = msg["toolCallId"].as_str() else {
             return;
         };
+        if self.subagents.contains_key(call_id) || is_chasm_subagent(&msg["result"]["details"]) {
+            self.subagent_end(call_id, msg, at, out);
+            return;
+        }
+        self.flush_pending_subagent(call_id, out);
         if !self.tools.contains_key(call_id) {
             self.tool_start(msg, at, out);
+            self.flush_pending_subagent(call_id, out);
         }
         let tool = self.tools.get_mut(call_id).expect("started above");
         if tool.done {
@@ -1150,6 +1200,7 @@ impl PiMapper {
             _ => ItemStatus::Complete,
         };
         self.flush_text(status, out);
+        self.end_open_subagents(out);
         let mut open: Vec<(&String, &mut Tool)> =
             self.tools.iter_mut().filter(|(_, t)| !t.done).collect();
         open.sort_by_key(|(id, _)| id.as_str());

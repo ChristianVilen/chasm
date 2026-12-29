@@ -38,3 +38,4 @@ directory afterwards.
 | `abort` | `abort` while text streams: the message ends `aborted`, then `agent_settled` with `aborted: true` |
 | `steer-model` | `set_model` to deepseek-flash (with its `thinking_level_changed`), `set_thinking_level low`, a `set_model` Pi refuses, then a prompt steered mid-stream: `queued`, and a second inner turn in the same run; thinking and text blocks overlap |
 | `dialogs` | extension commands answered `handled` after their dialogs, and a blocked tool call whose `confirm` is answered `false` |
+| `subagent` | Pi 1.10.0 running chasm's `subagent` extension: spawns a child on `local/worker-model` (`low` thinking) that runs `read`, `edit` and `bash`, streams incremental `chasmSubagent` updates, and returns its final report |

@@ -24,7 +24,7 @@ fn decode(seq: RunSeq, run: &Run) -> Decoded {
 #[test]
 fn real_pi_recordings() {
     let recordings = check_recordings(manifest(), chasm_pi::mapper);
-    assert_eq!(recordings.len(), 4, "four recorded sessions");
+    assert_eq!(recordings.len(), 5, "five recorded sessions");
     // Every recorded line is a known one.
     for (name, decoded) in recordings {
         for (at, event) in &decoded {

@@ -228,6 +228,7 @@ fn a_send_runs_a_turn_with_chasms_skill() {
     // A new session is Pi's to name; chasm's skill comes along, and Pi
     // doesn't update itself mid-session.
     let guide = live.env.paths.data_dir.join(chasm_daemon::plugin::PI.dir);
+    let extension = guide.join(chasm_daemon::plugin::PI_SUBAGENT_EXTENSION);
     let hint = live
         .env
         .paths
@@ -240,6 +241,8 @@ fn a_send_runs_a_turn_with_chasms_skill() {
             "rpc",
             "--skill",
             guide.to_str().unwrap(),
+            "--extension",
+            extension.to_str().unwrap(),
             "--append-system-prompt",
             hint.to_str().unwrap()
         ]
@@ -383,6 +386,7 @@ fn a_send_after_pi_exits_resumes_its_session() {
     send(&mut app, session, "What was the word?");
     wait_turn(&live, &session_id, RunSeq(2), 1);
     let guide = live.env.paths.data_dir.join(chasm_daemon::plugin::PI.dir);
+    let extension = guide.join(chasm_daemon::plugin::PI_SUBAGENT_EXTENSION);
     let hint = live
         .env
         .paths
@@ -397,6 +401,8 @@ fn a_send_after_pi_exits_resumes_its_session() {
             PI_SESSION,
             "--skill",
             guide.to_str().unwrap(),
+            "--extension",
+            extension.to_str().unwrap(),
             "--append-system-prompt",
             hint.to_str().unwrap()
         ]

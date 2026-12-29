@@ -27,8 +27,21 @@ use chasm_model::RunSeq;
 /// cut short.
 pub fn tool_output(line: &[u8], call_id: &str) -> Option<String> {
     let msg: serde_json::Value = serde_json::from_slice(line.trim_ascii_end()).ok()?;
-    (msg["type"] == "tool_execution_end" && msg["toolCallId"] == call_id)
-        .then(|| mapper::content_text(&msg["result"]["content"]))
+    if msg["type"] == "tool_execution_end" && msg["toolCallId"] == call_id {
+        return Some(mapper::content_text(&msg["result"]["content"]));
+    }
+    if msg["type"] == "tool_execution_update" {
+        let details = &msg["partialResult"]["details"];
+        if details["chasmSubagent"] == 1
+            && details["kind"] == "tool_end"
+            && let (Some(parent), Some(child)) =
+                (msg["toolCallId"].as_str(), details["toolCallId"].as_str())
+            && format!("{parent}:{child}") == call_id
+        {
+            return details["text"].as_str().map(str::to_owned);
+        }
+    }
+    None
 }
 
 /// Image `index` of those in the output [`tool_output`] reads.
