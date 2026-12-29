@@ -308,6 +308,6 @@ fn stopped(label: &str, onto: &str, conflicts: &[String]) -> String {
     let files = super::merge::in_files(conflicts);
     format!(
         "Rebasing {label} onto {onto} stopped at a conflict{files}. It is left in progress: \
-         resolve it and run `git rebase --continue`, or `git rebase --abort`."
+         resolve it and run `chasm worktree rebase --continue`, or `git rebase --abort`."
     )
 }

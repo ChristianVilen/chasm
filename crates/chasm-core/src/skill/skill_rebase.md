@@ -25,8 +25,9 @@ stop and report its state.
    For an explicit target, run `chasm worktree rebase --onto <target>`.
    If a rebase stops on conflicts, inspect the commit being replayed and
    the target's recent changes to each conflicting file. Reconcile both
-   changes, stage the resolutions and run `git rebase --continue`.
-   Repeat until complete. If the intended resolution is unclear, leave
+   changes and run `chasm worktree rebase --continue`, which stages the
+   resolved text files. `git add` or `git rm` others, such as a file one
+   side deleted. Repeat until complete. If the intended resolution is unclear, leave
    the rebase and stash in place and ask for guidance.
 4. After success (including “already on”), or if the command refused
    before starting a rebase, restore any stash created above using

@@ -116,7 +116,12 @@ pub enum GitAct {
     /// left in them, or not text on both sides and not yet added. Done
     /// with [`crate::Created::Rebased`], or rejected as `RebaseStopped` at
     /// the next conflict.
-    ContinueRebase { version: String },
+    ContinueRebase {
+        version: String,
+        /// As `RebaseWorktree`'s.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        from: Option<chasm_model::SessionId>,
+    },
     /// Puts the branch back to before the stopped rebase, then the changes
     /// it set aside. The files as they were are kept first. Done with
     /// [`GitDone::RebaseAborted`].

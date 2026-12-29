@@ -188,7 +188,8 @@ pub(super) struct Acting {
     /// The worktree whose rebase was carried on to its end, and what to
     /// say once chasmd tells how to undo it.
     finished: Option<(WorktreeRef, String)>,
-    /// The commit whose conflict an agent was asked to resolve.
+    /// The rebase an agent was asked to finish: its worktree, and the
+    /// branch's commit before it.
     asked: Option<(WorktreeRef, Option<String>)>,
     commit: commit::Commit,
     /// The branch being named for a detached HEAD.
@@ -682,7 +683,10 @@ impl ChangesView {
             .to_owned();
         if let Some(version) = self.seen().map(|s| s.version.clone()) {
             self.act(
-                GitAct::ContinueRebase { version },
+                GitAct::ContinueRebase {
+                    version,
+                    from: None,
+                },
                 Doing::Continue { onto },
                 cx,
             );
@@ -717,7 +721,8 @@ impl ChangesView {
         self.act(act, doing, cx);
     }
 
-    /// Asks the agent comments go to to resolve the conflict.
+    /// Asks the agent comments go to to resolve the conflicts and finish
+    /// the rebase.
     pub(super) fn ask_to_resolve(&mut self, cx: &mut Context<Self>) {
         let (Some(to), Some(worktree)) = (self.recipient.clone(), self.worktree.clone()) else {
             return;
@@ -725,10 +730,10 @@ impl ChangesView {
         let Some(text) = self.timeline.history().and_then(resolve_prompt) else {
             return;
         };
-        let commit = self.stopped_at();
+        let before = self.rebased_from();
         let sent = (self.actions).update(cx, |actions, cx| actions.send_text(to.id, text, cx));
         match sent {
-            Some(_) => self.acting.asked = Some((worktree, commit)),
+            Some(_) => self.acting.asked = Some((worktree, before)),
             None => cx.emit(ChangesEvent::Failed(format!(
                 "“{}” can't be asked now.",
                 to.title
@@ -737,17 +742,26 @@ impl ChangesView {
         cx.notify();
     }
 
-    /// The commit the rebase stopped at, as it was before.
-    fn stopped_at(&self) -> Option<String> {
-        let rebase = self.timeline.history()?.rebase.as_ref()?;
-        rebase.commit.as_ref().map(|c| c.oid.clone())
+    /// The branch's commit before the rebase under way.
+    fn rebased_from(&self) -> Option<String> {
+        self.timeline.history()?.rebase.as_ref()?.before.clone()
     }
 
-    /// An agent was asked to resolve the conflict there is now.
+    /// An agent was asked to finish the rebase there is now, whichever of
+    /// its commits it has come to.
     pub(super) fn was_asked(&self) -> bool {
-        (self.acting.asked.as_ref()).is_some_and(|(worktree, commit)| {
-            Some(worktree) == self.worktree.as_ref() && *commit == self.stopped_at()
+        (self.acting.asked.as_ref()).is_some_and(|(worktree, before)| {
+            Some(worktree) == self.worktree.as_ref() && *before == self.rebased_from()
         })
+    }
+
+    /// The history was read: a rebase that is over was asked for no longer,
+    /// as the next may start from the same commit.
+    pub(super) fn asked_told(&mut self) {
+        if !self.in_rebase() {
+            let here = self.worktree.as_ref();
+            self.acting.asked.take_if(|(w, _)| Some(&*w) == here);
+        }
     }
 }
 
@@ -973,7 +987,9 @@ fn lowered(text: &str) -> String {
     }
 }
 
-/// What asks an agent to resolve the conflict the rebase stopped at.
+/// What asks an agent to finish the rebase that stopped. It goes on with
+/// Chasm's command, as git's own leaves the changes set aside where they are
+/// and the rebase without its undo.
 fn resolve_prompt(history: &chasm_protocol::WorktreeHistory) -> Option<String> {
     let rebase = history.rebase.as_ref()?;
     let branch = history.branch.as_deref().unwrap_or("this branch");
@@ -991,11 +1007,11 @@ fn resolve_prompt(history: &chasm_protocol::WorktreeHistory) -> Option<String> {
         files.push(format!("- and {more} more, which `git status` lists"));
     }
     Some(format!(
-        "The rebase of {branch} onto {base} stopped{at}. These files are in conflict:\n\n{}\n\n\
-         Resolve the conflicts so that what both sides meant is kept, and leave no conflict \
-         markers. `git add` or `git rm` only a file that can't have markers, such as one a side \
-         deleted. Don't continue or abort the rebase: I read the result first and continue it \
-         myself.",
+        "The rebase of {branch} onto {base} stopped{at} with conflicts in:\n\n{}\n\n\
+         Resolve them, keeping what both sides meant, and run `chasm worktree rebase --continue`. \
+         Repeat until the rebase is done. Regenerate lock files and other generated files instead \
+         of merging them by hand. If you can't tell what is right, leave the rebase as it is and \
+         ask me.",
         files.join("\n")
     ))
 }

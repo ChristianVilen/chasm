@@ -11,7 +11,8 @@ use chasm_core::channel::ChannelPaths;
 use chasm_model::SessionId;
 use chasm_protocol::{
     ActResult, Action, BusyReason, CleanupCandidate, CleanupReason, Created, FetchBody, FetchError,
-    FetchReq, Hold, Rejection, RemovedBranch, WorktreeInspection, WorktreeRef, WorktreeSize,
+    FetchReq, GitAct, Hold, Rejection, RemovedBranch, Returned, WorktreeInspection, WorktreeRef,
+    WorktreeSize,
 };
 use clap::Subcommand;
 
@@ -129,6 +130,12 @@ pub enum UserWorktree {
         /// Rebase onto this revision instead of its base
         #[arg(long)]
         onto: Option<String>,
+        /// Go on with the rebase that stopped, once its conflicts are
+        /// resolved. Adds files left without conflict markers, keeps each
+        /// commit's message, and at the end puts back the uncommitted
+        /// changes that the Changes panel set aside
+        #[arg(long = "continue", conflicts_with = "onto")]
+        go_on: bool,
         /// Any path in the project's repository; the current directory by
         /// default
         #[arg(long, default_value = ".")]
@@ -287,8 +294,9 @@ pub fn run_user(paths: &ChannelPaths, command: UserWorktree) -> Result<bool> {
         UserWorktree::Rebase {
             worktree,
             onto,
+            go_on,
             project,
-        } => return rebase(paths, worktree, onto, &project),
+        } => return rebase(paths, worktree, onto, go_on, &project),
         UserWorktree::SetBase {
             rev,
             worktree,
@@ -462,16 +470,37 @@ fn rebase(
     paths: &ChannelPaths,
     name: Option<String>,
     onto: Option<String>,
+    go_on: bool,
     project: &std::path::Path,
 ) -> Result<bool> {
     let (_, worktree) = worktree_ref(paths, name.as_deref(), project)?;
-    let action = Action::RebaseWorktree {
-        worktree,
-        onto,
-        from: caller(),
-        set_aside: None,
+    let mut chasmd = Chasmd::connect(paths)?;
+    let action = match go_on {
+        true => {
+            let what = FetchReq::GitState {
+                worktree: worktree.clone(),
+            };
+            let version = match chasmd.fetch(what)? {
+                Ok(FetchBody::GitState { state, .. }) => state.version,
+                Ok(other) => bail!("chasmd answered {other:?}"),
+                Err(e) => bail!("cannot read the worktree: {e:?}"),
+            };
+            Action::Git {
+                worktree,
+                act: GitAct::ContinueRebase {
+                    version,
+                    from: caller(),
+                },
+            }
+        }
+        false => Action::RebaseWorktree {
+            worktree,
+            onto,
+            from: caller(),
+            set_aside: None,
+        },
     };
-    match Chasmd::connect(paths)?.act(action)? {
+    match chasmd.act(action)? {
         ActResult::Done {
             created:
                 Some(Created::Rebased {
@@ -479,7 +508,7 @@ fn rebase(
                     onto,
                     moved,
                     commits,
-                    ..
+                    set_aside,
                 }),
             ..
         } => {
@@ -490,6 +519,23 @@ fn rebase(
                     println!("rebased {branch} onto {onto}: {} on top", commits_text(n))
                 }
                 (true, None) => println!("rebased {branch} onto {onto}"),
+            }
+            match set_aside.as_deref() {
+                Some(Returned::Back { files }) => println!(
+                    "put back the uncommitted changes in {files} file{}",
+                    if *files == 1 { "" } else { "s" }
+                ),
+                Some(Returned::Kept { conflicts, message }) => {
+                    let why = match message {
+                        Some(message) => format!(": {message}"),
+                        None => format!(", as they conflict in {}", conflicts.join(", ")),
+                    };
+                    println!(
+                        "the uncommitted changes are still set aside{why}. The user can put \
+                         them back from the Changes panel"
+                    );
+                }
+                None => {}
             }
             Ok(true)
         }

@@ -43,8 +43,8 @@ another agent asked for the merge, and use `--keep` if the user did.
    - If the merge reports rebase conflicts, nothing landed. Run
      `chasm worktree rebase` (`--onto <base>` for a named base), inspect the
      base branch's recent changes to each conflicting file, reconcile both
-     branches' changes, stage the resolutions and run
-     `git rebase --continue`. Ask for guidance if the intended result is
+     branches' changes and run `chasm worktree rebase --continue` until the
+     rebase is done. Ask for guidance if the intended result is
      unclear.
 
 With `--keep`, briefly report what landed. Otherwise Chasm removes the worktree

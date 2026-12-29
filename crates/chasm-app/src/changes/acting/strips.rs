@@ -145,7 +145,7 @@ impl ChangesView {
             && rebase.conflicts.len() >= rebase.conflicts_total as usize
             && rebase.conflicts.iter().all(|c| c.resolved);
         let working = self.at_work();
-        let resolving = working.filter(|_| self.was_asked() && conflicted);
+        let resolving = working.filter(|_| self.was_asked());
         let blocked = self.blocked();
         let branch = history.branch.as_deref().unwrap_or("the branch");
         let abort = strip_button(
@@ -199,21 +199,24 @@ impl ChangesView {
             );
         }
         let title = match (resolving, &rebase.commit) {
-            (Some(name), _) => format!("{name} is resolving the conflict"),
+            (Some(name), _) => format!("{name} is resolving the conflicts"),
             (None, Some(_)) => format!("Rebase stopped at commit {at} of {of}"),
             (None, None) => "Rebase stopped between two commits".to_owned(),
         };
         let mut says = Vec::new();
+        if resolving.is_some() && rebase.commit.is_some() {
+            says.push(format!("At commit {at} of {of}."));
+        }
         let left: Vec<String> = (rebase.conflicts.iter())
             .filter(|c| !c.resolved)
             .map(|c| c.path.clone())
             .collect();
-        if conflicted {
-            let unlisted = (rebase.conflicts_total as usize).saturating_sub(rebase.conflicts.len());
+        let unlisted = (rebase.conflicts_total as usize).saturating_sub(rebase.conflicts.len());
+        if left.len() + unlisted > 0 {
             let named = timeline::files_named(&left, left.len() + unlisted);
             says.push(format!("{named} changed on {base} too."));
         }
-        if rebase.done > 0 {
+        if rebase.done > 0 && resolving.is_none() {
             says.push(format!(
                 "{} {} already moved over.",
                 plural(rebase.done as usize, "commit", "commits"),
@@ -237,7 +240,7 @@ impl ChangesView {
                 .on_click(cx.listener(|this, _, _, cx| this.edit_conflict(cx)))
                 .into_any_element(),
             );
-        } else {
+        } else if resolving.is_none() {
             buttons.push(go_on(cx));
         }
         buttons.push(abort);

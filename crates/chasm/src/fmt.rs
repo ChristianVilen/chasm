@@ -98,7 +98,7 @@ pub fn rejection(reason: &Rejection) -> String {
             onto, conflicts, ..
         } => format!(
             "the rebase onto {onto} stopped on conflicts in {}; resolve them and run \
-             `git rebase --continue`, or `git rebase --abort`",
+             `chasm worktree rebase --continue`, or `git rebase --abort`",
             conflicts.join(", ")
         ),
         Rejection::MergeConflict { into, conflicts } => format!(

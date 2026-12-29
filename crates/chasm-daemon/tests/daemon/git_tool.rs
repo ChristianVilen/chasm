@@ -464,6 +464,21 @@ fn an_agent_at_work_keeps_its_files() {
         }
     }
     assert_eq!(fx.status(), CHANGED);
+    // Its own turn doesn't keep it from going on with a rebase.
+    let version = fx.state(&mut app).version;
+    let go_on = |from| {
+        fx.act(GitAct::ContinueRebase {
+            version: version.clone(),
+            from,
+        })
+    };
+    assert!(matches!(
+        app.act(go_on(None)),
+        ActResult::Rejected {
+            reason: Rejection::Busy { .. }
+        }
+    ));
+    assert!(failure(app.act(go_on(Some(session)))).contains("no rebase is in progress"));
 }
 
 #[test]
@@ -695,7 +710,10 @@ fn a_stopped_rebase_goes_on_once_resolved_and_can_be_undone() {
     let (id, before) = stop(&fx, &mut app);
     let go_on = |app: &mut App| {
         let version = fx.state(app).version;
-        fx.act(GitAct::ContinueRebase { version })
+        fx.act(GitAct::ContinueRebase {
+            version,
+            from: None,
+        })
     };
     let action = go_on(&mut app);
     let files = vec!["a.txt".to_owned()];
@@ -794,7 +812,10 @@ fn a_rebase_started_elsewhere_is_continued_and_aborted_too() {
     start();
     write(&fx.top, "a.txt", LINES.replace('1', "both"));
     let version = fx.state(&mut app).version;
-    let result = app.act(fx.act(GitAct::ContinueRebase { version }));
+    let result = app.act(fx.act(GitAct::ContinueRebase {
+        version,
+        from: None,
+    }));
     assert_eq!(set_aside(result), None);
     assert_eq!(rev(&fx.top, "HEAD~2"), fx.main());
 }
@@ -1032,7 +1053,10 @@ fn a_stopped_rebase_cut_short_goes_on_or_aborts_once() {
         fx.dying_at(point);
         let mut app = fx.app();
         let version = fx.state(&mut app).version;
-        let action = fx.act(GitAct::ContinueRebase { version });
+        let action = fx.act(GitAct::ContinueRebase {
+            version,
+            from: None,
+        });
         let id = fx.crash(app, &action, |_| {});
         assert_eq!(fx.running(), 0, "{point}");
         let mut app = fx.app();
@@ -1046,7 +1070,10 @@ fn a_stopped_rebase_cut_short_goes_on_or_aborts_once() {
             };
             assert_eq!(read(&fx.top, "a.txt"), Some(LINES.replace('1', "both")));
             let version = fx.state(&mut app).version;
-            let action = fx.act(GitAct::ContinueRebase { version });
+            let action = fx.act(GitAct::ContinueRebase {
+                version,
+                from: None,
+            });
             set_aside(app.act(action));
         } else {
             assert_eq!(

@@ -399,7 +399,7 @@ fn rebase_follows_the_recorded_base_and_set_base_changes_it() {
     let out = chasm.run_in(&path, &["worktree", "rebase"]);
     assert!(!out.status.success(), "{}", text(&out));
     assert!(
-        stderr(&out).contains("git rebase --continue"),
+        stderr(&out).contains("chasm worktree rebase --continue"),
         "{}",
         text(&out)
     );
@@ -412,6 +412,16 @@ fn rebase_follows_the_recorded_base_and_set_base_changes_it() {
         "{}",
         text(&out)
     );
+
+    // It goes on once the conflict is resolved, not before.
+    let out = chasm.run_in(&path, &["worktree", "rebase", "--continue"]);
+    assert!(!out.status.success(), "{}", text(&out));
+    assert!(stderr(&out).contains("README"), "{}", text(&out));
+    std::fs::write(path.join("README"), "both\n").unwrap();
+    let out = chasm.run_in(&path, &["worktree", "rebase", "--continue"]);
+    assert!(out.status.success(), "{}", text(&out));
+    assert_eq!(chasm.git(&path, &["show", "clash:README"]), "both");
+    assert_eq!(chasm.git(&path, &["status", "--porcelain"]), "");
 }
 
 #[test]

@@ -243,7 +243,7 @@ When a project has a GitHub remote, you can [open any open pull request](#openin
 
 When a worktree's branch is ready to update or land, you can **Rebase** or **Merge** it directly from the worktree's menu or [keyboard shortcuts](/keyboard-shortcuts/).
 
-- **Rebase** replays your branch onto its base branch. If a conflict occurs, the rebase pauses in that worktree, names the conflicted files, and offers to open a terminal right there so you can resolve them.
+- **Rebase** replays your branch onto its base branch. If a conflict occurs, the rebase pauses in that worktree, names the conflicted files, and offers to open a terminal right there so you can resolve them. Then run `chasm worktree rebase --continue`.
 - **Merge** rebases the branch onto its target branch (when needed), runs your repository's `pre_merge` hooks (such as tests or a merge gate), and fast-forwards the target branch. If a conflict would happen or a hook fails, nothing on the target branch changes.
 - **A worktree started from a commit** counts its changes from that commit. If the commit isn't part of your main branch, a rebase or merge has no branch to go to. Choose one with **Change base…** in the worktree's menu, or name it with `chasm worktree merge --into <branch>` or `chasm worktree rebase --onto <branch>`.
 - **Merge and remove** (`<prefix> ⌃M`) runs the merge and immediately removes the worktree and its branch once the merge succeeds.

@@ -1,11 +1,13 @@
 """Rebasing from the changes panel: clean under uncommitted changes and
-undone, stopped and resolved by the agent, aborted, and with changes set
-aside that conflict with what came."""
+undone, stopped and aborted, resolved by hand, finished by the agent, and
+with changes set aside that conflict with what came."""
 
 from ui_git import DEMO, Project, source  # noqa: F401
 
 COUNT = "crates/sync/src/count.rs"
 CLIENT = "crates/sync/src/client.rs"
+DOCS = "docs/count.md"
+MARKERS = ("<" * 7, "=" * 7, ">" * 7)
 
 
 def run(ui):
@@ -53,7 +55,9 @@ def run(ui):
     with ui.step("a rebase that stops"):
         p.commit("count by the thousand", {COUNT: mark(base[COUNT], 60, "// by the thousand")},
                  at=p.main)
-        p.commit("bump the timeout", {"time.rs": source("time", 2)}, at=p.main)
+        # So that both commits of the branch conflict.
+        p.commit("bump the timeout",
+                 {"time.rs": source("time", 2), "docs/count.md": "# Thousands\n"}, at=p.main)
         p.rebase(3)
         ui.reach("changes-rebase-ask", 15)
         ui.check(p.status() == [f"UU {COUNT}"], "expected one conflict, the rest set aside")
@@ -66,33 +70,63 @@ def run(ui):
         ui.check(p.git("symbolic-ref", "--short", "HEAD") == p.branch, "not on the branch")
         p.shows("all", 4)
 
-    with ui.step("stopped again, the agent is asked"):
+    def finished():
+        """The rebase is done, with both sides kept and what was set aside
+        back."""
+        p.eventually(lambda: p.git("symbolic-ref", "-q", "--short", "HEAD", ok=False) == p.branch
+                     and p.status() == status, "the rebase is done")
+        ui.check(p.log() == ["explain the count", "count what waits"], "the commits changed")
+        ui.check(p.git("merge-base", "HEAD", "main") == p.head(p.main), "it isn't on main")
+        now = p.tree()
+        ui.check(now["notes.txt"] == tree["notes.txt"] and now[CLIENT] == tree[CLIENT],
+                 "the uncommitted changes aren't back")
+        ui.check(b"// counted" in now[COUNT] and b"// by the thousand" in now[COUNT]
+                 and now[DOCS] == b"# Thousands\n# Count\n", "a side is missing")
+        ui.absent("changes-rebase-stopped", 10)
+
+    with ui.step("resolved by hand, commit by commit, and undone"):
+        p.rebase(3)
+        ui.reach("changes-rebase-ask", 15)
+        for file in (COUNT, DOCS):
+            p.eventually(lambda: p.status() == [f"{'UU' if file == COUNT else 'AA'} {file}"],
+                         f"it stopped at {file}")
+            lines = p.tree()[file].decode().splitlines(keepends=True)
+            p.write(file, "".join(x for x in lines if x[:7] not in MARKERS))
+            ui.reach("changes-rebase-continue", 15)
+            ui.shot("resolved" if file == COUNT else "resolved-again")
+            p.press("changes-rebase-continue")
+        finished()
+        ui.reach("toast-action", 5)
+        ui.shot("went-on")
+        p.press("toast-action")
+        same(head, tree, status, "everything is as before the rebase")
+
+    with ui.step("the agent is asked, and finishes it"):
         p.rebase(3)
         ui.reach("changes-rebase-ask", 15)
         prompts = len(p.received())
         p.press("changes-rebase-ask")
         p.eventually(lambda: len(p.received()) > prompts, "the agent is asked")
         asked = p.received()[-1]
-        ui.check(COUNT in asked and "count what waits" in asked and "Don't continue" in asked,
+        ui.check(COUNT in asked and "count what waits" in asked,
                  "the agent wasn't told of the conflict")
         p.rest()
-        p.turn("resolve it", f"sed -i -e '/^[<=>]\\{{7\\}}/d' {COUNT}")
-        ui.check(b"// counted" in p.tree()[COUNT] and b"// by the thousand" in p.tree()[COUNT],
-                 "the agent didn't resolve it")
-        ui.reach("changes-rebase-continue", 15)
-        ui.shot("resolved")
-
-    with ui.step("and the rebase goes on to its end"):
-        p.press("changes-rebase-continue")
-        p.eventually(lambda: p.git("symbolic-ref", "-q", "--short", "HEAD", ok=False) == p.branch
-                     and p.status() == status, "the rebase is done")
-        ui.check(p.log() == ["explain the count", "count what waits"], "the commits changed")
-        ui.check(p.git("merge-base", "HEAD", "main") == p.head(p.main), "it isn't on main")
-        ui.check(p.tree()["notes.txt"] == tree["notes.txt"] and p.tree()[CLIENT] == tree[CLIENT],
-                 "the uncommitted changes aren't back")
-        ui.absent("changes-rebase-stopped", 10)
-        ui.reach("toast-action", 5)
-        ui.shot("went-on")
+        go, done = ui.state / "go", ui.state / "resolved"
+        go_on = "chasm worktree rebase --continue"
+        p.send(f"run : resolve it; sed -i -e '/^[<=>]\\{{7\\}}/d' {COUNT}; {go_on}; "
+               f"while [ ! -e {go} ]; do sleep 0.05; done; "
+               f"sed -i -e '/^[<=>]\\{{7\\}}/d' {DOCS}; {go_on}; touch {done}")
+        p.eventually(lambda: p.status() == [f"AA {DOCS}"], "the agent came to the second conflict")
+        # Neither asked again nor continued beside it.
+        ui.reach("changes-rebase-abort-blocked", 10)
+        p.gone("changes-rebase-ask")
+        p.gone("changes-rebase-continue")
+        ui.shot("agent-at-it")
+        go.touch()
+        finished()
+        p.eventually(done.exists, "the agent is done")
+        p.rest()
+        ui.shot("agent-finished")
 
     with ui.step("changes set aside that conflict: undo the rebase"):
         head, tree, status = p.head(), p.tree(), p.status()

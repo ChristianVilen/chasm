@@ -60,9 +60,10 @@ impl Conflict {
         let files: Vec<String> = self.files.iter().map(|f| format!("- {f}")).collect();
         format!(
             "Rebase {branch} onto {from} here, in the main checkout, with `git rebase \
-             --rebase-merges {from}`. It stops at a conflict in these files:\n\n{}\n\n\
-             Resolve the conflicts so that what both sides meant is kept, and finish the rebase. \
-             Keep my uncommitted changes, if there are any, and don't push.",
+             --autostash --rebase-merges {from}`. It will stop with conflicts in:\n\n{}\n\n\
+             Resolve them, keeping what both sides meant, and continue with \
+             `GIT_EDITOR=true git rebase --continue` until the rebase is done. If you can't tell \
+             what is right, leave the rebase as it is and ask me.",
             files.join("\n")
         )
     }

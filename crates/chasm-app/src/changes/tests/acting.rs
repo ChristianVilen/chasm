@@ -718,7 +718,9 @@ fn a_rebase_carried_on_says_so_with_its_undo(cx: &mut TestAppContext) {
 
     view.update(cx, |view, cx| view.continue_rebase(cx));
     let version = "v1".to_owned();
-    assert_eq!(last_act(&view, cx).1, GitAct::ContinueRebase { version });
+    let from = None;
+    let go_on = GitAct::ContinueRebase { version, from };
+    assert_eq!(last_act(&view, cx).1, go_on);
     let rebased = Created::Rebased {
         branch: "topic".into(),
         onto: "main".into(),

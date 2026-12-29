@@ -1281,14 +1281,19 @@ pub(crate) fn act(
     if let GitAct::Update { branch, busy } = act {
         return update(shared, id, action, worktree, branch, *busy);
     }
-    holding(shared, id, action, worktree, None, |w, _, _| match act {
+    // An agent may go on with the rebase whose conflicts it resolved.
+    let from = match act {
+        GitAct::ContinueRebase { from, .. } => *from,
+        _ => None,
+    };
+    holding(shared, id, action, worktree, from, |w, _, _| match act {
         GitAct::Discard { head, branch, what } => {
             w.discard(head.as_deref(), branch.as_deref(), what)
         }
         GitAct::UndoDiscard { discard } => w.undo_discard(*discard),
         GitAct::UndoRebase { rebase } => w.undo_rebase(*rebase),
         GitAct::PutBack { rebase, conflicts } => w.put_back_asked(*rebase, *conflicts),
-        GitAct::ContinueRebase { version } => w.go_on(version),
+        GitAct::ContinueRebase { version, .. } => w.go_on(version),
         GitAct::AbortRebase { version } => w.abort(version),
         GitAct::CreateBranch { name, head } => w.create_branch(name, head),
         GitAct::Push { .. } | GitAct::Update { .. } => unreachable!("done above"),
