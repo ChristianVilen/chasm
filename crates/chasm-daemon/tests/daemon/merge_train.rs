@@ -361,16 +361,20 @@ fi
     let (mut lead, lead_id) = fx.cli_merge("lead", agent, Some(true), false);
     wait_until("lead started", || fx.dir.join("lead.started").exists());
 
-    let (mut b1, b1_id) = fx.cli_merge("b1", agent, Some(true), false);
-    let (mut b2, b2_id) = fx.cli_merge("b2", agent, Some(true), false);
-    let (mut b3, b3_id) = fx.cli_merge("b3", agent, Some(true), false);
-    let (mut b4, b4_id) = fx.cli_merge("b4", agent, Some(true), false);
-    observer.wait("b4 queued", |app| {
-        matches!(
-            merge_row(app, index, "b4").map(|m| m.state),
-            Some(MergeState::Queued { .. })
-        )
-    });
+    let queue = |observer: &mut App, name: &str| {
+        let res = fx.cli_merge(name, agent, Some(true), false);
+        observer.wait("queued", |app| {
+            matches!(
+                merge_row(app, index, name).map(|m| m.state),
+                Some(MergeState::Queued { .. })
+            )
+        });
+        res
+    };
+    let (mut b1, b1_id) = queue(&mut observer, "b1");
+    let (mut b2, b2_id) = queue(&mut observer, "b2");
+    let (mut b3, b3_id) = queue(&mut observer, "b3");
+    let (mut b4, b4_id) = queue(&mut observer, "b4");
 
     touch(&fx.dir.join("lead.go"));
     assert!(matches!(lead.ack(lead_id), ActResult::Done { .. }));
