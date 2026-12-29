@@ -1,4 +1,4 @@
-// ---------- panes and terminals ----------
+// ---------- tabs, panes and terminals ----------
 // Terminals and the pane layout belong to the worktree, not the session: a shell is defined by its directory, agents
 // in the same worktree work on the same files, and the shell is still wanted after a session is archived.
 // A layout is a binary tree. A leaf is the chat ({ k: 'chat' }) or a terminal ({ k: 'term', id }); a split is
@@ -98,6 +98,7 @@ function syncPanes() {
   }
   PV = { vis, sig, wt: w ? w.id : '' };
   if (typeof syncPage === 'function') syncPage();
+  if (typeof syncDevice === 'function') syncDevice();
   // Arriving at another worktree with the keyboard in a pane puts it in that worktree's active pane, as switching
   // tmux windows does. Arriving from the sidebar leaves it there.
   if (moved && had && L) { S.kb = L.focus !== 'chat'; if (S.kb) $('input').blur(); else $('input').focus(); }
@@ -277,12 +278,15 @@ function winName(L) {
   return r && r.run ? r.run.cmd : 'zsh';
 }
 // The tab strip: the selected worktree's windows, numbered as ⌃F 1–9 picks them, with + for a new one and a chip for
-// its popup shell while one exists.
+// its popup shell while one exists. Tabs live inside a scrollable .tab-list while +, spacer, and popup stay pinned.
 let tabsWas = '';
 function syncTabsScroll() {
-  const el = $('wtabs'); if (!el) return;
+  const el = $('wtabs')?.querySelector('.tab-list') || $('wtabs'); if (!el) return;
   el.classList.toggle('scroll-l', el.scrollLeft > 2);
   el.classList.toggle('scroll-r', el.scrollLeft + el.clientWidth < el.scrollWidth - 2);
+}
+function tabUnread(s) {
+  return !!(s && s.state === 'idle' && s.seen != null && s.seen < s.msgs.length && !needsYou(s));
 }
 function paintTabs() {
   const w = curWt(), W = w && fitChat(w), tabsEl = $('wtabs');
@@ -292,14 +296,20 @@ function paintTabs() {
     h += `<div class="wlead"><div class="lights"><i></i><i></i><i></i></div><button class="sidetog" data-act="toggleSidebar" title="Show sidebar (⌃⌘S)"><svg class="mi" viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="2.5" width="12" height="11" rx="2"/><path d="M6 2.5v11"/></svg></button></div>`;
   }
   if (W && W.list.length) {
-    h += W.list.map((L, i) => {
+    const items = W.list.map((L, i) => {
       const ags = chatLeaves(L.root).map(n => SESSIONS.find(x => x.id === n.sid)).filter(Boolean), urg = x => x.state === 'approval' ? 0 : x.state === 'running' ? 1 : 2;
-      const s = ags.slice().sort((a, b) => urg(a) - urg(b))[0], ts = leavesOf(L.root).filter(id => TERMS[id]), run = ts.some(id => TERMS[id].run);
-      const ic = s ? statusIcon(s) : run ? '<span class="st running"></span>' : mi(MI.term, 13), k = leavesOf(L.root).length;
+      const s = ags.slice().sort((a, b) => urg(a) - urg(b))[0], ts = leavesOf(L.root).filter(id => TERMS[id]);
+      // Terminal tabs always keep Icon::Terminal (never swap to spinner).
+      const ic = s ? `<span class="wtab-ic">${statusIcon(s)}</span>` : `<span class="wtab-ic">${mi(MI.term, 13)}</span>`;
+      const k = leavesOf(L.root).length;
       const isRen = S.renaming && S.renaming.w === w.id && S.renaming.i === i;
       const name = isRen ? `<input id="wrename" value="${esc(winName(L))}" spellcheck="false">` : `<span class="wtn">${esc(winName(L))}</span>`;
-      return `<div class="wtab ${i === W.cur ? 'on' : ''} ${ags.some(needsYou) ? 'need' : ''}" data-win="${i}" ${isRen ? '' : 'draggable="true"'} title="⌃F ${i + 1} · double-click to rename (⌃F ,)"><b>${i + 1}</b>${ic}${name}${s && s.harness !== 'claude' ? `<span class="hbt" title="${hname(s.harness)}">${HICON[s.harness]}</span>` : ''}${termFlag(ts.map(id => TERMS[id]))}${k > 1 ? `<span class="wsplit" title="${k} panes">${k}</span>` : ''}<span class="wx" data-wclose="${i}" title="Close tab">${mi(MI.x, 12)}</span></div>`;
-    }).join('') + `<div class="wplus" data-act="newwin" title="New tab">${mi(MI.plus, 13)}</div><div class="wtsp"></div>`;
+      const need = ags.some(needsYou);
+      const unread = !need && ags.some(tabUnread);
+      const bell = ts.some(id => TERMS[id].bell);
+      return `<div class="wtab ${i === W.cur ? 'on' : ''} ${need ? 'need' : ''} ${unread || bell ? 'unread' : ''}" data-win="${i}" ${isRen ? '' : 'draggable="true"'} title="⌃F ${i + 1} · double-click to rename (⌃F ,)"><b>${i + 1}</b>${ic}${name}${s && s.harness !== 'claude' ? `<span class="hbt" title="${hname(s.harness)}">${HICON[s.harness]}</span>` : ''}${termFlag(ts.map(id => TERMS[id]))}${k > 1 ? `<span class="wsplit" title="${k} panes">${k}</span>` : ''}<span class="wx" data-wclose="${i}" title="Close tab">${mi(MI.x, 12)}</span></div>`;
+    }).join('');
+    h += `<div class="tab-list" id="tabList">${items}</div><div class="wplus" data-act="newwin" title="New tab">${mi(MI.plus, 13)}</div><div class="wtsp"></div>`;
     const pt = POPSH[popupKey(w)];
     if (pt && TERMS[pt.id]) h += `<button class="wpop" data-act="popup" title="Popup shell (⌃F p)"><i class="${pt.run ? 'run' : ''}"></i>popup · ${esc(pt.run ? pt.run.cmd : 'zsh')}</button>`;
   } else if (S.sidebarHidden) {
@@ -307,14 +317,21 @@ function paintTabs() {
   }
   const key = (S.sidebarHidden ? '1:' : '0:') + h;
   if (key === tabsWas) { syncTabsScroll(); return; }
+  const prevList = $('tabList'), prevScroll = prevList ? prevList.scrollLeft : 0;
   tabsWas = key; tabsEl.innerHTML = h;
+  const listEl = $('tabList');
+  if (listEl) {
+    listEl.scrollLeft = prevScroll;
+    listEl.addEventListener('scroll', syncTabsScroll, { passive: true });
+    const activeTab = listEl.querySelector('.wtab.on');
+    if (activeTab) activeTab.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+  }
   syncTabsScroll();
   const inp = $('wrename'); if (!inp) return;
   inp.focus(); inp.select();
   inp.addEventListener('keydown', e => { e.stopPropagation(); if (e.key === 'Enter') endRename(true); else if (e.key === 'Escape') endRename(false); });
   inp.addEventListener('blur', () => endRename(true));
 }
-$('wtabs').addEventListener('scroll', syncTabsScroll, { passive: true });
 addEventListener('resize', syncTabsScroll);
 // Middle-click closes a tab (unless clicking inside the inline rename input)
 $('wtabs').addEventListener('auxclick', e => {
@@ -323,10 +340,11 @@ $('wtabs').addEventListener('auxclick', e => {
   e.preventDefault();
   const w = curWt(); if (w) dropWin(w, +t.dataset.win);
 });
-// Drag-to-reorder tabs with 2px vertical accent indicator
-let tabDragFrom = null, tabDropMark = null;
+// Drag-to-reorder tabs with 2px vertical accent indicator + custom DragChip pill
+let tabDragFrom = null, tabDropMark = null, tabDragChip = null;
 function clearTabDrop() {
   if (tabDropMark) { tabDropMark.remove(); tabDropMark = null; }
+  if (tabDragChip) { tabDragChip.remove(); tabDragChip = null; }
   $('wtabs').querySelectorAll('.wtab.dragging').forEach(el => el.classList.remove('dragging'));
 }
 function showTabDrop(tabEl, side) {
@@ -341,6 +359,12 @@ $('wtabs').addEventListener('dragstart', e => {
   t.classList.add('dragging');
   e.dataTransfer.effectAllowed = 'move';
   e.dataTransfer.setData('text/plain', String(tabDragFrom));
+  const label = t.querySelector('.wtn')?.textContent || 'Tab';
+  tabDragChip = document.createElement('div');
+  tabDragChip.className = 'wtab-drag-chip';
+  tabDragChip.textContent = label;
+  document.body.appendChild(tabDragChip);
+  try { e.dataTransfer.setDragImage(tabDragChip, 16, 14); } catch {}
 });
 $('wtabs').addEventListener('dragover', e => {
   if (tabDragFrom === null) return;
@@ -426,6 +450,31 @@ function paneAct(act, id) {
   if (act === 'zoom') { L.zoom = !L.zoom; return paneFocus(id); }
   if (act === 'clear') { TERMS[id].out.replaceChildren(); return paneFocus(id); }
 }
+// Unified ToggleZoom (⇧⌘↵ / ⌃⌘Z): covers split panes, Browser, Device, and Changes.
+function toggleZoom() {
+  const s = current();
+  if (typeof CH !== 'undefined' && CH.open && (CH.max || document.activeElement?.closest('#chg'))) {
+    chgMax(!CH.max);
+    return;
+  }
+  if (s?.page?._br && (s.page._br.isMax() || document.activeElement?.closest('#localPage'))) {
+    s.page._br.toggleMax();
+    return;
+  }
+  if (s?.device?._dev && (s.device._dev.isMax() || document.activeElement?.closest('#devicePane'))) {
+    s.device._dev.toggleMax();
+    return;
+  }
+  const L = curLayout();
+  if (L && leavesOf(L.root).length > 1) {
+    paneAct('zoom', L.focus);
+    return;
+  }
+  if (s?.page?._br) { s.page._br.toggleMax(); return; }
+  if (s?.device?._dev) { s.device._dev.toggleMax(); return; }
+  if (typeof CH !== 'undefined' && CH.open) { chgMax(!CH.max); }
+}
+window.toggleZoom = toggleZoom;
 // ⌘ chords act on panes. ⌘ never reaches a shell, so nothing is taken from the program running in the terminal.
 function paneKey(e) {
   const L = curLayout(); if ($('pick').classList.contains('on')) return false;
@@ -448,7 +497,7 @@ function paneKey(e) {
   if (e.metaKey && e.altKey && !e.ctrlKey && !e.shiftKey && (e.code === 'KeyJ' || e.code === 'KeyK')) return hit(() => stepRow(e.code === 'KeyJ' ? 1 : -1));
   if (ar && mod && e.altKey) return hit(() => paneDir(...ar));
   if (e.metaKey && !e.ctrlKey && !e.altKey && e.code === 'KeyD') return hit(() => paneSplit(e.shiftKey ? 'col' : 'row'));
-  if ((mod && e.shiftKey && e.key === 'Enter') || (e.metaKey && e.ctrlKey && !e.shiftKey && !e.altKey && e.code === 'KeyZ')) return hit(() => paneAct('zoom', L.focus));
+  if ((mod && e.shiftKey && e.key === 'Enter') || (e.metaKey && e.ctrlKey && !e.shiftKey && !e.altKey && e.code === 'KeyZ')) return hit(() => toggleZoom());
   if (L && e.metaKey && !e.ctrlKey && !e.altKey && !e.shiftKey && e.key === 'w') return hit(() => paneClose(L.focus));
   const t = termHasKeys();
   return t ? termKey(e, t) : false;

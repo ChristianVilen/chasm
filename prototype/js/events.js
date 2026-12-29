@@ -1,6 +1,6 @@
 // ---------- events ----------
 document.addEventListener('click', e => {
-  const t = e.target.closest('[data-mact],[data-needs],[data-snz],[data-archive],[data-dclose],[data-wake],[data-sel],[data-layout],[data-profile],[data-filter],[data-open],[data-group],[data-tool],[data-act],[data-term],[data-rm],[data-gone],[data-ans],[data-fopt],[data-fgo],[data-adhoc],[data-harness],[data-jump],[data-lpick],[data-lmode],[data-lharn],[data-ftoggle],[data-elsewhere],[data-copen],[data-full],[data-wclose],[data-win],[data-gowin]');
+  const t = e.target.closest('[data-mact],[data-needs],[data-snz],[data-archive],[data-dclose],[data-wake],[data-sel],[data-layout],[data-profile],[data-filter],[data-open],[data-group],[data-tool],[data-act],[data-term],[data-rm],[data-gone],[data-ans],[data-fopt],[data-fgo],[data-adhoc],[data-harness],[data-jump],[data-lpick],[data-lmode],[data-lharn],[data-ftoggle],[data-elsewhere],[data-copen],[data-full],[data-wclose],[data-win],[data-gowin],[data-open-commit]');
   if (S.profMenu && !e.target.closest('#profArea')) { S.profMenu = false; renderChrome(); }
   if (S.menu && !e.target.closest('#menu')) { const same = t?.dataset.act === S.menu.kind + 'Menu'; closeMenu(); if (same) return; if (t && (t.dataset.needs || t.dataset.snz || t.dataset.act === 'hbMenu' || t.dataset.act === 'modelMenu' || t.dataset.act === 'handoverMenu' || t.dataset.act === 'locMenu' || t.dataset.act === 'modeMenu' || t.dataset.act === 'effortMenu')) return; }
   if (!t) {
@@ -38,6 +38,7 @@ document.addEventListener('click', e => {
   if (d.wclose) { e.stopPropagation(); return dropWin(curWt(), +d.wclose); }
   if (d.win) return winGo(+d.win);
   if (d.gowin) { const [wid, i] = d.gowin.split(':'); return goWin(WORKTREES.find(x => x.id === wid), i === '' ? undefined : +i); }
+  if (d.openCommit) { const [wid, sha] = d.openCommit.split(':'); if (typeof openChangesForCommit === 'function') openChangesForCommit(wid, sha); return; }
   if (d.sel) { select(d.sel); if (wtSel(d.sel)) paneFocus(curLayout().focus); return; }
   if (d.layout) { S.layout = d.layout; return render(); }
   if (d.profile) return setProfile(d.profile);

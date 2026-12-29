@@ -54,8 +54,15 @@ function linkifyTermEl(root) {
 function newTerm(w) {
   const t = { id: 't' + ++termSeq, wt: w.id, dir: [], input: '', cur: 0, hist: [], hi: -1, code: 0, run: null, stick: true, top: 0, headWas: '' };
   t.el = document.createElement('div'); t.el.className = 'term-pane'; t.el.dataset.termId = t.id;
-  t.el.innerHTML = '<div class="pane-head"></div><div class="term-scr"><div class="term-out"></div><div class="term-ln term-in"></div></div>';
-  t.head = t.el.firstChild; t.scr = t.el.lastChild; t.out = t.scr.firstChild; t.inp = t.scr.lastChild; t.scr.term = t;
+  t.el.innerHTML = '<div class="pane-head"></div><div class="term-scr"><div class="term-out"></div><div class="term-ln term-in"></div></div><div class="term-dead-foot" hidden></div>';
+  t.head = t.el.children[0]; t.scr = t.el.children[1]; t.out = t.scr.firstChild; t.inp = t.scr.lastChild; t.deadFoot = t.el.children[2]; t.scr.term = t;
+  t.deadFoot.addEventListener('click', e => {
+    if (e.target.closest('[data-term-reopen]')) {
+      e.stopPropagation();
+      t.dead = false; t.code = 0; t.hist = t.hist || [];
+      termInput(t); termHead(t); paneFocus(t.id);
+    }
+  });
   t.scr.addEventListener('scroll', () => { t.stick = t.scr.scrollHeight - t.scr.scrollTop - t.scr.clientHeight < 24; });
   t.el.addEventListener('click', e => {
     const lk = e.target.closest('.term-link');
@@ -91,19 +98,81 @@ function termPrompt(t) {
   const w = termWt(t), dirty = w.diff && (w.diff[0] || w.diff[1]);
   return `${tc('b', [projOf(w).name, ...t.dir].join('/'))} ${noGit(w) ? '' : tc('m', w.name) + (dirty ? tc('y', '*') : '') + ' '}${tc(t.code ? 'r' : 'g', '❯')} `;
 }
-// the title is the foreground process, as a terminal's title is
+// the title is the foreground process, as a terminal's title is; icon is always Icon::Terminal
 function termHead(t) {
   const path = [t.global ? '~' : pathOf(termWt(t)), ...t.dir].join('/');
   const acts = t.popup ? `<button class="pane-btn" data-popact="hide" title="Hide, the shell keeps running (⌃F p)">${mi(MI.x, 14)}</button>` : paneActs(t.id);
-  const h = `${t.run ? '<span class="st running"></span>' : mi(MI.term, 13)}<span class="pane-t">${esc(t.run ? t.run.cmd : 'zsh')}</span><span class="pane-p" title="${esc(path)}">${esc(path)}</span>${t.dead ? '<span class="ttag fail">failed</span>' : ''}<span class="pane-acts">${acts}</span>`;
+  const h = `${mi(MI.term, 13)}<span class="pane-t">${esc(t.run ? t.run.cmd : 'zsh')}</span><span class="pane-p" title="${esc(path)}">${esc(path)}</span>${t.dead ? '<span class="ttag fail">failed</span>' : ''}<span class="pane-acts">${acts}</span>`;
   if (h !== t.headWas) { t.head.innerHTML = h; t.headWas = h; }
+}
+function termDeadDir(t) {
+  if (t.dir && t.dir.length) return t.dir[t.dir.length - 1];
+  const w = termWt(t);
+  return t.global ? '~' : (w ? (w.name || projOf(w)?.name || 'worktree') : 'worktree');
 }
 function termInput(t) {
   const s = t.input, c = t.cur;
-  if (t.dead) { t.inp.innerHTML = ''; return; }
+  if (t.dead) {
+    t.inp.innerHTML = '';
+    if (t.deadFoot) {
+      t.deadFoot.hidden = false;
+      t.deadFoot.innerHTML = `<span class="tdf-msg">— The shell exited. ↵ opens a shell in ${esc(termDeadDir(t))} —</span><button type="button" class="tdf-btn" data-term-reopen="${t.id}">Start new shell</button>`;
+    }
+    return;
+  }
+  if (t.deadFoot) t.deadFoot.hidden = true;
   t.inp.innerHTML = (t.run ? '' : termPrompt(t) + esc(s.slice(0, c))) + `<span class="term-cur">${esc((!t.run && s[c]) || ' ')}</span>` + (t.run ? '' : esc(s.slice(c + 1)));
   if (t.stick) t.scr.scrollTop = t.scr.scrollHeight;
 }
+// Terminal selection-to-chat helpers (exposed for context menu & shortcuts)
+function termTargetChat(paneId) {
+  const t = TERMS[paneId];
+  const c = current();
+  if (c && (!t || c.wt === t.wt) && !c.draft) return c;
+  if (t) {
+    const inWt = SESSIONS.filter(s => s.wt === t.wt && live(s) && !s.draft).sort((a, b) => a.ago - b.ago);
+    if (inWt.length) return inWt[0];
+  }
+  return c || null;
+}
+function termSelectionText(paneId, fallback) {
+  if (fallback) return String(fallback).trim();
+  const t = TERMS[paneId];
+  const sel = getSelection();
+  if (sel && sel.toString().trim() && (!t || t.el.contains(sel.anchorNode))) return sel.toString().trim();
+  return '';
+}
+function termSelectionToChat(paneId, sendNow = false, explicitText = '') {
+  const text = termSelectionText(paneId, explicitText);
+  if (!text) return toast('No text selected', 'No text is selected in the terminal.');
+  const target = termTargetChat(paneId);
+  if (!target) return toast('No chat to send to', 'Open a chat in this worktree first.');
+  const snippet = '```\n' + text + '\n```';
+  if (sendNow) {
+    const msg = { user: snippet };
+    if (busy(target) || target.state === 'approval') target.queue.push(msg);
+    else { target.msgs.push(msg); if (typeof reply === 'function') reply(target, "I'll inspect that terminal output.", genericSteps()); }
+    try { getSelection()?.removeAllRanges(); } catch {}
+    render();
+    toast(`Sent selection to ${target.title}`, busy(target) ? 'Queued until the current turn finishes' : '');
+    return true;
+  }
+  if (S.sel[S.profile] !== target.id) select(target.id);
+  const inp = $('input');
+  if (inp) {
+    const cur = inp.value.replace(/\s+$/, '');
+    inp.value = (cur ? cur + '\n\n' : '') + snippet + '\n\n';
+    inp.focus();
+    inp.setSelectionRange(inp.value.length, inp.value.length);
+    inp.dispatchEvent(new Event('input'));
+  }
+  toast(`Added selection to ${target.title}`, '');
+  return true;
+}
+window.termSelectionToChat = termSelectionToChat;
+window.termAddSelectionToChat = (paneId, txt) => termSelectionToChat(paneId, false, txt);
+window.termSendSelectionToChat = (paneId, txt) => termSelectionToChat(paneId, true, txt);
+window.termTargetChat = termTargetChat;
 function termPrint(t, html) {
   if (!t.act && !PV.vis.includes(t.id) && TERMS[t.id]) { t.act = true; renderList(); paintTabs(); }
   const d = document.createElement('div'); d.className = 'term-ln'; d.innerHTML = html; linkifyTermEl(d); t.out.append(d);

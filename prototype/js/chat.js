@@ -502,12 +502,13 @@ const syncSpin = root => root.querySelectorAll('.st.running').forEach(e => { e.s
 function emptyWorktreeHtml(ew) {
   const p = projOf(ew), base = ew.base || 'main', noG = noGit(ew);
   const diff = ew.diff || [0, 0], hasUncomm = diff[0] > 0 || diff[1] > 0;
+  const uncommFiles = hasUncomm ? (CHG_SCOPE[ew.id]?.uncommitted?.length || Math.max(1, Math.min(6, Math.round((diff[0] + diff[1]) / 18)))) : 0;
   const ahead = ew.ahead || 0, behind = ew.behind || 0;
-  const verdict = ew.merged ? `<span class="evp merged">${mi(MI.pr, 11)}Merged into ${esc(base)}</span>`
-    : ahead || behind ? `<span class="evp">${ahead} ahead, ${behind} behind ${esc(base)}</span>`
-    : `<span class="evp clean">Nothing beyond ${esc(base)}</span>`;
+  const verdict = ew.merged ? `<span class="evp merged">Merged into ${esc(base)}</span>`
+    : ahead ? `<span class="evp">${ahead} ahead${behind ? `, ${behind} behind` : ' of'} ${esc(base)}</span>`
+    : `<span class="evp clean">Nothing beyond ${esc(base)}${behind ? `, ${behind} behind` : ''}</span>`;
   const cleanMerged = !!ew.merged && !hasUncomm;
-  const pr = ew.pr ? `#${ew.pr.n} · ${ew.pr.state}` : 'None';
+  const pr = ew.pr ? `#${ew.pr.n} ${ew.pr.state}` : null;
   const commits = Array.isArray(ew.commits) && ew.commits.length ? ew.commits.slice(0, 8) : null;
   const sitsOn = ew.sitsOn;
   const wtSessions = SESSIONS.filter(x => x.wt === ew.id && !x.draft).sort((a, b) => a.ago - b.ago).slice(0, 4);
@@ -515,23 +516,23 @@ function emptyWorktreeHtml(ew) {
   const contHead = wtSessions.length ? 'CONTINUE HERE' : `CONTINUE IN ${esc(projLabel(p).toUpperCase())}`;
   return `<div class="ewt"><div class="ewt-in">
     <div class="ewt-eye">${esc(projLabel(p))} · No tabs open</div>
-    <div class="ewt-hr"><h2 class="mono">${esc(noG ? p.path : ew.name)}</h2>${noG || ew.main ? '' : verdict}</div>
+    <div class="ewt-hr">${noG ? '' : `<span class="ewt-br-ic">${mi(MI.branch, 14)}</span>`}<h2 class="mono">${esc(noG ? p.path : ew.name)}</h2>${noG || ew.main ? '' : verdict}</div>
     <div class="ewt-facts">
-      <div class="ewt-fact"><span>UNCOMMITTED</span><b>${hasUncomm ? cds(diff[0], diff[1]) : 'Clean'}</b></div>
+      <div class="ewt-fact"><span>UNCOMMITTED</span><b class="${hasUncomm ? 'ewt-warn' : 'ewt-quiet'}">${hasUncomm ? `${uncommFiles} file${uncommFiles === 1 ? '' : 's'}` : 'Nothing'}</b></div>
       <div class="ewt-fact"><span>LAST COMMIT</span><b>${esc(ew.lastCommit || '—')}</b></div>
-      <div class="ewt-fact"><span>PULL REQUEST</span><b>${esc(pr)}</b></div>
+      ${pr ? `<div class="ewt-fact"><span>PULL REQUEST</span><b>${esc(pr)}</b></div>` : ''}
     </div>
     <div class="ewt-btns">
-      <button class="btn" data-act="emptyAgent" ${S.offline ? 'disabled' : ''}>${mi(MI.agent, 13)}New Agent</button>
-      <button class="btn" data-act="emptyShell" ${S.offline ? 'disabled' : ''}>${mi(MI.term, 13)}New Shell</button>
+      <button class="btn" data-act="emptyAgent" ${S.offline ? 'disabled' : ''}>New Agent</button>
+      <button class="btn" data-act="emptyShell" ${S.offline ? 'disabled' : ''}>New Shell</button>
       <span class="sp"></span>
       ${!ew.main && !noG ? `<button class="btn ${cleanMerged ? 'pri' : ''}" data-rm="${ew.id}" ${S.offline ? 'disabled' : ''}>Remove worktree…</button>` : ''}
     </div>
-    ${commits || sitsOn ? `<div class="ewt-card"><div class="ewt-ch">ON THIS BRANCH</div>${
-      commits ? commits.map(cm => `<div class="ewt-row"><code class="sha">${esc(cm.sha)}</code><span class="subj">${esc(cm.subject)}</span><span class="age">${esc(cm.age || '')}</span></div>`).join('')
-        : `<div class="ewt-row"><span class="sits">Sits on</span><code class="sha">${esc(sitsOn.sha)}</code><span class="subj">${esc(sitsOn.subject)}</span><span class="age">${esc(sitsOn.age || '')}</span></div>`
-    }</div>` : ''}
     ${projSessions.length ? `<div class="ewt-card"><div class="ewt-ch">${contHead}</div>${projSessions.map(x => `<button class="ewt-row ewt-ses" data-sel="${x.id}">${statusIcon(x)}<span class="subj">${esc(x.title)}</span><span class="meta">${esc(wtOf(x).name)}</span><span class="age">${fmtAgo(x.ago)}</span></button>`).join('')}</div>` : ''}
+    ${commits || sitsOn ? `<div class="ewt-card"><div class="ewt-ch">ON THIS BRANCH</div>${
+      commits ? commits.map(cm => `<button type="button" class="ewt-row ewt-cm" data-open-commit="${esc(ew.id)}:${esc(cm.sha)}"><code class="sha">${esc(cm.sha)}</code><span class="subj">${esc(cm.subject)}</span><span class="age">${esc(cm.age || '')}</span></button>`).join('')
+        : `<button type="button" class="ewt-row ewt-cm" data-open-commit="${esc(ew.id)}:${esc(sitsOn.sha)}"><span class="sits">Sits on</span><code class="sha">${esc(sitsOn.sha)}</code><span class="subj">${esc(sitsOn.subject)}</span><span class="age">${esc(sitsOn.age || '')}</span></button>`
+    }</div>` : ''}
   </div></div>`;
 }
 function mheadLocHtml(w, p) {
@@ -589,7 +590,7 @@ function renderMain(keepScroll) {
   const children = nativeAgents(s).filter(nativeLive), waiting = children.find(a => a.state === 'approval');
   const stl = waiting ? `<button class="stlink" data-native-open="${waiting.id}" data-native-session="${s.id}" title="Open ${esc(nativeTitleOf(waiting) || waiting.model)}">${esc(waiting.model)} needs approval</button>` + (children.length > 1 ? `<span class="dim">${children.length - 1} more working</span>` : '') : children.length && !inTurn(s) ? `${children.length} agent${children.length > 1 ? 's' : ''} working` : s.stopping ? 'Stopping…' : s.starting ? 'Starting the agent…' : s.setup ? (s.setup.stop === 'failed' ? 'Setup failed' : s.setup.stop ? 'Setup interrupted' : 'Setting up the worktree') : k === 'ask' ? 'Waiting for your answer' : k === 'limited' ? `Usage limit · resets at ${s.reset}` : k === 'failed' ? (s.off ? 'Stopped unexpectedly' : lastMsg(s).signin ? 'agy is signed out' : 'Last turn failed') : k === 'off' ? (s.off.why === 'crash' ? 'Exited · ' + (s.off.sig || 'crashed') : 'Not running') : k === 'stopped' ? 'Stopped' : k === 'bg' ? `Idle · ${esc(commandLine(s.bg.cmd))} running` : stText[s.state];
   const nClosedSide = typeof sideClosedCount === 'function' ? sideClosedCount(s) : (s.closedSide ? 1 : 0);
-  $('mhead').innerHTML = `<div class="mhead"><div class="hrow"><h1>${esc(s.title)}</h1>${nClosedSide ? `<button class="hbtn sidepill" data-reopen-side title="Reopen side chat (⇧⌘T)">Side chats (${nClosedSide})</button>` : ''}${pageButton(s)}${chatActs()}</div>
+  $('mhead').innerHTML = `<div class="mhead"><div class="hrow"><h1>${esc(s.title)}</h1>${nClosedSide ? `<button class="hbtn sidepill" data-reopen-side title="Reopen side chat (⇧⌘T)">Side chats (${nClosedSide})</button>` : ''}${pageButton(s)}${typeof deviceButton === 'function' ? deviceButton(s) : ''}${chatActs()}</div>
     <div class="crumbs"><span class="stlabel ${s.state} k-${k}" ${!live(s) || s.draft || s.setup ? '' : `title="${esc(s.off ? offText(s) : onText(s))}"`}>${statusIcon(s)}${stl}</span><span class="sep"></span>
     <span class="cr hot" data-act="handoverMenu" title="Continue in another agent">${hbHtml(s.harness)}${hname(s.harness)}<span class="dim">${esc(mname(s.harness, s.model))}</span></span>${hbMark(s)}${HMODES[s.harness]?.length ? `<span class="sep"></span><span class="cr">${esc(MODES[modeOf(s)][0])}</span>` : ''}<span class="sep"></span>
     <span class="cr loc ${w.deleted ? '' : 'hot'}" ${w.deleted ? '' : 'data-act="locMenu"'}>${mheadLocHtml(w, p)}</span>${mheadDiffHtml(w)}${prBadge(w)}</div></div>
