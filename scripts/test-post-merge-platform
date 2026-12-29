@@ -2,12 +2,15 @@
 """Tests scripts/post-merge-platform: single landing, burst coalescing,
 cancelled merges, failure notification to Coordinator, and unreachable worker."""
 
+import importlib.util
 import os
 import subprocess
 import sys
 import tempfile
 import time
+from importlib.machinery import SourceFileLoader
 from pathlib import Path
+from unittest import mock
 
 SCRIPT = Path(__file__).resolve().parent / "post-merge-platform"
 
@@ -42,7 +45,40 @@ def commit_file(repo: Path, name: str, content: str, msg: str) -> str:
     return git(repo, "rev-parse", "HEAD")
 
 
-def wait_unlocked(lock: Path, timeout: float = 10.0) -> None:
+class Clock:
+    """Time that passes only while the script sleeps, where the next of
+    `events` happens, so that how fast the machine is changes nothing."""
+
+    def __init__(self, events: list) -> None:
+        self.now = 0.0
+        self.events = events
+
+    def monotonic(self) -> float:
+        return self.now
+
+    def sleep(self, seconds: float) -> None:
+        self.now += seconds
+        if self.events:
+            self.events.pop(0)()
+
+
+def load_script():
+    sys.dont_write_bytecode = True
+    loader = SourceFileLoader("post_merge_platform", str(SCRIPT))
+    module = importlib.util.module_from_spec(importlib.util.spec_from_loader(loader.name, loader))
+    loader.exec_module(module)
+    return module
+
+
+def wait_checked(state: Path, sha: str, timeout: float = 60.0) -> None:
+    deadline = time.monotonic() + timeout
+    checked = state / "last-checked"
+    while not (checked.exists() and checked.read_text().strip() == sha):
+        assert time.monotonic() < deadline, f"{sha} was never checked"
+        time.sleep(0.05)
+
+
+def wait_unlocked(lock: Path, timeout: float = 60.0) -> None:
     import fcntl
     deadline = time.monotonic() + timeout
     while time.monotonic() < deadline:
@@ -91,23 +127,33 @@ elif args[:2] == ["agent", "send"]:
         }
         state = common / "platform-check"
 
-        # 1. Burst coalescing: 3 quick merges -> 1 check at the final tip, scratch removed.
+        # 1. `enqueue` starts a check of the merge in the background.
         runs_log.write_text("")
         check_ok = f'git rev-parse HEAD >> "{runs_log}"'
         env = {**base_env, "CHASM_PLATFORM_CHECK_CMD": check_ok}
-        c1 = commit_file(repo, "a.txt", "1\n", "merge 1")
+        c0 = commit_file(repo, "a.txt", "0\n", "merge 0")
         subprocess.run([sys.executable, "-I", str(SCRIPT), "enqueue",
-                        "--repo", str(repo), "--common", str(common), "--target", "main", "--expect", c1],
+                        "--repo", str(repo), "--common", str(common), "--target", "main", "--expect", c0],
                        env=env, check=True)
-        c2 = commit_file(repo, "a.txt", "2\n", "merge 2")
-        subprocess.run([sys.executable, "-I", str(SCRIPT), "enqueue",
-                        "--repo", str(repo), "--common", str(common), "--target", "main", "--expect", c2],
-                       env=env, check=True)
-        c3 = commit_file(repo, "a.txt", "3\n", "merge 3")
-        subprocess.run([sys.executable, "-I", str(SCRIPT), "enqueue",
-                        "--repo", str(repo), "--common", str(common), "--target", "main", "--expect", c3],
-                       env=env, check=True)
+        wait_checked(state, c0)
         wait_unlocked(state / "lock")
+        assert runs_log.read_text().splitlines() == [c0]
+
+        # Burst coalescing: 3 quick merges -> 1 check at the final tip, scratch removed.
+        runs_log.write_text("")
+
+        def merge(n: int) -> None:
+            sha = commit_file(repo, "a.txt", f"{n}\n", f"merge {n}")
+            with (state / "queued").open("a") as f:
+                f.write(f"{sha}\n")
+
+        merge(1)
+        script = load_script()
+        script.time = Clock([lambda: merge(2), lambda: merge(3)])
+        with mock.patch.dict(os.environ, env):
+            script.run_worker(repo, common, "main")
+        c3 = git(repo, "rev-parse", "HEAD")
+        assert git(repo, "log", "-1", "--format=%s") == "merge 3"
         ran = runs_log.read_text().splitlines()
         assert ran == [c3], f"expected 1 coalesced run at {c3}, got {ran}"
         assert (state / "last-checked").read_text().strip() == c3
