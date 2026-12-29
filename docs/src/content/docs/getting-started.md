@@ -62,20 +62,15 @@ Chasm runs the coding agent CLIs you already have installed (**Claude Code**, **
 
 ## Open your first project
 
-You can open a project in two ways:
+Open Chasm from your Applications folder, launcher, or Start menu. Click **Open project…** and choose a Git repository or any other folder. Chasm opens it with a new agent chat.
 
-- **From your terminal:** `cd` into any git repository or folder and run:
-  ```sh
-  chasm open
-  ```
-  This starts Chasm (if it isn't already running), adds the directory as a project, and opens it.
-- **From the app:** Launch Chasm from your Applications folder, launcher, or Start menu, then add a project folder from the sidebar or the command palette (`⇧⌘P` on macOS, `Ctrl+Shift+P` on Linux/Windows).
+From a terminal, `chasm open` opens the current directory with a shell instead.
 
 ## Start an agent chat
 
 Once your project is open:
 
-1. Open a new agent tab with `⌘T` (macOS) or `Ctrl+Shift+T` (Linux/Windows), or press `<prefix> a c`.
+1. Use the chat that opened with the project, or open another with `⌘T` (macOS) or `Ctrl+Shift+T` (Linux/Windows), or `<prefix> a c`.
 2. In the composer footer, choose your agent harness, model, mode, or reasoning effort if you want to change the defaults. New chats start with the model and effort you last picked. Before sending your first message, `⇧Tab` cycles through available agents; once a session has started, `⇧Tab` cycles its mode.
 3. Type your prompt and press `Enter`.
 
