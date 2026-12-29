@@ -12,6 +12,7 @@ use super::automation_acts::{Act, blocked};
 use super::headings::{fold_chevron, heading_frame, heading_name, needs_text, wait_pill};
 use super::lines::{bare_button, l1, line_frame, line_stack, time_label};
 use super::model::{SidebarModel, WorktreeGroup};
+use super::runs::failure_seen;
 pub(crate) use super::runs::{Look, unmerged};
 use super::*;
 use crate::times::day;
@@ -336,13 +337,18 @@ impl Row {
         let reply = (model.replying_run(row).filter(|_| asks.is_none()))
             .filter(|r| r.works() || (look != Some(Look::Going) && gone.is_none()));
         let waiting = unmerged(row).next();
+        let fail_seen = failure_seen(row);
+        let is_unseen = |r: &AutomationRunRow| match Look::of(r) {
+            Look::Failed => !fail_seen,
+            _ => !r.seen,
+        };
         // One before the latest is told of as news is, seen or not.
-        let news = (latest.filter(|r| !back && !r.seen && Look::of(r).is_news()))
+        let news = (latest.filter(|r| !back && is_unseen(r) && Look::of(r).is_news()))
             .or(waiting.filter(|r| Some(*r) != latest))
             .or(row.finding.as_ref().filter(|_| waiting.is_none()))
             // The failure before a run that goes on, or was stopped.
             .or((row.failing.as_ref().and_then(|f| f.run.as_ref()))
-                .filter(|r| !r.seen && waiting.is_none()));
+                .filter(|_| !fail_seen && waiting.is_none()));
         let opens = (asks.or(reply).and_then(|a| a.run_of).map(|(_, run)| run))
             .or_else(|| RunKey::of(&news.or(latest)?.id));
         // Changes wait whichever run the row tells of.
@@ -388,8 +394,11 @@ impl Row {
                 let time = clock::slot(reply, now_ms);
                 (
                     match look {
-                        // Red until a run works.
-                        Some(look @ Look::Failed) if !reply.works() => look.glyph(),
+                        // Failed until a run works; muted once opened.
+                        Some(look @ Look::Failed) if !reply.works() => {
+                            let (icon, tone) = look.glyph();
+                            (icon, if fail_seen { style::muted() } else { tone })
+                        }
                         _ => agent_glyph(Some(reply)),
                     },
                     time.map_or_else(|| faint(String::new()), |slot| (slot.text, slot.color)),
@@ -398,7 +407,11 @@ impl Row {
                         .map(|text| (text, style::muted()))
                         .or_else(|| {
                             let run = latest.filter(|r| RunKey::of(&r.id) == opens)?;
-                            Some((failed(row, run)?, Look::of(run).text_color()))
+                            let color = match Look::of(run) {
+                                Look::Failed if fail_seen => style::muted(),
+                                look => look.text_color(),
+                            };
+                            Some((failed(row, run)?, color))
                         }),
                 )
             }
@@ -426,23 +439,26 @@ impl Row {
                     .or_else(|| waits.clone().map(|w| w.replace('\n', " · ")))
                     .map(|text| (text, style::muted())),
             ),
-            (_, _, Some(look @ Look::Failed), _) => (
-                look.glyph(),
-                faint(age),
-                match news.filter(|r| Some(*r) != latest) {
-                    Some(older) => Some((said(older), style::muted())),
-                    None => (latest.and_then(|r| failed(row, r))).map(|text| (text, style::fail())),
-                },
-            ),
+            (_, _, Some(look @ Look::Failed), _) => {
+                let (icon, tone) = look.glyph();
+                let color = if fail_seen { style::muted() } else { tone };
+                (
+                    (icon, color),
+                    faint(age),
+                    match news.filter(|r| Some(*r) != latest) {
+                        Some(older) => Some((said(older), style::muted())),
+                        None => (latest.and_then(|r| failed(row, r))).map(|text| (text, color)),
+                    },
+                )
+            }
             (.., Some(run)) => {
                 let look = Look::of(run);
                 let (icon, tone) = look.glyph();
-                let tone = if run.seen { style::muted() } else { tone };
-                (
-                    (icon, tone),
-                    faint(age),
-                    Some((said(run), look.text_color())),
-                )
+                let (tone, text) = match is_unseen(run) {
+                    true => (tone, look.text_color()),
+                    false => (style::muted(), style::muted()),
+                };
+                ((icon, tone), faint(age), Some((said(run), text)))
             }
             (_, _, Some(look), None) if waiting.is_some() => {
                 let text = latest.and_then(result).unwrap_or_default();
@@ -454,17 +470,17 @@ impl Row {
                 ((Icon::Pause, style::faint()), faint(age), None)
             }
             (_, _, Some(look), None) => {
-                // Red until a run works, also after one that was stopped.
+                // Failed until a run works, also after one that was stopped.
                 let look = match row.failing {
                     Some(_) if !back => Look::Failed,
                     _ => look,
                 };
                 let (glyph, color) = look.glyph();
                 // Seen already, so nothing of it stands out.
-                let color = if look == Look::Finding {
-                    style::muted()
-                } else {
-                    color
+                let color = match look {
+                    Look::Finding => style::muted(),
+                    Look::Failed if fail_seen => style::muted(),
+                    _ => color,
                 };
                 ((glyph, color), faint(age), None)
             }
@@ -498,7 +514,7 @@ impl Row {
             note,
             marked: match reply {
                 Some(reply) => reply.needs_attention(),
-                None => news.is_some_and(|r| !r.seen) || asks.is_some_and(|a| a.unseen),
+                None => news.is_some_and(is_unseen) || asks.is_some_and(|a| a.unseen),
             },
             dim,
             machine: server.map(|name| name.to_owned().into()),
@@ -1099,5 +1115,87 @@ mod tests {
         assert_eq!(shown.glyph.0, Icon::Pause);
         assert!(!shown.tip.contains("folder"), "{}", shown.tip);
         assert_eq!(super::super::attention::of_automation(&back).count(), 0);
+    }
+
+    #[test]
+    fn a_seen_failure_is_muted_and_does_not_need_you() {
+        let unable = || reported(ReportKind::Unable, "cachy didn't answer");
+        let model = SidebarModel::default();
+        let mut r1 = run(1, now(), unable());
+        let mut a = automation(Some(r1.clone()));
+        a.failing = Some(chasm_protocol::AutomationFailing {
+            code: "unable".into(),
+            since_ms: now(),
+            run: Some(r1.clone()),
+            times: 1,
+            seen: false,
+        });
+
+        let check = |a: &AutomationRow| {
+            let shown = row(a, &model);
+            let needs = crate::sidebar::attention::of_automation(a)
+                .any(|e| e.rank == AttentionRank::NeedsYou);
+            (shown.glyph, shown.note.clone(), shown.marked, needs)
+        };
+
+        // Unseen failure: red cross, red text, marked, needs you.
+        let (glyph, note, marked, needs) = check(&a);
+        assert_eq!(glyph, (Icon::StatusFailed, style::fail()));
+        assert_eq!(
+            note,
+            Some(("Couldn't check: cachy didn't answer".into(), style::fail()))
+        );
+        assert_eq!((marked, needs), (true, true));
+
+        // Opened: muted cross, muted text, unmarked, no longer needs you.
+        r1.seen = true;
+        a.latest = Some(r1.clone());
+        a.failing.as_mut().unwrap().run = Some(r1.clone());
+        a.failing.as_mut().unwrap().seen = true;
+        let (glyph, note, marked, needs) = check(&a);
+        assert_eq!(glyph, (Icon::StatusFailed, style::muted()));
+        assert_eq!(
+            note,
+            Some(("Couldn't check: cachy didn't answer".into(), style::muted()))
+        );
+        assert_eq!((marked, needs), (false, false));
+
+        // Further run failing the same way: still muted, keeps count, still doesn't need you.
+        let r2 = run(2, now(), unable());
+        a.latest = Some(r2.clone());
+        a.failing.as_mut().unwrap().run = Some(r2);
+        a.failing.as_mut().unwrap().times = 2;
+        let (glyph, note, marked, needs) = check(&a);
+        assert_eq!(glyph, (Icon::StatusFailed, style::muted()));
+        assert_eq!(
+            note,
+            Some((
+                "Couldn't check 2 times: cachy didn't answer".into(),
+                style::muted()
+            ))
+        );
+        assert_eq!((marked, needs), (false, false));
+
+        // Failure of another kind marks it red and needs you again.
+        let r3 = run(
+            3,
+            now(),
+            Some(AutomationOutcome::Failed {
+                code: "signed_out".into(),
+                message: "sign in again".into(),
+            }),
+        );
+        a.latest = Some(r3.clone());
+        a.failing = Some(chasm_protocol::AutomationFailing {
+            code: "signed_out".into(),
+            since_ms: now(),
+            run: Some(r3),
+            times: 1,
+            seen: false,
+        });
+        let (glyph, note, marked, needs) = check(&a);
+        assert_eq!(glyph, (Icon::StatusFailed, style::fail()));
+        assert_eq!(note, Some(("Failed: sign in again".into(), style::fail())));
+        assert_eq!((marked, needs), (true, true));
     }
 }

@@ -62,3 +62,11 @@ impl Look {
 pub fn unmerged(row: &AutomationRow) -> impl Iterator<Item = &AutomationRunRow> {
     row.waiting_runs().filter(|r| r.left.is_some())
 }
+
+/// Whether `row`'s current failure was already opened by the user.
+pub fn failure_seen(row: &AutomationRow) -> bool {
+    match &row.failing {
+        Some(f) => f.seen || f.run.as_ref().is_some_and(|r| r.seen),
+        None => row.latest.as_ref().is_some_and(|r| r.seen),
+    }
+}

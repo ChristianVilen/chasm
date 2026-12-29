@@ -10,7 +10,7 @@ use chasm_protocol::{
 };
 
 use super::model::{AgentRow, SidebarModel};
-use super::runs::{Look, unmerged};
+use super::runs::{Look, failure_seen, unmerged};
 use crate::workspace::{AutomationKey, RunKey, Selection};
 
 /// How a run ended, while that needs the user.
@@ -20,16 +20,16 @@ pub struct Ended<'a> {
     pub rank: AttentionRank,
     pub at_ms: i64,
     pub cause_id: String,
-    /// The user opened it. A failure still counts until a later run works,
-    /// and changes until they are merged or removed.
+    /// The user opened it. Changes still count until they are merged or
+    /// removed.
     pub seen: bool,
     /// It did its job, and what it left waits to be merged or removed.
     pub waits: bool,
 }
 
-/// What `row` says needs the user, each run once: its latest failure until a
-/// run works, or the folder it waits for, changes that keep the next run from
-/// starting, and findings nobody opened.
+/// What `row` says needs the user, each run once: an unopened failure or the
+/// folder it waits for, changes that keep the next run from starting, and
+/// findings nobody opened.
 pub fn of_automation<'a>(row: &'a AutomationRow) -> impl Iterator<Item = Ended<'a>> {
     let of = |run: Option<&'a AutomationRunRow>, rank| Ended {
         run,
@@ -42,7 +42,8 @@ pub fn of_automation<'a>(row: &'a AutomationRow) -> impl Iterator<Item = Ended<'
     let latest = row.latest.as_ref();
     let gone = matches!(row.paused, Some(AutomationPause::FolderGone { .. }));
     let failed = (row.failing.as_ref().and_then(|f| f.run.as_ref()))
-        .or(latest.filter(|run| Look::of(run) == Look::Failed && !row.folder_back()));
+        .or(latest.filter(|run| Look::of(run) == Look::Failed && !row.folder_back()))
+        .filter(|_| !failure_seen(row));
     let failed = (gone || failed.is_some()).then(|| of(failed.or(latest), AttentionRank::NeedsYou));
     let is = failed.as_ref().and_then(|f| f.run).map(|r| &r.id);
     let waits = unmerged(row).filter(move |run| Some(&run.id) != is);

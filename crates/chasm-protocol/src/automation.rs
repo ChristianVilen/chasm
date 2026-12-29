@@ -356,6 +356,9 @@ pub struct AutomationFailing {
     pub run: Option<AutomationRunRow>,
     /// How many of them there are.
     pub times: u32,
+    /// The user opened a run of this failure.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub seen: bool,
 }
 
 /// An automation with its latest state: a row of the `Index` topic.

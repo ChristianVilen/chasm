@@ -102,7 +102,10 @@ pub(super) fn definition(
          a.mode, a.model, a.effort, a.created_ms, a.next_ms, a.paused, a.failing, \
          a.failing_since_ms, a.rev, a.runs_rev, \
          (SELECT count(*) FROM automation_runs r WHERE r.automation_id = a.automation_id \
-           AND r.outcome IN ('unable', 'failed') AND r.ended_ms >= a.failing_since_ms) \
+           AND r.outcome IN ('unable', 'failed') AND r.ended_ms >= a.failing_since_ms), \
+         EXISTS (SELECT 1 FROM automation_runs r WHERE r.automation_id = a.automation_id \
+           AND r.outcome IN ('unable', 'failed') AND coalesce(r.code, r.outcome) = a.failing \
+           AND r.ended_ms >= a.failing_since_ms AND r.seen_ms IS NOT NULL) \
          FROM automations a LEFT JOIN projects p ON p.project_id = a.project_id \
          WHERE a.automation_id = ?1 AND a.deleted_ms IS NULL",
     )?
@@ -116,6 +119,7 @@ pub(super) fn definition(
                 since_ms,
                 run: None,
                 times: r.get(17)?,
+                seen: r.get(18)?,
             }),
             _ => None,
         };
@@ -678,5 +682,63 @@ mod tests {
         // Opening the latest leaves an earlier finding to be opened.
         let seen = after(&db, &[finding(), quiet()], true);
         assert_eq!(seen, (None, Some(1), 1));
+    }
+
+    /// Opening a failed run marks the current failure streak seen across
+    /// further runs with the same failure, until a different failure or a
+    /// run that worked.
+    #[test]
+    fn seen_failure_stays_seen_until_a_different_one_or_a_success() {
+        let unable = || AutomationOutcome::Reported {
+            kind: ReportKind::Unable,
+            text: "offline".into(),
+        };
+        let quiet = || AutomationOutcome::Reported {
+            kind: ReportKind::Quiet,
+            text: "ok".into(),
+        };
+        let failed = |code: &str| AutomationOutcome::Failed {
+            code: code.into(),
+            message: "why".into(),
+        };
+        let (_dir, db) = automation();
+        let id = AutomationId("a".into());
+        let mut n = 0i64;
+        let mut run = |outcome: AutomationOutcome| {
+            n += 1;
+            let run_id = AutomationRunId(n.to_string());
+            claim(&db, &run_id, &id, None, None, n).unwrap();
+            assert!(end_run(&db, &run_id, &outcome, n).unwrap());
+            run_id
+        };
+        let state = || {
+            let f = row(&db, &id).unwrap().unwrap().failing;
+            f.map(|f| (f.times, f.seen))
+        };
+
+        let r1 = run(unable());
+        assert_eq!(state(), Some((1, false)));
+        assert!(see(&db, &r1, 100).unwrap());
+        assert_eq!(state(), Some((1, true)));
+
+        // Another run failing the same way stays seen and keeps counting.
+        run(unable());
+        assert_eq!(state(), Some((2, true)));
+
+        // A stopped run doesn't unsee it either.
+        run(AutomationOutcome::Stopped {});
+        assert_eq!(state(), Some((2, true)));
+
+        // A different failure marks it again.
+        let r4 = run(failed("signed_out"));
+        assert_eq!(state(), Some((1, false)));
+        assert!(see(&db, &r4, 200).unwrap());
+        assert_eq!(state(), Some((1, true)));
+
+        // After a run works, a later failure marks it again.
+        run(quiet());
+        assert_eq!(state(), None);
+        run(unable());
+        assert_eq!(state(), Some((1, false)));
     }
 }

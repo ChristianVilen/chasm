@@ -48,7 +48,7 @@ Once you have an automation, the sidebar has an **Automations** section above yo
 | Grey check mark | The latest run had nothing to tell |
 | Blue dot and a line of text | A run found something, or left changes, and you haven't opened it. The dot turns grey once you have |
 | Shield or question mark | A run [needs you](#when-a-run-needs-you) |
-| Red cross | The latest run failed or couldn't do its job |
+| Red cross | The latest run failed or couldn't do its job, and you haven't opened it. It turns grey once you have |
 | **to merge** | A run's [changes wait](#jobs-that-change-code) |
 | **Paused** | It won't run until you resume it |
 | Pencil | Its editor has changes you haven't saved, or the run a reply you haven't sent |
@@ -78,7 +78,7 @@ A run's agent ends with a result in one line, and says whether you should know a
 | It left changes in its worktree | You're notified, whatever the agent says about the run |
 | It couldn't do the job, for example because a server didn't answer, or it failed or didn't say how it went | You're notified, and the row turns red |
 
-If runs keep failing in the same way, you're told once. All runs whose agent says that it couldn't do the job count as one way, even if the causes differ. The row stays red and counts them until a run works.
+If runs keep failing in the same way, you're told once. All runs whose agent says that it couldn't do the job count as one way, even if the causes differ. Once you've opened the failed run, the row turns grey and no longer counts as needing you, though it keeps counting the failures until a run works. A failure of another kind, or one after a run that worked, marks it again.
 
 A run that is still going when the next one is due also notifies you once. Chasm never stops a run by itself. Click **Stop** on its row to end it, or stop the agent in the run's chat at any time.
 
