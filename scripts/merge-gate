@@ -18,14 +18,21 @@
 #   - `gate-app`, when only GPUI crates change (scripts/lib/gpui-packages):
 #     the read-only checks and those of `just check-app`. No default member
 #     can depend on a GPUI crate, so their lints and tests can't change.
-#   - `check`, as `just check`, when nothing that changes can reach a GPUI
-#     crate. A crate reaches one if it is in its dependency graph (normal,
-#     build and dev dependencies), which cargo metadata says. docs/ counts as
+#   - `gate-check`, when nothing that changes can reach a GPUI crate: the
+#     read-only checks, default-member clippy and changed-crate tests. A crate
+#     reaches a GPUI crate if it is in its dependency graph (normal, build and
+#     dev dependencies), which cargo metadata says. docs/ counts as
 #     crates/chasm-docs. Of scripts/, only what checks the GPUI crates alone
-#     counts: `check` itself runs every other script the two share. .github/
-#     and hooks/ don't count. Any other path does, as the lockfile,
+#     counts: `gate-check` itself runs every other script the two share.
+#     .github/ and hooks/ don't count. Any other path does, as the lockfile,
 #     toolchain, assets and check configuration are shared.
 #   - `gate`, both at once, otherwise.
+#
+# On the Linux worker, none of the three gate groups runs macOS clippy or the
+# Windows checks: for merges into main, `scripts/post-merge-platform` runs them
+# right after the merge lands and reports failures to the Coordinator session.
+# A merge into another branch than main skips them until that branch merges
+# into main.
 #
 # A failed test is tried twice more. One that then passes doesn't block the
 # merge, but is recorded in flaky-tests.tsv in the repository's Git directory,
@@ -163,7 +170,7 @@ reaches_app() {
   case $1 in
     crates/* | vendor/*) listed "$(cut -d/ -f1-2 <<<"$1")" "$(printf '%s\n' "${reaching[@]}")" ;;
     docs/*) listed crates/chasm-docs "$(printf '%s\n' "${reaching[@]}")" ;;
-    scripts/with-gpui-packages | scripts/clippy-darwin | scripts/lib/*) return 0 ;;
+    scripts/with-gpui-packages | scripts/clippy-darwin | scripts/check-app-plain | scripts/lib/*) return 0 ;;
     scripts/* | .github/* | hooks/*) return 1 ;;
     *) return 0 ;;
   esac
@@ -197,7 +204,7 @@ if [[ -z $check_reason ]]; then
   group=gate-app
 elif [[ -z $app_reason ]]; then
   why="no change can affect a GPUI crate; skipping their lints and tests"
-  group=check
+  group=gate-check
 else
   why="$app_reason can affect the GPUI crates and $check_reason the others"
   group=gate
@@ -263,7 +270,7 @@ awk -v before="$(date +%Y-%m-%dT%H:%M:%S)"$'\t'"$branch_label"$'\t'"$group" \
 # Only the logs of this run's checks: the directory keeps older ones.
 logs=()
 [[ $group == gate-app ]] || logs+=(target/check-logs/test.log)
-[[ $group == check ]] || logs+=(target/check-logs/test-app.log)
+[[ $group == gate-check ]] || logs+=(target/check-logs/test-app.log)
 # nextest names a flaky test as `FLAKY 2/3 [   0.012s] BINARY TEST`.
 tab=$'\t'
 flaky=$(sed -nE 's/^(\[[a-z]+\])? *FLAKY ([0-9]+)\/[0-9]+ \[[^]]*\] (.*[^ ]) *$/\3'"$tab"'\2/p' "${logs[@]}" 2>/dev/null |
@@ -276,7 +283,7 @@ if [[ -n $flaky ]]; then
     say "flaky, passed on a retry: ${line%"$tab"*}"
   done <<<"$flaky"
 fi
-if [[ $group == gate-app && $target == main && -z ${CHASM_LINUX_ONLY-} && ${RROUTE-} == 1 ]]; then
+if [[ $target == main && -z ${CHASM_LINUX_ONLY-} && ${RROUTE-} == 1 ]]; then
   project_root=$(git worktree list --porcelain | awk '/^worktree / { print substr($0, 10); exit }')
   if [[ -n $project_root && -x $project_root/scripts/post-merge-platform ]]; then
     python3 -I "$project_root/scripts/post-merge-platform" enqueue \

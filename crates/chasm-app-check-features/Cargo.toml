@@ -9,7 +9,7 @@
 #
 # Only Linux runs the checks that select single GPUI crates, so the
 # dependencies stay Linux-only and never pull Linux libraries into macOS or
-# Windows builds. Nothing depends on this crate, and `clippy-app-plain` never
+# Windows builds. Nothing depends on this crate, and `check-app-plain` never
 # selects it, so it cannot change what the shipped app builds with.
 #
 # scripts/check-features fails when a feature is missing here, and names it.

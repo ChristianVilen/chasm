@@ -27,7 +27,7 @@ case "$*" in
     if [[ -n ${WAKE_ERROR-} ]]; then printf '%s\n' "$WAKE_ERROR" >&2; fi
     exit "${WAKE_STATUS:-0}"
     ;;
-  'run --no-wake check' | 'run --no-wake gate' | 'run --no-wake gate-app')
+  'run --no-wake gate-check' | 'run --no-wake gate' | 'run --no-wake gate-app')
     [[ ! ${CHASM_BLESS+x} ]] || exit 2
     [[ -z ${CHASM_SCRIPTS_UNCHANGED-} ]] || echo "scripts unchanged"
     [[ -z ${CHASM_MANIFESTS_UNCHANGED-} ]] || echo "manifests unchanged"
@@ -148,7 +148,7 @@ probes ""
 branch docs
 change docs/a.md
 change docs/sidebar.yaml
-gate "docs/ is checked without the app" 0 "check" "no change can affect a GPUI crate"
+gate "docs/ is checked without the app" 0 "gate-check" "no change can affect a GPUI crate"
 
 branch docs-and-app
 change docs/a.md
@@ -157,7 +157,7 @@ gate "docs/ with an app crate runs both" 0 "gate" "crates/chasm-app/src/lib.rs c
 
 branch crate-docs
 change crates/chasm-lone/NOTES.md
-gate "markdown inside crates is checked" 0 "check"
+gate "markdown inside crates is checked" 0 "gate-check"
 
 branch app
 change crates/chasm-app/src/lib.rs
@@ -181,6 +181,28 @@ if [[ -s $enqueue_log ]]; then
   echo "FAIL: local gate-app unexpectedly enqueued: $(cat "$enqueue_log")" >&2
   failures=$((failures + 1))
 fi
+
+branch daemon
+change crates/chasm-daemon/src/lib.rs
+: >"$enqueue_log"
+ENQUEUE_LOG=$enqueue_log gate "a crate that only shares a dependency with the app skips it" 0 "gate-check"
+if ! grep -q '^enqueue ' "$enqueue_log"; then
+  echo "FAIL: gate-check did not enqueue post-merge platform check" >&2
+  failures=$((failures + 1))
+fi
+: >"$enqueue_log"
+CHASM_MERGE_BRANCHES="one two" ENQUEUE_LOG=$enqueue_log gate "a merge train enqueues post-merge platform check" 0 "gate-check"
+if ! grep -q -- "--expect $(git rev-parse HEAD)" "$enqueue_log"; then
+  echo "FAIL: merge train did not enqueue expected HEAD: $(cat "$enqueue_log")" >&2
+  failures=$((failures + 1))
+fi
+change crates/chasm-app/src/lib.rs
+: >"$enqueue_log"
+ENQUEUE_LOG=$enqueue_log gate "a daemon and an app change run both" 0 "gate"
+if ! grep -q '^enqueue ' "$enqueue_log"; then
+  echo "FAIL: gate did not enqueue post-merge platform check" >&2
+  failures=$((failures + 1))
+fi
 rm -f "$repo/scripts/post-merge-platform"
 
 branch app-manifest
@@ -202,27 +224,39 @@ if grep -q "manifests unchanged" <<<"$said"; then
   failures=$((failures + 1))
 fi
 
-branch daemon
-change crates/chasm-daemon/src/lib.rs
-gate "a crate that only shares a dependency with the app skips it" 0 "check"
-change crates/chasm-app/src/lib.rs
-gate "a daemon and an app change run both" 0 "gate"
-
 branch protocol
 change crates/chasm-protocol/src/lib.rs
 gate "a change to the app's dependency runs both" 0 "gate"
 
 branch lone
 change crates/chasm-lone/src/lib.rs
-RROUTE=0 gate "disabled routing preserves check selection" 0 "local-check"
+RROUTE=0 gate "disabled routing preserves check selection" 0 "local-gate-check"
 probes ""
 git branch feature main
-CHASM_TARGET_BRANCH=feature gate "a merge into another branch checks for Linux only" 0 "check" "^linux only"
-CHASM_LINUX_ONLY=1 gate "a merge into main checks for every platform" 0 "check"
+cat >"$repo/scripts/post-merge-platform" <<'FAKE'
+#!/usr/bin/env python3
+import os, sys
+from pathlib import Path
+Path(os.environ["ENQUEUE_LOG"]).write_text(" ".join(sys.argv[1:]) + "\n")
+FAKE
+chmod +x "$repo/scripts/post-merge-platform"
+: >"$enqueue_log"
+ENQUEUE_LOG=$enqueue_log CHASM_TARGET_BRANCH=feature gate "a merge into another branch checks for Linux only" 0 "gate-check" "^linux only"
+if [[ -s $enqueue_log ]]; then
+  echo "FAIL: non-main merge unexpectedly enqueued: $(cat "$enqueue_log")" >&2
+  failures=$((failures + 1))
+fi
+: >"$enqueue_log"
+ENQUEUE_LOG=$enqueue_log CHASM_LINUX_ONLY=1 gate "a merge into main checks for every platform" 0 "gate-check"
 if grep -q "linux only" <<<"$said"; then
   echo "FAIL: the checks for macOS and Windows were skipped" >&2
   failures=$((failures + 1))
 fi
+if ! grep -q '^enqueue ' "$enqueue_log"; then
+  echo "FAIL: main merge with inherited CHASM_LINUX_ONLY did not enqueue" >&2
+  failures=$((failures + 1))
+fi
+rm -f "$repo/scripts/post-merge-platform"
 
 changed_key=$'@    WARNING: REMOTE HOST IDENTIFICATION HAS CHANGED!     @\nOffending ED25519 key in known_hosts:151\nHost key verification failed.'
 PROBE_STATUS=125 PROBE_ERROR="$changed_key" gate "changed key skips the checks" 0 "" "^merge-gate: skipped the checks: fake has another SSH host key"
@@ -231,9 +265,13 @@ probes "status host=fake relay="
 branch script
 change scripts/other
 change .github/workflow.yml
-gate "scripts and workflows are checked without the app" 0 "check"
+gate "scripts and workflows are checked without the app" 0 "gate-check"
 change scripts/with-gpui-packages
 gate "a script of the app's checks runs both" 0 "gate"
+
+branch script-check-app-plain
+change scripts/check-app-plain
+gate "check-app-plain script change runs both" 0 "gate"
 
 branch app-and-script
 change crates/chasm-app/src/lib.rs
@@ -257,34 +295,34 @@ recorded() { # EXPECTED: the list's lines without their times
     failures=$((failures + 1))
   fi
 }
-FLAKY_NAME=test-app FLAKY_LOG=$flaky_log gate "another check's older log is left alone" 0 "check"
+FLAKY_NAME=test-app FLAKY_LOG=$flaky_log gate "another check's older log is left alone" 0 "gate-check"
 recorded ""
-FLAKY_NAME=test FLAKY_LOG=$flaky_log ROUTE_FAIL=check gate "a flaky test doesn't pass a failed check" 1 "check"
+FLAKY_NAME=test FLAKY_LOG=$flaky_log ROUTE_FAIL=gate-check gate "a flaky test doesn't pass a failed check" 1 "gate-check"
 recorded ""
-FLAKY_NAME=test FLAKY_LOG=$flaky_log gate "a flaky test is recorded" 0 "check" \
+FLAKY_NAME=test FLAKY_LOG=$flaky_log gate "a flaky test is recorded" 0 "gate-check" \
   "flaky, passed on a retry: chasm-lone::it waits::for_it$"
 recorded "flaky|chasm-lone other|3,flaky|chasm-lone::it waits::for_it|2"
 
 times=.git/gate-times.tsv
 rm "$times"
-FLAKY_NAME=clippy ROUTE_FAIL=check FLAKY_LOG='[stderr]     Finished dev [unoptimized] target(s) in 9.00s' \
-  gate "a failed gate's times aren't recorded" 1 "check"
+FLAKY_NAME=clippy ROUTE_FAIL=gate-check FLAKY_LOG='[stderr]     Finished dev [unoptimized] target(s) in 9.00s' \
+  gate "a failed gate's times aren't recorded" 1 "gate-check"
 [[ ! -e $times ]] || { echo "FAIL: recorded $(cat "$times")" >&2; failures=$((failures + 1)); }
 FLAKY_NAME=test FLAKY_LOG='[stderr]     Finished test [unoptimized] target(s) in 1m 46s
 [stderr]     Finished test [unoptimized] target(s) in 0.25s
-[stderr]      Summary [  15.936s] 9 tests run: 9 passed, 0 skipped' gate "a gate's times are recorded" 0 "check"
+[stderr]      Summary [  15.936s] 9 tests run: 9 passed, 0 skipped' gate "a gate's times are recorded" 0 "gate-check"
 got=$(cut -f2- "$times" | sed -E 's/(\tall\t)[0-9]+/\1N/' | tr '\t' '|' | paste -sd, -)
-if [[ $got != "flaky|check|all|N|||,flaky|check|test|106.25|15.936||" ]]; then
+if [[ $got != "flaky|gate-check|all|N|||,flaky|gate-check|test|106.25|15.936||" ]]; then
   echo "FAIL: recorded the times $got" >&2
   failures=$((failures + 1))
 fi
 
 rm -f "$times" "$list"
 CHASM_MERGE_BRANCHES="one two" FLAKY_NAME=test FLAKY_LOG=$flaky_log \
-  gate "batched merges name all members in TSVs" 0 "check"
+  gate "batched merges name all members in TSVs" 0 "gate-check"
 recorded "one+two|chasm-lone other|3,one+two|chasm-lone::it waits::for_it|2"
 got=$(cut -f2- "$times" | sed -E 's/(\tall\t)[0-9]+/\1N/' | tr '\t' '|' | paste -sd, -)
-if [[ $got != "one+two|check|all|N|||" ]]; then
+if [[ $got != "one+two|gate-check|all|N|||" ]]; then
   echo "FAIL: recorded batched times $got" >&2
   failures=$((failures + 1))
 fi
@@ -322,7 +360,7 @@ sent='rroute: sent wake-up to "fake"; waiting up to 60s'
 timeout="$sent"$'\nrroute: "fake" did not wake within 60s'
 wake_probes=$'status host=fake relay=\nwake-relay\nwake host=fake relay= wait=60'
 PROBE_STATUS=1 WAKE_ERROR="$sent" RROUTE_WAKE_WAIT=600 ALIAS_HOST=192.0.2.1 \
-  gate "wake once with discovered relay and run on Linux" 0 "check" "sent wake-up"
+  gate "wake once with discovered relay and run on Linux" 0 "gate-check" "sent wake-up"
 probes $'status host=fake relay=\nwake-relay\nwake host=fake relay=wake-relay wait=60'
 PROBE_STATUS=1 WAKE_STATUS=125 WAKE_ERROR='rroute: "fake" is unreachable' RROUTE_WAKE_RELAY='' \
   gate "no eligible wake target skips the checks" 0 "" "^merge-gate: skipped the checks: fake is unreachable"
@@ -333,7 +371,7 @@ probes "$wake_probes"
 PROBE_STATUS=1 WAKE_STATUS=125 WAKE_ERROR="$sent"$'\n'"$changed_key" \
   gate "changed worker key during wake skips the checks" 0 "" "skipped the checks: fake has another SSH host key"
 probes "$wake_probes"
-PROBE_STATUS=1 ROUTE_FAIL=check gate "failed check after wake blocks without retry" 1 "check"
+PROBE_STATUS=1 ROUTE_FAIL=gate-check gate "failed check after wake blocks without retry" 1 "gate-check"
 probes "$wake_probes"
 for error in "Permission denied (publickey)" "Host key verification failed." \
   'rroute: worker query failed: "fake" is unreachable' "rroute: could not send a wake-up to fake: $changed_key" \
@@ -374,26 +412,26 @@ done
 PATH=$without_rroute gate "a missing rroute client blocks the merge" 1 "" "rroute status 127"
 probes ""
 
-ROUTE_LOST=check gate "a sync error blocks the merge" 125 "" "nothing ran on this machine"
+ROUTE_LOST=gate-check gate "a sync error blocks the merge" 125 "" "nothing ran on this machine"
 
 RROUTE_SIDE=local gate "an enclosing route cannot bypass the gate" 1 "" "outside a routed command"
-RROUTE=0 gate "RROUTE=0 skips discovery and runs locally" 0 "local-check"
+RROUTE=0 gate "RROUTE=0 skips discovery and runs locally" 0 "local-gate-check"
 probes ""
-RROUTE_HOST='' gate "an explicitly empty host runs locally" 0 "local-check"
+RROUTE_HOST='' gate "an explicitly empty host runs locally" 0 "local-gate-check"
 probes ""
 mkdir -p "$RROUTE_CLIENT_STATE"
 : >"$RROUTE_CLIENT_STATE/disabled"
-gate "a disabled rroute runs locally" 0 "local-check" "rroute is disabled"
+gate "a disabled rroute runs locally" 0 "local-gate-check" "rroute is disabled"
 probes ""
-ROUTE_FAIL=check gate "a failing check blocks the merge with rroute disabled" 1 "local-check"
+ROUTE_FAIL=gate-check gate "a failing check blocks the merge with rroute disabled" 1 "local-gate-check"
 rm "$RROUTE_CLIENT_STATE/disabled"
 (
   unset RROUTE_HOST
   BROKEN_ALIAS=cachy-remote gate "bad host discovery blocks the merge" 125 "" "bad SSH configuration"
   probes "cachy-remote"
-  ALIAS_HOST=192.0.2.1 gate "a ready worker needs no relay discovery" 0 "check"
+  ALIAS_HOST=192.0.2.1 gate "a ready worker needs no relay discovery" 0 "gate-check"
   probes $'cachy-remote\nstatus host=cachy-remote relay=\ncachy-remote'
-  gate "an unknown alias runs locally" 0 "local-check"
+  gate "an unknown alias runs locally" 0 "local-gate-check"
   probes "cachy-remote"
   exit "$failures"
 ) || exit 1

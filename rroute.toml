@@ -35,6 +35,16 @@ pull = ["target/check-logs/"]
 skip_pull_exit_codes = [78]
 excludes = ["history"]
 
+# And of one that cannot reach a GPUI crate.
+[routes.gate-check]
+argv = ["scripts/check-command", "gate-check"]
+cwd = "root"
+prepare = ["python3", "-I", "scripts/prepare-check.py", "changed"]
+forward_env = ["CHASM_SCRIPTS_UNCHANGED", "CHASM_MANIFESTS_UNCHANGED", "CHASM_LINUX_ONLY", "NEXTEST_PROFILE"]
+pull = ["target/check-logs/"]
+skip_pull_exit_codes = [78]
+excludes = ["history"]
+
 # And of one that changes only GPUI crates.
 [routes.gate-app]
 argv = ["scripts/check-command", "gate-app"]
@@ -45,7 +55,7 @@ pull = ["target/check-logs/"]
 skip_pull_exit_codes = [78]
 excludes = ["history"]
 
-# Post-merge macOS/Windows platform checks deferred from remote-gate-app.
+# Post-merge macOS/Windows platform checks deferred from the merge gate.
 [routes.platform-post-merge]
 argv = ["scripts/check-command", "platform-post-merge"]
 cwd = "root"

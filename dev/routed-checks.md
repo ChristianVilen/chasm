@@ -42,8 +42,8 @@ Run doctests with
 builds of binaries the Mac needs, such as `just install`, `just dev-app`
 and the benchmark, soak, upgrade and update tests.
 
-Every gate also type-checks the workspace for Windows on the worker. To run
-that alone:
+`just check`, `just check-all`, and `scripts/post-merge-platform` also
+type-check the workspace for Windows on the worker. To run that alone:
 `scripts/route-check exec --exclude history -- scripts/check-windows --locked`.
 
 On the worker, rustc checks each crate on eight threads, an unstable feature
@@ -60,27 +60,32 @@ The gate runs one checkle group, picked by what the branch changes:
 
 | Changes | Group |
 | --- | --- |
-| Only GPUI crates (`scripts/lib/gpui-packages`) | `gate-app`: the read-only checks, and the GPUI crates' lints and changed-crate tests |
-| Nothing that a GPUI crate depends on or that both halves share | `check`, as `just check` |
-| Anything else | `gate`: `check` and the GPUI crates' lints and changed-crate tests at once |
+| Only GPUI crates (`scripts/lib/gpui-packages`) | `gate-app`: the read-only checks, and the GPUI crates' lints, `check-app-plain` and changed-crate tests |
+| Nothing that a GPUI crate depends on or that both halves share | `gate-check`: the read-only checks, default-member `clippy` and changed-crate `test` |
+| Anything else | `gate`: `gate-check` and the GPUI crates' lints, `check-app-plain` and changed-crate tests at once |
 
 Both `test` and `test-app` in the gate run tests only for the crates the
 branch changes (or every crate in that group after a workspace-wide change).
-Lints and platform checks still compile all crates, so API and type breaks in
+Lints still compile all crates in the selected group, so API and type breaks in
 unchanged dependents fail before merge, while a runtime or behaviour regression
 in an unchanged dependent crate (including `chasm-app` after a core or lower
 GPUI crate change) is caught later by CI or `just check-all` / `just check-app`.
-When no manifest, script, `LICENSE` or binary entry point changes, the gate
-also skips the manifest-only checks (`no-gpui`, `shared-features`,
-`bundle-files`).
+`check-app-plain` runs `cargo check -p chasm-app --bins` without test-support
+features to catch test helpers leaking into the shipped binary. When no
+manifest, script, `LICENSE` or binary entry point changes, the gate also skips
+the manifest-only checks (`no-gpui`, `shared-features`, `bundle-files`).
 
-For app-only merges (`gate-app`) into `main` on the Linux worker,
-`clippy-darwin-app` and `check-windows` leave the gate and run after the merge
-via `scripts/post-merge-platform` (`platform-post-merge`), coalescing rapid
-merges into one check on `cachy` and reporting failures to the `Coordinator`
-session (and `<git-common-dir>/platform-check/last-failure.log`). A macOS-only
-or Windows-only compile or lint error in a GPUI crate can therefore sit on
-`main` briefly until that post-merge run catches it.
+For merges into `main` on the Linux worker (`gate-check`, `gate-app` and
+`gate`, including merge trains), `clippy-darwin`, `clippy-darwin-app`,
+`check-windows` and `windows-cc` leave the gate and run after the merge via
+`scripts/post-merge-platform` (`platform-post-merge`), coalescing rapid merges
+into one check on `cachy` and reporting failures to the `Coordinator` session
+(and `<git-common-dir>/platform-check/last-failure.log`). A macOS-only or
+Windows-only compile or lint error can therefore sit on `main` briefly until
+that post-merge run catches it. On a Mac, the local Objective-C `clang` check
+still runs in the gate, and explicit `just check`, `just check-all` and
+`just check-app` still run the complete platform checks (`remote-check`,
+`remote-check-all`, `remote-app`).
 
 A merge into another branch than `main` skips the lints for macOS and the
 type check for Windows. That branch's own merge into `main` runs them on

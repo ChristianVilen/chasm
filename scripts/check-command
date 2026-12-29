@@ -23,7 +23,7 @@ if [[ ${RROUTE_SIDE-} == remote ]]; then
 fi
 
 case $kind in
-  check | check-all | app | gate | gate-app | platform-post-merge)
+  check | check-all | app | gate | gate-check | gate-app | platform-post-merge)
     if [[ ${RROUTE_SIDE-} == remote ]]; then
       # How busy the machine is, for the times scripts/merge-gate records: the
       # load, and how many other checks run.

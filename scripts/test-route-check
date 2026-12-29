@@ -87,6 +87,8 @@ expect "$repo"$'\nlocal\nauto\n\n\ncaller value\nrun\ncheck' \
   env RROUTE=auto RROUTE_HOST='' CHASM_BLESS='' CHASM_CHANGED_PACKAGES='' "${route[@]}" check
 expect "$repo"$'\nlocal\nunset\nunset\nchasm-protocol\nchasm-worktree\ncaller value\nrun\ncheck' \
   env CHASM_CHANGED_PACKAGES=$'chasm-protocol\nchasm-worktree\n' "${route[@]}" check
+expect "$repo"$'\nlocal\nunset\nunset\nchasm-protocol\nchasm-worktree\ncaller value\nrun\ngate-check' \
+  env CHASM_CHANGED_PACKAGES=$'chasm-protocol\nchasm-worktree\n' "${route[@]}" gate-check
 expect "$repo"$'\nlocal\nunset\nunset\nchasm-app-chat\ncaller value\nrun\ngate-app' \
   env CHASM_CHANGED_PACKAGES=$'chasm-app-chat\n' "${route[@]}" gate-app
 expect "$repo"$'\nlocal\nunset\nunset\nunset\ncaller value\nrun\ncheck-all' "${route[@]}" check-all

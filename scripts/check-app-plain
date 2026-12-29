@@ -1,0 +1,20 @@
+#!/usr/bin/env bash
+# Usage: scripts/check-app-plain [CARGO_CHECK_ARG]...
+#
+# `cargo check` of the shipped app binary without test-support features.
+# `clippy-app` already lints all GPUI targets; this only catches test helpers
+# leaking into non-test builds. A target directory of its own keeps it from
+# waiting for `clippy-app`'s lock.
+set -euo pipefail
+here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
+# shellcheck source=scripts/lib/frontend-threads.sh
+source "$here/lib/frontend-threads.sh"
+frontend_threads
+
+export CHASM_BUILD_ID=${CHASM_BUILD_ID:-check} CHASM_BUILD_SEQ=${CHASM_BUILD_SEQ:-1}
+# See lib/bin/chasm-pkg-config.
+[[ $(uname -s) != Linux ]] ||
+  export PATH="$here/lib/bin:$PATH" PKG_CONFIG=chasm-pkg-config
+CARGO_TARGET_DIR="$(dirname "$here")/target/check-app-plain"
+export CARGO_TARGET_DIR
+exec cargo check --config profile.dev.package.libsqlite3-sys.opt-level=0 -p chasm-app --bins "$@"

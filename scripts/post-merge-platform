@@ -1,18 +1,21 @@
 #!/usr/bin/env python3
-"""Runs macOS clippy (`clippy-darwin-app`) and Windows check (`check-windows`)
-on `cachy` after app-only (`gate-app`) merges land on `main`.
+"""Runs macOS clippy (`clippy-darwin`, `clippy-darwin-app`) and Windows checks
+(`check-windows`, `windows-cc`) on `cachy` after merges land on `main`.
 
-Several quick merges coalesce into one run via an exclusive lock and a short
-debounce window, checking the newest landed tip in a temporary detached sibling
-worktree (which reuses the same rroute mirror path and is removed when done).
-Failures are reported to this project's `Coordinator` session via `chasm agent
-send --queue` and saved to `<common>/platform-check/last-failure.log`.
+Several quick merges (including merge trains) coalesce into one run via an
+exclusive lock and a short debounce window, checking the newest landed tip in a
+temporary detached sibling worktree (which reuses the same rroute mirror path
+and is removed when done). Failures are reported to this project's `Coordinator`
+session via `chasm agent send --queue` and saved to
+`<common>/platform-check/last-failure.log`.
 """
 
 import argparse
+from contextlib import contextmanager
 import fcntl
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -20,7 +23,8 @@ import time
 from pathlib import Path
 
 STATE_DIR = "platform-check"
-CHECK_LOGS = ("clippy-darwin-app", "check-windows")
+CHECK_LOGS = ("clippy-darwin", "clippy-darwin-app", "check-windows", "windows-cc")
+NOT_CHECKED_RE = re.compile(r"(?m)^(?:\[[^\]]+\] )?(?:[^\s:]+: )?NOT CHECKED:")
 
 
 def git(repo: Path, *args: str, check: bool = True) -> subprocess.CompletedProcess[str]:
@@ -48,19 +52,31 @@ def read_text(path: Path) -> str:
         return ""
 
 
-def file_mtime(path: Path) -> float:
+def file_stamp(path: Path) -> tuple[int, int, int] | None:
     try:
-        return path.stat().st_mtime
+        st = path.stat()
+        return (st.st_ino, st.st_size, st.st_mtime_ns)
     except OSError:
-        return 0.0
+        return None
+
+
+@contextmanager
+def queue_lock(state: Path):
+    fd = os.open(state / "queue.lock", os.O_RDWR | os.O_CREAT, 0o644)
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX)
+        yield
+    finally:
+        os.close(fd)
 
 
 def enqueue(repo: Path, common: Path, target: str, expect: str) -> int:
     state = common / STATE_DIR
     state.mkdir(parents=True, exist_ok=True)
     queued = state / "queued"
-    with queued.open("a") as f:
-        f.write(f"{expect}\n")
+    with queue_lock(state):
+        with queued.open("a") as f:
+            f.write(f"{expect}\n")
 
     script = Path(__file__).resolve()
     env = os.environ.copy()
@@ -160,7 +176,7 @@ def extract_failure_summary(scratch: Path, combined_output: str) -> tuple[list[s
         if rendered:
             failed_checks.append(name)
             snippets.append(f"--- {name} ---\n" + "\n".join(rendered[:5]))
-        elif any(marker in text for marker in ("error[", "error:", "aborting due to")):
+        elif any(marker in text for marker in ("error[", "error:", "aborting due to", "FAIL:")):
             failed_checks.append(name)
             tail = "\n".join(text.splitlines()[-40:])
             snippets.append(f"--- {name} ---\n{tail}")
@@ -232,6 +248,8 @@ def check_commit(repo: Path, state: Path, target: str, prev: str, tip: str) -> i
             cmd = ["scripts/route-check", "run", "--no-wake", "platform-post-merge"]
         env = os.environ.copy()
         env.pop("CHASM_LINUX_ONLY", None)
+        env.pop("CHASM_SCRIPTS_UNCHANGED", None)
+        env.pop("CHASM_MANIFESTS_UNCHANGED", None)
         env.pop("CHASM_SESSION", None)
         env.setdefault("RROUTE", "1")
         res = subprocess.run(
@@ -245,13 +263,19 @@ def check_commit(repo: Path, state: Path, target: str, prev: str, tip: str) -> i
         (state / "last-run.log").write_text(
             f"commit: {tip}\nexit: {res.returncode}\n\n{res.stdout}"
         )
+        not_checked = (
+            res.returncode in (78, 125, 127)
+            or res.returncode < 0
+            or res.returncode >= 128
+            or bool(NOT_CHECKED_RE.search(res.stdout))
+        )
+        if not_checked:
+            # Worker unavailable, unprovisioned, or interrupted: retry on the
+            # next merge; don't mark checked or report a false compile failure.
+            return 125
         if res.returncode == 0:
             (state / "last-checked").write_text(f"{tip}\n")
             (state / "last-failure.log").unlink(missing_ok=True)
-        elif res.returncode in (78, 125):
-            # Worker unavailable or unprovisioned: retry on the next merge,
-            # don't report a false compile failure.
-            pass
         else:
             (state / "last-checked").write_text(f"{tip}\n")
             failed_checks, detail = extract_failure_summary(scratch, res.stdout)
@@ -279,18 +303,29 @@ def debounce(repo: Path, queued: Path, target_ref: str, initial_tip: str,
     start = time.monotonic()
     last_change = start
     tip = initial_tip
-    last_mtime = file_mtime(queued)
+    last_stamp = file_stamp(queued)
     while True:
         now = time.monotonic()
         if now - last_change >= debounce_s or now - start >= max_debounce_s:
             return rev_parse(repo, target_ref) or tip
         time.sleep(min(0.5, debounce_s / 4 or 0.05))
         cur_tip = rev_parse(repo, target_ref) or tip
-        cur_mtime = file_mtime(queued)
-        if cur_tip != tip or cur_mtime != last_mtime:
+        cur_stamp = file_stamp(queued)
+        if cur_tip != tip or cur_stamp != last_stamp:
             tip = cur_tip
-            last_mtime = cur_mtime
+            last_stamp = cur_stamp
             last_change = time.monotonic()
+
+
+def clear_queued_if_unchanged(state: Path, queued: Path, stamp: tuple[int, int, int] | None,
+                              repo: Path, target_ref: str, expected_tip: str | None) -> bool:
+    with queue_lock(state):
+        if file_stamp(queued) != stamp:
+            return False
+        if expected_tip is not None and rev_parse(repo, target_ref) != expected_tip:
+            return False
+        queued.unlink(missing_ok=True)
+        return True
 
 
 def run_worker(repo: Path, common: Path, target: str) -> int:
@@ -312,29 +347,48 @@ def run_worker(repo: Path, common: Path, target: str) -> int:
 
         while True:
             last_checked = read_text(state / "last-checked")
-            start_mtime = file_mtime(queued)
+            start_stamp = file_stamp(queued)
             landed = wait_for_landing(repo, queued, last_checked, target_ref, land_wait_s)
             if not landed:
-                if file_mtime(queued) == start_mtime:
-                    queued.unlink(missing_ok=True)
-                return 0
+                if clear_queued_if_unchanged(state, queued, start_stamp, repo, target_ref, None):
+                    fcntl.flock(lock_fd, fcntl.LOCK_UN)
+                    if queued.exists():
+                        try:
+                            fcntl.flock(lock_fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                            continue
+                        except BlockingIOError:
+                            return 0
+                    return 0
+                continue
 
             tip = debounce(repo, queued, target_ref, landed, debounce_s, max_debounce_s)
-            run_mtime = file_mtime(queued)
+            run_stamp = file_stamp(queued)
             last_checked = read_text(state / "last-checked")
             if tip == last_checked:
-                if file_mtime(queued) == run_mtime:
-                    queued.unlink(missing_ok=True)
-                return 0
+                if clear_queued_if_unchanged(state, queued, run_stamp, repo, target_ref, tip):
+                    fcntl.flock(lock_fd, fcntl.LOCK_UN)
+                    if queued.exists():
+                        try:
+                            fcntl.flock(lock_fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                            continue
+                        except BlockingIOError:
+                            return 0
+                    return 0
+                continue
 
             rc = check_commit(repo, state, target, last_checked, tip)
-            if rc in (78, 125):
+            if rc in (78, 125, 127) or rc < 0 or rc >= 128:
                 return 0
 
             # If another merge queued or moved target while we checked, loop once more.
-            cur_tip = rev_parse(repo, target_ref)
-            if file_mtime(queued) == run_mtime and cur_tip == tip:
-                queued.unlink(missing_ok=True)
+            if clear_queued_if_unchanged(state, queued, run_stamp, repo, target_ref, tip):
+                fcntl.flock(lock_fd, fcntl.LOCK_UN)
+                if queued.exists():
+                    try:
+                        fcntl.flock(lock_fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                        continue
+                    except BlockingIOError:
+                        return 0
                 return 0
     finally:
         os.close(lock_fd)

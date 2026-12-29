@@ -3,7 +3,7 @@
 # chasm-check-features for default-member selections, or
 # chasm-app-check-features for GPUI selections that also compile tests
 # (`--all-targets`, `--tests`, `--test`). Plain binary checks such as
-# `clippy-app-plain` (`-p chasm-app --bins`) never select it so the shipped
+# `check-app-plain` (`-p chasm-app --bins`) never select it so the shipped
 # app is checked without test-support features.
 shared_features() {
   local gpui arg package next='' selects='' has_gpui='' has_app_shared='' has_shared='' has_tests=''

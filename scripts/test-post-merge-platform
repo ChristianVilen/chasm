@@ -175,44 +175,90 @@ elif args[:2] == ["agent", "send"]:
                        env=env_short, check=True)
         assert runs_log.read_text().strip() == ""
 
-        # 3. Unreachable worker (exit 125) -> no false alarm, last-checked unchanged.
+        # 3. Unreachable worker (exit 125), interrupted run (exit 143), or
+        # `NOT CHECKED` with exit 0 -> not a pass, no false alarm, last-checked
+        # unchanged, queued preserved so the next run covers it.
         c4 = commit_file(repo, "a.txt", "4\n", "merge 4")
-        env_offline = {**base_env, "CHASM_PLATFORM_CHECK_CMD": "exit 125"}
-        (state / "queued").write_text(f"{c4}\n")
-        subprocess.run([sys.executable, "-I", str(SCRIPT), "run",
-                        "--repo", str(repo), "--common", str(common), "--target", "main"],
-                       env=env_offline, check=True)
-        assert (state / "last-checked").read_text().strip() == c3
-        assert not sent_log.exists()
+        for label, cmd in (
+            ("offline", "exit 125"),
+            ("interrupted", "exit 143"),
+            ("not-checked-zero", 'echo "route-check: NOT CHECKED: worker offline" && exit 0'),
+        ):
+            env_skip = {**base_env, "CHASM_PLATFORM_CHECK_CMD": cmd}
+            (state / "queued").write_text(f"{c4}\n")
+            subprocess.run([sys.executable, "-I", str(SCRIPT), "run",
+                            "--repo", str(repo), "--common", str(common), "--target", "main"],
+                           env=env_skip, check=True)
+            assert (state / "last-checked").read_text().strip() == c3, label
+            assert (state / "queued").is_file(), label
+            assert not sent_log.exists(), label
 
-        # 4. Real failure -> alerts Coordinator with check name, commit and error tail, writes last-failure.log.
+        # 4. Real failure (including clippy-darwin and windows-cc) -> alerts
+        # Coordinator with check names, commits since last-checked and error
+        # tail, writes last-failure.log.
+        c4b = commit_file(repo, "a.txt", "4b\n", "merge 4b")
         fail_cmd = (
             'mkdir -p target/check-logs && '
-            'printf "error[E0308]: mismatched types on macOS\\n" > target/check-logs/clippy-darwin-app.log && '
+            'printf "error[E0308]: mismatched types on macOS\\n" > target/check-logs/clippy-darwin.log && '
+            'printf "FAIL: -E with cl\\n" > target/check-logs/windows-cc.log && '
             'exit 101'
         )
         env_fail = {**base_env, "CHASM_PLATFORM_CHECK_CMD": fail_cmd}
-        (state / "queued").write_text(f"{c4}\n")
+        (state / "queued").write_text(f"{c4}\n{c4b}\n")
         subprocess.run([sys.executable, "-I", str(SCRIPT), "run",
                         "--repo", str(repo), "--common", str(common), "--target", "main"],
                        env=env_fail, check=True)
-        assert (state / "last-checked").read_text().strip() == c4
+        assert (state / "last-checked").read_text().strip() == c4b
         sent = sent_log.read_text()
         assert "--queue\nchasm/2\n" in sent, sent
-        assert "clippy-darwin-app" in sent, sent
-        assert "E0308" in sent, sent
-        assert c4[:12] in sent, sent
+        assert "clippy-darwin" in sent and "windows-cc" in sent, sent
+        assert "E0308" in sent and "FAIL: -E" in sent, sent
+        assert "merge 4" in sent and "merge 4b" in sent, sent
+        assert c4b[:12] in sent, sent
         assert (state / "last-failure.log").is_file()
         assert not (root / ".chasm-platform-check").exists()
 
-        # 5. Subsequent passing commit clears last-failure.log.
+        # 5. `NOT CHECKED` does not clear last-failure.log; passing commit does.
         c5 = commit_file(repo, "a.txt", "5\n", "fix macOS")
+        env_nc = {**base_env, "CHASM_PLATFORM_CHECK_CMD": 'echo "NOT CHECKED: away" && exit 0'}
         (state / "queued").write_text(f"{c5}\n")
+        subprocess.run([sys.executable, "-I", str(SCRIPT), "run",
+                        "--repo", str(repo), "--common", str(common), "--target", "main"],
+                       env=env_nc, check=True)
+        assert (state / "last-checked").read_text().strip() == c4b
+        assert (state / "last-failure.log").is_file()
+
         subprocess.run([sys.executable, "-I", str(SCRIPT), "run",
                         "--repo", str(repo), "--common", str(common), "--target", "main"],
                        env=env, check=True)
         assert (state / "last-checked").read_text().strip() == c5
         assert not (state / "last-failure.log").exists()
+
+        # 6. Merge landing while a check is already running triggers a second pass.
+        runs_log.write_text("")
+        c6 = commit_file(repo, "a.txt", "6\n", "merge 6")
+        c7_holder: list[str] = []
+
+        def check_and_land_next(repo_arg, state_arg, target_arg, prev_arg, tip_arg):
+            with runs_log.open("a") as f:
+                f.write(f"{tip_arg}\n")
+            (state_arg / "last-checked").write_text(f"{tip_arg}\n")
+            if tip_arg == c6:
+                c7 = commit_file(repo, "a.txt", "7\n", "merge 7")
+                c7_holder.append(c7)
+                with (state_arg / "queued").open("a") as f:
+                    f.write(f"{c7}\n")
+            return 0
+
+        (state / "queued").write_text(f"{c6}\n")
+        script2 = load_script()
+        script2.time = Clock([])
+        script2.check_commit = check_and_land_next
+        with mock.patch.dict(os.environ, env):
+            script2.run_worker(repo, common, "main")
+        assert c7_holder and runs_log.read_text().splitlines() == [c6, c7_holder[0]]
+        assert (state / "last-checked").read_text().strip() == c7_holder[0]
+        assert not (state / "queued").exists()
 
     print("ok: post-merge-platform")
 

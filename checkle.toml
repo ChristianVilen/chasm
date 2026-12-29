@@ -171,12 +171,12 @@ command = ["scripts/with-gpui-packages", "scripts/clippy", "--message-format=jso
 
 # The app as it ships. The other checks also build tests, whose dependencies
 # turn on the crates' `test-support` features, so app code that calls a test
-# helper of another crate passes them and fails only in a real build. A target
-# directory of its own keeps it from waiting for clippy-app's lock.
+# helper of another crate passes them and fails only in a real build.
+# `clippy-app` already runs the lints, so `cargo check` is enough here.
 [[check]]
-name = "clippy-app-plain"
+name = "check-app-plain"
 mode = "cargo"
-command = ["scripts/clippy", "--target-dir", "target/clippy-plain", "-p", "chasm-app", "--bins", "--message-format=json", "--locked", "--", "-D", "warnings", "-D", "clippy::all"]
+command = ["scripts/check-app-plain", "--message-format=json", "--locked"]
 
 [[check]]
 name = "clippy-darwin-app"
@@ -255,41 +255,50 @@ checks = ["format-check", "readonly"]
 
 [[group]]
 name = "app"
-checks = ["clippy-app", "clippy-app-plain", "test-app-all"]
+checks = ["clippy-app", "check-app-plain", "test-app-all"]
 
 # The Linux app route also lints the AppKit code.
 [[group]]
 name = "remote-app"
-checks = ["clippy-app", "clippy-app-plain", "clippy-darwin-app", "test-app-all"]
+checks = ["clippy-app", "check-app-plain", "clippy-darwin-app", "test-app-all"]
 
-# scripts/merge-gate's groups. `gate` is `check` and the app's lints and
+# scripts/merge-gate's groups. `gate` is `gate-check` and the app's lints and
 # changed-crate tests at once, so one half's tests run while the other half
-# builds. `gate-app` is for a branch that changes only GPUI crates: no default
-# member can depend on one (the `no-gpui` check), so linting the default
-# members again finds nothing.
+# builds. `gate-check` is for a branch that cannot reach a GPUI crate.
+# `gate-app` is for a branch that changes only GPUI crates: no default member
+# can depend on one (the `no-gpui` check), so linting the default members
+# again finds nothing. On the Linux worker, all three defer macOS clippy and
+# Windows checks to scripts/post-merge-platform, which runs
+# `platform-post-merge` on cachy after merges to main and reports failures to
+# the Coordinator session.
 [[group]]
 name = "gate"
-checks = ["check", "clippy-app", "clippy-app-plain", "test-app"]
+checks = ["gate-check", "clippy-app", "check-app-plain", "test-app"]
+
+[[group]]
+name = "gate-check"
+checks = ["readonly", "clippy", "test"]
 
 [[group]]
 name = "gate-app"
-checks = ["readonly", "clippy-app", "clippy-app-plain", "test-app"]
+checks = ["readonly", "clippy-app", "check-app-plain", "test-app"]
 
 [[group]]
 name = "remote-gate"
-checks = ["remote-check", "clippy-app", "clippy-app-plain", "clippy-darwin-app", "test-app"]
+checks = ["remote-gate-check", "clippy-app", "check-app-plain", "test-app"]
 
-# App-only merges defer macOS clippy and Windows check to
-# scripts/post-merge-platform, which runs `platform-post-merge` on cachy after
-# the merge and reports failures to the Coordinator session.
+[[group]]
+name = "remote-gate-check"
+checks = ["readonly", "shellcheck", "clippy", "test"]
+
 [[group]]
 name = "remote-gate-app"
-checks = ["readonly", "shellcheck", "clippy-app", "clippy-app-plain", "test-app"]
+checks = ["readonly", "shellcheck", "clippy-app", "check-app-plain", "test-app"]
 
 [[group]]
 name = "platform-post-merge"
-checks = ["clippy-darwin-app", "check-windows"]
+checks = ["clippy-darwin", "clippy-darwin-app", "check-windows", "windows-cc"]
 
 [[group]]
 name = "remote-platform-post-merge"
-checks = ["clippy-darwin-app", "check-windows"]
+checks = ["clippy-darwin", "clippy-darwin-app", "check-windows", "windows-cc"]
