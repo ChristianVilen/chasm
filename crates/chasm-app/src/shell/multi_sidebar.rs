@@ -979,6 +979,7 @@ impl Render for MultiSidebar {
                             .flatten(),
                         shortcut_offset: ctx.shortcut_offset,
                         swap: None,
+                        motion: None,
                         tone: match inputs.ghost {
                             true => sidebar::Tone::STALE,
                             false => sidebar::Tone::LIVE,

@@ -186,7 +186,7 @@ fn branch(branch: &Branch, in_view: bool) -> Div {
     });
     let lines = (branch.lines.iter().enumerate())
         .map(|(i, s)| session(s, in_view && i == 0).into_any_element());
-    card_frame(in_view)
+    card_frame(f32::from(u8::from(in_view)))
         .child(
             card_header()
                 .child(glyph.flex_none())

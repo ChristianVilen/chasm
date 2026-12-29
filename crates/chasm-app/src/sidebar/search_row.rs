@@ -181,9 +181,7 @@ impl Count {
                 _ => (open * 1.6).min(1.),
             },
             pop: match (comes, rises) {
-                // From half its size, past it by twice what the width does.
-                (true, _) if spring > 1. => 1. + 2. * (spring - 1.),
-                (true, _) => 0.5 + 0.5 * spring,
+                (true, _) => pop(spring),
                 // A single beat.
                 (_, true) => {
                     let t = self.part(now, motion::COUNT);
@@ -204,12 +202,21 @@ impl Count {
     }
 }
 
-fn ease_out(t: f32) -> f32 {
+pub(super) fn ease_out(t: f32) -> f32 {
     1. - (1. - t).powi(3)
 }
 
+/// The size of a glyph that pops in as a `spring` opens: from half its size,
+/// past it by twice what the spring goes past its end.
+pub(super) fn pop(spring: f32) -> f32 {
+    match spring > 1. {
+        true => 1. + 2. * (spring - 1.),
+        false => 0.5 + 0.5 * spring,
+    }
+}
+
 /// From 0 to 1 as `t` does, going about 6% past it on the way.
-fn spring(t: f32) -> f32 {
+pub(super) fn spring(t: f32) -> f32 {
     /// The spring's damping, and its undamped turn over the whole of `t`.
     const DAMPING: f32 = 0.67;
     const TURN: f32 = 9.;

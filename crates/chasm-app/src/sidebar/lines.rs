@@ -11,8 +11,28 @@ pub(super) fn line_frame(id: SharedString, selected: bool) -> Stateful<Div> {
         .id(id)
         .debug_selector(move || selector.to_string())
         .cursor_pointer()
-        .when(!selected, |d| d.hover(|s| s.bg(style::hover())))
+        .when(!selected, |d| {
+            d.hover(|s| s.bg(style::hover())).child(motion::trail())
+        })
         .active(|s| s.bg(style::sel()))
+}
+
+/// [`line_frame`] of a line that shows `selection`: while it is `selected`,
+/// the sidebar's highlight is under it.
+pub(super) fn lit_frame(
+    id: SharedString,
+    selection: Selection,
+    selected: bool,
+    chosen: bool,
+    cx: &Ctx,
+) -> Stateful<Div> {
+    let frame = line_frame(id, selected || chosen);
+    match cx.props.motion {
+        Some(motion) if selected && !chosen => {
+            (frame.bg(gpui::transparent_black())).child(motion.lights(selection))
+        }
+        _ => frame,
+    }
 }
 
 /// How a line looks at rest.
@@ -181,6 +201,7 @@ pub(super) fn line_styled(
             let id = SharedString::from(format!("window-{}", w.id));
             terminal_line(
                 id,
+                selection,
                 cx.shortcut(line.shortcut),
                 selected,
                 name,
@@ -199,6 +220,7 @@ pub(super) fn line_styled(
             let mark = (cx.props.mark)(s.id);
             terminal_line(
                 id,
+                selection,
                 cx.shortcut(line.shortcut),
                 selected,
                 s.name().to_owned(),
@@ -327,7 +349,13 @@ pub(super) fn agent_line(
             )
         })
         .flatten();
-    let frame = line_frame(SharedString::from(format!("agent-{}", a.id)), highlighted);
+    let frame = lit_frame(
+        SharedString::from(format!("agent-{}", a.id)),
+        Selection::Agent(a.id),
+        selected,
+        cx.props.chosen.contains(&a.id),
+        cx,
+    );
     let frame = match row {
         Some(_) => on_right_click(frame, a.id, cx),
         None => frame,
@@ -336,7 +364,9 @@ pub(super) fn agent_line(
         Some(_) => peek::hook_worker(frame, a, cx.props),
         None => peek::hook(frame, a, selected, cx.props, cx.now_ms),
     };
-    let title = agent_title(title_text, cause.is_some(), selected);
+    let title = crate::status_fade::title(&cx.props.host, a.id, title_text, |text| {
+        agent_title(text, cause.is_some(), selected)
+    });
     // A worktree's branch is brighter than its agents at rest, so one at
     // work is where the row stands for both.
     let works = matches!(glyph, Icon::StatusRunning | Icon::StatusBackground);
@@ -363,11 +393,12 @@ pub(super) fn agent_line(
         }))
         .group(group_name.clone())
         .child(Hover::probe(group_name.clone()))
-        .children(crate::status_fade::tint_layer(a.id))
+        .children(crate::status_fade::tint_layer_for(&cx.props.host, a.id))
         .child(
             l1().gap(gap)
                 .child(shortcut(n, selected, style::ty::UI))
-                .child(tic(crate::status_fade::status_glyph(
+                .child(tic(crate::status_fade::status_glyph_for(
+                    &cx.props.host,
                     a.id,
                     "sidebar",
                     glyph,
@@ -675,6 +706,7 @@ pub(super) fn harness_mark(harness: Harness, selected: bool) -> AnyElement {
 #[allow(clippy::too_many_arguments)]
 pub(super) fn terminal_line(
     id: SharedString,
+    selection: Selection,
     n: Option<usize>,
     selected: bool,
     name: String,
@@ -748,7 +780,7 @@ pub(super) fn terminal_line(
                 style::ty::CAPTION.mono(),
             )
         }));
-    line_frame(id, selected)
+    lit_frame(id, selection, selected, false, cx)
         .group(group_name.clone())
         .child(Hover::probe(group_name.clone()))
         .child(
@@ -1034,7 +1066,7 @@ pub(super) fn former_card(card: &focus::FormerCard, cx: &Ctx) -> Div {
         .props
         .selected
         .is_some_and(|s| card.lines.iter().any(|l| l.shows(s)));
-    card_frame(selected)
+    card_frame(f32::from(u8::from(selected)))
         .child(
             div()
                 .flex()

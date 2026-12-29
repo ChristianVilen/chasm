@@ -146,3 +146,104 @@ fn a_reconnect_or_reduced_motion_shows_rows_at_once(cx: &mut TestAppContext) {
     assert!(!moving(&shell, cx));
     assert!(at(cx, &format!("agent-{}", id(4))).is_some());
 }
+
+#[gpui::test]
+fn rows_that_change_places_glide_there_and_then_nothing_draws(cx: &mut TestAppContext) {
+    use super::sidebar_view::tests::ROWS;
+    let (shell, mut cx) = shown(cx);
+    let cx = &mut cx;
+    let mut later = agent(2, "/two");
+    if let Row::Session(s) = &mut later {
+        s.last_activity_ms = 1_000_000;
+        s.changed_ms = Some(1_000_000);
+    }
+    let hub = cx.update(|_, cx| SyncHub::global(cx));
+    hub.update(cx, |hub, cx| {
+        let index = hub.handle(&Topic::Index {}).unwrap();
+        hub.apply_events(index_events(index, false, 1, vec![later]), cx);
+    });
+    cx.run_until_parked_with_frame();
+    settle(&shell, cx);
+    let (first, second) = (top(cx, 1), top(cx, 2));
+    assert!(first < second);
+
+    let sort = |sort, cx: &mut VisualTestContext| {
+        shell.update(cx, |s, cx| s.set_sidebar_sort(sort, cx));
+        cx.run_until_parked_with_frame();
+    };
+    sort(chasm_config::SidebarSort::Activity, cx);
+    assert!(top(cx, 2) > first + px(5.), "it is still on its way");
+    std::thread::sleep(crate::sidebar::motion::GLIDE);
+    redraw(&shell, cx);
+    assert_eq!((top(cx, 2), top(cx, 1)), (first, second));
+
+    let drawn = ROWS.get();
+    for _ in 0..3 {
+        cx.run_until_parked_with_frame();
+    }
+    assert_eq!(ROWS.get(), drawn, "at rest it asks for no frames");
+
+    cx.update(|_, cx| cx.set_reduce_motion(true));
+    sort(chasm_config::SidebarSort::Manual, cx);
+    assert_eq!((top(cx, 1), top(cx, 2)), (first, second));
+}
+
+#[gpui::test]
+fn the_project_in_focus_stays_in_view_as_the_others_fold_away(cx: &mut TestAppContext) {
+    let (shell, mut cx) = shown(cx);
+    let cx = &mut cx;
+    let mut mine = agent(3, "/three");
+    if let Row::Session(s) = &mut mine {
+        s.project = Some(ProjectId("q".into()));
+        s.worktree = Some(chasm_protocol::WorktreeRef {
+            project: ProjectId("q".into()),
+            path: "/three".into(),
+        });
+    }
+    let hub = cx.update(|_, cx| SyncHub::global(cx));
+    hub.update(cx, |hub, cx| {
+        let index = hub.handle(&Topic::Index {}).unwrap();
+        let rows = vec![
+            project("q", "Zed", "/zed"),
+            worktree("q", "/three", Some("three"), false),
+            mine,
+        ];
+        hub.apply_events(index_events(index, false, 1, rows), cx);
+    });
+    cx.run_until_parked_with_frame();
+    shell.update(cx, |s, cx| {
+        s.worktree = Some(chasm_protocol::WorktreeRef {
+            project: ProjectId("q".into()),
+            path: "/three".into(),
+        });
+        cx.notify();
+    });
+    cx.run_until_parked_with_frame();
+    settle(&shell, cx);
+    let whole = top(cx, 3);
+    assert!(whole > top(cx, 2));
+
+    let focus = |on, cx: &mut VisualTestContext| {
+        shell.update(cx, |s, cx| s.set_focused(on, cx));
+        cx.run_until_parked_with_frame();
+    };
+    let done = |cx: &mut VisualTestContext| {
+        std::thread::sleep(crate::sidebar::motion::FOCUS);
+        redraw(&shell, cx);
+        assert!(!moving(&shell, cx));
+    };
+    focus(true, cx);
+    let starts = top(cx, 3);
+    assert!(moving(&shell, cx));
+    done(cx);
+    let alone = top(cx, 3);
+    assert!(
+        alone < starts && starts <= whole,
+        "{alone:?} {starts:?} {whole:?}"
+    );
+    focus(false, cx);
+    let back = top(cx, 3);
+    assert!(back < whole, "it makes its way back");
+    done(cx);
+    assert_eq!(top(cx, 3), whole);
+}

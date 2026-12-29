@@ -20,6 +20,7 @@ mod lines;
 pub mod menu;
 pub mod merge;
 mod merge_card;
+pub mod motion;
 pub mod peek;
 pub mod pr_card;
 pub mod project_icon;
@@ -436,6 +437,8 @@ pub struct Props<'a> {
     pub github_open: Option<&'a ProjectId>,
     /// What just came and went, while that eases in and out.
     pub swap: Option<&'a Swap<'a>>,
+    /// What moves among the rows; `None` where they change at once.
+    pub motion: Option<&'a motion::Motion>,
     pub tone: Tone,
     /// Number of visible shortcut lines preceding this host section in
     /// multi-host mode (`0` in single-host mode).
@@ -1990,7 +1993,7 @@ fn issue_badge(id: SharedString, issue: &model::Issue) -> Stateful<Div> {
 
 /// A card's frame: the same padding above its header and below what it
 /// holds, so its header sits in one place however many rows follow it.
-fn card_frame(on: bool) -> Div {
+fn card_frame(on: f32) -> Div {
     div()
         .flex_none()
         .flex()
@@ -1998,12 +2001,11 @@ fn card_frame(on: bool) -> Div {
         .py(style::space::S2)
         .rounded(style::radius::R8)
         .border_1()
-        .border_color(if on {
-            style::border()
-        } else {
-            gpui::transparent_black().into()
+        .border_color(Rgba {
+            a: style::border().a * on,
+            ..style::border()
         })
-        .when(on, |d| d.bg(style::alpha(style::text(), 0.03)))
+        .when(on > 0., |d| d.bg(style::alpha(style::text(), 0.03 * on)))
 }
 
 /// The line at a card's top, which holds its branch.
@@ -2054,7 +2056,12 @@ fn card(card: &Card, cx: &Ctx) -> Div {
     let indent = turned.unwrap_or(1.);
     // A chosen row's fill is its whole highlight: the outline around it
     // would read as a second box.
-    card_frame(on && !chosen)
+    let on = match cx.props.motion {
+        _ if chosen => 0.,
+        Some(motion) => motion.card(worktree),
+        None => f32::from(u8::from(on)),
+    };
+    card_frame(on)
         .debug_selector(move || card_id)
         .child(heading)
         .children(card_rows({
@@ -2066,7 +2073,11 @@ fn card(card: &Card, cx: &Ctx) -> Div {
                             tab_drag_source(compact::indented(f, indent, cx), l, worktree, cx)
                         }),
                     };
-                    tab_target(element, l, ends, worktree, windows.clone(), cx).into_any_element()
+                    let row = tab_target(element, l, ends, worktree, windows.clone(), cx);
+                    match cx.props.motion {
+                        Some(motion) => motion.place(motion::Key::Line(LineId::of(l)), row),
+                        None => row.into_any_element(),
+                    }
                 })
                 .chain(
                     (cx.props.strays.of_worktree(worktree).iter())
@@ -2509,7 +2520,7 @@ fn loose_card(label: &str, lines: &[Line], before: Option<&[Line]>, cx: &Ctx) ->
         Some(swap) => swap.show_lines(before, lines, rows, cx),
         None => rows,
     };
-    card_frame(false)
+    card_frame(0.)
         .child(
             div()
                 .flex()

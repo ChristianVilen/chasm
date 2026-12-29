@@ -553,7 +553,9 @@ fn compact_row(w: &Worker, tight: bool, cx: &Ctx) -> AnyElement {
     };
     let selection = l.selection();
     let on_event = cx.on_event.clone();
-    let frame = line_frame(SharedString::from(format!("agent-{}", a.id)), highlighted)
+    let chosen = cx.props.chosen.contains(&a.id);
+    let id = SharedString::from(format!("agent-{}", a.id));
+    let frame = super::lines::lit_frame(id, selection, selected, chosen, cx)
         .pl(style::r(3.))
         .when(tight, |d| d.ml(px(0.)).pl(style::r(1.)))
         .on_click(move |event: &ClickEvent, window, cx| {
