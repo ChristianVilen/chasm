@@ -295,24 +295,30 @@ impl Host {
     }
 
     /// The page's pixels and what `script`, which ends in a NUL, reads of
-    /// its layout, the same before and after, held still at `window`'s
-    /// scale, or `None` when it can't be captured.
+    /// its layout, reconciled between before and after the picture, held
+    /// still at `window`'s scale.
     pub fn freeze(
         &self,
         window: &Window,
         script: &'static str,
-    ) -> impl Future<Output = Option<Frame>> + use<> {
+    ) -> impl Future<Output = capture::Freeze> + use<> {
         self.engine.rescale(window.scale_factor());
         let capture = self.engine.freeze(script.trim_end_matches('\0'));
         async move {
-            let capture = capture.recv().await.ok().flatten()?;
-            let bitmap = capture.bitmap;
-            Frame::new(
-                bitmap.width,
-                bitmap.height,
-                bitmap.bgra,
-                capture.layout.as_bytes(),
-            )
+            match capture.recv().await {
+                Ok(crate::browser_engine::Freeze::Ready(capture)) => {
+                    let bitmap = capture.bitmap;
+                    Frame::new(
+                        bitmap.width,
+                        bitmap.height,
+                        bitmap.bgra,
+                        capture.layout.as_bytes(),
+                    )
+                    .map_or(capture::Freeze::Failed, capture::Freeze::Ready)
+                }
+                Ok(crate::browser_engine::Freeze::Changed) => capture::Freeze::Changed,
+                Ok(crate::browser_engine::Freeze::Failed) | Err(_) => capture::Freeze::Failed,
+            }
         }
     }
 

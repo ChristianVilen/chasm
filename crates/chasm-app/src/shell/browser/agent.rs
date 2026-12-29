@@ -749,21 +749,35 @@ async fn capture(
     deadline: Instant,
     cx: &mut AsyncWindowContext,
 ) -> Reply {
-    let capture = this
-        .update_in(cx, |b, window, _| {
-            b.allows_look(size, theme)?;
-            Ok::<_, String>(b.host.freeze(window, VIEWPORT))
+    let mut retries = super::CAPTURE_RETRIES;
+    let frame = loop {
+        let capture = this
+            .update_in(cx, |b, window, _| {
+                b.allows_look(size, theme)?;
+                Ok::<_, String>(b.host.freeze(window, VIEWPORT))
+            })
+            .map_err(|_| CLOSED)??;
+        let timer = cx
+            .background_executor()
+            .timer(deadline.saturating_duration_since(Instant::now()));
+        let outcome = future::or(capture, async {
+            timer.await;
+            capture::Freeze::Failed
         })
-        .map_err(|_| CLOSED)??;
-    let timer = cx
-        .background_executor()
-        .timer(deadline.saturating_duration_since(Instant::now()));
-    let frame = future::or(capture, async {
-        timer.await;
-        None
-    })
-    .await
-    .ok_or("The page couldn't be captured. Try again.")?;
+        .await;
+        match outcome {
+            capture::Freeze::Ready(frame) => break frame,
+            capture::Freeze::Changed
+                if retries > 0 && Instant::now() + super::CAPTURE_RETRY_WAIT < deadline =>
+            {
+                retries -= 1;
+                cx.background_executor()
+                    .timer(super::CAPTURE_RETRY_WAIT)
+                    .await;
+            }
+            _ => return Err("The page couldn't be captured. Try again.".into()),
+        }
+    };
     let image = frame.image.clone();
     let (remote, store) = this
         .read_with(cx, |b, cx| (b.server.is_some(), b.takes_files(cx)))

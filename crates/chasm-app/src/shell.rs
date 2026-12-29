@@ -20,7 +20,7 @@ mod automations;
 #[cfg(test)]
 mod automations_tests;
 mod banners;
-mod browser;
+pub(crate) mod browser;
 mod changes_split;
 mod chosen;
 #[cfg(test)]

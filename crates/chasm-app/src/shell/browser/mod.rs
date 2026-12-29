@@ -5,7 +5,7 @@
 //! belong to GPUI.
 mod agent;
 mod appearance;
-mod capture;
+pub(crate) mod capture;
 mod divider;
 #[cfg(target_os = "macos")]
 #[path = "native.rs"]
@@ -78,6 +78,11 @@ pub(super) const FORWARD_KEY: &str = chasm_editor::by_platform!("cmd-]", "alt-ri
 const LOADING: &str = "Loading…";
 /// The status of a navigation the page was refused, from either host.
 const NOT_LOCAL: &str = "Only local web pages can open here.";
+
+/// How many times to try capturing again when the page changed mid-capture.
+const CAPTURE_RETRIES: u8 = 3;
+/// Pause before retrying a capture after the page changed.
+const CAPTURE_RETRY_WAIT: Duration = Duration::from_millis(100);
 
 /// What Annotate reads of the page's layout, which a capture holds still.
 /// Each script a host freezes with ends in a NUL.
@@ -1663,56 +1668,84 @@ impl Browser {
             self.host.return_focus();
             self.focus(window, cx);
         }
-        self.capture(script, window, cx);
+        self.capture(script, CAPTURE_RETRIES, window, cx);
     }
 
     /// Takes the page's pixels and what `script` reads at the pane's size, to
     /// freeze it with once they come, or again if the pane changed size, the
-    /// window's scale changed or the page turned light or dark first.
-    fn capture(&mut self, script: &'static str, window: &mut Window, cx: &mut Context<Self>) {
+    /// window's scale changed, the page turned light or dark, or the page
+    /// changed mid-capture.
+    fn capture(
+        &mut self,
+        script: &'static str,
+        retries: u8,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let epoch = self.epoch;
         let size = self.bounds.get().size;
         let scale = window.scale_factor();
         let dark = self.dark;
         let capture = self.host.freeze(window, script);
         cx.spawn_in(window, async move |this, cx| {
-            let frame = capture.await;
-            let _ = this.update_in(cx, |b, window, cx| {
-                if epoch != b.epoch || !matches!(b.mode, Mode::Capturing) {
-                    return;
-                }
-                let outdated =
-                    size != b.bounds.get().size || scale != window.scale_factor() || dark != b.dark;
-                if outdated && !b.hidden() {
-                    return b.capture(script, window, cx);
-                }
-                b.host.hold_keys(false);
-                if let Some(frame) = frame.filter(|_| !b.hidden()) {
-                    b.host.hide(cx);
-                    b.error = None;
-                    let quoted = frame.quote(size, b.page.as_deref()).unzip();
-                    b.mode = Mode::Frozen {
-                        frame,
-                        size,
-                        drag: quoted.0.map(|r: Rect| (r.origin, r.bottom_right())),
-                        crop: quoted.1,
-                    };
-                    // From the page's own handle, if it had the keys.
-                    if b.focus.contains_focused(window, cx) {
-                        b.focus(window, cx)
+            let outcome = capture.await;
+            let retry = this
+                .update_in(cx, |b, window, cx| {
+                    if epoch != b.epoch || !matches!(b.mode, Mode::Capturing) {
+                        return false;
                     }
-                } else {
-                    b.mode = Mode::Live;
-                    b.error = Some("Capture failed or page changed. Try Annotate again.".into());
-                    // Unless the keyboard went elsewhere while it waited.
-                    if b.focus.contains_focused(window, cx) {
-                        b.refocus(window, cx)
-                    } else {
-                        b.restore = None
+                    let outdated = size != b.bounds.get().size
+                        || scale != window.scale_factor()
+                        || dark != b.dark;
+                    if outdated && !b.hidden() {
+                        b.capture(script, retries, window, cx);
+                        return false;
                     }
-                }
-                cx.notify();
-            });
+                    match outcome {
+                        capture::Freeze::Ready(frame) if !b.hidden() => {
+                            b.host.hold_keys(false);
+                            b.host.hide(cx);
+                            b.error = None;
+                            let quoted = frame.quote(size, b.page.as_deref()).unzip();
+                            b.mode = Mode::Frozen {
+                                frame,
+                                size,
+                                drag: quoted.0.map(|r: Rect| (r.origin, r.bottom_right())),
+                                crop: quoted.1,
+                            };
+                            // From the page's own handle, if it had the keys.
+                            if b.focus.contains_focused(window, cx) {
+                                b.focus(window, cx)
+                            }
+                            cx.notify();
+                            false
+                        }
+                        capture::Freeze::Changed if !b.hidden() && retries > 0 => true,
+                        _ => {
+                            b.host.hold_keys(false);
+                            b.mode = Mode::Live;
+                            b.error =
+                                Some("Capture failed or page changed. Try Annotate again.".into());
+                            // Unless the keyboard went elsewhere while it waited.
+                            if b.focus.contains_focused(window, cx) {
+                                b.refocus(window, cx)
+                            } else {
+                                b.restore = None
+                            }
+                            cx.notify();
+                            false
+                        }
+                    }
+                })
+                .unwrap_or(false);
+            if retry {
+                cx.background_executor().timer(CAPTURE_RETRY_WAIT).await;
+                let _ = this.update_in(cx, |b, window, cx| {
+                    if epoch == b.epoch && matches!(b.mode, Mode::Capturing) && !b.hidden() {
+                        b.capture(script, retries - 1, window, cx);
+                    }
+                });
+            }
         })
         .detach();
         cx.notify();

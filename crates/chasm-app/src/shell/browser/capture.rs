@@ -10,6 +10,149 @@ pub(super) struct Frame {
     layout: Value,
 }
 
+/// The outcome of a single attempt to freeze the page.
+pub(super) enum Freeze {
+    Ready(Frame),
+    /// The page changed while it was being captured; trying again may work.
+    Changed,
+    Failed,
+}
+
+/// The most of the viewport's area that moving elements may cover before a
+/// capture is treated as a layout change and retried instead of dropping them.
+const MAX_CHANGED_AREA: f64 = 0.15;
+
+/// Reconciles the layout readings taken before and after a snapshot.
+///
+/// Identical readings pass through unchanged. When only a small area of
+/// elements moved (such as a spinner, clock or animated control) while the
+/// viewport, scroll position and selection stayed still, the moving elements
+/// are omitted so every element told to the agent matches the picture. A
+/// broader layout change, resize, scroll or selection change returns `None`.
+#[cfg(any(unix, test))]
+pub(crate) fn reconcile(before: &str, after: &str) -> Option<String> {
+    if before == after {
+        return Some(before.to_owned());
+    }
+    let Value::Object(mut before_obj) = serde_json::from_str(before).ok()? else {
+        return None;
+    };
+    let Value::Object(after_obj) = serde_json::from_str(after).ok()? else {
+        return None;
+    };
+    let width = before_obj.get("width").and_then(Value::as_f64)?;
+    let height = before_obj.get("height").and_then(Value::as_f64)?;
+    if !(width.is_finite() && height.is_finite() && width > 0. && height > 0.) {
+        return None;
+    }
+    if before_obj.len() != after_obj.len() {
+        return None;
+    }
+    for (key, value) in &before_obj {
+        if key == "elements" {
+            continue;
+        }
+        if after_obj.get(key) != Some(value) {
+            return None;
+        }
+    }
+    let before_els = before_obj.get("elements").and_then(Value::as_array)?;
+    let after_els = after_obj.get("elements").and_then(Value::as_array)?;
+    let mut matched = vec![false; after_els.len()];
+    let mut stable = Vec::with_capacity(before_els.len());
+    let mut changed = Vec::new();
+    for el in before_els {
+        if let Some(i) = after_els
+            .iter()
+            .enumerate()
+            .position(|(i, other)| !matched[i] && other == el)
+        {
+            matched[i] = true;
+            stable.push(el.clone());
+        } else {
+            changed.push(visible_rect(el, width, height));
+        }
+    }
+    for (i, el) in after_els.iter().enumerate() {
+        if !matched[i] {
+            changed.push(visible_rect(el, width, height));
+        }
+    }
+    if !before_els.is_empty() && stable.is_empty() {
+        return None;
+    }
+    if union_area(&changed) > width * height * MAX_CHANGED_AREA {
+        return None;
+    }
+    before_obj.insert("elements".into(), Value::Array(stable));
+    Some(Value::Object(before_obj).to_string())
+}
+
+#[cfg(any(unix, test))]
+fn visible_rect(el: &Value, width: f64, height: f64) -> [f64; 4] {
+    let bounds = el.get("bounds").and_then(Value::as_array);
+    let Some([x, y, w, h]) = bounds.and_then(|b| {
+        Some([
+            b.first()?.as_f64()?,
+            b.get(1)?.as_f64()?,
+            b.get(2)?.as_f64()?,
+            b.get(3)?.as_f64()?,
+        ])
+    }) else {
+        return [0., 0., width, height];
+    };
+    if !(x.is_finite() && y.is_finite() && w.is_finite() && h.is_finite()) {
+        return [0., 0., width, height];
+    }
+    let x1 = x.clamp(0., width);
+    let y1 = y.clamp(0., height);
+    let x2 = (x + w).clamp(0., width);
+    let y2 = (y + h).clamp(0., height);
+    [x1, y1, x2.max(x1), y2.max(y1)]
+}
+
+#[cfg(any(unix, test))]
+fn union_area(rects: &[[f64; 4]]) -> f64 {
+    if rects.is_empty() {
+        return 0.;
+    }
+    let mut xs: Vec<f64> = rects.iter().flat_map(|r| [r[0], r[2]]).collect();
+    xs.sort_by(f64::total_cmp);
+    xs.dedup();
+    let mut area = 0.;
+    let mut ys = Vec::new();
+    for pair in xs.windows(2) {
+        let (x0, x1) = (pair[0], pair[1]);
+        if x1 <= x0 {
+            continue;
+        }
+        ys.clear();
+        for r in rects {
+            if r[0] <= x0 && r[2] >= x1 && r[3] > r[1] {
+                ys.push((r[1], r[3]));
+            }
+        }
+        if ys.is_empty() {
+            continue;
+        }
+        ys.sort_by(|a, b| a.0.total_cmp(&b.0));
+        let (mut cur_y0, mut cur_y1) = ys[0];
+        let mut covered_y = 0.;
+        for &(y0, y1) in &ys[1..] {
+            if y0 <= cur_y1 {
+                cur_y1 = cur_y1.max(y1);
+            } else {
+                covered_y += cur_y1 - cur_y0;
+                cur_y0 = y0;
+                cur_y1 = y1;
+            }
+        }
+        covered_y += cur_y1 - cur_y0;
+        area += (x1 - x0) * covered_y;
+    }
+    area
+}
+
 pub(super) struct Crop {
     pub image: Arc<RenderImage>,
     pub layout: String,
@@ -340,5 +483,113 @@ mod tests {
             );
         }
         assert!(quote(" \n").is_none());
+    }
+
+    #[test]
+    fn reconcile_drops_moving_elements_but_rejects_scroll_resize_selection_and_reflow() {
+        assert_eq!(reconcile("'still'", "'still'").as_deref(), Some("'still'"));
+        assert!(reconcile("'a'", "'b'").is_none());
+
+        let button = json!({"selector": "body > button:nth-child(1)", "bounds": [20, 20, 120, 40], "display": "block"});
+        let spinner_a = json!({"selector": "body > div:nth-child(2)", "bounds": [200, 20, 20, 20], "display": "block"});
+        let spinner_b = json!({"selector": "body > div:nth-child(2)", "bounds": [196, 16, 28, 28], "display": "block"});
+        let page = |els: Vec<Value>, scroll: [f64; 2], width: f64, selection: Option<Value>| {
+            let mut obj = json!({"width": width, "height": 400, "scroll": scroll, "elements": els});
+            if let Some(sel) = selection {
+                obj["selection"] = sel;
+            }
+            obj.to_string()
+        };
+
+        // A small spinning icon (or multi-path SVG inside the same small box)
+        // is omitted while the static button stays.
+        let before = page(
+            vec![button.clone(), spinner_a.clone()],
+            [0., 0.],
+            640.,
+            None,
+        );
+        let after = page(
+            vec![button.clone(), spinner_b.clone()],
+            [0., 0.],
+            640.,
+            None,
+        );
+        let kept: Value = serde_json::from_str(&reconcile(&before, &after).unwrap()).unwrap();
+        assert_eq!(kept["elements"], json!([button]));
+
+        // Overlapping SVG paths inside a small spinner share union area.
+        let mut svg_before = vec![button.clone()];
+        let mut svg_after = vec![button.clone()];
+        for i in 0..8 {
+            svg_before.push(json!({"selector": format!("svg > path:nth-child({})", i + 1), "bounds": [200, 20, 24, 24], "display": "inline"}));
+            svg_after.push(json!({"selector": format!("svg > path:nth-child({})", i + 1), "bounds": [196, 16, 32, 32], "display": "inline"}));
+        }
+        let kept: Value = serde_json::from_str(
+            &reconcile(
+                &page(svg_before, [0., 0.], 640., None),
+                &page(svg_after, [0., 0.], 640., None),
+            )
+            .unwrap(),
+        )
+        .unwrap();
+        assert_eq!(kept["elements"], json!([button]));
+
+        // Scroll or resize always fails.
+        assert!(
+            reconcile(
+                &page(vec![button.clone()], [0., 0.], 640., None),
+                &page(vec![button.clone()], [0., 10.], 640., None),
+            )
+            .is_none()
+        );
+        assert!(
+            reconcile(
+                &page(vec![button.clone()], [0., 0.], 640., None),
+                &page(vec![button.clone()], [0., 0.], 800., None),
+            )
+            .is_none()
+        );
+
+        // Selection preserved when only a spinner moves, rejected if selection changes.
+        let sel = json!({"text": "hello", "length": 5, "heading": "", "before": "", "after": "", "region": [20, 20, 40, 16]});
+        let sel2 = json!({"text": "hello", "length": 5, "heading": "", "before": "", "after": "", "region": [20, 30, 40, 16]});
+        let kept: Value = serde_json::from_str(
+            &reconcile(
+                &page(
+                    vec![button.clone(), spinner_a.clone()],
+                    [0., 0.],
+                    640.,
+                    Some(sel.clone()),
+                ),
+                &page(
+                    vec![button.clone(), spinner_b.clone()],
+                    [0., 0.],
+                    640.,
+                    Some(sel.clone()),
+                ),
+            )
+            .unwrap(),
+        )
+        .unwrap();
+        assert_eq!(kept["selection"], sel);
+        assert!(
+            reconcile(
+                &page(vec![button.clone()], [0., 0.], 640., Some(sel)),
+                &page(vec![button.clone()], [0., 0.], 640., Some(sel2)),
+            )
+            .is_none()
+        );
+
+        // A reflow covering a large part of the viewport is rejected.
+        let big_a = json!({"selector": "body > main:nth-child(2)", "bounds": [0, 80, 640, 300], "display": "block"});
+        let big_b = json!({"selector": "body > main:nth-child(2)", "bounds": [0, 120, 640, 260], "display": "block"});
+        assert!(
+            reconcile(
+                &page(vec![button.clone(), big_a], [0., 0.], 640., None),
+                &page(vec![button, big_b], [0., 0.], 640., None),
+            )
+            .is_none()
+        );
     }
 }

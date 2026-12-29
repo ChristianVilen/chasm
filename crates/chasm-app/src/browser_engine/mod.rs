@@ -172,6 +172,14 @@ pub(crate) struct Capture {
     pub layout: String,
 }
 
+/// The outcome of a freeze attempt from the helper.
+pub(crate) enum Freeze {
+    Ready(Capture),
+    /// The page changed while it was being captured; trying again may work.
+    Changed,
+    Failed,
+}
+
 #[derive(Clone, Copy, Default, Debug, PartialEq, Eq)]
 pub(crate) struct Modifiers {
     pub shift: bool,
@@ -526,11 +534,11 @@ impl Engine {
     /// scale last shown. One asked for while an earlier freeze still waits on the
     /// page starts once that one is answered, and fails if a newer one is
     /// asked for first.
-    pub fn freeze(&self, script: &str) -> async_channel::Receiver<Option<Capture>> {
+    pub fn freeze(&self, script: &str) -> async_channel::Receiver<Freeze> {
         let (tx, rx) = async_channel::bounded(1);
         let process = self.process.borrow();
         let Some(process) = process.as_ref() else {
-            let _ = tx.try_send(None);
+            let _ = tx.try_send(Freeze::Failed);
             return rx;
         };
         let id = process.shared.next_freeze.fetch_add(1, Ordering::Relaxed);
@@ -539,7 +547,7 @@ impl Engine {
             // freezes under this lock, so none is left waiting.
             let mut state = process.shared.state.lock().unwrap();
             if !process.alive() {
-                let _ = tx.try_send(None);
+                let _ = tx.try_send(Freeze::Failed);
                 return rx;
             }
             state.freezes.insert(id, tx);
@@ -606,7 +614,7 @@ struct State {
     /// How often the page's own theme ended without the helper saying so
     /// yet: its frames until then can have it.
     unthemed_due: u32,
-    freezes: HashMap<u32, async_channel::Sender<Option<Capture>>>,
+    freezes: HashMap<u32, async_channel::Sender<Freeze>>,
     runs: HashMap<u32, async_channel::Sender<Result<String, String>>>,
 }
 

@@ -25,7 +25,7 @@ static NSString *const SELECTION = @"chasmSelection";
 
 typedef void (*Status)(void *, const char *);
 typedef void (*Focused)(void *);
-typedef void (*Receive)(void *, const void *, size_t, size_t, const char *);
+typedef void (*Receive)(void *, const void *, size_t, size_t, const char *, const char *, bool);
 typedef void (*Answer)(void *, bool, const char *);
 typedef void (*History)(void *, bool, bool);
 typedef void (*Moved)(void *, const char *, bool);
@@ -1042,49 +1042,57 @@ void chasm_browser_choose(ChasmBrowser *web, uint32_t id, const char *const *pat
     [web settle:id text:nil urls:urls];
 }
 
-static void deliver(NSImage *image, NSString *layout, void *token, Receive receive) {
+static void deliver(NSImage *image, NSString *before, NSString *after, void *token,
+                    Receive receive) {
     CGImageRef cg = [image CGImageForProposedRect:NULL context:nil hints:nil];
     if (!cg)
-        return receive(token, NULL, 0, 0, NULL);
+        return receive(token, NULL, 0, 0, NULL, NULL, false);
     size_t w = CGImageGetWidth(cg), h = CGImageGetHeight(cg);
     if (!w || !h || w > 16000000 / h)
-        return receive(token, NULL, 0, 0, NULL);
+        return receive(token, NULL, 0, 0, NULL, NULL, false);
     CGColorSpaceRef space = CGColorSpaceCreateWithName(kCGColorSpaceSRGB);
     CGContextRef ctx = CGBitmapContextCreate(
         NULL, w, h, 8, w * 4, space, kCGBitmapByteOrder32Little | kCGImageAlphaPremultipliedFirst);
     CGColorSpaceRelease(space);
     if (!ctx)
-        return receive(token, NULL, 0, 0, NULL);
+        return receive(token, NULL, 0, 0, NULL, NULL, false);
     CGContextDrawImage(ctx, CGRectMake(0, 0, w, h), cg);
-    receive(token, CGBitmapContextGetData(ctx), w, h, layout.UTF8String);
+    receive(token, CGBitmapContextGetData(ctx), w, h, before.UTF8String, after.UTF8String, false);
     CGContextRelease(ctx);
 }
 
 // WebKit paints the picture for this, so a page out of view has one too.
 void chasm_browser_freeze(ChasmBrowser *web, const char *script, void *token, Receive receive) {
     if (web.loading || web.pendingAddress || !local(web.URL))
-        return receive(token, NULL, 0, 0, NULL);
+        return receive(token, NULL, 0, 0, NULL, NULL,
+                       local(web.URL) && (web.loading || web.pendingAddress));
     NSUInteger generation = web.generation;
+    NSURL *url = web.URL;
     NSString *read = @(script);
     WKContentWorld *world = WKContentWorld.defaultClientWorld;
     [web evaluateJavaScript:read
                     inFrame:nil
              inContentWorld:world
           completionHandler:^(id before, NSError *error) {
-            if (error || generation != web.generation || ![before isKindOfClass:NSString.class])
-                return receive(token, NULL, 0, 0, NULL);
+            if (generation != web.generation || ![url isEqual:web.URL])
+                return receive(token, NULL, 0, 0, NULL, NULL, true);
+            if (error || ![before isKindOfClass:NSString.class])
+                return receive(token, NULL, 0, 0, NULL, NULL, false);
             [web takeSnapshotWithConfiguration:nil
                              completionHandler:^(NSImage *image, NSError *error) {
-                               if (error || generation != web.generation)
-                                   return receive(token, NULL, 0, 0, NULL);
+                               if (generation != web.generation || ![url isEqual:web.URL])
+                                   return receive(token, NULL, 0, 0, NULL, NULL, true);
+                               if (error)
+                                   return receive(token, NULL, 0, 0, NULL, NULL, false);
                                [web evaluateJavaScript:read
                                                inFrame:nil
                                         inContentWorld:world
                                      completionHandler:^(id after, NSError *error) {
-                                       if (error || generation != web.generation ||
-                                           ![before isEqual:after])
-                                           return receive(token, NULL, 0, 0, NULL);
-                                       deliver(image, before, token, receive);
+                                       if (generation != web.generation || ![url isEqual:web.URL])
+                                           return receive(token, NULL, 0, 0, NULL, NULL, true);
+                                       if (error || ![after isKindOfClass:NSString.class])
+                                           return receive(token, NULL, 0, 0, NULL, NULL, false);
+                                       deliver(image, before, after, token, receive);
                                      }];
                              }];
           }];

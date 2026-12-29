@@ -345,6 +345,8 @@ body > * { position: absolute; left: 0; margin: 0; width: 600px; height: 40px; }
             OPEN
         } else if request.starts_with("GET /dialog ") {
             DIALOG
+        } else if request.starts_with("GET /spinning ") {
+            SPINNING
         } else {
             PAGE
         };
@@ -449,9 +451,10 @@ body > * { position: absolute; left: 0; margin: 0; width: 600px; height: 40px; }
         }
 
         fn freeze(&self) -> Option<Capture> {
-            futures_lite::future::block_on(self.engine.freeze(super::LAYOUT).recv())
-                .ok()
-                .flatten()
+            match futures_lite::future::block_on(self.engine.freeze(super::LAYOUT).recv()) {
+                Ok(Freeze::Ready(capture)) => Some(capture),
+                _ => None,
+            }
         }
 
         fn click(&self, x: f32, y: f32) {
@@ -689,9 +692,11 @@ body > * { position: absolute; left: 0; margin: 0; width: 600px; height: 40px; }
 
         // Annotate cancelled and tried again at once: the second freeze
         // waits for the first instead of failing.
-        let answer = |rx: async_channel::Receiver<Option<Capture>>| {
-            futures_lite::future::block_on(rx.recv()).ok().flatten()
-        };
+        let answer =
+            |rx: async_channel::Receiver<Freeze>| match futures_lite::future::block_on(rx.recv()) {
+                Ok(Freeze::Ready(capture)) => Some(capture),
+                _ => None,
+            };
         let (first, again) = (
             h.engine.freeze(super::LAYOUT),
             h.engine.freeze(super::LAYOUT),
@@ -1511,5 +1516,49 @@ body > * { position: absolute; left: 0; margin: 0; width: 600px; height: 40px; }
         cleared.recv_blocking().unwrap().unwrap();
         assert!(!ours.with_extension("cleared").exists());
         shows(&mut c, "/private", GREEN);
+    }
+
+    const SPINNING: &str = r#"<!doctype html><html><head><style>
+html, body { margin: 0; background: rgb(255, 255, 255); }
+#static { position: absolute; left: 20px; top: 20px; width: 120px; height: 40px;
+          background: rgb(0, 0, 255); border: 0; }
+#spinner { position: absolute; left: 200px; top: 20px; width: 20px; height: 20px;
+           background: rgb(255, 0, 0); animation: working 1.1s linear infinite; }
+@keyframes working { from { transform: rotate(0deg); } to { transform: rotate(1turn); } }
+</style></head><body>
+<button id="static"></button>
+<div id="spinner"></div>
+<script>
+let angle = 0;
+setInterval(() => {
+    angle = (angle + 17) % 360;
+    spinner.style.transform = `rotate(${angle}deg)`;
+}, 4);
+</script>
+</body></html>"#;
+
+    #[test]
+    fn browser_engine_freezes_page_with_spinning_icon() {
+        let url = address(&format!("127.0.0.1:{}/spinning", serve())).unwrap();
+        let mut h = Harness::new();
+        h.engine.show(640, 400, 1.);
+        h.engine.load(Some(&url));
+        h.wait_status(None);
+        h.wait_frame("the spinning page", |b| near(b, 80, 40, BLUE));
+
+        // Several freezes in a row all succeed despite the rotating icon,
+        // keeping the static button in the layout.
+        for _ in 0..30 {
+            let capture = h.freeze().expect("a frozen page with a spinning icon");
+            assert!(near(&capture.bitmap, 80, 40, BLUE));
+            let layout: serde_json::Value = serde_json::from_str(&capture.layout).unwrap();
+            let elements = layout["elements"].as_array().unwrap();
+            assert!(
+                elements
+                    .iter()
+                    .any(|el| el["bounds"] == serde_json::json!([20, 20, 120, 40])),
+                "static button missing: {elements:?}"
+            );
+        }
     }
 }

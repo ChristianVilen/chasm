@@ -595,7 +595,9 @@ static int guard(char **argv) {
 
 // What a capture of the page has at its middle, and the page's own word.
 static NSString *seen;
-static void hear_capture(void *token, const void *data, size_t w, size_t h, const char *layout) {
+static void hear_capture(void *token, const void *data, size_t w, size_t h, const char *before,
+                         const char *after, bool changed) {
+    (void)before, (void)after, (void)changed;
     const uint8_t *p = data ? (const uint8_t *)data + (h / 2 * w + w / 2) * 4 : NULL;
     seen = !p ? @"none" : p[0] > 200 ? @"light" : p[2] > 200 ? @"dark" : @"neither";
 }
@@ -796,7 +798,9 @@ static void took_answer(void *token, bool ok, const char *text) {
 
 // The picture's size in points, and a letter for each block's colour.
 static NSString *pictured;
-static void took_picture(void *token, const void *pixels, size_t w, size_t h, const char *layout) {
+static void took_picture(void *token, const void *pixels, size_t w, size_t h, const char *layout,
+                         const char *after, bool changed) {
+    (void)after, (void)changed;
     if (!pixels) {
         pictured = @"none";
         return;

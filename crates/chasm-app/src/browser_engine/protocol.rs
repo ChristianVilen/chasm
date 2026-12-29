@@ -19,7 +19,8 @@
 //! chosen for request `id`, each ending in a NUL; none cancels). From it: `R`
 //! (ready), `S` some text, `U` url (empty for none), `I` width height
 //! (points) width height (pixels) pixels, `Z` id width height (pixels)
-//! layout-length layout pixels (zero width on failure), `E` id ok text, `N`
+//! changed before-length after-length before after pixels (zero width on
+//! failure; `changed` 1 if the page changed during capture), `E` id ok text, `N`
 //! back forward (whether the history has a page before and after), `M` sent
 //! url (the rules stopped the page on its way there, `sent` 1 if with a
 //! form's content), `O` url (the page asked for it in a new window), `C` port
@@ -34,7 +35,7 @@
 //! `X` text (it couldn't start).
 use std::io::{self, Read};
 
-use super::{Bitmap, Capture, Frame, Modifiers, read_exact_or_end};
+use super::{Bitmap, Capture, Frame, Freeze, Modifiers, read_exact_or_end};
 
 /// The largest message the helper may send: a 16-megapixel frame and its
 /// layout.
@@ -190,7 +191,7 @@ pub(super) enum Message {
     Status(Option<String>),
     Url(Option<String>),
     Frame(Frame),
-    Frozen(u32, Option<Capture>),
+    Frozen(u32, Freeze),
     Answer(u32, Result<String, String>),
     History {
         back: bool,
@@ -309,17 +310,27 @@ pub(super) fn decode(body: &[u8]) -> io::Result<Message> {
             })
         }
         b'Z' => {
-            let (id, w, h, n) = (f.u32()?, f.u32()?, f.u32()?, f.u32()?);
-            let layout = f.take(n as usize)?;
-            let capture = if w == 0 {
-                None
+            let (id, w, h) = (f.u32()?, f.u32()?, f.u32()?);
+            let changed = f.take(1)?[0] != 0;
+            let (before_len, after_len) = (f.u32()?, f.u32()?);
+            let before = f.take(before_len as usize)?;
+            let after = f.take(after_len as usize)?;
+            let freeze = if w == 0 {
+                if changed {
+                    Freeze::Changed
+                } else {
+                    Freeze::Failed
+                }
             } else {
-                Some(Capture {
-                    layout: text(layout)?.ok_or_else(|| invalid("layout"))?,
-                    bitmap: bitmap(w, h, f.0)?,
-                })
+                let before = text(before)?.ok_or_else(|| invalid("layout"))?;
+                let after = text(after)?.ok_or_else(|| invalid("layout"))?;
+                let bitmap = bitmap(w, h, f.0)?;
+                match crate::shell::browser::capture::reconcile(&before, &after) {
+                    Some(layout) => Freeze::Ready(Capture { bitmap, layout }),
+                    None => Freeze::Changed,
+                }
             };
-            Message::Frozen(id, capture)
+            Message::Frozen(id, freeze)
         }
         b'E' => {
             let id = f.u32()?;

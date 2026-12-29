@@ -43,8 +43,8 @@ impl Host {
         &self,
         _: &Window,
         _: &'static str,
-    ) -> impl Future<Output = Option<Frame>> + use<> {
-        std::future::ready(None)
+    ) -> impl Future<Output = capture::Freeze> + use<> {
+        std::future::ready(capture::Freeze::Failed)
     }
 }
 

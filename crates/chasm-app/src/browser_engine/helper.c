@@ -368,11 +368,14 @@ struct Freeze {
     Page *page;
     uint32_t id;
     guint generation;
+    char *url;
     char *script;
     char *before;
+    char *after;
     cairo_surface_t *image;
     guint timeout;
     gboolean done;
+    gboolean changed;
 };
 
 static void finish(Freeze *f, cairo_surface_t *image) {
@@ -380,13 +383,19 @@ static void finish(Freeze *f, cairo_surface_t *image) {
     if (!f->done) {
         int w = 0, h = 0;
         g_autofree uint8_t *pixels = image ? bgra(image, &w, &h) : NULL;
-        size_t layout = pixels ? strlen(f->before) : 0, len = pixels ? (size_t)w * h * 4 : 0;
-        header(p, 'Z', 16 + layout + len);
+        uint8_t changed = !pixels && f->changed;
+        size_t before = pixels && f->before ? strlen(f->before) : 0;
+        size_t after = pixels && f->after ? strlen(f->after) : 0;
+        size_t len = pixels ? (size_t)w * h * 4 : 0;
+        header(p, 'Z', 21 + before + after + len);
         put_u32(p, f->id);
         put_u32(p, pixels ? w : 0);
         put_u32(p, pixels ? h : 0);
-        put_u32(p, layout);
-        put(p, f->before, layout);
+        put(p, &changed, 1);
+        put_u32(p, before);
+        put_u32(p, after);
+        put(p, f->before, before);
+        put(p, f->after, after);
         put(p, pixels, len);
     }
     f->done = TRUE;
@@ -410,8 +419,10 @@ static void freeze_free(Freeze *f) {
         g_source_remove(f->timeout);
     if (f->image)
         cairo_surface_destroy(f->image);
+    g_free(f->url);
     g_free(f->script);
     g_free(f->before);
+    g_free(f->after);
     g_free(f);
 }
 
@@ -435,7 +446,8 @@ static char *layout_result(GObject *source, GAsyncResult *result) {
 
 static gboolean current(Freeze *f) {
     Page *p = f->page;
-    return !f->done && f->generation == p->generation;
+    return !f->done && f->generation == p->generation &&
+           !g_strcmp0(f->url, webkit_web_view_get_uri(p->web));
 }
 
 static void after_layout(GObject *source, GAsyncResult *result, gpointer data);
@@ -446,6 +458,7 @@ static void snapshotted(GObject *source, GAsyncResult *result, gpointer data) {
     g_autoptr(GError) error = NULL;
     f->image = webkit_web_view_get_snapshot_finish(p->web, result, &error);
     if (!f->image || !current(f)) {
+        f->changed = !f->done && !current(f);
         finish(f, NULL);
         return freeze_free(f);
     }
@@ -454,8 +467,13 @@ static void snapshotted(GObject *source, GAsyncResult *result, gpointer data) {
 
 static void after_layout(GObject *source, GAsyncResult *result, gpointer data) {
     Freeze *f = data;
-    g_autofree char *after = layout_result(source, result);
-    finish(f, current(f) && after && !strcmp(after, f->before) ? f->image : NULL);
+    f->after = layout_result(source, result);
+    if (!f->after || !current(f)) {
+        f->changed = !f->done && !current(f);
+        finish(f, NULL);
+    } else {
+        finish(f, f->image);
+    }
     freeze_free(f);
 }
 
@@ -464,6 +482,7 @@ static void before_layout(GObject *source, GAsyncResult *result, gpointer data) 
     Freeze *f = data;
     f->before = layout_result(source, result);
     if (!f->before || !current(f)) {
+        f->changed = !f->done && !current(f);
         finish(f, NULL);
         return freeze_free(f);
     }
@@ -481,6 +500,7 @@ static void start_freeze(Freeze *f) {
     Page *p = f->page;
     // What changed while it waited fails it, as it would have once started.
     if (f->done || f->generation != p->generation || !capturable(p)) {
+        f->changed = !f->done && f->generation != p->generation;
         finish(f, NULL);
         return freeze_free(f);
     }
@@ -488,6 +508,7 @@ static void start_freeze(Freeze *f) {
         p->queued = f;
         return;
     }
+    f->url = g_strdup(webkit_web_view_get_uri(p->web));
     p->freezing = f;
     webkit_web_view_evaluate_javascript(p->web, f->script, -1, "chasm", NULL, NULL, before_layout, f);
 }
@@ -498,6 +519,7 @@ static void freeze(Page *p, uint32_t id, const char *script, size_t len) {
     f->id = id;
     f->generation = p->generation;
     if (!capturable(p)) {
+        f->changed = p->visible && (webkit_web_view_is_loading(p->web) || p->pending);
         finish(f, NULL);
         return freeze_free(f);
     }

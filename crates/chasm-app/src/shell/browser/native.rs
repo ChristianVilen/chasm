@@ -3,7 +3,7 @@
 use std::ffi::{CStr, CString, c_char, c_int, c_void};
 use std::ptr;
 
-use super::capture::Frame;
+use super::capture::{self, Frame, Freeze};
 use super::selection::Place;
 use super::store::Store;
 use super::{Ask, Browser, Event, Rect};
@@ -11,7 +11,7 @@ use chasm_protocol::PageSize;
 use gpui::{App, Context, FocusHandle, Window};
 
 type Events = async_channel::Sender<Event>;
-type Reply = async_channel::Sender<Option<Frame>>;
+type Reply = async_channel::Sender<Freeze>;
 type Answer = async_channel::Sender<Result<String, String>>;
 
 unsafe extern "C" {
@@ -66,7 +66,15 @@ unsafe extern "C" {
         web: *mut c_void,
         script: *const c_char,
         token: *mut c_void,
-        receive: unsafe extern "C" fn(*mut c_void, *const u8, usize, usize, *const c_char),
+        receive: unsafe extern "C" fn(
+            *mut c_void,
+            *const u8,
+            usize,
+            usize,
+            *const c_char,
+            *const c_char,
+            bool,
+        ),
     );
     fn chasm_browser_call(
         web: *mut c_void,
@@ -181,19 +189,33 @@ unsafe extern "C" fn receive(
     data: *const u8,
     w: usize,
     h: usize,
-    layout: *const c_char,
+    before: *const c_char,
+    after: *const c_char,
+    changed: bool,
 ) {
     // SAFETY: freeze calls back once, with null on failure or a borrowed
-    // tightly packed BGRA buffer and NUL-terminated layout JSON.
+    // tightly packed BGRA buffer and NUL-terminated before/after layout JSON.
     let tx = unsafe { Box::from_raw(ctx.cast::<Reply>()) };
-    let frame = if data.is_null() || layout.is_null() {
-        None
+    let freeze = if data.is_null() || before.is_null() || after.is_null() {
+        if changed {
+            Freeze::Changed
+        } else {
+            Freeze::Failed
+        }
     } else {
         let bytes = unsafe { std::slice::from_raw_parts(data, w * h * 4) };
-        let json = unsafe { CStr::from_ptr(layout) }.to_bytes();
-        Frame::new(w as u32, h as u32, bytes.to_owned(), json)
+        let before = unsafe { CStr::from_ptr(before) }.to_str().ok();
+        let after = unsafe { CStr::from_ptr(after) }.to_str().ok();
+        match before
+            .zip(after)
+            .and_then(|(b, a)| capture::reconcile(b, a))
+        {
+            Some(layout) => Frame::new(w as u32, h as u32, bytes.to_owned(), layout.as_bytes())
+                .map_or(Freeze::Failed, Freeze::Ready),
+            None => Freeze::Changed,
+        }
     };
-    let _ = tx.try_send(frame);
+    let _ = tx.try_send(freeze);
 }
 
 unsafe extern "C" fn answer(ctx: *mut c_void, ok: bool, text: *const c_char) {
@@ -539,15 +561,14 @@ impl Host {
     }
 
     /// The page's pixels and what `script`, which must end in a NUL,
-    /// reads of its layout, the same before and after, or `None` when it
-    /// can't be captured.
+    /// reads of its layout, reconciled between before and after the picture.
     pub fn freeze(
         &self,
         _window: &Window,
         script: &'static str,
-    ) -> impl Future<Output = Option<Frame>> + use<> {
+    ) -> impl Future<Output = Freeze> + use<> {
         let (tx, rx) = async_channel::bounded(1);
-        let frame = async move { rx.recv().await.ok().flatten() };
+        let frame = async move { rx.recv().await.unwrap_or(Freeze::Failed) };
         let Some(web) = self.web.get() else {
             return frame;
         };

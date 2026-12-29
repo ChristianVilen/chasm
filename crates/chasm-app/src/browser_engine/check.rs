@@ -76,7 +76,8 @@ pub(crate) fn check() -> Result<()> {
     let capture = loop {
         trouble(&status)?;
         match frozen.try_recv() {
-            Ok(capture) => break capture.context("the page didn't freeze")?,
+            Ok(super::Freeze::Ready(capture)) => break capture,
+            Ok(_) => bail!("the page didn't freeze"),
             Err(async_channel::TryRecvError::Closed) => bail!("the page didn't freeze"),
             Err(_) if start.elapsed() > WAIT * 2 => bail!("the page didn't freeze in time"),
             Err(_) => std::thread::sleep(Duration::from_millis(10)),
