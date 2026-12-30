@@ -348,9 +348,7 @@ fn guided(w: &Worker, first: bool, last: bool, tight: bool, cx: &Ctx) -> Div {
 /// with the same frame and hover card as any other agent line of the card.
 fn same_worktree_row(w: &Worker, tight: bool, cx: &Ctx) -> AnyElement {
     line_styled(&w.line, cx, |frame| {
-        frame
-            .pl(style::r(3.))
-            .when(tight, |d| d.ml(px(0.)).pl(style::r(1.)))
+        frame.pl(style::r(3.)).when(tight, |d| d.ml(px(0.)))
     })
 }
 
@@ -557,7 +555,7 @@ fn compact_row(w: &Worker, tight: bool, cx: &Ctx) -> AnyElement {
     let id = SharedString::from(format!("agent-{}", a.id));
     let frame = super::lines::lit_frame(id, selection, selected, chosen, cx)
         .pl(style::r(3.))
-        .when(tight, |d| d.ml(px(0.)).pl(style::r(1.)))
+        .when(tight, |d| d.ml(px(0.)))
         .on_click(move |event: &ClickEvent, window, cx| {
             on_event(clicked(selection, event, cx), window, cx)
         });

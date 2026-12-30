@@ -38,7 +38,7 @@ const STATUS: f32 = START + 1. + 10. + ROW_GAP + 7.;
 pub(super) const SUBAGENTS: f32 = STATUS - START - 1.;
 
 /// How much less room a worker has under a compact lead.
-pub(super) const WORKERS_LESS: f32 = 11.;
+pub(super) const WORKERS_LESS: f32 = 13.;
 
 /// What an agent's row holds of its worktree.
 pub(super) struct Parts {
