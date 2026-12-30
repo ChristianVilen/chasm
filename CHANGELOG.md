@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## v0.1.15 (2026-12-30)
+
 - New: [Pi can run subagents](https://chasm.build/agents/#pi-subagents) in Chasm, each shown as a card with live progress and a transcript beside the chat. Your `~/.pi/agent` and Pi in a terminal stay as they are, and if you already have an extension with a `subagent` tool, Chasm uses yours. [#7](https://github.com/raine/chasm/issues/7)
 - Changed: [Removing a worktree](https://chasm.build/worktrees/#removing-a-single-worktree) no longer asks about processes Chasm didn't start. Background leftovers are stopped once the removal goes ahead, while other terminals, open apps and tmux are left alone.
 - UX: The sidebar animates changes: rows glide to their new places, the highlight follows the selection, and a status pops in when it changes. With reduced motion on, everything stays still.
