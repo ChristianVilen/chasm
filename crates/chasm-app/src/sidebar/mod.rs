@@ -2213,7 +2213,7 @@ fn card_heading(card: &Card, cx: &Ctx) -> AnyElement {
     let merged = op
         .and_then(|op| op.merge.as_ref())
         .is_some_and(|m| matches!(m.row.state, chasm_protocol::MergeState::Landed { .. }));
-    let start = if merged {
+    let start = if merged && !cx.props.compact {
         compact::heading_start(cx) + style::r(3.)
     } else {
         compact::heading_start(cx)

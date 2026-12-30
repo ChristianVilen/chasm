@@ -9,11 +9,14 @@ use super::*;
 
 /// How far a line is indented under its worktree's heading, and its number
 /// inside it, which so stands under the branch's name.
-const LINE_INDENT: f32 = 17.;
+const LINE_INDENT: f32 = 20.;
 const LINE_START: f32 = 5.;
 
-/// The indent of a row and of a heading, inside its side border's width.
+/// The indent of a single-agent row, inside a card border's width.
 const START: f32 = 2.;
+
+/// The indent of a card's heading inside its left border.
+const HEADING_START: f32 = 5.;
 
 /// The gap between the parts of a row.
 const ROW_GAP: f32 = 7.;
@@ -71,7 +74,7 @@ pub(super) fn turned<'a>(
 
 /// Where a worktree's heading starts.
 pub(super) fn heading_start(cx: &Ctx) -> gpui::Rems {
-    style::r(if cx.props.compact { START } else { 7. })
+    style::r(if cx.props.compact { HEADING_START } else { 7. })
 }
 
 /// The gap under `part` of `project`'s body, which isn't its last.
