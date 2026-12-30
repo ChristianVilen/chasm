@@ -47,6 +47,7 @@ jobs:
       # Tests of a full disk mount a small one of their own, which needs the
       # unprivileged user namespaces Ubuntu's AppArmor restricts.
       - name: Let tests mount disks
+        if: ${{ !cancelled() }}
         run: sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
       # Also after a new advisory, which would otherwise hide a failing test.
       - name: Run full checks
