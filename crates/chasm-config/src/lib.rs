@@ -363,10 +363,6 @@ pub struct Sidebar {
     /// else is one row, the agent's, with its branch on a second line.
     /// Default `false`.
     pub compact_worktrees: bool,
-    /// `sidebar.motion`: rows glide to new places and around the project in
-    /// focus, the highlight follows the selection, and hovers, titles and
-    /// status glyphs ease. Undocumented. Default `false`.
-    pub motion: bool,
 }
 
 /// `status_bar`: what stands in the app's status bar. What the two lists
@@ -1107,10 +1103,9 @@ struct Key {
 }
 
 /// Keys of [`KEYS`] that work from the file but that the docs and the
-/// app's settings leave out: fine tuning few people want, and what isn't
-/// ready for everyone. [`show`] lists
+/// app's settings leave out: fine tuning few people want. [`show`] lists
 /// one only where the file sets it.
-const UNDOCUMENTED: &[&str] = &["ui.project_icon_size", "sidebar.motion"];
+const UNDOCUMENTED: &[&str] = &["ui.project_icon_size"];
 
 const KEYS: &[Key] = &[
     Key {
@@ -1815,15 +1810,6 @@ const KEYS: &[Key] = &[
             Ok(())
         },
         get: |c| Some(c.sidebar.compact_worktrees.to_string()),
-        default: "",
-    },
-    Key {
-        path: "sidebar.motion",
-        set: |c, n, _| {
-            c.sidebar.motion = boolean(n)?;
-            Ok(())
-        },
-        get: |c| Some(c.sidebar.motion.to_string()),
         default: "",
     },
     Key {

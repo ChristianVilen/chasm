@@ -84,7 +84,7 @@ pub(crate) fn note_changes_for(host: &HostId, old: &SidebarModel, new: &SidebarM
         let Some(was) = old.agent(row.id) else {
             continue;
         };
-        if moves::on() && was.title != row.title && was.titled {
+        if was.title != row.title && was.titled {
             TITLES.with_borrow_mut(|titles| {
                 titles.retain(|_, (_, at)| moves::through(*at, moves::TITLE) < 1.);
                 titles.insert((host.clone(), row.id), (was.title.clone(), now));
@@ -222,7 +222,7 @@ fn lasts(change: &Change, scope: &str) -> std::time::Duration {
 /// Whether the glyph pops in: a working agent arrived somewhere that is
 /// worth a look.
 fn pops(change: &Change) -> bool {
-    moves::on() && tints(change.from, change.to)
+    tints(change.from, change.to)
 }
 
 /// Whether a ring leaves the glyph: the agent needs the user now. Only in

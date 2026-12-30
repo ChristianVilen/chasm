@@ -680,7 +680,7 @@ pub(super) fn project_heading(project: &FocusProject, cx: &Ctx, window: &Window)
     });
     // What sums up a project that just folded comes as its rows go.
     let comes = (cx.props.swap)
-        .filter(|s| s.eases && folded && motion::on())
+        .filter(|s| s.eases && folded)
         .filter(|s| (s.before.projects.iter()).any(|p| p.group.id == project.group.id && !p.folded))
         .map(|s| s.done);
     let pips = pips.map(|pips| pips.when_some(comes, |d, done| d.opacity(done)));
@@ -1323,7 +1323,7 @@ pub(super) fn snoozed_row(focus: &FocusModel, row: &AgentRow, cx: &Ctx) -> State
             None => d.bg(style::sel()),
         })
         .when(!selected, |d| {
-            d.hover(|s| s.bg(style::hover())).children(motion::trail())
+            d.hover(|s| s.bg(style::hover())).child(motion::trail())
         })
         // On the row, as its buttons cover the time on hover.
         .tooltip_beside(move |_, cx| crate::tooltip::text(tip.clone(), cx));

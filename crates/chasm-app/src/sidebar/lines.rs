@@ -12,7 +12,7 @@ pub(super) fn line_frame(id: SharedString, selected: bool) -> Stateful<Div> {
         .debug_selector(move || selector.to_string())
         .cursor_pointer()
         .when(!selected, |d| {
-            d.hover(|s| s.bg(style::hover())).children(motion::trail())
+            d.hover(|s| s.bg(style::hover())).child(motion::trail())
         })
         .active(|s| s.bg(style::sel()))
 }
@@ -367,11 +367,6 @@ pub(super) fn agent_line(
         Some(_) => peek::hook_worker(frame, a, cx.props),
         None => peek::hook(frame, a, selected, cx.props, cx.now_ms),
     };
-    // Without `sidebar.motion`, another machine's agents change at once.
-    let changes_of = match motion::on() {
-        true => &cx.props.host,
-        false => &crate::hosts::HostId::Local,
-    };
     let title = crate::status_fade::title(&cx.props.host, a.id, title_text, |text| {
         agent_title(text, cause.is_some(), selected)
     });
@@ -404,7 +399,7 @@ pub(super) fn agent_line(
         }))
         .group(group_name.clone())
         .child(Hover::probe(group_name.clone()))
-        .children(crate::status_fade::tint_layer_for(changes_of, a.id))
+        .children(crate::status_fade::tint_layer_for(&cx.props.host, a.id))
         .child(
             l1().gap(gap)
                 .when_some(first, |d, (left, top, shows)| {
@@ -412,7 +407,7 @@ pub(super) fn agent_line(
                 })
                 .child(shortcut(n, selected, style::ty::UI))
                 .child(tic(crate::status_fade::status_glyph_for(
-                    changes_of,
+                    &cx.props.host,
                     a.id,
                     "sidebar",
                     glyph,
