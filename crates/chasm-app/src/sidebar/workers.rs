@@ -257,16 +257,45 @@ fn working_of(working: usize, all: usize) -> String {
 }
 
 /// What shows of `w` under its lead: its rows unless they are folded, on
-/// their way in or out while that just changed.
+/// their way in or out while that just changed or they are its first.
 pub(super) fn body(w: &Workers, indent: f32, tight: bool, cx: &Ctx) -> Option<AnyElement> {
-    let turned = (cx.props.swap.filter(|s| s.eases))
-        .and_then(|s| Some((s.done, workers_before(s, w.lead)?)))
-        .filter(|(_, before)| before.folded != w.folded);
-    match turned {
-        Some((done, _)) if !w.folded => Some(ease::comes(rows(w, indent, tight, None, cx), done)),
-        Some((done, before)) => Some(ease::goes(rows(before, indent, tight, None, cx), done)),
-        None => (!w.folded).then(|| rows(w, indent, tight, cx.props.swap, cx).into_any_element()),
+    let swap = cx.props.swap.filter(|s| s.eases);
+    let before = swap.and_then(|s| workers_before(s, w.lead));
+    let turned = swap.filter(|s| match before {
+        Some(before) => before.folded != w.folded,
+        // With its lead they come as a part of that.
+        None => s.was.contains(&LineId::Agent(w.lead)),
+    });
+    match (turned, before) {
+        (Some(s), _) if !w.folded => {
+            let rows = ease::comes(rows(w, indent, tight, None, cx), s.done);
+            Some(under_lead(rows, s.done))
+        }
+        (Some(s), Some(before)) => Some(leaves(before, indent, tight, s.done, cx)),
+        _ => (!w.folded).then(|| rows(w, indent, tight, cx.props.swap, cx).into_any_element()),
     }
+}
+
+/// The rows of the workers `lead` had until now, on their way out: it has
+/// none any more.
+pub(super) fn gone(lead: SessionId, indent: f32, tight: bool, cx: &Ctx) -> Option<AnyElement> {
+    let swap = cx.props.swap.filter(|s| s.eases)?;
+    let before = workers_before(swap, lead).filter(|b| !b.folded)?;
+    Some(leaves(before, indent, tight, swap.done, cx))
+}
+
+fn leaves(before: &Workers, indent: f32, tight: bool, done: f32, cx: &Ctx) -> AnyElement {
+    let rows = ease::goes(rows(before, indent, tight, None, cx), done);
+    under_lead(rows, 1. - done)
+}
+
+/// `rows` that are `shown` of the way in, with as much of the gap to their
+/// lead.
+fn under_lead(rows: AnyElement, shown: f32) -> AnyElement {
+    (div().flex_none().w_full())
+        .mt(LINE_GAP * (shown - 1.))
+        .child(rows)
+        .into_any_element()
 }
 
 /// The workers `lead` had before the swap.

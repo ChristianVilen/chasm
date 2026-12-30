@@ -110,6 +110,9 @@ pub struct Presentation<'a> {
     /// The worktrees whose lines tell of a setup, merge or removal: never
     /// quiet.
     pub busy: &'a [WorktreeRef],
+    /// Those of `busy` that merged or are being removed: one whose agent was
+    /// a lead's worker is done once that is archived.
+    pub ending: &'a [WorktreeRef],
     /// The removed worktrees such processes still run in, a card each.
     pub removed: &'a [GoneWorktree],
     /// The projects kept listed without live work, in the user's order.
@@ -200,8 +203,6 @@ pub struct Creating {
     /// It waits for the user instead, who may leave it for long: its card
     /// goes by when it began.
     stopped: bool,
-    /// The agent that started the one it is about to make a session for.
-    lead: Option<SessionId>,
 }
 
 impl Creating {
@@ -209,7 +210,6 @@ impl Creating {
         (op.kind == WorktreeOpKind::Create).then(|| Self {
             since_ms: op.started_ms,
             stopped: op.stopped(),
-            lead: op.lead.filter(|_| !op.stopped()),
         })
     }
 }
@@ -522,6 +522,9 @@ pub struct Card<'a> {
     /// Its line tells of a setup, merge or removal.
     pub busy: bool,
     pub creating: Option<Creating>,
+    /// The agent that started the one it is about to have, or had until its
+    /// removal archived it.
+    starter: Option<SessionId>,
     /// The activity it has had, where [`Places`] has it.
     place_ms: Option<i64>,
     /// When the sessions snoozed or archived in it last changed state.
@@ -1148,7 +1151,17 @@ impl<'a> FocusModel<'a> {
                         if let Some(activity) = by_activity {
                             sort_lines(&mut lines, activity);
                         }
+                        let starter = match shown.ending.contains(&worktree) {
+                            true => (model.archived.iter())
+                                .filter(|a| a.worktree.as_ref() == Some(&worktree))
+                                .max_by_key(|a| a.created_ms)
+                                .and_then(|a| a.parent),
+                            false => (model.setup_in(&worktree))
+                                .filter(|op| !op.stopped())
+                                .and_then(|op| op.lead),
+                        };
                         Card {
+                            starter: starter.filter(|_| Some(&worktree) != shown.selected),
                             open: layout.is_some_and(|l| l.windows.iter().any(|w| join.open(w))),
                             strays: shown.strays.contains(&worktree),
                             busy: shown.busy.contains(&worktree),
@@ -1423,7 +1436,8 @@ impl<'a> FocusModel<'a> {
 /// parent cycles.
 ///
 /// The card of a worktree whose session is about to come and go under a lead
-/// is left out until then: it would show by itself for a moment only.
+/// is left out until then, as is that of a worker that is archived while its
+/// worktree is removed: it would show by itself for a moment only.
 fn group_workers<'a>(cards: Vec<Card<'a>>, folds: Option<&Folds>) -> Vec<Card<'a>> {
     let linked = |c: &Card| !c.group.main && !c.group.folder;
     // The card of each potential lead on a linked worktree, by its session.
@@ -1471,8 +1485,8 @@ fn group_workers<'a>(cards: Vec<Card<'a>>, folds: Option<&Folds>) -> Vec<Card<'a
         let &(lead, own_worktree) = candidates.get(&id)?;
         (!candidates.contains_key(&lead)).then_some((lead, own_worktree))
     };
-    let comes_under_lead = |c: &Card| {
-        let lead = c.creating.and_then(|c| c.lead).filter(|_| linked(c));
+    let is_of_lead = |c: &Card| {
+        let lead = c.starter.filter(|_| linked(c));
         c.lines.is_empty()
             && !c.strays
             && lead.is_some_and(|l| lead_card.contains_key(&l) && !candidates.contains_key(&l))
@@ -1480,7 +1494,7 @@ fn group_workers<'a>(cards: Vec<Card<'a>>, folds: Option<&Folds>) -> Vec<Card<'a
     let mut taken_cards: HashMap<SessionId, Vec<Card<'a>>> = HashMap::new();
     let mut kept = Vec::new();
     for card in cards {
-        if comes_under_lead(&card) {
+        if is_of_lead(&card) {
             continue;
         }
         let take = (card.lines.len() == 1)
@@ -2840,6 +2854,39 @@ mod tests {
         assert_eq!(shows(&made(2, stopped)), (true, false));
         assert_eq!(shows(&made(1, running())), (true, false));
         assert_eq!(shows(&made(3, running())), (true, false));
+    }
+
+    #[test]
+    fn a_worker_archived_as_its_worktree_goes_leaves_no_card_of_its_own() {
+        let ended = |parent| {
+            let mut rows = audit();
+            rows.push(worktree("/w4", Some("cleanup-audit-docs"), false));
+            rows.push(Row::Session(SessionSummary {
+                parent: Some(sid(parent)),
+                disposition: Some(Disposition::Archived { since_ms: 9_000 }),
+                ..summary(7, "/w4", SessionStatus::Idle {})
+            }));
+            rows
+        };
+        let shows = |rows: &[Row], ending: bool| {
+            let m = model(rows);
+            let busy = [WorktreeRef {
+                project: m.projects[0].id.clone(),
+                path: "/w4".into(),
+            }];
+            let shown = Presentation {
+                busy: &busy,
+                ending: if ending { &busy } else { &[] },
+                ..Presentation::default()
+            };
+            let f = FocusModel::build(&m, None, shown);
+            paths(&f.projects[0]).iter().any(|p| p == "/w4")
+        };
+        assert!(!shows(&ended(2), true));
+        // A merge or removal that failed has something to tell, and one that
+        // was no worker has its card until it is gone.
+        assert!(shows(&ended(2), false));
+        assert!(shows(&ended(1), true));
     }
 
     #[test]

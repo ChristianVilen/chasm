@@ -353,6 +353,17 @@ pub enum WorktreeOpState {
     Setup(Setup),
 }
 
+impl WorktreeOp {
+    /// Its merge landed or its removal runs: unless that fails, the worktree
+    /// has nothing more to tell.
+    pub(crate) fn ends(&self) -> bool {
+        match &self.merge {
+            Some(m) => matches!(m.row.state, chasm_protocol::MergeState::Landed { .. }),
+            None => self.state == WorktreeOpState::Removing,
+        }
+    }
+}
+
 impl WorktreeOpState {
     pub(crate) fn running(self) -> bool {
         matches!(
@@ -2088,9 +2099,15 @@ fn card(card: &Card, cx: &Ctx) -> Div {
             .map(|((k, l), ends)| {
                 let element = match card.workers_at(k) {
                     Some(w) => lead_group(l, w, worktree, lead_badges, cx).into_any_element(),
-                    None => line_styled(l, cx, |f| {
-                        tab_drag_source(compact::indented(f, indent, cx), l, worktree, cx)
-                    }),
+                    None => {
+                        let line = line_styled(l, cx, |f| {
+                            tab_drag_source(compact::indented(f, indent, cx), l, worktree, cx)
+                        });
+                        match l.agent().and_then(|a| workers::gone(a.id, 10., false, cx)) {
+                            Some(gone) => line_stack().child(line).child(gone).into_any_element(),
+                            None => line,
+                        }
+                    }
                 };
                 let row = tab_target(element, l, ends, worktree, windows.clone(), cx);
                 match cx.props.motion {

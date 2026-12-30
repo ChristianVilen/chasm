@@ -306,7 +306,10 @@ pub(super) fn row(card: &Card, l: &Line, a: &AgentLine, cx: &Ctx) -> Div {
     line_stack()
         .debug_selector(move || card_id)
         .child(line_stack().children(first))
-        .children(workers.and_then(|w| workers::body(w, STATUS, true, cx)))
+        .children(match workers {
+            Some(w) => workers::body(w, STATUS, true, cx),
+            None => workers::gone(a.id, STATUS, true, cx),
+        })
 }
 
 /// The chevron after a lead's title that folds its workers.

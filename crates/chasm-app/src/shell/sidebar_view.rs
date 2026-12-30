@@ -231,7 +231,7 @@ pub(super) struct Sources {
     pub strays: crate::resources::StrayShape,
     pub order: SidebarOrder,
     pub snoozed_showing: Option<SessionId>,
-    pub busy: Vec<WorktreeRef>,
+    pub(super) busy: Busy,
     pub places: Rc<Places>,
     pub gone: Gone,
 }
@@ -279,10 +279,18 @@ pub(super) type ListKey = (
     crate::resources::StrayShape,
     SidebarOrder,
     Option<SessionId>,
-    Vec<WorktreeRef>,
+    Busy,
     bool,
     Option<ProjectId>,
 );
+
+/// The worktrees being set up, merged or removed, in order.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub(super) struct Busy {
+    all: Vec<WorktreeRef>,
+    /// Those that merged or are being removed.
+    ending: Vec<WorktreeRef>,
+}
 
 /// What the sidebar lists, and the list's rows for it.
 pub(super) struct Listed {
@@ -408,7 +416,8 @@ pub(super) fn build_listed(key: ListKey, shell: &Shell, cx: &App) -> Listed {
             automation: s.automation.as_ref(),
             showing: s.snoozed_showing.map(Selection::Agent),
             strays: &s.strays.0,
-            busy: &s.busy,
+            busy: &s.busy.all,
+            ending: &s.busy.ending,
             removed: &s.strays.1,
             order: s.view.as_ref().map_or(&[], |v| &v.sidebar_projects),
             worktrees: None,
@@ -1108,7 +1117,8 @@ impl Shell {
             automation: self.automation_project(),
             showing: self.selected(),
             strays: &self.stray_shape.0,
-            busy: &busy,
+            busy: &busy.all,
+            ending: &busy.ending,
             removed: &self.stray_shape.1,
             order: view.map_or(&[], |v| &v.sidebar_projects),
             worktrees: None,
@@ -1147,7 +1157,8 @@ impl Shell {
             view,
             Presentation {
                 strays: &self.stray_shape.0,
-                busy: &busy,
+                busy: &busy.all,
+                ending: &busy.ending,
                 order: view.map_or(&[], |v| &v.sidebar_projects),
                 places: Some(&before),
                 gone: Some(&self.gone),
@@ -1284,10 +1295,17 @@ impl Shell {
 
     /// The worktrees whose lines tell of a setup, merge or removal, in
     /// order.
-    fn busy_worktrees(&self, cx: &App) -> Vec<WorktreeRef> {
-        let mut busy: Vec<_> = self.worktree_ops(cx).into_keys().collect();
-        busy.sort_unstable_by(|a, b| (&a.project, &a.path).cmp(&(&b.project, &b.path)));
-        busy
+    fn busy_worktrees(&self, cx: &App) -> Busy {
+        let sorted = |mut of: Vec<WorktreeRef>| {
+            of.sort_unstable_by(|a, b| (&a.project, &a.path).cmp(&(&b.project, &b.path)));
+            of
+        };
+        let ops = self.worktree_ops(cx);
+        let ending = ops.iter().filter(|(_, op)| op.ends());
+        Busy {
+            ending: sorted(ending.map(|(w, _)| w.clone()).collect()),
+            all: sorted(ops.into_keys().collect()),
+        }
     }
 
     /// What the sidebar's listing is found from, as it is now.
