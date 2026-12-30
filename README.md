@@ -73,14 +73,14 @@ Read the full documentation at **[chasm.build](https://chasm.build)**, or point 
 
 Against official Linux x86-64 releases of Orca and T3 Code on the same machine (Ryzen 9 9950X3D, CachyOS):
 
-| | Chasm `0.1.2` | Orca `1.4.311` | T3 Code `0.1.16` |
+| | Chasm `0.1.14` | Orca `1.4.311` | T3 Code `0.1.16` |
 | --- | ---: | ---: | ---: |
-| **Installed size (extracted)** | 135 MiB | 771 MiB | 689 MiB |
-| **Cold startup (1 repo, median of 5)** | 601 ms | 1,249 ms | 1,275 ms |
-| **Idle RAM (40 worktrees, PSS / anon)** | 189 / 64 MiB | 391 / 318 MiB | 722 / 469 MiB |
-| **Idle CPU (40 worktrees, 20s avg)** | 0.29% | 0.97% | 2.89% |
-| **4× terminal flood (10k lines/s, CPU)** | 15.6% | 49.2% | 34.2% |
-| **Terminal throughput (`cat` / `colour`)** | 137 / 212 MB/s | 11.1 / 2.7 MB/s | 70.1 / 26.7 MB/s |
+| **Installed size (extracted)** | 248 MiB | 771 MiB | 689 MiB |
+| **Cold startup (1 repo, median of 5)** | 188 ms | 1,249 ms | 1,275 ms |
+| **Idle RAM (40 worktrees, PSS / anon)** | 188 / 52 MiB | 391 / 318 MiB | 722 / 469 MiB |
+| **Idle CPU (40 worktrees, 20s avg)** | 0.25% | 0.97% | 2.89% |
+| **4× terminal flood (10k lines/s, CPU)** | 19.4% | 49.2% | 34.2% |
+| **Terminal throughput (`cat` / `colour`)** | 138 / 256 MB/s | 11.1 / 2.7 MB/s | 70.1 / 26.7 MB/s |
 
 <details>
 <summary>Full benchmarks, macOS numbers and methodology</summary>
@@ -95,34 +95,34 @@ Against official Linux x86-64 releases of Orca and T3 Code on the same machine (
 
 **Workspace baseline & scaling** (1 repo vs. 8 repos / 40 worktrees / 16 dirty):
 
-| Metric | Chasm `0.1.2` | Orca `1.4.311` | T3 Code `0.1.16` |
+| Metric | Chasm `0.1.14` | Orca `1.4.311` | T3 Code `0.1.16` |
 | --- | ---: | ---: | ---: |
-| Startup CPU (first 8s, 1 repo) | 0.36 s | 1.95 s | 3.48 s |
-| Idle RAM (1 repo @ 15s, PSS / anon) | 182 / 59 MiB | 428 / 365 MiB | 886 / 628 MiB |
-| Idle RAM (1 repo @ 35s, PSS / anon) | 187 / 64 MiB | 375 / 307 MiB | 723 / 470 MiB |
-| Idle CPU (1 repo, 20s avg) | 0.20% | 1.31% | 3.22% |
-| Startup (8 repos / 40 worktrees, median of 3) | 601 ms | 1,264 ms | 1,359 ms |
-| Idle RAM (40 worktrees @ 15s, PSS / anon) | 186 / 61 MiB | 453 / 383 MiB | 880 / 622 MiB |
-| Idle RAM (40 worktrees @ 35s, PSS / anon) | 189 / 64 MiB | 391 / 318 MiB | 722 / 469 MiB |
+| Startup CPU (first 8s, 1 repo) | 0.26 s | 1.95 s | 3.48 s |
+| Idle RAM (1 repo @ 15s, PSS / anon) | 184 / 46 MiB | 428 / 365 MiB | 886 / 628 MiB |
+| Idle RAM (1 repo @ 35s, PSS / anon) | 184 / 47 MiB | 375 / 307 MiB | 723 / 470 MiB |
+| Idle CPU (1 repo, 20s avg) | 0.22% | 1.31% | 3.22% |
+| Startup (8 repos / 40 worktrees, median of 3) | 196 ms | 1,264 ms | 1,359 ms |
+| Idle RAM (40 worktrees @ 15s, PSS / anon) | 184 / 48 MiB | 453 / 383 MiB | 880 / 622 MiB |
+| Idle RAM (40 worktrees @ 35s, PSS / anon) | 188 / 52 MiB | 391 / 318 MiB | 722 / 469 MiB |
 
 **Terminal stress & throughput** (`scripts/term_driver.py`, 10 MB per workload):
 
-| Metric | Chasm `0.1.2` | Orca `1.4.311` | T3 Code `0.1.16` |
+| Metric | Chasm `0.1.14` | Orca `1.4.311` | T3 Code `0.1.16` |
 | --- | ---: | ---: | ---: |
-| 12 idle terminals, RAM (PSS / anon) | 217 / 86 MiB | 546 / 473 MiB | 577 / 406 MiB |
-| 12 idle terminals, idle CPU (15s avg) | 0.35% | 1.20% | 8.06% |
-| 4× flood (10k lines/s, 15s), peak RAM (PSS / anon) | 332 / 195 MiB | 813 / 730 MiB | 423 / 353 MiB |
-| Hidden-tab flood (10k lines/s, 15s), CPU | 3.70% | 8.53% | 9.87% |
-| `cat` (10 MB plain ASCII) | 137.4 MB/s | 11.1 MB/s | 70.1 MB/s |
-| `colour` (10 MB truecolor per cell) | 212.4 MB/s | 2.7 MB/s | 26.7 MB/s |
-| `unicode` (10 MB CJK/emoji/combining) | 90.8 MB/s | 9.1 MB/s | 61.1 MB/s |
-| `lines` (100,000 lines / 10.1 MB) | 145.3 MB/s | 11.4 MB/s | 113.6 MB/s |
-| Total CPU across all 40 MB | 0.54 s | 12.73 s | 2.83 s |
-| Memory growth after 100k lines (Δ PSS / Δ anon) | +50.2 / +40.6 MiB | +1,372 / +1,352 MiB | +120.4 / +183.1 MiB |
+| 12 idle terminals, RAM (PSS / anon) | 240 / 88 MiB | 546 / 473 MiB | 577 / 406 MiB |
+| 12 idle terminals, idle CPU (15s avg) | 0.28% | 1.20% | 8.06% |
+| 4× flood (10k lines/s, 15s), peak RAM (PSS / anon) | 248 / 120 MiB | 813 / 730 MiB | 423 / 353 MiB |
+| Hidden-tab flood (10k lines/s, 15s), CPU | 2.07% | 8.53% | 9.87% |
+| `cat` (10 MB plain ASCII) | 137.7 MB/s | 11.1 MB/s | 70.1 MB/s |
+| `colour` (10 MB truecolor per cell) | 255.8 MB/s | 2.7 MB/s | 26.7 MB/s |
+| `unicode` (10 MB CJK/emoji/combining) | 89.0 MB/s | 9.1 MB/s | 61.1 MB/s |
+| `lines` (100,000 lines / 10.1 MB) | 142.9 MB/s | 11.4 MB/s | 113.6 MB/s |
+| Total CPU across all 40 MB | 0.56 s | 12.73 s | 2.83 s |
+| Memory growth after 100k lines (Δ PSS / Δ anon) | +23.9 / +25.0 MiB | +1,372 / +1,352 MiB | +120.4 / +183.1 MiB |
 
 **Methodology & notes:**
 
-- **Builds**: Chasm `0.1.2` (`--release` on Linux x86-64; installed size from the stripped `0.1.1` release tarball) compared against official Linux x86-64 releases of Orca (`orca-linux.AppImage`) and T3 Code (`T3-Code-x86_64.AppImage`). Both AppImages were extracted to disk beforehand so cold startup pays no squashfs/FUSE overhead.
+- **Builds**: Official Linux x86-64 releases (`chasm-0.1.14-linux-x86_64.tar.gz`, `orca-linux.AppImage`, `T3-Code-x86_64.AppImage`). Both AppImages were extracted to disk beforehand so cold startup pays no squashfs/FUSE overhead.
 - **Environment**: Isolated GPU-accelerated virtual `kwin_wayland` (`1440×900`, NVIDIA RTX 4090, driver `620.70.06`) running outside each app's cgroup, with fresh isolated `HOME`/`XDG_*` profiles (onboarding dismissed prior to timing).
 - **Accounting**: Linux cgroup v2 (`systemd-run --user --scope` + `/proc/<pid>/smaps_rollup`), summing every systemd scope spawned by each app (including Orca's `orca-daemon-*` / `orca-terminal-host-*` scopes and T3 Code's `app-com.t3tools.T3Code-*` scope).
 - **PSS vs. anon**: On Linux with NVIDIA Vulkan, ~140 MiB of Chasm's PSS is shared read-only NVIDIA Vulkan driver libraries; `anon` (`memory.stat` `anon`) reflects true private heap/stack.
