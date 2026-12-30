@@ -414,10 +414,16 @@ impl State {
         let pending = &mut self.live.pending_questions;
         match &item.body {
             ItemBody::AsyncQuestions { questions, .. } => {
-                pending.extend(questions.iter().map(|q| crate::PendingQuestion {
-                    id: q.id.clone(),
-                    asked_ms: item.at_ms,
-                }));
+                for q in questions {
+                    if !pending.iter().any(|p| p.id == q.id) {
+                        pending.push(crate::PendingQuestion {
+                            id: q.id.clone(),
+                            asked_ms: item.at_ms,
+                            title: q.title.clone(),
+                            options: q.options.clone(),
+                        });
+                    }
+                }
             }
             ItemBody::UserMessage { text, .. } => crate::async_questions::settle(pending, text),
             _ => {}

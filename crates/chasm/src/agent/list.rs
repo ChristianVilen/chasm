@@ -56,6 +56,7 @@ pub(super) fn run(ctx: &mut Ctx<'_>, filter: Filter, json: bool) -> Result<()> {
         .collect();
     let rank = |a: &Agent| match digest::State::of(a) {
         digest::State::NeedsYou => 0,
+        digest::State::Working if digest::has_question(a) => 0,
         digest::State::Failed => 1,
         digest::State::Working => 2,
         digest::State::Idle => 3,

@@ -43,6 +43,20 @@ pub struct PendingSteer {
 pub struct PendingQuestion {
     pub id: String,
     pub asked_ms: i64,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub title: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub options: Vec<String>,
+}
+
+impl PendingQuestion {
+    pub fn as_question(&self) -> crate::AsyncQuestion {
+        crate::AsyncQuestion {
+            id: self.id.clone(),
+            title: self.title.clone(),
+            options: self.options.clone(),
+        }
+    }
 }
 
 /// What the reducer knows about a session apart from its items: what gates

@@ -83,7 +83,10 @@ pub use remove::RemoveOpts;
 use crate::chasmd::Chasmd;
 use address::{Agent, Agents};
 use create::{Start, archive, handoff, new, restore, resume};
-use send::{answers, closed, interrupt_and_settle, interrupt_turn, open_request, prompt, send};
+use send::{
+    AnswerTarget, answer_target, answers, closed, inline_answer, interrupt_and_settle,
+    interrupt_turn, open_request, prompt, send,
+};
 
 /// Names, in an agent run's environment, the session it belongs to.
 pub const SESSION_ENV: &str = chasm_core::SESSION_ENV;
@@ -131,8 +134,8 @@ enum Command {
         #[arg(long)]
         json: bool,
     },
-    /// Print an agent's status, open requests, latest prompt and reply,
-    /// without tool calls unless --tools. Runs of a repeating wake-up
+    /// Print an agent's status, open requests and questions, latest prompt and
+    /// reply, without tool calls unless --tools. Runs of a repeating wake-up
     /// before the latest turn fold into one entry. `<agent>#<n>`, as a prompt's
     /// `@session:<id>#<n>` names it, prints turn n alone: its prompt and
     /// reply, counting turns from 1 as the app's chat does. Marks nothing
@@ -771,7 +774,12 @@ pub fn run(paths: &ChannelPaths, cmd: AgentCmd) -> Result<ExitCode> {
             request,
         } => {
             let agent = ctx.resolve(&agent)?;
-            let (id, req) = open_request(&mut ctx, &agent, request)?;
+            let (id, req) = match answer_target(&mut ctx, &agent, request)? {
+                AnswerTarget::Request(id, req) => (id, req),
+                AnswerTarget::Inline(_) => {
+                    bail!("{} asks a question: `chasm agent answer` it", agent.address);
+                }
+            };
             if matches!(req, chasm_model::Request::Question { .. }) {
                 bail!("{} asks a question: `chasm agent answer` it", agent.address);
             }
@@ -816,22 +824,40 @@ pub fn run(paths: &ChannelPaths, cmd: AgentCmd) -> Result<ExitCode> {
             request,
         } => {
             let agent = ctx.resolve(&agent)?;
-            let (id, req) = open_request(&mut ctx, &agent, request)?;
-            let chasm_model::Request::Question { questions } = req else {
-                bail!(
-                    "{} isn't asking a question: approve or deny it",
-                    agent.address
-                );
-            };
-            let answers = answers(&questions, &choices)?;
-            ctx.act(Action::Answer {
-                session: agent.id(),
-                request: id.clone(),
-                answers,
-                from: me(),
-            })?;
-            closed(&mut ctx, &agent, &id)?;
-            println!("answered");
+            match answer_target(&mut ctx, &agent, request)? {
+                AnswerTarget::Request(id, req) => {
+                    let chasm_model::Request::Question { questions } = req else {
+                        bail!(
+                            "{} isn't asking a question: approve or deny it",
+                            agent.address
+                        );
+                    };
+                    let answers = answers(&questions, &choices)?;
+                    ctx.act(Action::Answer {
+                        session: agent.id(),
+                        request: id.clone(),
+                        answers,
+                        from: me(),
+                    })?;
+                    closed(&mut ctx, &agent, &id)?;
+                    println!("answered");
+                }
+                AnswerTarget::Inline(question) => {
+                    let answer = inline_answer(&question, &choices)?;
+                    let text =
+                        chasm_model::async_questions::reply(&question.as_question(), &answer);
+                    ctx.act(Action::Send {
+                        session: agent.id(),
+                        text,
+                        attachments: Vec::new(),
+                        mode: SendMode::Steer,
+                        consumes_draft_rev: None,
+                        from: me(),
+                        no_report: false,
+                    })?;
+                    println!("answered");
+                }
+            }
         }
         Command::Interrupt { agent } => {
             let agent = ctx.resolve(&agent)?;

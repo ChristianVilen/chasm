@@ -1180,14 +1180,14 @@ struct Actor {
 }
 
 /// What a session's reports are worked out by: whether a turn runs, its
-/// latest ended turn, open
-/// requests, number of agent prompts and number of background tasks that
-/// wake the agent, and whether it goes on in another worktree
-/// ([`crate::worktree::going_on`]).
+/// latest ended turn, open requests, unanswered inline questions, number
+/// of agent prompts and number of background tasks that wake the agent,
+/// and whether it goes on in another worktree ([`crate::worktree::going_on`]).
 type ReportedBy = (
     bool,
     Option<chasm_model::TurnId>,
     Vec<chasm_model::RequestId>,
+    Vec<String>,
     usize,
     usize,
     bool,
@@ -1613,11 +1613,14 @@ impl Actor {
             }
             _ => false,
         };
+        let open_questions = crate::command::open_pending_questions(db, &self.session, live)
+            .unwrap_or_else(|_| live.pending_questions.clone());
         let reported = (
             // A turn its run's end cut off has no end of its own.
             matches!(&live.turn, TurnState::Running { cause, .. } if !cause.is_idle_compact()),
             live.last_turn_end.as_ref().map(|e| e.turn),
             live.open_requests.iter().map(|r| r.id.clone()).collect(),
+            open_questions.iter().map(|q| q.id.clone()).collect(),
             turn.prompt_count(),
             crate::report::wakers(live).count(),
             going_on,
@@ -1628,6 +1631,7 @@ impl Actor {
                 let mut owed = crate::report::owed_with_obligations(
                     session,
                     live,
+                    &open_questions,
                     turn,
                     turn.recorded(session, db),
                     crate::now_ms(),

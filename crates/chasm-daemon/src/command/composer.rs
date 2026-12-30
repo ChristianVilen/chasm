@@ -490,6 +490,12 @@ fn send(
         return Ok(rejected(Rejection::UnsupportedRequest {}));
     }
     let session = session.to_string();
+    if let Some(batch) = chasm_model::async_questions::replies(text) {
+        let open = open_pending_questions(tx, &session, live)?;
+        if !batch.iter().all(|r| open.iter().any(|q| q.id == r.id)) {
+            return Ok(rejected(Rejection::AlreadyResolved {}));
+        }
+    }
     // The user's own prompt ends a snooze, except one until woken;
     // an agent's leaves it, so a coordinator doesn't undo the
     // snooze of a worker it prompts. Ended only if the prompt is

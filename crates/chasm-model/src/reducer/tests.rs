@@ -1782,7 +1782,9 @@ fn inline_questions_survive_replay_until_answered_or_skipped() {
         f.live().pending_questions,
         [crate::PendingQuestion {
             id: "b".into(),
-            asked_ms: 7
+            asked_ms: 7,
+            title: "Which colour?".into(),
+            options: vec![],
         }]
     );
     let mut fork = State::default();

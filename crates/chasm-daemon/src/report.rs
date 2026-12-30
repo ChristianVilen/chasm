@@ -93,9 +93,9 @@ use std::time::Duration;
 
 use chasm_model::reducer::{ItemChange, ItemSeq};
 use chasm_model::{
-    ActionId, ChasmSource, ItemBody, LiveState, PromptSource, Request, RequestId, Resolution,
-    RunState, ScopeId, SessionId, TaskKind, TaskState, TaskStatus, TurnEnd, TurnId, TurnOutcome,
-    TurnState,
+    ActionId, ChasmSource, ItemBody, LiveState, PendingQuestion, PromptSource, Request, RequestId,
+    Resolution, RunState, ScopeId, SessionId, TaskKind, TaskState, TaskStatus, TurnEnd, TurnId,
+    TurnOutcome, TurnState,
 };
 use chasm_protocol::{ActResult, Created, Rejection, SendMode};
 use rusqlite::{OptionalExtension, TransactionBehavior, params};
@@ -304,9 +304,19 @@ impl Turn {
                 self.prompts.push((*action, *session));
                 self.share();
             }
-            ItemBody::UserMessage { source: None, .. } => {
+            ItemBody::UserMessage {
+                text,
+                action,
+                source: None,
+                ..
+            } => {
                 self.user = Some(true);
                 self.share();
+                if chasm_model::async_questions::replies(text).is_some()
+                    && !self.answers.contains(action)
+                {
+                    self.answers.push(*action);
+                }
             }
             ItemBody::UserMessage {
                 source:
@@ -399,15 +409,18 @@ pub enum Wake {
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum What {
-    /// Turn `turn` ended: its outcome and the agent's last words in the
-    /// turns it reports on.
+    /// Turn `turn` ended: its outcome, the agent's last words in the
+    /// turns it reports on, and any inline questions still unanswered.
     Ended {
         turn: TurnId,
         outcome: TurnOutcome,
         reply: Option<String>,
+        unanswered: Vec<PendingQuestion>,
     },
     /// The turn waits on the user for a request: which, and what it asks.
     Waits { request: RequestId, asks: String },
+    /// The agent asked a non-blocking inline question and keeps working.
+    Asks { question: PendingQuestion },
 }
 
 /// The tasks the agent left running whose end wakes it, for a harness
@@ -504,17 +517,29 @@ pub(crate) fn owed(
     active_ms: i64,
     wakes: bool,
 ) -> Vec<Owed> {
-    owed_with_obligations(session, live, turn, recorded, now_ms, active_ms, wakes, &[])
+    owed_with_obligations(
+        session,
+        live,
+        &live.pending_questions,
+        turn,
+        recorded,
+        now_ms,
+        active_ms,
+        wakes,
+        &[],
+    )
 }
 
-/// Like [`owed`], except prompts listed in `enrolled` (unsettled
-/// `report_obligations` of recorded work) bypass the
-/// [`RECENT`] window so delayed reports survive outages longer than
-/// ten minutes without waking previously completed local sessions.
+/// Like [`owed`], except `open_questions` accounts for in-flight replies and
+/// prompts listed in `enrolled` (unsettled `report_obligations` of recorded
+/// work) bypass the [`RECENT`] window so delayed reports survive outages
+/// longer than ten minutes without waking previously completed local
+/// sessions.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn owed_with_obligations(
     session: SessionId,
     live: &LiveState,
+    open_questions: &[PendingQuestion],
     turn: &Turn,
     recorded: Recorded,
     now_ms: i64,
@@ -522,7 +547,7 @@ pub(crate) fn owed_with_obligations(
     wakes: bool,
     enrolled: &[(ActionId, SessionId)],
 ) -> Vec<Owed> {
-    if live.last_turn_end.is_none() && live.open_requests.is_empty() {
+    if live.last_turn_end.is_none() && live.open_requests.is_empty() && open_questions.is_empty() {
         return Vec::new();
     }
     let prompts = turn.owes(session);
@@ -547,6 +572,7 @@ pub(crate) fn owed_with_obligations(
                     turn: end.turn,
                     outcome: with_reset(live, &end.outcome, now_ms),
                     reply: turn.reply.as_ref().map(|(_, text)| text.clone()),
+                    unanswered: open_questions.to_vec(),
                 },
                 agents_only: end.outcome == (TurnOutcome::Completed {})
                     && turn.agents_only(session),
@@ -563,6 +589,17 @@ pub(crate) fn owed_with_obligations(
                 what: What::Waits {
                     request: open.id.clone(),
                     asks: asks(&open.req),
+                },
+                prompts: prompts.clone(),
+                wake: Wake::No,
+                agents_only: false,
+            });
+        }
+        for question in open_questions {
+            owed.push(Owed {
+                session,
+                what: What::Asks {
+                    question: question.clone(),
                 },
                 prompts: prompts.clone(),
                 wake: Wake::No,
@@ -668,13 +705,19 @@ fn asks(req: &Request) -> String {
 }
 
 /// The key `reports` records a prompt reported on under.
-fn key(what: &What, action: ActionId) -> String {
+fn key(session: SessionId, what: &What, action: ActionId, to: SessionId) -> String {
     match what {
         What::Ended { turn, .. } => end_key(*turn, action),
         What::Waits { request, .. } => {
             format!("request:{}:{}:{action}", request.run.0, request.provider)
         }
+        What::Asks { question } => async_question_key(session, &question.id, to),
     }
+}
+
+/// The key of the report of inline question `question_id` of `session` to `to`.
+fn async_question_key(session: SessionId, question_id: &str, to: SessionId) -> String {
+    format!("async_question:{session}:{question_id}:{to}")
 }
 
 /// The key of the report of the end of `turn` on the prompt `action`.
@@ -711,20 +754,34 @@ pub fn text(what: &What, name: &str, id: &str) -> Option<String> {
         What::Ended {
             outcome: TurnOutcome::Completed {},
             reply,
+            unanswered,
             ..
         } => {
-            let reply = match reply {
+            let mut body = match reply {
                 Some(reply) => cut(reply, &read),
+                None if !unanswered.is_empty() => String::new(),
                 None => format!("It said nothing. Look with: {read}"),
             };
-            format!("[Agent {name} finished its turn, sent through chasm.]\n\n{reply}")
+            if !unanswered.is_empty() {
+                if !body.is_empty() {
+                    body.push_str("\n\n");
+                }
+                append_unanswered(&mut body, unanswered, id, &read);
+            }
+            format!("[Agent {name} finished its turn, sent through chasm.]\n\n{body}")
         }
         What::Ended {
             outcome: TurnOutcome::Error { message },
+            unanswered,
             ..
-        } => format!(
-            "[Agent {name}'s turn failed, sent through chasm.]\n\n{message}\n\nLook with: {read}"
-        ),
+        } => {
+            let mut body = format!("{message}\n\nLook with: {read}");
+            if !unanswered.is_empty() {
+                body.push_str("\n\n");
+                append_unanswered(&mut body, unanswered, id, &read);
+            }
+            format!("[Agent {name}'s turn failed, sent through chasm.]\n\n{body}")
+        }
         What::Ended {
             outcome: TurnOutcome::SignedOut {},
             ..
@@ -745,7 +802,78 @@ pub fn text(what: &What, name: &str, id: &str) -> Option<String> {
                  told you to. Look with: {read}"
             )
         }
+        What::Asks { question } => {
+            let mut body = String::new();
+            format_question_block(&mut body, "  ", question);
+            let hint = match question.options.is_empty() {
+                true => format!("chasm agent answer {id} \"<answer>\""),
+                false => format!("chasm agent answer {id} <choice>"),
+            };
+            format!(
+                "[Agent {name} asked a question, sent through chasm.]\n\n\
+                 It keeps working meanwhile:\n\n\
+                 {body}\n\n\
+                 Answer with: {hint} (add --request N if several are open). \
+                 The user also sees this in that agent's chat and can answer there. \
+                 Don't ask them again, or answer for them unless they told you to. \
+                 Look with: {read}"
+            )
+        }
     })
+}
+
+fn format_question_block(out: &mut String, indent: &str, question: &PendingQuestion) {
+    use std::fmt::Write as _;
+    let title = if question.title.trim().is_empty() {
+        "A question (no title)"
+    } else {
+        question.title.trim()
+    };
+    out.push_str(indent);
+    out.push_str(title);
+    for (i, option) in question.options.iter().enumerate() {
+        let _ = write!(out, "\n{indent}{}) {option}", i + 1);
+    }
+}
+
+fn append_unanswered(out: &mut String, unanswered: &[PendingQuestion], id: &str, read: &str) {
+    use std::fmt::Write as _;
+    match unanswered {
+        [one] => {
+            out.push_str("It still has an unanswered question (it will resume once answered):\n");
+            format_question_block(out, "  ", one);
+            let hint = match one.options.is_empty() {
+                true => format!("chasm agent answer {id} \"<answer>\""),
+                false => format!("chasm agent answer {id} <choice>"),
+            };
+            let _ = write!(out, "\n\nAnswer with: {hint}. Look with: {read}");
+        }
+        many => {
+            let _ = writeln!(
+                out,
+                "It still has {} unanswered questions (it will resume once answered):",
+                many.len()
+            );
+            for (i, q) in many.iter().enumerate() {
+                if i > 0 {
+                    out.push('\n');
+                }
+                let title = if q.title.trim().is_empty() {
+                    "A question (no title)"
+                } else {
+                    q.title.trim()
+                };
+                let _ = write!(out, "  {}. {title}", i + 1);
+                for (o, option) in q.options.iter().enumerate() {
+                    let _ = write!(out, "\n     {}) {option}", o + 1);
+                }
+            }
+            let _ = write!(
+                out,
+                "\n\nAnswer with: chasm agent answer {id} <choice> --request N. Look with: {read}"
+            );
+        }
+    }
 }
 
 /// `reply`, cut to [`MAX_REPLY`] bytes at a character boundary with a
@@ -922,7 +1050,16 @@ pub(crate) fn merged(shared: &Arc<Shared>, merge: Merge<'_>, result: &ActResult)
                 request: None,
             };
             if let Err(e) = send_one(
-                &shared, worker, parent, &keys, &keys, &text, None, source, None,
+                &shared,
+                worker,
+                parent,
+                &keys,
+                &keys,
+                &[],
+                &text,
+                None,
+                source,
+                None,
             ) {
                 eprintln!("chasmd: session {worker}: cannot report its merge: {e}");
             }
@@ -1273,7 +1410,10 @@ fn send(shared: &Arc<Shared>, owed: &Owed) -> Result<(), String> {
     let settles_turn = matches!(owed.what, What::Ended { .. });
     for (action, from) in &owed.prompts {
         let entry = senders.entry(*from).or_default();
-        entry.0.push(key(&owed.what, *action));
+        let k = key(owed.session, &owed.what, *action, *from);
+        if !entry.0.contains(&k) {
+            entry.0.push(k);
+        }
         if settles_turn {
             entry.1.push(turn_obligation(owed.session, *action));
         }
@@ -1313,8 +1453,15 @@ fn send(shared: &Arc<Shared>, owed: &Owed) -> Result<(), String> {
             session: owed.session,
             request: match &owed.what {
                 What::Waits { request, .. } => Some(request.clone()),
-                What::Ended { .. } => None,
+                What::Ended { .. } | What::Asks { .. } => None,
             },
+        };
+        let also_record: Vec<String> = match &owed.what {
+            What::Ended { unanswered, .. } => unanswered
+                .iter()
+                .map(|q| async_question_key(owed.session, &q.id, to))
+                .collect(),
+            _ => Vec::new(),
         };
         if let Err(e) = send_one(
             shared,
@@ -1322,6 +1469,7 @@ fn send(shared: &Arc<Shared>, owed: &Owed) -> Result<(), String> {
             to,
             &keys,
             &obligations,
+            &also_record,
             &text,
             completed.as_ref().map(|(c, w)| (c.as_str(), w.as_str())),
             source,
@@ -1408,7 +1556,16 @@ pub(crate) fn reconcile_obligations(shared: &Arc<Shared>) {
                 };
                 let (keys, open) = ([key], [row.id]);
                 if let Err(e) = send_one(
-                    shared, worker, parent, &keys, &open, &text, None, source, None,
+                    shared,
+                    worker,
+                    parent,
+                    &keys,
+                    &open,
+                    &[],
+                    &text,
+                    None,
+                    source,
+                    None,
                 ) {
                     eprintln!("chasmd: cannot reconcile merge obligation: {e}");
                 }
@@ -1464,6 +1621,7 @@ fn send_one(
     to: SessionId,
     keys: &[String],
     obligations: &[String],
+    also_record: &[String],
     text: &str,
     completed: Option<(&str, &str)>,
     source: ChasmSource,
@@ -1511,6 +1669,14 @@ fn send_one(
             .map_err(sql)?;
             match &queued {
                 Ok(()) => {
+                    for extra in also_record {
+                        tx.execute(
+                            "INSERT OR IGNORE INTO reports (key, session_id, at_ms) \
+                             VALUES (?1, ?2, ?3)",
+                            params![extra, session.to_string(), now],
+                        )
+                        .map_err(sql)?;
+                    }
                     if let Some(turn) = finish {
                         crate::finish::sent(&tx, session, turn, action, to).map_err(sql)?;
                     }
@@ -1835,6 +2001,7 @@ mod tests {
                 turn: turn(3),
                 outcome: TurnOutcome::Completed {},
                 reply: Some("done".into()),
+                unanswered: Vec::new(),
             }
         );
     }
@@ -2374,6 +2541,7 @@ mod tests {
                     turn: turn(n),
                     outcome: TurnOutcome::Completed {},
                     reply: Some(format!("turn {n}")),
+                    unanswered: Vec::new(),
                 },
                 prompts: vec![(action(1), BOSS.parse().unwrap())],
                 wake,
@@ -2406,12 +2574,17 @@ mod tests {
     /// is reported even if the one before it was.
     #[test]
     fn each_ended_turn_reports_under_a_key_of_its_own() {
+        let boss: SessionId = BOSS.parse().unwrap();
         let end = |n| What::Ended {
             turn: turn(n),
             outcome: TurnOutcome::Completed {},
             reply: None,
+            unanswered: Vec::new(),
         };
-        assert_ne!(key(&end(1), action(1)), key(&end(2), action(1)));
+        assert_ne!(
+            key(me(), &end(1), action(1), boss),
+            key(me(), &end(2), action(1), boss)
+        );
     }
 
     #[test]
@@ -2420,6 +2593,7 @@ mod tests {
             turn: turn(1),
             outcome: TurnOutcome::Completed {},
             reply: Some(reply.into()),
+            unanswered: Vec::new(),
         };
         assert_eq!(
             text(&done("RESULT: success"), "scene", "01M9").unwrap(),
@@ -2432,6 +2606,7 @@ mod tests {
             turn: turn(1),
             outcome: TurnOutcome::Interrupted {},
             reply: None,
+            unanswered: Vec::new(),
         };
         assert_eq!(text(&interrupted, "scene", "01M9"), None);
     }
@@ -2469,6 +2644,7 @@ mod tests {
                 turn: turn(2),
                 outcome: TurnOutcome::Completed {},
                 reply: Some("Screenshot done.".into()),
+                unanswered: Vec::new(),
             }
         );
         let mut group = Turn::default();
@@ -2633,6 +2809,7 @@ mod tests {
             owed_with_obligations(
                 worker,
                 &live,
+                &[],
                 &group,
                 Recorded::default(),
                 NOW,
@@ -2645,6 +2822,7 @@ mod tests {
         let due = owed_with_obligations(
             worker,
             &live,
+            &[],
             &group,
             Recorded::default(),
             NOW,
@@ -2748,6 +2926,132 @@ mod tests {
                 300,
             )
             .is_err()
+        );
+    }
+
+    #[test]
+    fn inline_questions_report_while_working_at_turn_end_and_respect_user_answers() {
+        let boss_id: SessionId = BOSS.parse().unwrap();
+        let q1 = PendingQuestion {
+            id: r#"["request_user_input_async","call_1",0]"#.into(),
+            asked_ms: NOW - 500,
+            title: "Include Cargo.lock?".into(),
+            options: vec!["Yes".into(), "No".into()],
+        };
+        let q2 = PendingQuestion {
+            id: r#"["request_user_input_async","call_2",0]"#.into(),
+            asked_ms: NOW - 100,
+            title: "Any notes?".into(),
+            options: Vec::new(),
+        };
+        let mut live = LiveState {
+            turn: TurnState::Running {
+                turn: turn(1),
+                cause: chasm_model::TurnCause::Prompt {
+                    action: Some(action(1)),
+                    message: None,
+                },
+                since_ms: NOW - 1000,
+                work: chasm_model::WorkClock::start(0),
+            },
+            pending_questions: vec![q1.clone()],
+            ..LiveState::default()
+        };
+        let items = [prompt(1, 1, NOW - 1000, boss())];
+        let mut group = Turn::default();
+        group.start(turn(1));
+        for (n, item) in items.iter().enumerate() {
+            group.record(&ItemChange::Upsert {
+                seq: ItemSeq(n as u64),
+                item: item.clone(),
+            });
+        }
+        let asks = owed(me(), &live, &group, Recorded::default(), NOW, 0, false);
+        assert_eq!(asks.len(), 1);
+        assert_eq!(
+            asks[0].what,
+            What::Asks {
+                question: q1.clone()
+            }
+        );
+        let body = text(&asks[0].what, "worker", "01M9JANFQK").unwrap();
+        assert!(
+            body.contains("[Agent worker asked a question, sent through chasm.]"),
+            "{body}"
+        );
+        assert!(body.contains("It keeps working meanwhile:"), "{body}");
+        assert!(body.contains("Include Cargo.lock?"), "{body}");
+        assert!(body.contains("1) Yes") && body.contains("2) No"), "{body}");
+        assert!(body.contains("chasm agent answer 01M9JANFQK"), "{body}");
+        // Key is independent of the prompt action so a steer doesn't re-report.
+        assert_eq!(
+            key(me(), &asks[0].what, action(1), boss_id),
+            key(me(), &asks[0].what, action(2), boss_id)
+        );
+
+        // An agent answering inline leaves user_answered false; the user
+        // answering inline flips user_answered true and suppresses later ones.
+        let tmp = tempfile::tempdir().unwrap();
+        let db = crate::db::open(&tmp.path().join(crate::db::DB_FILE)).unwrap();
+        let reply_envelope = chasm_model::async_questions::reply(&q1.as_question(), "Yes");
+        let agent_reply = Item {
+            id: ItemId::for_action(action(2)),
+            scope: ScopeId::Main {},
+            parent: None,
+            turn: Some(turn(2)),
+            status: ItemStatus::Complete,
+            at_ms: NOW - 300,
+            body: ItemBody::UserMessage {
+                text: reply_envelope.clone(),
+                action: Some(action(2)),
+                attachments: Vec::new(),
+                source: boss(),
+                steers: None,
+            },
+        };
+        group.record(&ItemChange::Upsert {
+            seq: ItemSeq(1),
+            item: agent_reply,
+        });
+        assert!(!group.user_answered(&db));
+
+        let user_reply = Item {
+            id: ItemId::for_action(action(3)),
+            scope: ScopeId::Main {},
+            parent: None,
+            turn: Some(turn(3)),
+            status: ItemStatus::Complete,
+            at_ms: NOW - 200,
+            body: ItemBody::UserMessage {
+                text: reply_envelope,
+                action: Some(action(3)),
+                attachments: Vec::new(),
+                source: None,
+                steers: None,
+            },
+        };
+        group.record(&ItemChange::Upsert {
+            seq: ItemSeq(2),
+            item: user_reply,
+        });
+        assert!(group.user_answered(&db));
+        live.pending_questions = vec![q2.clone()];
+        let recorded = group.recorded(me(), &db);
+        assert!(owed(me(), &live, &group, recorded, NOW, 0, false).is_empty());
+
+        // Turn end with unanswered questions mentions them and omits "It said nothing."
+        let mut ended_live = ended(1, NOW, TurnOutcome::Completed {});
+        ended_live.pending_questions = vec![q1.clone()];
+        let due = reports(&ended_live, 1, &items);
+        assert_eq!(due.len(), 1);
+        let ended_body = text(&due[0].what, "worker", "01M9JANFQK").unwrap();
+        assert!(!ended_body.contains("It said nothing"), "{ended_body}");
+        assert!(ended_body.contains("unanswered question"), "{ended_body}");
+        assert!(ended_body.contains("Include Cargo.lock?"), "{ended_body}");
+        assert!(ended_body.contains("1) Yes"), "{ended_body}");
+        assert!(
+            ended_body.contains("chasm agent answer 01M9JANFQK"),
+            "{ended_body}"
         );
     }
 }

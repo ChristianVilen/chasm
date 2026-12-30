@@ -374,6 +374,23 @@ impl LiveSnapshot {
     pub fn model_option(&self, id: &str) -> Option<&ModelOption> {
         ModelOption::find(self.models(), id)
     }
+
+    /// The inline questions still open once queued prompts and unwritten
+    /// outbox prompts are accounted for.
+    pub fn open_pending_questions(&self) -> Vec<chasm_model::PendingQuestion> {
+        let mut open = self.state.pending_questions.clone();
+        if open.is_empty() {
+            return open;
+        }
+        let outbox = self.outbox.iter().filter_map(|o| o.text.as_deref());
+        let queued = self.queued.iter().map(|p| p.text.as_str());
+        for text in outbox.chain(queued) {
+            if chasm_model::Harness::Codex.context_command(text).is_none() {
+                chasm_model::async_questions::settle(&mut open, text);
+            }
+        }
+        open
+    }
 }
 
 /// The commands chasmd listed for a session's harness in its directory.

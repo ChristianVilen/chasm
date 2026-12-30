@@ -70,16 +70,30 @@ impl State {
     }
 }
 
+/// Whether the agent has an unanswered question (blocking or inline)
+/// needing attention.
+pub fn has_question(agent: &Agent) -> bool {
+    agent.summary.effective_attention.as_ref().is_some_and(|a| {
+        a.rank == AttentionRank::NeedsYou && matches!(a.reason, AttentionReason::Question {})
+    })
+}
+
 /// The agent's status as `list` shows it: `working 3m`, `idle`,
 /// `needs you: approval`, `failed`. `since_ms` is when its running turn
 /// started, if known.
 pub fn status(agent: &Agent, now_ms: i64, since_ms: Option<i64>) -> String {
     let s = &agent.summary;
     match State::of(agent) {
-        State::Working => match since_ms {
-            Some(since) => format!("working {}", age(now_ms - since)),
-            None => "working".to_owned(),
-        },
+        State::Working => {
+            let base = match since_ms {
+                Some(since) => format!("working {}", age(now_ms - since)),
+                None => "working".to_owned(),
+            };
+            match has_question(agent) {
+                true => format!("{base} · question"),
+                false => base,
+            }
+        }
         State::NeedsYou => match &s.effective_attention {
             Some(cause) if cause.rank == AttentionRank::NeedsYou => {
                 format!("needs you: {}", reason(&cause.reason, now_ms))
@@ -284,6 +298,10 @@ pub fn text(
         for (i, request) in live.state.open_requests.iter().enumerate() {
             out.push_str(&request_text(i + 1, request));
         }
+        let base = live.state.open_requests.len();
+        for (i, question) in live.open_pending_questions().iter().enumerate() {
+            out.push_str(&pending_question_text(base + i + 1, question));
+        }
     }
     turns_text(&mut out, agents, &turns(rows), shown);
     if let Some(live) = live
@@ -350,7 +368,8 @@ fn turn_body(out: &mut String, agents: &Agents, turn: &Turn<'_>, tools: bool) {
                 Some(PromptSource::Chasm { .. }) => out.push_str("prompt (from chasm):\n"),
                 None => out.push_str("prompt:\n"),
             }
-            indent(out, text);
+            let shown = chasm_model::async_questions::display(text);
+            indent(out, shown.as_deref().unwrap_or(text));
         }
         _ => out.push_str("(no prompt)\n"),
     }
@@ -420,6 +439,24 @@ fn turn_items(out: &mut String, items: &[&Item], tools: bool) {
                 }
                 replied = true;
                 indent(out, text);
+            }
+            ItemBody::AsyncQuestions { context, questions } => {
+                if !context.trim().is_empty() {
+                    if !in_reply {
+                        out.push_str("reply:\n");
+                        in_reply = true;
+                    }
+                    replied = true;
+                    indent(out, context);
+                }
+                for q in questions {
+                    replied = true;
+                    in_reply = false;
+                    let _ = writeln!(out, "question: {}", q.title);
+                    for (o, option) in q.options.iter().enumerate() {
+                        let _ = writeln!(out, "  {}) {option}", o + 1);
+                    }
+                }
             }
             ItemBody::SubagentReport {
                 title,
@@ -533,6 +570,23 @@ fn request_text(n: usize, request: &OpenRequest) -> String {
     out
 }
 
+/// An unanswered inline question, numbered `n` as `answer --request` takes it.
+fn pending_question_text(n: usize, question: &chasm_model::PendingQuestion) -> String {
+    let mut out = String::new();
+    match question.title.trim() {
+        "" => {
+            let _ = writeln!(out, "[{n}] question");
+        }
+        title => {
+            let _ = writeln!(out, "[{n}] question: {title}");
+        }
+    }
+    for (o, option) in question.options.iter().enumerate() {
+        let _ = writeln!(out, "  {}) {option}", o + 1);
+    }
+    out
+}
+
 /// A tool call as one line: its name, what it acts on, and how it ended.
 pub fn tool_line(item: &Item) -> String {
     match &item.body {
@@ -596,6 +650,7 @@ pub fn json(
     json!({
         "agent": summary_json(agent, now_ms, live.map(|l| &l.state)),
         "requests": live.map(|l| &l.state.open_requests),
+        "pending_questions": live.map(LiveSnapshot::open_pending_questions),
         "queued": live.map_or(0, |l| l.queued.len()),
         "turns": turns,
     })

@@ -390,6 +390,54 @@ const UNWRITTEN: &str = "SELECT o.session_id, p.text FROM outbox o \
      JOIN prompts p ON p.intent_id = o.intent_id \
      WHERE o.retired_by IS NULL AND o.status <> 'written'";
 
+/// The inline questions of `live` still unanswered once queued prompts and
+/// in-flight prompt writes in `db` are accounted for.
+pub(crate) fn open_pending_questions(
+    db: &Connection,
+    session: &str,
+    live: &LiveState,
+) -> rusqlite::Result<Vec<chasm_model::PendingQuestion>> {
+    let mut open = live.pending_questions.clone();
+    if open.is_empty() {
+        return Ok(open);
+    }
+    let mut stmt = db.prepare_cached(
+        "SELECT text FROM prompts WHERE session_id = ?1 AND status = 'queued' \
+         UNION ALL \
+         SELECT p.text FROM outbox o JOIN prompts p ON p.intent_id = o.intent_id \
+         WHERE o.session_id = ?1 AND o.retired_by IS NULL AND o.status <> 'written'",
+    )?;
+    for text in stmt.query_map([session], |r| r.get::<_, String>(0))? {
+        let text = text?;
+        if chasm_model::Harness::Codex.context_command(&text).is_none() {
+            chasm_model::async_questions::settle(&mut open, &text);
+            if open.is_empty() {
+                return Ok(open);
+            }
+        }
+    }
+    // A structured reply already written to stdin may not yet have been
+    // projected back into `live.pending_questions`. Question IDs are unique
+    // per question, so matching structured replies directly cannot falsely
+    // settle newer questions from older turns.
+    let prefix = format!("{}%", chasm_model::async_questions::START);
+    let mut stmt = db.prepare_cached(
+        "SELECT p.text FROM outbox o JOIN prompts p ON p.intent_id = o.intent_id \
+         WHERE o.session_id = ?1 AND o.retired_by IS NULL AND o.status = 'written' \
+           AND ltrim(p.text) LIKE ?2",
+    )?;
+    for text in stmt.query_map(params![session, prefix], |r| r.get::<_, String>(0))? {
+        let text = text?;
+        if let Some(batch) = chasm_model::async_questions::replies(&text) {
+            open.retain(|q| !batch.iter().any(|r| r.id == q.id));
+            if open.is_empty() {
+                return Ok(open);
+            }
+        }
+    }
+    Ok(open)
+}
+
 /// A queued prompt from `action_id`, `text`, `mode`, `queued_at`,
 /// `attachments`, `source` and [`EDITABLE`] of `row`, from column `at` on;
 /// none if its action ID can't be read.

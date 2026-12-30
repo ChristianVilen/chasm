@@ -2372,6 +2372,8 @@ mod tests {
         let asked = |id: &str| chasm_model::PendingQuestion {
             id: id.into(),
             asked_ms: 42,
+            title: "Which?".into(),
+            options: Vec::new(),
         };
         live.pending_questions = vec![asked("a"), asked("b")];
         let question = |id: &str| chasm_model::AsyncQuestion {

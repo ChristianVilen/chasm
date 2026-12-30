@@ -1880,6 +1880,387 @@ fn async_questions_take_prompts_after_completion_and_during_work() {
     );
 }
 
+#[test]
+fn async_questions_report_to_parent_survive_restart_and_refuse_second_answer() {
+    let mut live = Live::unstarted_codex(&[include_str!("async-questions.ndjson").into()]);
+    fs::write(live.fake.path().join("script-0"), "### respond\n").unwrap();
+    live.start();
+    let mut app = App::new(&live);
+    let cwd = project(&live).to_str().unwrap().to_owned();
+    let parent = match app.act(Action::NewSession {
+        parent: None,
+        harness: Harness::Claude,
+        cwd: cwd.clone(),
+        resume: None,
+        fork: false,
+        ask_approvals: false,
+        model: None,
+        effort: None,
+        mode: None,
+        last_picked: false,
+    }) {
+        ActResult::Done {
+            created: Some(Created::Session { session }),
+            ..
+        } => session,
+        other => panic!("{other:?}\n{}", live.log()),
+    };
+    let worker = match app.act(Action::NewSession {
+        parent: Some(parent),
+        harness: Harness::Codex,
+        cwd,
+        resume: None,
+        fork: false,
+        ask_approvals: false,
+        model: None,
+        effort: None,
+        mode: None,
+        last_picked: false,
+    }) {
+        ActResult::Done {
+            created: Some(Created::Session { session }),
+            ..
+        } => session,
+        other => panic!("{other:?}\n{}", live.log()),
+    };
+    let parent_id = parent.to_string();
+    let worker_id = worker.to_string();
+    let reports = |live: &Live| -> Vec<String> {
+        live.timeline(&parent_id)
+            .into_iter()
+            .filter_map(|(_, item)| match item.body {
+                ItemBody::UserMessage {
+                    text,
+                    source:
+                        Some(chasm_model::PromptSource::Chasm {
+                            reason: chasm_model::ChasmSource::Report { session, .. },
+                        }),
+                    ..
+                } if session == worker => Some(text),
+                _ => None,
+            })
+            .collect()
+    };
+
+    // Parent starts the worker; Turn 1 asks Q1 ("Which accent?") and ends.
+    done(app.act(Action::Send {
+        session: worker,
+        text: "Choose an accent colour".into(),
+        attachments: Vec::new(),
+        mode: SendMode::Queue,
+        consumes_draft_rev: None,
+        from: Some(parent),
+        no_report: false,
+    }));
+    wait_turn(&live, &worker_id, RunSeq(1), 1);
+    wait_until("parent told of unanswered question at turn end", || {
+        reports(&live).iter().any(|t| {
+            t.contains("finished its turn")
+                && t.contains("unanswered question")
+                && t.contains("Which accent?")
+                && t.contains("1) Teal")
+                && t.contains("2) Blue")
+                && t.contains("chasm agent answer")
+        })
+    });
+    let after_turn_1 = reports(&live).len();
+
+    // Restart while Q1 is still open: report is not repeated.
+    drop(app);
+    live.kill9();
+    live.start();
+    let mut app = App::new(&live);
+    let q1 = live.live_state(&worker_id).pending_questions[0].clone();
+    assert_eq!(q1.title, "Which accent?");
+    assert_eq!(q1.options, ["Teal", "Blue", "Green", "Red"]);
+    assert_eq!(reports(&live).len(), after_turn_1);
+
+    // Parent answers Q1 after Turn 1 ended: reaches worker via turn/start.
+    let answer_q1 = chasm_model::async_questions::reply(&q1.as_question(), "Blue");
+    done(app.act(Action::Send {
+        session: worker,
+        text: answer_q1.clone(),
+        attachments: Vec::new(),
+        mode: SendMode::Steer,
+        consumes_draft_rev: None,
+        from: Some(parent),
+        no_report: false,
+    }));
+    // Second answer to Q1 is refused immediately.
+    assert_eq!(
+        app.act(Action::Send {
+            session: worker,
+            text: answer_q1,
+            attachments: Vec::new(),
+            mode: SendMode::Steer,
+            consumes_draft_rev: None,
+            from: Some(parent),
+            no_report: false,
+        }),
+        ActResult::Rejected {
+            reason: chasm_protocol::Rejection::AlreadyResolved {}
+        }
+    );
+
+    // Turn 2 asks Q2 ("Any notes?") while STILL RUNNING and waits for steer.
+    wait_until("Q2 pending while turn 2 runs", || {
+        live.live_state(&worker_id)
+            .pending_questions
+            .iter()
+            .any(|q| q.title == "Any notes?")
+    });
+    wait_until(
+        "parent told of Q2 at once while worker keeps working",
+        || {
+            reports(&live).iter().any(|t| {
+                t.contains("asked a question, sent through chasm.]")
+                    && t.contains("It keeps working meanwhile:")
+                    && t.contains("Any notes?")
+                    && t.contains("chasm agent answer")
+            })
+        },
+    );
+    let q2_reports = |live: &Live| {
+        reports(live)
+            .into_iter()
+            .filter(|t| t.contains("Any notes?"))
+            .count()
+    };
+    assert_eq!(q2_reports(&live), 1);
+    assert!(matches!(
+        live.live_state(&worker_id).turn,
+        chasm_model::TurnState::Running { .. }
+    ));
+
+    // Restart while Q2 is open: not repeated when already recorded, and
+    // delivered on restart if chasmd crashed before recording it.
+    drop(app);
+    live.kill9();
+    live.start();
+    let app = App::new(&live);
+    wait_until("worker reattached after restart", || {
+        matches!(
+            live.live_state(&worker_id).turn,
+            chasm_model::TurnState::Running { .. }
+        )
+    });
+    assert_eq!(q2_reports(&live), 1);
+
+    drop(app);
+    live.kill9();
+    live.env
+        .db()
+        .execute("DELETE FROM reports WHERE key LIKE 'async_question:%'", [])
+        .unwrap();
+    live.start();
+    let mut app = App::new(&live);
+    wait_until("unsent Q2 report recovered on restart", || {
+        q2_reports(&live) == 2
+    });
+
+    // Parent answers Q2 while Turn 2 is running: reaches worker via turn/steer.
+    let q2 = live.live_state(&worker_id).pending_questions[0].clone();
+    let answer_q2 = chasm_model::async_questions::reply(&q2.as_question(), "Keep it light.");
+    done(app.act(Action::Send {
+        session: worker,
+        text: answer_q2.clone(),
+        attachments: Vec::new(),
+        mode: SendMode::Steer,
+        consumes_draft_rev: None,
+        from: Some(parent),
+        no_report: false,
+    }));
+    // Second answer to Q2 is refused.
+    assert_eq!(
+        app.act(Action::Send {
+            session: worker,
+            text: answer_q2,
+            attachments: Vec::new(),
+            mode: SendMode::Steer,
+            consumes_draft_rev: None,
+            from: Some(parent),
+            no_report: false,
+        }),
+        ActResult::Rejected {
+            reason: chasm_protocol::Rejection::AlreadyResolved {}
+        }
+    );
+
+    // Worker finishes Turn 2 and reports the clean final reply to parent.
+    wait_turn(&live, &worker_id, RunSeq(1), 3);
+    wait_until("parent told of clean finish", || {
+        reports(&live).iter().any(|t| {
+            t.contains("finished its turn")
+                && t.contains("Updated the palette.")
+                && !t.contains("unanswered question")
+        })
+    });
+    let writes = written(&live, &worker_id, "1");
+    let prompts: Vec<_> = writes
+        .iter()
+        .filter(|w| matches!(w["method"].as_str(), Some("turn/start" | "turn/steer")))
+        .collect();
+    assert_eq!(prompts.len(), 3);
+    assert_eq!(prompts[1]["method"], "turn/start");
+    assert_eq!(prompts[2]["method"], "turn/steer");
+    assert_eq!(prompts[2]["params"]["expectedTurnId"], "t2");
+}
+
+#[test]
+fn async_questions_stop_reporting_after_user_answers() {
+    let script = r#"{"dir":"in","msg":{"method":"initialize","id":1}}
+{"dir":"out","msg":{"id":1,"result":{}}}
+{"dir":"in","msg":{"method":"initialized"}}
+{"dir":"in","msg":{"method":"skills/extraRoots/set","id":2}}
+{"dir":"out","msg":{"id":2,"result":{}}}
+{"dir":"in","msg":{"method":"model/list","id":3}}
+{"dir":"out","msg":{"id":3,"result":{"data":[]}}}
+{"dir":"in","msg":{"method":"config/read","id":4}}
+{"dir":"out","msg":{"id":4,"result":{"config":{}}}}
+{"dir":"in","msg":{"method":"thread/start","id":5}}
+{"dir":"out","msg":{"id":5,"result":{"thread":{"id":"22222222-3333-4444-8555-666666666666"},"model":"demo"}}}
+{"dir":"in","msg":{"method":"turn/start","id":6}}
+{"dir":"out","msg":{"id":6,"result":{"turn":{"id":"t1"}}}}
+{"dir":"out","msg":{"method":"turn/started","params":{"threadId":"22222222-3333-4444-8555-666666666666","turn":{"id":"t1","status":"inProgress","items":[]}}}}
+{"dir":"out","msg":{"method":"item/completed","params":{"threadId":"22222222-3333-4444-8555-666666666666","turnId":"t1","item":{"type":"agentMessage","id":"q1","phase":"final_answer","delivery":"async","text":"First?","questions":[{"title":"First?","options":["A","B"]}]}}}}
+{"dir":"in","msg":{"method":"turn/steer","id":7}}
+{"dir":"out","msg":{"id":7,"result":{"turnId":"t1"}}}
+{"dir":"out","msg":{"method":"item/completed","params":{"threadId":"22222222-3333-4444-8555-666666666666","turnId":"t1","item":{"type":"agentMessage","id":"q2","phase":"final_answer","delivery":"async","text":"Second?","questions":[{"title":"Second?"}]}}}}
+{"dir":"in","msg":{"method":"turn/steer","id":8}}
+{"dir":"out","msg":{"id":8,"result":{"turnId":"t1"}}}
+{"dir":"out","msg":{"method":"item/completed","params":{"threadId":"22222222-3333-4444-8555-666666666666","turnId":"t1","item":{"type":"agentMessage","id":"done","phase":"final_answer","text":"All done."}}}}
+{"dir":"out","msg":{"method":"turn/completed","params":{"threadId":"22222222-3333-4444-8555-666666666666","turn":{"id":"t1","status":"completed","items":[]}}}}
+"#;
+    let mut live = Live::unstarted_codex(&[script.into()]);
+    fs::write(live.fake.path().join("script-0"), "### respond\n").unwrap();
+    live.start();
+    let mut app = App::new(&live);
+    let cwd = project(&live).to_str().unwrap().to_owned();
+    let parent = match app.act(Action::NewSession {
+        parent: None,
+        harness: Harness::Claude,
+        cwd: cwd.clone(),
+        resume: None,
+        fork: false,
+        ask_approvals: false,
+        model: None,
+        effort: None,
+        mode: None,
+        last_picked: false,
+    }) {
+        ActResult::Done {
+            created: Some(Created::Session { session }),
+            ..
+        } => session,
+        other => panic!("{other:?}\n{}", live.log()),
+    };
+    let worker = match app.act(Action::NewSession {
+        parent: Some(parent),
+        harness: Harness::Codex,
+        cwd,
+        resume: None,
+        fork: false,
+        ask_approvals: false,
+        model: None,
+        effort: None,
+        mode: None,
+        last_picked: false,
+    }) {
+        ActResult::Done {
+            created: Some(Created::Session { session }),
+            ..
+        } => session,
+        other => panic!("{other:?}\n{}", live.log()),
+    };
+    let parent_id = parent.to_string();
+    let worker_id = worker.to_string();
+    let reports = |live: &Live| -> Vec<String> {
+        live.timeline(&parent_id)
+            .into_iter()
+            .filter_map(|(_, item)| match item.body {
+                ItemBody::UserMessage {
+                    text,
+                    source:
+                        Some(chasm_model::PromptSource::Chasm {
+                            reason: chasm_model::ChasmSource::Report { session, .. },
+                        }),
+                    ..
+                } if session == worker => Some(text),
+                _ => None,
+            })
+            .collect()
+    };
+
+    done(app.act(Action::Send {
+        session: worker,
+        text: "Go".into(),
+        attachments: Vec::new(),
+        mode: SendMode::Queue,
+        consumes_draft_rev: None,
+        from: Some(parent),
+        no_report: false,
+    }));
+    wait_until("parent told of Q1", || {
+        reports(&live).iter().any(|t| t.contains("First?"))
+    });
+
+    // The user answers Q1 directly in the app (`from: None`).
+    let q1 = live.live_state(&worker_id).pending_questions[0].clone();
+    let answer_q1 = chasm_model::async_questions::reply(&q1.as_question(), "A");
+    done(app.act(Action::Send {
+        session: worker,
+        text: answer_q1.clone(),
+        attachments: Vec::new(),
+        mode: SendMode::Steer,
+        consumes_draft_rev: None,
+        from: None,
+        no_report: false,
+    }));
+    // Parent's late answer to Q1 is refused.
+    assert_eq!(
+        app.act(Action::Send {
+            session: worker,
+            text: answer_q1,
+            attachments: Vec::new(),
+            mode: SendMode::Steer,
+            consumes_draft_rev: None,
+            from: Some(parent),
+            no_report: false,
+        }),
+        ActResult::Rejected {
+            reason: chasm_protocol::Rejection::AlreadyResolved {}
+        }
+    );
+
+    // Worker asks Q2 in the same turn; because the user answered Q1, Q2 is
+    // NOT reported to the parent.
+    wait_until("Q2 pending", || {
+        live.live_state(&worker_id)
+            .pending_questions
+            .iter()
+            .any(|q| q.title == "Second?")
+    });
+    let q2 = live.live_state(&worker_id).pending_questions[0].clone();
+    done(app.act(Action::Send {
+        session: worker,
+        text: chasm_model::async_questions::reply(&q2.as_question(), "None"),
+        attachments: Vec::new(),
+        mode: SendMode::Steer,
+        consumes_draft_rev: None,
+        from: None,
+        no_report: false,
+    }));
+    wait_turn(&live, &worker_id, RunSeq(1), 3);
+    wait_until("turn end still reported to parent", || {
+        reports(&live).iter().any(|t| t.contains("All done."))
+    });
+    assert!(
+        reports(&live).iter().all(|t| !t.contains("Second?")),
+        "Q2 was reported after the user took over: {:?}",
+        reports(&live)
+    );
+}
+
 fn git(dir: &std::path::Path, args: &[&str]) {
     let out = std::process::Command::new("git")
         .current_dir(dir)

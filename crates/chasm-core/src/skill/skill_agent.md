@@ -31,7 +31,7 @@ chasm agent send feature-x --file notes.md
   after that turn; `--interrupt` stops the turn first.
 - Your workers, the agents you started without `--detach`, report back
   automatically: the last reply of the turn that took your prompt, a
-  failure, or a stop to wait on the user. The user sees the question in that
+  failure, or a question or approval for the user. The user sees the question in that
   agent's chat: don't ask it again. The report joins your running turn or
   starts one. Background work or a wake-up the agent armed can delay it.
 - Do independent work, then end your turn. Don't wait or poll. Check

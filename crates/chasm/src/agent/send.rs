@@ -299,6 +299,71 @@ pub(super) fn interrupt_and_settle(ctx: &mut Ctx<'_>, agent: &Agent) -> Result<(
     Ok(())
 }
 
+/// What `chasm agent answer` or `approve` can target, numbered as `read` prints
+/// them: blocking open requests first, then unanswered inline questions.
+pub(super) enum AnswerTarget {
+    Request(RequestId, chasm_model::Request),
+    Inline(chasm_model::PendingQuestion),
+}
+
+/// The open request or inline question `n` (from 1), or the only one.
+pub(super) fn answer_target(
+    ctx: &mut Ctx<'_>,
+    agent: &Agent,
+    n: Option<usize>,
+) -> Result<AnswerTarget> {
+    let live = ctx.live(agent.id())?;
+    let requests = &live.state.open_requests;
+    let inline = live.open_pending_questions();
+    let total = requests.len() + inline.len();
+    let index = match (n, total) {
+        (_, 0) => bail!("{} isn't waiting on anything", agent.address),
+        (None, 1) => 0,
+        (None, k) => bail!(
+            "{} has {k} open requests; pick one with --request (see `chasm agent read {}`)",
+            agent.address,
+            agent.address
+        ),
+        (Some(n), k) if n == 0 || n > k => bail!("no request {n}; {} has {k}", agent.address),
+        (Some(n), _) => n - 1,
+    };
+    Ok(match requests.get(index) {
+        Some(open) => AnswerTarget::Request(open.id.clone(), open.req.clone()),
+        None => AnswerTarget::Inline(inline[index - requests.len()].clone()),
+    })
+}
+
+/// Resolves the choice for a single inline question: option number (from 1),
+/// case-insensitive option label, or free text.
+pub(super) fn inline_answer(
+    question: &chasm_model::PendingQuestion,
+    choices: &[String],
+) -> Result<String> {
+    if choices.len() != 1 {
+        bail!(
+            "1 question asked, {} answers given: give one answer",
+            choices.len()
+        );
+    }
+    let choice = choices[0].trim();
+    if choice.is_empty() {
+        bail!("the answer is empty");
+    }
+    if let Ok(n) = choice.parse::<usize>()
+        && let Some(label) = n.checked_sub(1).and_then(|i| question.options.get(i))
+    {
+        return Ok(label.clone());
+    }
+    if let Some(label) = question
+        .options
+        .iter()
+        .find(|o| o.eq_ignore_ascii_case(choice))
+    {
+        return Ok(label.clone());
+    }
+    Ok(choice.to_owned())
+}
+
 /// The open request `n` (from 1), or the only one.
 pub(super) fn open_request(
     ctx: &mut Ctx<'_>,

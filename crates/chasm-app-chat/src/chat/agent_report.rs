@@ -62,16 +62,17 @@ impl<'a> AgentReport<'a> {
         let inner = (line.trim_end())
             .strip_prefix("[Agent ")?
             .strip_suffix(", sent through chasm.]")?;
-        let (what, name) = [
+        let (what, name, suffix) = [
             (What::Finished, " finished its turn"),
             (What::Failed, "'s turn failed"),
             (What::Waiting, " is waiting for the user"),
+            (What::Waiting, " asked a question"),
             // How reports kept in older chats say it.
             (What::Waiting, " needs you"),
             (What::Merged, " merged its worktree"),
         ]
         .into_iter()
-        .find_map(|(what, end)| Some((what, inner.strip_suffix(end)?)))?;
+        .find_map(|(what, end)| Some((what, inner.strip_suffix(end)?, end)))?;
         // A merge's report names its agent with the start of its ID.
         let name = match what {
             What::Merged => name
@@ -80,11 +81,12 @@ impl<'a> AgentReport<'a> {
                 .map_or(name, |(name, _)| name),
             _ => name,
         };
-        let head = match what {
-            What::Finished => format!("{name} finished its turn"),
-            What::Failed => format!("{name}'s turn failed"),
-            What::Waiting => format!("{name} is waiting for the user"),
-            What::Merged => format!("{name} merged its worktree"),
+        let head = match (what, suffix) {
+            (What::Finished, _) => format!("{name} finished its turn"),
+            (What::Failed, _) => format!("{name}'s turn failed"),
+            (What::Waiting, " asked a question") => format!("{name} asked a question"),
+            (What::Waiting, _) => format!("{name} is waiting for the user"),
+            (What::Merged, _) => format!("{name} merged its worktree"),
         };
         let body = body.trim();
         Some(Self {
@@ -148,6 +150,11 @@ mod tests {
                 "[Agent worker-a is waiting for the user, sent through chasm.]",
                 What::Waiting,
                 "worker-a is waiting for the user",
+            ),
+            (
+                "[Agent worker-a asked a question, sent through chasm.]",
+                What::Waiting,
+                "worker-a asked a question",
             ),
             (
                 "[Agent worker-a needs you, sent through chasm.]",

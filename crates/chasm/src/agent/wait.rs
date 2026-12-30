@@ -295,7 +295,10 @@ fn session_summary(index: &View, id: SessionId) -> Option<&SessionSummary> {
 /// `live` no longer holds doesn't need the user.
 fn state(summary: &SessionSummary, live: &LiveSnapshot) -> State {
     let state = State::of_summary(summary);
-    if state != State::NeedsYou || !live.state.open_requests.is_empty() {
+    if state != State::NeedsYou
+        || !live.state.open_requests.is_empty()
+        || !live.open_pending_questions().is_empty()
+    {
         return state;
     }
     let for_request = matches!(summary.status, SessionStatus::Blocked {})

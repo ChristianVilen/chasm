@@ -2224,3 +2224,100 @@ fn an_agent_moves_itself_when_its_turn_ends_and_goes_on_there() {
     assert!(out.trim_end().ends_with(", as proj"), "{out}");
     assert_eq!(worktrees(&chasm, &[])[0].0, "proj");
 }
+
+#[test]
+fn codex_async_questions_show_in_list_and_read_and_take_answer() {
+    let mut chasm = Chasm::prepare("codex-async-q", 1);
+    let dirs = chasm.fake_harnesses();
+    let (_, codex_dir) = dirs.iter().find(|(name, _)| *name == "codex").unwrap();
+    std::fs::write(
+        codex_dir.join("script-0"),
+        include_str!("../../chasm-daemon/tests/daemon/async-questions.ndjson"),
+    )
+    .unwrap();
+    chasm.up();
+
+    let parent_out = chasm.ok(&["agent", "new", "done parent"]);
+    let parent = started(&parent_out);
+    wait_agent(&chasm, &parent, 0);
+    let parent_id = ids(&chasm)[0].clone();
+
+    // Parent starts a Codex worker; Turn 1 asks Q1 ("Which accent?") and ends.
+    let new_worker = chasm
+        .command(&[
+            "agent",
+            "new",
+            "--harness",
+            "codex",
+            "Choose an accent colour",
+        ])
+        .env("CHASM_SESSION", &parent_id)
+        .output()
+        .unwrap();
+    assert!(new_worker.status.success(), "{}", text(&new_worker));
+    let worker = started(&String::from_utf8_lossy(&new_worker.stdout));
+
+    let wait_for = |why: &str, mut cond: Box<dyn FnMut() -> bool>| {
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
+        while !cond() {
+            assert!(
+                std::time::Instant::now() < deadline,
+                "timed out waiting for {why}:\nlist:\n{}\nread:\n{}",
+                chasm.ok(&["agent", "list"]),
+                chasm.ok(&["agent", "read", &worker]),
+            );
+            std::thread::sleep(std::time::Duration::from_millis(50));
+        }
+    };
+
+    wait_for(
+        "Q1 shown in read and list after turn 1 ends",
+        Box::new(|| {
+            let list = chasm.ok(&["agent", "list"]);
+            let read = chasm.ok(&["agent", "read", &worker]);
+            list.contains("needs you: question")
+                && read.contains("[1] question: Which accent?")
+                && read.contains("2) Blue")
+        }),
+    );
+
+    // Parent answers Q1 by option number after Turn 1 ended.
+    let answer_1 = chasm
+        .command(&["agent", "answer", &worker, "2"])
+        .env("CHASM_SESSION", &parent_id)
+        .output()
+        .unwrap();
+    assert!(answer_1.status.success(), "{}", text(&answer_1));
+    assert!(String::from_utf8_lossy(&answer_1.stdout).contains("answered"));
+
+    // Turn 2 asks Q2 ("Any notes?") while still working.
+    wait_for(
+        "Q2 shown while working in list and read",
+        Box::new(|| {
+            let list = chasm.ok(&["agent", "list"]);
+            let read = chasm.ok(&["agent", "read", &worker]);
+            list.contains("· question") && read.contains("[1] question: Any notes?")
+        }),
+    );
+
+    // Parent answers Q2 with free text while Turn 2 is running.
+    let answer_2 = chasm
+        .command(&["agent", "answer", &worker, "Keep it light."])
+        .env("CHASM_SESSION", &parent_id)
+        .output()
+        .unwrap();
+    assert!(answer_2.status.success(), "{}", text(&answer_2));
+
+    // Answering again is refused.
+    let second = chasm
+        .command(&["agent", "answer", &worker, "Too late."])
+        .env("CHASM_SESSION", &parent_id)
+        .output()
+        .unwrap();
+    assert!(!second.status.success(), "{}", text(&second));
+
+    wait_agent(&chasm, &worker, 0);
+    let read = chasm.ok(&["agent", "read", &worker]);
+    assert!(read.contains("Updated the palette."), "{read}");
+    assert!(!read.contains("[1] question"), "{read}");
+}
