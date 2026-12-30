@@ -258,3 +258,90 @@ fn the_project_in_focus_stays_in_view_as_the_others_fold_away(cx: &mut TestAppCo
     assert!(!moving(&shell, cx), "turned off");
     assert_eq!(top(cx, 3), alone);
 }
+
+#[gpui::test]
+fn a_worktree_comes_at_the_top_and_leaves_the_row_under_the_pointer_still(cx: &mut TestAppContext) {
+    use gpui::{Modifiers, ScrollDelta, ScrollEvent, point};
+    let (shell, mut cx) = shown(cx);
+    let cx = &mut cx;
+    let hub = cx.update(|_, cx| SyncHub::global(cx));
+    let add = |seq, n: u8, cx: &mut VisualTestContext| {
+        let path = format!("/w{n}");
+        let mut row = agent(n, &path);
+        if let Row::Session(s) = &mut row {
+            s.last_activity_ms = 1_000_000 + i64::from(n);
+            s.changed_ms = Some(s.last_activity_ms);
+            s.created_ms = s.last_activity_ms;
+        }
+        let rows = vec![worktree("p", &path, Some(&path[1..]), false), row];
+        hub.update(cx, |hub, cx| {
+            let index = hub.handle(&Topic::Index {}).unwrap();
+            hub.apply_events(index_events(index, false, seq, rows), cx);
+        });
+        cx.run_until_parked_with_frame();
+    };
+    shell.update(cx, |s, cx| {
+        s.set_sidebar_sort(chasm_config::SidebarSort::Activity, cx)
+    });
+    // More than fit, so that there is somewhere to scroll.
+    for n in 3..40 {
+        add(u64::from(n) - 2, n, cx);
+    }
+    settle(&shell, cx);
+    let first = top(cx, 39);
+    let under = at(cx, &format!("agent-{}", id(36))).unwrap().center();
+    let place = top(cx, 36);
+    let outside = point(px(900.), px(300.));
+    let point_at = |to, cx: &mut VisualTestContext| {
+        cx.simulate_mouse_move(to, None, Modifiers::none());
+        cx.run_until_parked_with_frame();
+    };
+
+    point_at(under, cx);
+    add(38, 40, cx);
+    assert_eq!(top(cx, 36), place);
+    std::thread::sleep(motion::ROWS / 3);
+    redraw(&shell, cx);
+    assert!((top(cx, 36) - place).abs() < px(0.5), "midway");
+    settle(&shell, cx);
+    assert_eq!(top(cx, 36), place);
+    assert!(top(cx, 40) < top(cx, 39), "it is at the top at once");
+
+    // With the pointer gone the list goes back to its top.
+    let leave = |cx: &mut VisualTestContext| {
+        point_at(outside, cx);
+        std::thread::sleep(crate::sidebar::motion::GLIDE);
+        redraw(&shell, cx);
+        redraw(&shell, cx);
+    };
+    leave(cx);
+    assert_eq!(top(cx, 40), first);
+
+    // The first row stays still too, which has a margin over it no more.
+    point_at(at(cx, &format!("agent-{}", id(40))).unwrap().center(), cx);
+    add(39, 41, cx);
+    assert_eq!(top(cx, 40), first);
+    settle(&shell, cx);
+    assert_eq!(top(cx, 40), first);
+    leave(cx);
+    assert_eq!(top(cx, 41), first);
+
+    // Not if the user scrolled it.
+    let place = top(cx, 36);
+    point_at(point(under.x, place + px(5.)), cx);
+    add(40, 42, cx);
+    settle(&shell, cx);
+    assert_eq!(top(cx, 36), place);
+    cx.simulate_event(ScrollEvent {
+        position: under,
+        delta: ScrollDelta::Pixels(point(px(0.), px(-60.))),
+        ..Default::default()
+    });
+    cx.run_until_parked_with_frame();
+    let scrolled = top(cx, 36);
+    assert!(scrolled < place);
+    point_at(outside, cx);
+    std::thread::sleep(crate::sidebar::motion::GLIDE);
+    redraw(&shell, cx);
+    assert_eq!(top(cx, 36), scrolled);
+}

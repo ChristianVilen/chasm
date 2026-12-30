@@ -28,12 +28,13 @@ pub(crate) mod sample;
 mod search_row;
 pub mod snooze_time;
 pub(crate) mod stats;
+pub mod still;
 pub(crate) mod upstream;
 mod workers;
 pub mod worktree_hover;
 
 pub use chasm_app_state::sidebar::{attention, glyph, limit, model, runs, traversal};
-pub use ease::{comes, goes};
+pub use ease::{comes_from, goes};
 pub use glyph::pr_state_color;
 
 use std::collections::HashSet;
@@ -510,9 +511,18 @@ impl Swap<'_> {
         leaves: impl Fn(usize) -> AnyElement,
     ) -> Vec<AnyElement> {
         let left = 1. - self.done;
+        let stays = !rows.is_empty();
+        // The gap beside a line comes and goes with it.
+        let gapless = |line: AnyElement, share: f32| {
+            (div().flex_none().w_full())
+                .mt(lines::LINE_GAP * -share)
+                .child(line)
+                .into_any_element()
+        };
         let leaving = |at: usize| {
             if self.eases {
-                return ease::goes(leaves(at), self.done);
+                let gone = ease::goes(leaves(at), self.done);
+                return gapless(gone, if stays { self.done } else { 0. });
             }
             div()
                 .flex_none()
@@ -533,7 +543,10 @@ impl Swap<'_> {
             }
             let new = is.get(k).is_some_and(|id| !self.was.contains(id));
             shown.push(match new {
-                true if self.eases => ease::comes(row, self.done),
+                true if self.eases => {
+                    let some = if was.is_empty() { 0. } else { left };
+                    gapless(ease::comes(row, self.done), some)
+                }
                 true => div().opacity(self.done).child(row).into_any_element(),
                 false => row,
             });
@@ -1156,7 +1169,7 @@ pub struct Edge {
 
 /// What a list row stands for, which stays while what is around it
 /// changes: the list keeps the rows it has measured by it.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub enum ItemKey {
     Heading(ProjectId),
     Card(WorktreeRef),
@@ -1422,12 +1435,18 @@ fn sort_button(sort: SidebarSort, on_event: &OnEvent) -> Stateful<Div> {
         )
 }
 
+/// The list's padding over its rows.
+pub const LIST_TOP: gpui::Rems = style::r(2.);
+
+/// What the list's padding takes from the width of its rows.
+pub const LIST_INSET: gpui::Rems = style::r(16.);
+
 /// How the list holding [`item`]s is spaced in the sidebar.
 pub fn list_style<E: Styled>(list: E) -> E {
     list.flex_1()
         .min_h_0()
         .px(style::r(8.))
-        .pt(style::r(2.))
+        .pt(LIST_TOP)
         .pb(style::r(12.))
 }
 
@@ -1846,6 +1865,13 @@ pub fn wakes_in(at_ms: i64, now_ms: i64) -> String {
     }
 }
 
+/// The margins of a project's rows, over the first and under the last.
+pub const FIRST_MARGIN: f32 = 4.;
+pub const LAST_MARGIN: f32 = 10.;
+
+/// What of [`LAST_MARGIN`] a row there has more than between two rows.
+pub const LAST_EXTRA: f32 = LAST_MARGIN - 3.;
+
 /// A part of a body under a heading, along its rail: the body is spaced
 /// from the heading over it and from what follows, and its parts from one
 /// another by `gap`, with the rail running through.
@@ -1854,8 +1880,8 @@ fn body_part(edge: Edge, gap: f32) -> Div {
         .flex_none()
         .flex()
         .flex_col()
-        .when(edge.first, |d| d.mt(style::r(4.)))
-        .when(edge.last, |d| d.mb(style::r(10.)))
+        .when(edge.first, |d| d.mt(style::r(FIRST_MARGIN)))
+        .when(edge.last, |d| d.mb(style::r(LAST_MARGIN)))
         .when(!edge.last, |d| d.pb(style::r(gap)))
         .ml(style::r(12.))
         .pl(style::r(7.))
@@ -2047,13 +2073,9 @@ fn card(card: &Card, cx: &Ctx) -> Div {
     let lead_badges = heading_badge(card).is_none();
     let card_id = format!("worktree-card-{}", card.group.path);
     let heading = card_heading(card, cx);
-    // It was one row until now, whose line moves in as the heading comes.
-    let turned = compact::turned(worktree, false, cx).map(|(done, _)| done);
-    let heading = match turned {
-        Some(done) => ease::comes(heading, done),
-        None => heading,
-    };
-    let indent = turned.unwrap_or(1.);
+    // It was one row until now, whose lines trade places.
+    let turned = compact::turned(worktree, false, cx);
+    let indent = turned.map_or(1., |(done, _)| done);
     // A chosen row's fill is its whole highlight: the outline around it
     // would read as a second box.
     let on = match cx.props.motion {
@@ -2061,36 +2083,52 @@ fn card(card: &Card, cx: &Ctx) -> Div {
         Some(motion) => motion.card(worktree),
         None => f32::from(u8::from(on)),
     };
-    card_frame(on)
-        .debug_selector(move || card_id)
-        .child(heading)
-        .children(card_rows({
-            let rows = (card.lines.iter().enumerate().zip(tab_ends(&card.lines)))
-                .map(|((k, l), ends)| {
-                    let element = match card.workers_at(k) {
-                        Some(w) => lead_group(l, w, worktree, lead_badges, cx).into_any_element(),
-                        None => line_styled(l, cx, |f| {
-                            tab_drag_source(compact::indented(f, indent, cx), l, worktree, cx)
-                        }),
-                    };
-                    let row = tab_target(element, l, ends, worktree, windows.clone(), cx);
-                    match cx.props.motion {
-                        Some(motion) => motion.place(motion::Key::Line(LineId::of(l)), row),
-                        None => row.into_any_element(),
-                    }
-                })
-                .chain(
-                    (cx.props.strays.of_worktree(worktree).iter())
-                        .map(|s| stray_line(s, cx).into_any_element()),
-                );
-            match cx.props.swap {
-                Some(swap) => {
-                    let before = lines_before(swap, worktree);
-                    swap.show_lines(before, &card.lines, rows.collect(), cx)
+    let rows = card_rows({
+        let rows = (card.lines.iter().enumerate().zip(tab_ends(&card.lines)))
+            .map(|((k, l), ends)| {
+                let element = match card.workers_at(k) {
+                    Some(w) => lead_group(l, w, worktree, lead_badges, cx).into_any_element(),
+                    None => line_styled(l, cx, |f| {
+                        tab_drag_source(compact::indented(f, indent, cx), l, worktree, cx)
+                    }),
+                };
+                let row = tab_target(element, l, ends, worktree, windows.clone(), cx);
+                match cx.props.motion {
+                    Some(motion) => motion.place(motion::Key::Line(LineId::of(l)), row),
+                    None => row.into_any_element(),
                 }
-                None => rows.collect(),
+            })
+            .chain(
+                (cx.props.strays.of_worktree(worktree).iter())
+                    .map(|s| stray_line(s, cx).into_any_element()),
+            );
+        match cx.props.swap {
+            Some(swap) => {
+                let before = lines_before(swap, worktree);
+                swap.show_lines(before, &card.lines, rows.collect(), cx)
             }
-        }))
+            None => rows.collect(),
+        }
+    });
+    let frame = |heading: AnyElement, rows: Option<Div>| {
+        card_frame(on)
+            .relative()
+            .debug_selector(move || card_id)
+            .child(heading)
+            .children(rows)
+    };
+    match turned {
+        Some((done, before)) => div().child(compact::opens(
+            frame,
+            heading,
+            rows,
+            card.lines.is_empty(),
+            before,
+            done,
+            cx,
+        )),
+        None => frame(heading, rows),
+    }
 }
 
 /// The sole lead of `card` if its workers are folded, whom the worktree's

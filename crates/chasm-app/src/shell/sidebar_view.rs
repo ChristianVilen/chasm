@@ -312,6 +312,12 @@ impl Listed {
         };
         of(self) == of(now)
     }
+
+    /// Whether `now` lists other rows or lines, or in another order.
+    fn lists_other(&self, now: &Listed) -> bool {
+        let lines = |l: &Listed| sidebar::LineId::all(l.listing.borrow_dependent(), l.model());
+        self.keys != now.keys || lines(self) != lines(now)
+    }
 }
 
 /// Rows taking over from the ones before them: see [`sidebar::Swap`].
@@ -320,6 +326,9 @@ struct Handover {
     launch: bool,
     /// Focus mode came or went with them.
     refocus: bool,
+    /// A row moved far among them: it goes where it was and comes where it
+    /// is.
+    far: bool,
     at: std::time::Instant,
     before: Rc<Listing>,
     was: HashSet<sidebar::LineId>,
@@ -337,6 +346,7 @@ impl Handover {
         match self.launch {
             true => super::dimmed::BRIGHTEN,
             false if self.refocus => sidebar::motion::FOCUS,
+            false if self.far => sidebar::motion::GLIDE,
             false => crate::style::motion::ROWS,
         }
     }
@@ -350,6 +360,10 @@ impl Handover {
 /// The most rows that make their room as they come. While they have none
 /// the list draws all of them, and those further down are out of view.
 const EASED: usize = 16;
+
+/// The most rows that one glides past. Farther, it would only be a blur over
+/// all of them, so it goes from one place and comes in the other.
+const GLIDES_PAST: usize = 3;
 
 /// Whether rows ease in and out, as far as the build goes. Tests see rows
 /// where they end up, but for those of the easing.
@@ -464,6 +478,8 @@ pub(super) struct SidebarView {
     handover: Option<Rc<Handover>>,
     /// What else moves among its rows.
     motion: sidebar::motion::Motion,
+    /// The row under the pointer, as rows come above it.
+    still: sidebar::still::Still,
     /// The redraw due when a time it shows next reads differently, and
     /// when that is. One for the whole sidebar, however many clocks tick.
     wake: Option<(i64, Task<()>)>,
@@ -577,8 +593,11 @@ impl SidebarView {
             .detach();
         let list = ListState::new(0, ListAlignment::Top, px(OVERDRAW));
         let hover = peek.downgrade();
-        // Its cards go as the list scrolls.
+        let still = sidebar::still::Still::default();
+        // Its cards go as the list scrolls, which then stays there.
+        let scrolled = still.clone();
         let dismiss_cards: Rc<dyn Fn(&mut App)> = Rc::new(move |cx| {
+            scrolled.scrolled();
             let _ = hover.update(cx, |peek, cx| peek.dismiss(false, cx));
             let _ = worktree.update(cx, |h, cx| h.dismiss(false, cx));
         });
@@ -596,6 +615,7 @@ impl SidebarView {
             listed: None,
             handover: None,
             motion: Default::default(),
+            still,
             wake: None,
             reveal: None,
             took_row: Rc::default(),
@@ -668,6 +688,7 @@ impl SidebarView {
         let Some(reveal) = self.reveal.take() else {
             return;
         };
+        self.still.scrolled();
         // While rows make room it moves with them, so it is followed, and
         // is settled once they are done.
         if self.handover.as_ref().is_some_and(|h| !h.launch) {
@@ -774,7 +795,7 @@ impl SidebarView {
     /// Finds what the sidebar lists for `key` again, and tells the list
     /// which of its rows changed: those kept keep their place under a
     /// still scroll, and are measured again.
-    fn relist(&mut self, key: ListKey, shell: &Shell, cx: &App) {
+    fn relist(&mut self, key: ListKey, shell: &Shell, window: &Window, cx: &App) {
         #[cfg(test)]
         tests::LISTINGS.with(|n| n.set(n.get() + 1));
         let now = build_listed(key, shell, cx).under_automations();
@@ -786,6 +807,7 @@ impl SidebarView {
             .zip(new_rest.iter().rev())
             .take_while(|(a, b)| a == b)
             .count();
+        let far = self.far(&now, cx);
         self.handover = (self.listed.as_ref())
             .filter(|_| !cx.reduce_motion())
             .and_then(|l| {
@@ -805,6 +827,7 @@ impl SidebarView {
                 Some(Rc::new(Handover {
                     launch,
                     refocus,
+                    far: !far.is_empty(),
                     at: std::time::Instant::now(),
                     before: l.listing.clone(),
                     was,
@@ -813,9 +836,15 @@ impl SidebarView {
                         .filter(|(_, key)| !l.keys.contains(key))
                         .map(|(ix, _)| ix)
                         .take(if launch { usize::MAX } else { EASED })
+                        .chain(
+                            (keys.iter().enumerate())
+                                .filter(|(_, key)| far.contains(key))
+                                .map(|(ix, _)| ix)
+                                .take(EASED),
+                        )
                         .collect(),
                     gone: (l.keys.iter().zip(l.items.iter()).enumerate())
-                        .filter(|(_, (key, _))| !keys.contains(key))
+                        .filter(|(_, (key, _))| !keys.contains(key) || far.contains(key))
                         .filter_map(|(ix, (_, item))| {
                             let bounds = self.list.bounds_for_item(ix)?;
                             if !launch && bounds.top() >= below {
@@ -824,6 +853,7 @@ impl SidebarView {
                             let height = bounds.size.height;
                             // Before the first row that stayed after it.
                             let next = (l.keys[ix + 1..].iter())
+                                .filter(|key| !far.contains(key))
                                 .find_map(|key| keys.iter().position(|k| k == key))
                                 .unwrap_or(keys.len());
                             Some((next, *item, height))
@@ -836,12 +866,25 @@ impl SidebarView {
         let refocused = (self.listed.as_ref()).is_some_and(|l| l.key.1.focused != key.1.focused);
         if sidebar::motion::on() && eases() && !cx.reduce_motion() {
             match refocused {
-                true => self.glide_to_focus(&now),
-                false => self.glide(&now),
+                true => self.glide_to_focus(&now, window),
+                false => self.glide(&now, &far, window),
             }
         }
         let top = self.list.logical_scroll_top();
-        let restart = refocused || (top.item_ix == 0 && top.offset_in_item <= px(0.));
+        let at_top = top.item_ix == 0 && top.offset_in_item <= px(0.);
+        let held = |key: &ListKey| key.4.held.is_some();
+        let left = self.listed.as_ref().is_some_and(|l| held(&l.key)) && !held(key);
+        let eased = eases() && !cx.reduce_motion();
+        let back = left && self.still.release(&self.list, eased);
+        if refocused {
+            self.still.scrolled();
+        } else if held(key) && (self.listed.as_ref()).is_some_and(|l| l.lists_other(&now)) {
+            match self.under_pointer((keys, &now.items), window) {
+                Some((ix, y)) => self.still.hold(ix, y, at_top),
+                None => self.still.drop_row(),
+            }
+        }
+        let restart = refocused || at_top || (back && !eased);
         let kept = (!restart).then(|| carried(old, keys, top)).flatten();
         self.list
             .splice(head..old.len() - tail, keys.len() - head - tail);
@@ -858,10 +901,59 @@ impl SidebarView {
         self.listed = Some(now);
     }
 
+    /// Where the top of row `ix` is in the window, if the list drew it: its
+    /// own word leaves out the padding over the rows.
+    fn top_of(&self, ix: usize, window: &Window) -> Option<gpui::Pixels> {
+        let padding = sidebar::LIST_TOP.to_pixels(window.rem_size());
+        Some(self.list.bounds_for_item(ix)?.top() + padding)
+    }
+
+    /// The place in `keys` of the row under the pointer, and how far its top
+    /// is to be from the list's for what it shows to stay where it is.
+    fn under_pointer(
+        &self,
+        (keys, items): (&[ItemKey], &[Item]),
+        window: &Window,
+    ) -> Option<(usize, gpui::Pixels)> {
+        let (at, view) = (window.mouse_position(), self.list.viewport_bounds());
+        let listed = self.listed.as_ref()?;
+        let old = &listed.keys;
+        let (key, bounds) = (old.iter().enumerate())
+            .skip(self.list.logical_scroll_top().item_ix)
+            .map_while(|(ix, key)| Some((key, self.list.bounds_for_item(ix)?)))
+            .find(|(_, bounds)| bounds.top() <= at.y && at.y < bounds.bottom())
+            .filter(|_| view.contains(&at))?;
+        let ix = keys.iter().position(|k| k == key)?;
+        let margin = first_margin(&listed.items, old, key) - first_margin(items, keys, key);
+        let margin = crate::style::r(margin).to_pixels(window.rem_size());
+        Some((ix, bounds.top() + margin - view.top()))
+    }
+
+    /// The rows in view that move past more than [`GLIDES_PAST`] others in
+    /// `now`.
+    fn far(&self, now: &Listed, cx: &App) -> HashSet<ItemKey> {
+        let Some(old) = (self.listed.as_ref()).filter(|l| {
+            let refocused = l.key.1.focused != now.key.1.focused;
+            sidebar::motion::on() && eases() && !cx.reduce_motion() && !refocused
+        }) else {
+            return HashSet::new();
+        };
+        if old.keys == now.keys || !old.carries_on(now) {
+            return HashSet::new();
+        }
+        let kept = stayed(&old.keys, &now.keys);
+        (now.keys.iter().enumerate())
+            .filter_map(|(is, key)| Some((old.keys.iter().position(|k| k == key)?, is, key)))
+            .filter(|(was, is, _)| was.abs_diff(*is) > GLIDES_PAST && !kept.contains(&(*was, *is)))
+            .filter(|(was, ..)| self.list.bounds_for_item(*was).is_some())
+            .map(|(.., key)| key.clone())
+            .collect()
+    }
+
     /// Sets the rows that focus mode keeps gliding from where they are drawn,
     /// when the rows that fold around them don't take them all the way: the
     /// list starts at its top again, and only so many rows make their room.
-    fn glide_to_focus(&self, now: &Listed) {
+    fn glide_to_focus(&self, now: &Listed, window: &Window) {
         let Some(old) = &self.listed else { return };
         if !old.carries_on(now) {
             return;
@@ -875,7 +967,7 @@ impl SidebarView {
         let rows = (old.keys.iter().enumerate())
             .filter(|(_, key)| now.keys.contains(key))
             .filter_map(|(was, key)| {
-                let at = self.list.bounds_for_item(was)?.top() + self.motion.off(key);
+                let at = self.top_of(was, window)? + self.motion.off(key);
                 Some((key.clone(), at, true))
             })
             .collect();
@@ -884,7 +976,7 @@ impl SidebarView {
 
     /// Sets the rows and lines that change places in `now` gliding there
     /// from where they are drawn.
-    fn glide(&self, now: &Listed) {
+    fn glide(&self, now: &Listed, far: &HashSet<ItemKey>, window: &Window) {
         let Some(old) = &self.listed else { return };
         if !old.carries_on(now) {
             return;
@@ -899,10 +991,19 @@ impl SidebarView {
                 let Some(was) = old.keys.iter().position(|k| k == key) else {
                     continue;
                 };
+                if far.contains(key) {
+                    continue;
+                }
                 // One that wasn't laid out comes from past the edge it was
                 // beyond.
-                let from = match self.list.bounds_for_item(was) {
-                    Some(bounds) => bounds.top() + self.motion.off(key),
+                let from = match self.top_of(was, window) {
+                    // What it shows is under another margin now.
+                    Some(top) => {
+                        let margin = first_margin(&old.items, &old.keys, key)
+                            - first_margin(&now.items, &now.keys, key);
+                        let margin = crate::style::r(margin).to_pixels(window.rem_size());
+                        top + margin + self.motion.off(key)
+                    }
                     None if was < first => view.top() - px(ROW_HINT),
                     None => view.bottom(),
                 };
@@ -938,6 +1039,18 @@ impl SidebarView {
         if !rows.is_empty() || !lines.is_empty() {
             self.motion.glide(rows, lines);
         }
+    }
+}
+
+/// The margin over the row of `key` in `items`, which are those of `keys`.
+fn first_margin(items: &[Item], keys: &[ItemKey], key: &ItemKey) -> f32 {
+    let item = keys
+        .iter()
+        .position(|k| k == key)
+        .and_then(|ix| items.get(ix));
+    match item {
+        Some(Item::Body { edge, .. }) if edge.first => sidebar::FIRST_MARGIN,
+        _ => 0.,
     }
 }
 
@@ -1011,6 +1124,12 @@ impl Shell {
     pub(super) fn note_places(&mut self, cx: &mut Context<Self>) {
         if !self.loaded {
             return;
+        }
+        if let Some(held) = &self.sort_held {
+            let mut noted = Held::clone(held);
+            if noted.note(&self.focus_model(cx)) {
+                self.sort_held = Some(Rc::new(noted));
+            }
         }
         let host = self.host.id();
         let before = PlacesByHost::of(host, cx);
@@ -1335,7 +1454,7 @@ impl Render for SidebarView {
                     waits: None,
                 });
             }
-            self.relist(key, shell, cx);
+            self.relist(key, shell, window, cx);
             // The row under the pointer may be another now.
             chasm_ui::fade::Hover::settle(window);
         }
@@ -1352,7 +1471,12 @@ impl Render for SidebarView {
             inputs.worktree.as_ref(),
             motion.is_none() || inputs.still || inputs.ghost,
         );
-        if self.motion.moves() || self.handover.is_some() || (shell.sidebar_rest(cx)).fades() {
+        let returns = self.still.moves();
+        if returns
+            || self.motion.moves()
+            || self.handover.is_some()
+            || (shell.sidebar_rest(cx)).fades()
+        {
             window.request_animation_frame();
         }
         // What the rows show changed, which can change their heights.
@@ -1494,7 +1618,7 @@ impl Render for SidebarView {
                 event => this.sidebar_event(event, cx),
             });
         });
-        let rows = Rows {
+        let rows = Rc::new(Rows {
             port_hint: Shell::port_hints(self.shell.clone()),
             listing: listed.listing.clone(),
             items: listed.items.clone(),
@@ -1506,11 +1630,20 @@ impl Render for SidebarView {
             inputs: inputs.clone(),
             reveal: self.reveal.as_ref().map(|r| r.line.clone()),
             handover: self.handover.clone(),
+            done: self.handover.as_ref().map_or(1., |h| h.done()),
             motion: motion.clone(),
-        };
+        });
+        let measured = rows.clone();
         let list = sidebar::list_style(list(self.list.clone(), move |ix, window, _| {
             rows.row(ix, window)
         }));
+        let list = self.still.keep(
+            self.list.clone(),
+            sidebar::LIST_INSET,
+            self.handover.is_some(),
+            Box::new(move |ix, window, _| measured.row(ix, window)),
+            list,
+        );
         let dismiss = self.dismiss_cards.clone();
         let list = ListBounce::new(
             "sidebar-bounce",
@@ -1522,7 +1655,7 @@ impl Render for SidebarView {
         // A project, a worktree or a tab dragged near the list's top or
         // bottom scrolls it.
         let scroll = |list: &ListState| {
-            let list = list.clone();
+            let (list, still) = (list.clone(), self.still.clone());
             move |at: gpui::Point<gpui::Pixels>, bounds: gpui::Bounds<gpui::Pixels>| {
                 if !bounds.contains(&at) {
                     return false;
@@ -1534,6 +1667,7 @@ impl Render for SidebarView {
                 } else {
                     return false;
                 };
+                still.scrolled();
                 list.scroll_by(px(step));
                 true
             }
@@ -1677,6 +1811,9 @@ struct Rows {
     inputs: SidebarInputs,
     reveal: Option<sidebar::Reveal>,
     handover: Option<Rc<Handover>>,
+    /// How far along that is in this frame, the same for a row that is
+    /// measured and then drawn.
+    done: f32,
     /// `None` without `sidebar.motion`.
     motion: Option<sidebar::motion::Motion>,
 }
@@ -1725,7 +1862,7 @@ impl Rows {
                 .map_or(Mark::None, |k| inputs.marks[k].1)
         };
         let menu_ctx = |id: SessionId| inputs.actions.menu_ctx(id, inputs.can_act);
-        let done = self.handover.as_ref().map_or(1., |h| h.done());
+        let done = self.done;
         let launch = self.handover.as_ref().is_some_and(|h| h.launch);
         let new = (self.handover.as_ref()).is_some_and(|h| h.new.contains(&ix));
         // A row that comes does so whole, not line by line too.
@@ -1810,23 +1947,54 @@ impl Rows {
             motion: None,
             ..props.clone()
         };
+        // The row that is at an end of its project in the place of one that
+        // goes has the margin there at once, so that one gives it up.
+        let old = |ix: Option<usize>| {
+            let ix = ix.filter(|ix| !handover.new.contains(ix))?;
+            match self.items.get(ix)? {
+                Item::Body { edge, .. } => Some(*edge),
+                _ => None,
+            }
+        };
         let left = |at: usize| {
-            (handover.gone.iter().filter(move |(next, ..)| *next == at)).map(|(_, item, height)| {
-                let row = match item {
-                    Item::Automations => self.automations(&handover.before, None),
-                    _ => draw(handover.before.borrow_dependent(), *item, &was),
-                };
-                if !launch {
-                    return sidebar::goes(row, done);
-                }
-                gpui::div()
-                    .w_full()
-                    .h(*height * (1. - done))
-                    .overflow_hidden()
-                    .opacity(1. - done)
-                    .child(row)
-                    .into_any_element()
-            })
+            let gone: Vec<_> = (handover.gone.iter())
+                .filter(|(next, ..)| *next == at)
+                .collect();
+            let ends = gone.len();
+            let (over, under) = (old(at.checked_sub(1)), old(Some(at)));
+            (gone.into_iter().enumerate())
+                .map(|(k, (_, item, height))| {
+                    let row = match item {
+                        Item::Automations => self.automations(&handover.before, None),
+                        _ => draw(handover.before.borrow_dependent(), *item, &was),
+                    };
+                    // One that moved far is drawn where it is too.
+                    let row = div().id("left").w_full().child(row);
+                    if !launch {
+                        let (mut top, mut bottom) = (0., 0.);
+                        if let Item::Body { edge, .. } = item {
+                            if k == 0 && !edge.first && over.is_some_and(|o| o.last) {
+                                top = sidebar::LAST_EXTRA;
+                            }
+                            if k + 1 == ends && !edge.last && under.is_some_and(|u| u.first) {
+                                bottom = sidebar::FIRST_MARGIN;
+                            }
+                        }
+                        return (div().w_full())
+                            .mt(crate::style::r(-top * (1. - done)))
+                            .mb(crate::style::r(-bottom * (1. - done)))
+                            .child(sidebar::goes(row, done))
+                            .into_any_element();
+                    }
+                    gpui::div()
+                        .w_full()
+                        .h(*height * (1. - done))
+                        .overflow_hidden()
+                        .opacity(1. - done)
+                        .child(row)
+                        .into_any_element()
+                })
+                .collect::<Vec<_>>()
         };
         div()
             .w_full()
@@ -1834,7 +2002,24 @@ impl Rows {
             .flex_col()
             .children(left(ix))
             .child(match new {
-                true if !launch => sidebar::comes(row, done),
+                true if !launch => {
+                    // At an end of its project it has the margin there, which
+                    // the row that was there gave up.
+                    let room = match item {
+                        Item::Body { edge, .. }
+                            if edge.first && !edge.last && old(Some(ix + 1)).is_some() =>
+                        {
+                            sidebar::FIRST_MARGIN
+                        }
+                        Item::Body { edge, .. }
+                            if edge.last && !edge.first && old(ix.checked_sub(1)).is_some() =>
+                        {
+                            sidebar::LAST_EXTRA
+                        }
+                        _ => 0.,
+                    };
+                    sidebar::comes_from(row, crate::style::r(room), done)
+                }
                 true => div().w_full().opacity(done).child(row).into_any_element(),
                 false => row,
             })

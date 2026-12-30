@@ -41,10 +41,30 @@ pub fn goes(row: impl IntoElement, done: f32) -> AnyElement {
         .into_any_element()
 }
 
+/// `row`, which took the height of `before` until now, `done` of the way to
+/// its own.
+pub(super) fn grows(row: impl IntoElement, before: impl IntoElement, done: f32) -> AnyElement {
+    let from = div().flex().flex_col().w_full().child(before);
+    Room {
+        from: Some(from.into_any_element()),
+        ..Room::of(row, done)
+    }
+    .into_any_element()
+}
+
+/// [`comes`] for a row that takes over `room` from the rows beside it, which
+/// they gave up at once.
+pub fn comes_from(row: impl IntoElement, room: Rems, done: f32) -> AnyElement {
+    let row = div().flex_none().w_full().opacity(done).child(row);
+    grows(row, div().h(room), done)
+}
+
 /// Takes the width it is given and a share of its child's height, and
 /// clips the child to that.
 struct Room {
     child: AnyElement,
+    /// What the share is from, instead of nothing. It is only measured.
+    from: Option<AnyElement>,
     share: f32,
 }
 
@@ -53,6 +73,7 @@ impl Room {
         Self {
             // By itself it would be only as wide as it needs.
             child: (div().flex().flex_col().w_full().child(child)).into_any_element(),
+            from: None,
             share: share.clamp(0., 1.),
         }
     }
@@ -84,13 +105,22 @@ impl Element for Room {
     ) -> (LayoutId, ()) {
         // Rows cut their text short rather than wrap it, so any width
         // tells their height.
-        let height = self.lay_out(window.viewport_size().width, window, cx);
+        let width = window.viewport_size().width;
+        let height = self.lay_out(width, window, cx);
+        let space = size(AvailableSpace::Definite(width), AvailableSpace::MinContent);
+        let from = (self.from.as_mut()).map_or(Pixels::ZERO, |from| {
+            from.layout_as_root(space, window, cx).height
+        });
         let mut style = Style {
             flex_shrink: 0.,
             ..Style::default()
         };
         style.size.width = relative(1.).into();
-        style.size.height = (height * self.share).into();
+        // In whole device pixels, or what is under it would shimmer as each
+        // row rounds its own place.
+        let scale = window.scale_factor();
+        let takes = (from + (height - from) * self.share) * scale;
+        style.size.height = (takes.round() / scale).into();
         (window.request_layout(style, [], cx), ())
     }
 

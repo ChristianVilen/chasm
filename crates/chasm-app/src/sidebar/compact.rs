@@ -47,6 +47,71 @@ pub(super) struct Parts {
     pub fold: Option<AnyElement>,
     /// Its second line.
     pub under: Div,
+    /// How far its first line is from its place, and how much of it shows.
+    pub first: Option<(gpui::Rems, gpui::Rems, f32)>,
+}
+
+/// From a worktree's name in its heading to where it is in its compact row,
+/// under the agent's title.
+const NAME_RIGHT: f32 = 62. - (HEADING_START + 21.);
+const NAME_DOWN: f32 = 15.;
+
+/// From an agent's line under a heading to where it is in a compact row.
+const LINE_LEFT: f32 = LINE_INDENT + LINE_START - START;
+const LINE_UP: f32 = 29.;
+
+/// How tall a card's heading is with what is over it in the card.
+const HEADING: f32 = 27.;
+
+/// How much of a line shows `done` of its way past another.
+fn passing(done: f32) -> f32 {
+    (2. * done - 1.).abs()
+}
+
+/// `cx` with everything at rest, for what is only measured.
+fn at_rest<T>(cx: &Ctx, f: impl FnOnce(&Ctx) -> T) -> T {
+    let props = Props {
+        swap: None,
+        motion: None,
+        ..cx.props.clone()
+    };
+    f(&Ctx {
+        props: &props,
+        on_event: cx.on_event.clone(),
+        now_ms: cx.now_ms,
+    })
+}
+
+/// The card of `card`, which was the compact row `before`, `done` of its way
+/// from that: its heading comes up from the row's second line and its rows
+/// down from the first. It is left `alone` if it has no lines any more.
+pub(super) fn opens(
+    frame: impl FnOnce(AnyElement, Option<Div>) -> Div,
+    heading: AnyElement,
+    rows: Option<Div>,
+    alone: bool,
+    before: &Card,
+    done: f32,
+    cx: &Ctx,
+) -> AnyElement {
+    let left = 1. - done;
+    let heading = (div().relative())
+        .left(style::r(NAME_RIGHT * left))
+        .top(style::r(NAME_DOWN * left))
+        .opacity(passing(done))
+        .child(heading)
+        .into_any_element();
+    let rows = rows.map(|d| match alone {
+        // Its agent goes where it is, and takes no room under the heading.
+        true => (d.absolute().w_full())
+            .top(style::r(HEADING - LINE_UP))
+            .left(style::r(-LINE_LEFT)),
+        false => d.relative().top(style::r(-LINE_UP * left)),
+    });
+    let was = at_rest(cx, |cx| {
+        (before.sole_agent()).map(|a| row(before, &before.lines[0], a, cx).into_any_element())
+    });
+    ease::grows(frame(heading, rows), div().children(was), done)
 }
 
 /// The indent of a line under its worktree's heading, which is `shown` of
@@ -168,7 +233,31 @@ pub(super) fn row(card: &Card, l: &Line, a: &AgentLine, cx: &Ctx) -> Div {
     let selection = l.selection();
     let chosen = cx.props.chosen_worktrees.contains(worktree);
     let on = cx.props.worktree == Some(worktree);
-    let parts = Parts { fold, under };
+    // From the card it was: the branch comes down from its heading, and the
+    // agent's line up from under that, or if it is new shows over the branch
+    // once that made way.
+    let worktree_was = turned(worktree, true, cx);
+    let had = worktree_was.is_some_and(|(_, before)| before.lines.iter().any(|b| b.id() == l.id()));
+    let (under, first) = match worktree_was {
+        Some((done, _)) => {
+            let left = 1. - done;
+            let under = under
+                .left(style::r(-NAME_RIGHT * left))
+                .top(style::r(-NAME_DOWN * left));
+            match had {
+                true => (
+                    under.opacity(passing(done)),
+                    Some((style::r(LINE_LEFT * left), style::r(LINE_UP * left), 1.)),
+                ),
+                false => {
+                    let shows = ((done - 0.65) / 0.35).max(0.);
+                    (under, Some((gpui::Rems::ZERO, gpui::Rems::ZERO, shows)))
+                }
+            }
+        }
+        None => (under, None),
+    };
+    let parts = Parts { fold, under, first };
     let frame = agent_line(a, cx.shortcut(l.shortcut), selected, Some(parts), cx)
         .mx(px(0.))
         .pl(style::r(START + 1.))
@@ -189,28 +278,35 @@ pub(super) fn row(card: &Card, l: &Line, a: &AgentLine, cx: &Ctx) -> Div {
         }),
         None => frame,
     };
-    let first = frame.into_any_element();
+    let first = match worktree_was {
+        Some((done, before)) => {
+            let was = at_rest(cx, |cx| {
+                let line = (before.lines.iter().find(|b| b.id() == l.id())).map(|l| line(l, cx));
+                card_frame(0.)
+                    .child(card_heading(before, cx))
+                    .children(card_rows(line))
+            });
+            ease::grows(frame, was, done)
+        }
+        None => frame.into_any_element(),
+    };
     let first = match cx.props.swap {
         Some(swap) => {
             let before = lines_before(swap, worktree);
+            // The row makes its own room.
+            let mut was = swap.was.clone();
+            if worktree_was.is_some() {
+                was.insert(LineId::of(l));
+            }
+            let swap = Swap { was: &was, ..*swap };
             swap.show_lines(before, &card.lines, vec![first], cx)
         }
         None => vec![first],
     };
     let card_id = format!("worktree-card-{}", group.path);
-    let turned = turned(worktree, true, cx);
     line_stack()
         .debug_selector(move || card_id)
-        .children(turned.map(|(done, before)| ease::goes(card_heading(before, cx), done)))
-        .child(
-            line_stack()
-                .when_some(turned, |d, (done, _)| {
-                    // From where its number stood under the heading.
-                    let from = LINE_INDENT + LINE_START - START - 1.;
-                    d.ml(style::r(from * (1. - done)))
-                })
-                .children(first),
-        )
+        .child(line_stack().children(first))
         .children(workers.and_then(|w| workers::body(w, STATUS, true, cx)))
 }
 

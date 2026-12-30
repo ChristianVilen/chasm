@@ -51,10 +51,13 @@ pub(super) fn line_box(selected: bool) -> Div {
         .when(selected, |d| d.bg(style::sel()))
 }
 
+/// The gap between a card's lines.
+pub(super) const LINE_GAP: gpui::Pixels = px(2.);
+
 /// A card's lines, two pixels apart so adjacent highlights stay distinct,
 /// as a lead's worker rows are.
 pub(super) fn line_stack() -> Div {
-    div().flex().flex_col().gap(px(2.))
+    div().flex().flex_col().gap(LINE_GAP)
 }
 
 /// A card's rows under its header, none when there are none: as far from
@@ -391,7 +394,10 @@ pub(super) fn agent_line(
                 .group_hover(group_name.clone(), |s| s.border_color(style::stripe()))
         }))
     });
-    let (fold, under) = worktree.map(|w| (w.fold, w.under)).unzip();
+    let (fold, under, first) = match worktree {
+        Some(w) => (w.fold, Some(w.under), w.first),
+        None => (None, None, None),
+    };
     frame
         .children(crate::dev_control::maybe_target(|| {
             format!("agent-line-{}", a.id)
@@ -401,6 +407,9 @@ pub(super) fn agent_line(
         .children(crate::status_fade::tint_layer_for(changes_of, a.id))
         .child(
             l1().gap(gap)
+                .when_some(first, |d, (left, top, shows)| {
+                    d.left(left).top(top).opacity(shows)
+                })
                 .child(shortcut(n, selected, style::ty::UI))
                 .child(tic(crate::status_fade::status_glyph_for(
                     changes_of,
@@ -415,7 +424,7 @@ pub(super) fn agent_line(
                     selected,
                 ))
                 .child(title)
-                .children(fold.flatten())
+                .children(fold)
                 .children(markers)
                 .children(chip)
                 .children(ports)

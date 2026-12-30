@@ -155,10 +155,11 @@ pub enum Sorting<'a> {
     #[default]
     Manual,
     /// The most recently active first. While held, each line and card is
-    /// as active as [`Held`] says it was, and one it doesn't name is the
-    /// least, so what is listed keeps its order and what comes goes last,
-    /// a worktree whose creation begins then too: at the top it would move
-    /// every row from under the pointer.
+    /// as active as [`Held`] says it was, so what is listed keeps its order.
+    /// A line that comes goes last in its card. A card that comes goes where
+    /// its activity puts it, a new worktree so at the top, and keeps that
+    /// place once [`Held::note`] took it in: the list keeps the row under
+    /// the pointer where it is as it makes room (`sidebar::still`).
     Activity(Option<&'a Held>),
 }
 
@@ -171,6 +172,20 @@ pub struct Held {
     idle: HashSet<LineId>,
     /// Each card's activity, which it keeps whatever comes to it or leaves.
     cards: HashMap<WorktreeRef, CardActivity>,
+}
+
+impl Held {
+    /// Takes in the cards of `focus` that came since the hold began, for
+    /// them to keep their places too. `true` if there are any.
+    pub fn note(&mut self, focus: &FocusModel) -> bool {
+        let came: Vec<_> = (focus.projects.iter().flat_map(|p| &p.cards))
+            .filter(|c| !self.cards.contains_key(&c.worktree) && c.activity().is_some())
+            .map(|c| (c.worktree.clone(), Activity(Some(self)).card(c)))
+            .collect();
+        let any = !came.is_empty();
+        self.cards.extend(came);
+        any
+    }
 }
 
 /// How active a card is: whether it goes before those that aren't being
@@ -208,14 +223,17 @@ impl Activity<'_> {
         }
     }
 
-    /// While held, a card keeps what it had; one that had none, as a
-    /// worktree that was quiet, goes by those of its lines that were
-    /// somewhere else then.
+    /// While held, a card keeps what it had. One that had none goes by
+    /// those of its lines that were somewhere else then, else by what it has
+    /// now.
     fn card(self, card: &Card) -> CardActivity {
         let Some(held) = self.0 else {
             return card.activity().unwrap_or((false, i64::MIN));
         };
         held.cards.get(&card.worktree).copied().unwrap_or_else(|| {
+            if !(card.all_lines()).any(|l| held.lines.contains_key(&l.id())) {
+                return card.activity().unwrap_or((false, i64::MIN));
+            }
             let at = (card.all_lines())
                 .filter(|l| !held.idle.contains(&l.id()))
                 .map(|l| self.line(l))
@@ -3517,10 +3535,26 @@ mod tests {
         // The pointer came over the rows in between.
         assert_eq!(cards_of(&rows, Some(&held)).0, ["/new", "/a", "/b"]);
 
-        // One that comes under the pointer moves nothing there.
-        let (_, held) = cards_of(&creating(5_000, None), None);
-        let (order, _) = cards_of(&creating(5_000, running), Some(&held));
-        assert_eq!(order, ["/b", "/a", "/new"]);
+        // One that comes while the order is held is first too, and stays
+        // there once its creation is done and others are active.
+        let (_, mut held) = cards_of(&creating(5_000, None), None);
+        let rows = creating(5_000, running);
+        assert_eq!(cards_of(&rows, Some(&held)).0, first);
+        let m = model(&rows);
+        let busy: Vec<_> = m.setups.iter().map(WorktreeOpRow::worktree).collect();
+        let shown = Presentation {
+            busy: &busy,
+            ..by_activity(Some(&held))
+        };
+        let focus = FocusModel::build(&m, None, shown);
+        let mut noted = held.clone();
+        assert!(noted.note(&focus));
+        assert!(!noted.note(&focus));
+        held = noted;
+        let mut rows = creating(5_000, None);
+        rows.push(active(3, "/new", 7_000, false));
+        rows.push(active(4, "/a", 9_000, true));
+        assert_eq!(cards_of(&rows, Some(&held)).0, first);
     }
 
     #[test]
