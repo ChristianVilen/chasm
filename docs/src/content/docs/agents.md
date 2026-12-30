@@ -23,6 +23,10 @@ A new chat starts with the model and reasoning effort you last picked for its ha
 
 Agents started with `chasm agent new`, by another agent or from a GitHub action don't use your last pick: without a model or effort of their own, they follow the harness's settings.
 
+### Pi subagents
+
+Pi doesn't ship a built-in subagent tool, so Chasm loads its own `subagent` extension for Pi sessions you run inside Chasm, without changing `~/.pi/agent` or standalone Pi in a terminal. Each subagent shows as a native card with live progress and a transcript pane beside the chat. If you already have a Pi extension that registers a `subagent` tool, Chasm leaves yours in charge (rendered as a regular tool call).
+
 ## Working in the composer
 
 Type `/` at the start of a prompt for harness commands, skills, and Chasm's built-in commands like `/clear`, `/new`, `/compact`, `/merge`, `/rebase`, `/pr`, `/worktree`, and `/coordinator`.
