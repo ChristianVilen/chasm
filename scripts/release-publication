@@ -50,7 +50,16 @@ BOT = "github-actions[bot]"
 # `release-PLATFORM` holds, each with a .sha256 beside it.
 PLATFORMS = {
     "macos": ("release-macos.yml", ["macos-aarch64", "macos-aarch64-dsym"]),
-    "linux": ("release-linux.yml", ["linux-x86_64", "linux-x86_64-headless", "linux-aarch64-headless"]),
+    "linux": (
+        "release-linux.yml",
+        [
+            "linux-x86_64",
+            "linux-x86_64-debug",
+            "linux-x86_64-headless",
+            "linux-aarch64-headless",
+            "linux-aarch64-headless-debug",
+        ],
+    ),
     "windows": ("release-windows.yml", ["windows-x86_64"]),
 }
 ALIASED = ["macos-aarch64", "linux-x86_64", "linux-x86_64-headless", "linux-aarch64-headless", "windows-x86_64"]

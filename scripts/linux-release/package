@@ -6,7 +6,10 @@
 set -euo pipefail
 umask 022
 export LC_ALL=C
-export CARGO_PROFILE_RELEASE_DEBUG=0
+# Keep DWARF line tables inside the ELF binaries so objcopy can extract them
+# into standalone .debug files before stripping (Cargo.toml's release profile
+# sets debug = "line-tables-only" and split-debuginfo = "packed" for macOS).
+export CARGO_PROFILE_RELEASE_SPLIT_DEBUGINFO=off
 
 headless=0
 while (($#)); do
@@ -35,6 +38,34 @@ fi
 stage=$(mktemp -d)
 trap 'rm -rf "$stage"' EXIT
 
+# Extracts standalone .debug files into /out/DEBUG_ARCHIVE (with .sha256) and
+# writes stripped binaries with .gnu_debuglink into OUT_BIN. Never pass
+# chasm-webkit here: its SHA-256 is baked into chasm-app at build time.
+prepare_elf_binaries() {
+  local arch=$1 bin=$2 out_bin=$3 debug_archive=$4
+  shift 4
+  local objcopy=objcopy strip=strip
+  if [[ $arch == aarch64 ]]; then
+    objcopy=aarch64-linux-gnu-objcopy
+    strip=aarch64-linux-gnu-strip
+  fi
+  local debug_stage="$stage/debug-$arch" debug_tree name
+  debug_tree="$debug_stage/chasm-linux-debug"
+  mkdir -p "$out_bin" "$debug_tree"
+  for name in "$@"; do
+    "$objcopy" --only-keep-debug "$bin/$name" "$debug_tree/$name.debug"
+    chmod 644 "$debug_tree/$name.debug"
+    install -m755 "$bin/$name" "$out_bin/$name"
+    "$strip" --strip-all "$out_bin/$name"
+    "$objcopy" --add-gnu-debuglink="$debug_tree/$name.debug" "$out_bin/$name"
+  done
+  tar --sort=name --mtime=@0 --owner=0 --group=0 --numeric-owner \
+    -C "$debug_stage" -cf - chasm-linux-debug | gzip -n >"$debug_stage/$debug_archive"
+  mv "$debug_stage/$debug_archive" /out/
+  (cd /out && sha256sum "$debug_archive" >"$debug_archive.sha256")
+  echo "target/linux-release/$debug_archive"
+}
+
 # Packs the tree for KIND (desktop or headless) and ARCH, with the binaries
 # in BIN, into /out with its .sha256.
 pack() {
@@ -51,7 +82,8 @@ pack() {
     while IFS= read -r file; do
       install -m755 "$file" "$tree/"
     done <"$dir/files"
-    # The page helper build.rs made for this chasm-app.
+    # The page helper build.rs made for this chasm-app. Leave it unstripped:
+    # chasm-app checks its exact SHA-256 before running it.
     local helper
     helper=$("$bin/chasm-app" --print-webkit-helper)
     install -m755 "$helper" "$tree/chasm-webkit"
@@ -68,13 +100,22 @@ pack() {
   mv "$dir/$archive" /out/
   (cd /out && sha256sum "$archive" >"$archive.sha256")
   if [[ $kind == desktop ]]; then
-    install -m755 "$bin/fake-claude" "/out/$archive.fake-claude"
+    install -m755 /target/release/fake-claude "/out/$archive.fake-claude"
   fi
   echo "target/linux-release/$archive"
 }
 
+x86_64_bins=(chasm chasmd chasm-shim)
 if ((!headless)); then
-  pack desktop x86_64 /target/release
+  x86_64_bins+=(chasm-app)
 fi
-pack headless x86_64 /target/release
-pack headless aarch64 "/target/$arm64/release"
+prepare_elf_binaries x86_64 /target/release "$stage/stripped-x86_64" \
+  "chasm-$CHASM_BUILD_ID-linux-x86_64-debug.tar.gz" "${x86_64_bins[@]}"
+prepare_elf_binaries aarch64 "/target/$arm64/release" "$stage/stripped-aarch64" \
+  "chasm-$CHASM_BUILD_ID-linux-aarch64-headless-debug.tar.gz" chasm chasmd chasm-shim
+
+if ((!headless)); then
+  pack desktop x86_64 "$stage/stripped-x86_64"
+fi
+pack headless x86_64 "$stage/stripped-x86_64"
+pack headless aarch64 "$stage/stripped-aarch64"

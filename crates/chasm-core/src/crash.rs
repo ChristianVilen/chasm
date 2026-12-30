@@ -5,8 +5,10 @@
 //! and writes a report to stderr and to `<data>/crashes/` of the channel,
 //! named `<UTC time>-<binary>-<pid>.txt` so that name order is time order
 //! across binaries. The newest [`KEEP`] reports stay. Release builds carry
-//! line tables, and the bundle ships each binary's dSYM next to it, so the
-//! frames name `file:line`.
+//! line tables: macOS bundles ship each binary's dSYM beside it, and Linux
+//! reports record the ELF Build ID and PIE-relative frame offsets so
+//! stripped release binaries stay symbolizable offline with split `.debug`
+//! files.
 //!
 //! Crashes that aren't panics (abort, SIGSEGV) never reach the hook; macOS
 //! writes those to [`MACOS_REPORTS_DIR`] under the home directory.
@@ -100,10 +102,22 @@ fn report(
         .location()
         .map_or_else(|| "an unknown location".to_owned(), ToString::to_string);
     let backtrace = Backtrace::force_capture();
+    #[cfg(target_os = "linux")]
+    let (build_id_line, offsets_section) = {
+        let trace = linux::capture(binary);
+        let build_id_line = trace
+            .build_id
+            .as_deref()
+            .map_or_else(String::new, |id| format!("build-id: {id}\n"));
+        let offsets_section = trace.format_offsets();
+        (build_id_line, offsets_section)
+    };
+    #[cfg(not(target_os = "linux"))]
+    let (build_id_line, offsets_section) = ("", "");
     let text = format!(
         "{binary} panicked at {location}: {message}\n\n\
-         binary: {binary}\nbuild: {build_id}\nchannel: {channel}\npid: {pid}\n\
-         thread: {thread}\ntime: {time}\n\nbacktrace:\n{backtrace}\n",
+         binary: {binary}\nbuild: {build_id}\n{build_id_line}channel: {channel}\npid: {pid}\n\
+         thread: {thread}\ntime: {time}\n\nbacktrace:\n{backtrace}\n{offsets_section}",
         thread = thread.name().unwrap_or("<unnamed>"),
         time = iso_time(now.as_secs(), now.subsec_millis()),
     );
@@ -341,6 +355,248 @@ fn civil(secs: u64) -> (u64, u64, u64, u64, u64, u64) {
     (y, m, d, rem / 3600, rem % 3600 / 60, rem % 60)
 }
 
+#[cfg(target_os = "linux")]
+mod linux {
+    use std::ffi::CStr;
+    use std::fmt::Write as _;
+
+    const MAX_FRAMES: usize = 128;
+
+    pub(super) struct Trace {
+        pub(super) build_id: Option<String>,
+        pub(super) frames: Vec<Frame>,
+    }
+
+    pub(super) struct Frame {
+        pub(super) module: Option<String>,
+        pub(super) offset: usize,
+    }
+
+    impl Trace {
+        pub(super) fn format_offsets(&self) -> String {
+            if self.frames.is_empty() {
+                return String::new();
+            }
+            let mut out = String::from("\noffsets:\n");
+            for (i, frame) in self.frames.iter().enumerate() {
+                let module = frame.module.as_deref().unwrap_or("<unknown>");
+                let _ = writeln!(out, "  {i}: {module}+0x{:x}", frame.offset);
+            }
+            out
+        }
+    }
+
+    struct UnwindState {
+        ips: [usize; MAX_FRAMES],
+        len: usize,
+    }
+
+    unsafe extern "C" {
+        fn _Unwind_Backtrace(
+            trace: unsafe extern "C" fn(*mut libc::c_void, *mut libc::c_void) -> libc::c_int,
+            trace_argument: *mut libc::c_void,
+        ) -> libc::c_int;
+        fn _Unwind_GetIPInfo(context: *mut libc::c_void, ip_before_insn: *mut libc::c_int)
+        -> usize;
+    }
+
+    unsafe extern "C" fn unwind_trace(
+        ctx: *mut libc::c_void,
+        arg: *mut libc::c_void,
+    ) -> libc::c_int {
+        const URC_NO_REASON: libc::c_int = 0;
+        const URC_END_OF_STACK: libc::c_int = 5;
+
+        // SAFETY: `arg` points to `UnwindState` on the caller's stack for the
+        // duration of `_Unwind_Backtrace`.
+        let state = unsafe { &mut *(arg as *mut UnwindState) };
+        if state.len >= MAX_FRAMES {
+            return URC_END_OF_STACK;
+        }
+        let mut ip_before_insn: libc::c_int = 0;
+        // SAFETY: `ctx` is a valid unwinder context passed by `_Unwind_Backtrace`.
+        let mut ip = unsafe { _Unwind_GetIPInfo(ctx, &mut ip_before_insn) };
+        if ip == 0 {
+            return URC_NO_REASON;
+        }
+        if ip_before_insn == 0 {
+            ip = ip.saturating_sub(1);
+        }
+        state.ips[state.len] = ip;
+        state.len += 1;
+        URC_NO_REASON
+    }
+
+    struct PhdrContext<'a> {
+        binary: &'a str,
+        ips: &'a [usize],
+        resolved: Vec<Option<(String, usize)>>,
+        build_id: Option<String>,
+    }
+
+    unsafe extern "C" fn phdr_callback(
+        info: *mut libc::dl_phdr_info,
+        _size: libc::size_t,
+        data: *mut libc::c_void,
+    ) -> libc::c_int {
+        // SAFETY: `dl_iterate_phdr` passes valid pointers for `info` and `data`.
+        let info = unsafe { &*info };
+        let ctx = unsafe { &mut *(data as *mut PhdrContext<'_>) };
+        if info.dlpi_phdr.is_null() || info.dlpi_phnum == 0 {
+            return 0;
+        }
+        // SAFETY: `dlpi_phdr` points to `dlpi_phnum` program headers.
+        let phdrs = unsafe { std::slice::from_raw_parts(info.dlpi_phdr, info.dlpi_phnum as usize) };
+        let base = info.dlpi_addr as usize;
+        let is_main = info.dlpi_name.is_null() || unsafe { *info.dlpi_name } == 0;
+
+        if is_main && ctx.build_id.is_none() {
+            ctx.build_id = extract_build_id(base, phdrs);
+        }
+
+        let mut module_name: Option<String> = None;
+        for phdr in phdrs {
+            if phdr.p_type != libc::PT_LOAD || phdr.p_memsz == 0 {
+                continue;
+            }
+            let seg_start = base.wrapping_add(phdr.p_vaddr as usize);
+            let Some(seg_end) = seg_start.checked_add(phdr.p_memsz as usize) else {
+                continue;
+            };
+            for (i, &ip) in ctx.ips.iter().enumerate() {
+                if ctx.resolved[i].is_none() && ip >= seg_start && ip < seg_end {
+                    let name = module_name.get_or_insert_with(|| {
+                        if is_main {
+                            ctx.binary.to_owned()
+                        } else {
+                            // SAFETY: `dlpi_name` is non-null and NUL-terminated.
+                            let raw = unsafe { CStr::from_ptr(info.dlpi_name) }.to_string_lossy();
+                            raw.rsplit('/').next().unwrap_or(&raw).to_owned()
+                        }
+                    });
+                    ctx.resolved[i] = Some((name.clone(), ip.wrapping_sub(base)));
+                }
+            }
+        }
+        0
+    }
+
+    #[cfg(target_pointer_width = "64")]
+    type ElfPhdr = libc::Elf64_Phdr;
+    #[cfg(target_pointer_width = "32")]
+    type ElfPhdr = libc::Elf32_Phdr;
+
+    fn extract_build_id(base: usize, phdrs: &[ElfPhdr]) -> Option<String> {
+        for phdr in phdrs {
+            if phdr.p_type != libc::PT_NOTE {
+                continue;
+            }
+            let note_len = (phdr.p_filesz.min(phdr.p_memsz)) as usize;
+            if note_len < 12 {
+                continue;
+            }
+            let note_vaddr = phdr.p_vaddr as usize;
+            let Some(note_end) = note_vaddr.checked_add(note_len) else {
+                continue;
+            };
+            // Only dereference notes that are mapped by a PT_LOAD segment.
+            let mapped = phdrs.iter().any(|load| {
+                load.p_type == libc::PT_LOAD
+                    && note_vaddr >= load.p_vaddr as usize
+                    && (load.p_vaddr as usize)
+                        .checked_add(load.p_memsz as usize)
+                        .is_some_and(|load_end| note_end <= load_end)
+            });
+            if !mapped {
+                continue;
+            }
+            let ptr = base.wrapping_add(note_vaddr) as *const u8;
+            // SAFETY: The note range is inside a mapped PT_LOAD segment of this image.
+            let bytes = unsafe { std::slice::from_raw_parts(ptr, note_len) };
+            if let Some(id) = parse_gnu_build_id(bytes, phdr.p_align as usize) {
+                return Some(id);
+            }
+        }
+        None
+    }
+
+    fn align_up(value: usize, align: usize) -> Option<usize> {
+        let mask = align.checked_sub(1)?;
+        Some(value.checked_add(mask)? & !mask)
+    }
+
+    fn parse_gnu_build_id(bytes: &[u8], align: usize) -> Option<String> {
+        const NT_GNU_BUILD_ID: u32 = 3;
+        let align = if align == 8 { 8 } else { 4 };
+        let mut pos = 0;
+        while pos + 12 <= bytes.len() {
+            let namesz = u32::from_ne_bytes(bytes[pos..pos + 4].try_into().ok()?) as usize;
+            let descsz = u32::from_ne_bytes(bytes[pos + 4..pos + 8].try_into().ok()?) as usize;
+            let note_type = u32::from_ne_bytes(bytes[pos + 8..pos + 12].try_into().ok()?);
+            pos += 12;
+            let name_end = pos.checked_add(namesz)?;
+            if name_end > bytes.len() {
+                break;
+            }
+            let name = &bytes[pos..name_end];
+            let desc_start = align_up(name_end, align)?;
+            let desc_end = desc_start.checked_add(descsz)?;
+            if desc_end > bytes.len() {
+                break;
+            }
+            if note_type == NT_GNU_BUILD_ID && name == b"GNU\0" && descsz > 0 {
+                let mut hex = String::with_capacity(descsz * 2);
+                for &b in &bytes[desc_start..desc_end] {
+                    let _ = write!(hex, "{b:02x}");
+                }
+                return Some(hex);
+            }
+            pos = align_up(desc_end, align)?;
+        }
+        None
+    }
+
+    pub(super) fn capture(binary: &str) -> Trace {
+        let mut state = UnwindState {
+            ips: [0; MAX_FRAMES],
+            len: 0,
+        };
+        // SAFETY: `unwind_trace` only accesses `state`, which lives on this stack.
+        unsafe {
+            _Unwind_Backtrace(unwind_trace, (&raw mut state).cast());
+        }
+        let ips = &state.ips[..state.len];
+        let mut ctx = PhdrContext {
+            binary,
+            ips,
+            resolved: vec![None; ips.len()],
+            build_id: None,
+        };
+        // SAFETY: `phdr_callback` only accesses `ctx`, which lives on this stack.
+        unsafe {
+            libc::dl_iterate_phdr(Some(phdr_callback), (&raw mut ctx).cast());
+        }
+        let frames = ips
+            .iter()
+            .zip(ctx.resolved)
+            .map(|(&ip, resolved)| match resolved {
+                Some((module, offset)) => Frame {
+                    module: Some(module),
+                    offset,
+                },
+                None => Frame {
+                    module: None,
+                    offset: ip,
+                },
+            })
+            .collect();
+        Trace {
+            build_id: ctx.build_id,
+            frames,
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -400,5 +656,118 @@ mod tests {
         let new = unseen(dir);
         assert_eq!(new.len(), 1);
         assert_eq!(new[0].binary, "chasm-shim");
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn stripped_binary_helper() {
+        if std::env::var_os("CHASM_CORE_TEST_STRIPPED_PANIC").is_some() {
+            install("chasm-core-test", "test");
+        }
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn stripped_binary_panic_resolves_with_split_debug() {
+        use std::process::Command;
+
+        let tmp = tempfile::tempdir().unwrap();
+        let exe = tmp.path().join("chasm-core-test");
+        let debug = tmp.path().join("chasm-core-test.debug");
+        fs::copy(std::env::current_exe().unwrap(), &exe).unwrap();
+
+        let status = Command::new("objcopy")
+            .arg("--only-keep-debug")
+            .arg(&exe)
+            .arg(&debug)
+            .status()
+            .expect("objcopy must be available on Linux");
+        assert!(status.success(), "objcopy failed: {status}");
+
+        let status = Command::new("strip")
+            .arg("--strip-all")
+            .arg(&exe)
+            .status()
+            .expect("strip must be available on Linux");
+        assert!(status.success(), "strip failed: {status}");
+
+        let home = tmp.path().join("home");
+        fs::create_dir(&home).unwrap();
+        let out = Command::new(&exe)
+            .args(["--exact", "crash::tests::stripped_binary_helper"])
+            .env("HOME", &home)
+            .env("XDG_DATA_HOME", home.join("data"))
+            .env("CHASM_CHANNEL", "test-strip")
+            .env("CHASM_CORE_TEST_STRIPPED_PANIC", "1")
+            .env(TEST_PANIC_ENV, "chasm-core-test")
+            .env("RUST_BACKTRACE", "0")
+            .output()
+            .unwrap();
+        assert!(!out.status.success(), "stripped helper exited cleanly");
+
+        let crashes = home.join("data/chasm/test-strip/crashes");
+        let saved = reports(&crashes);
+        assert_eq!(saved.len(), 1, "expected one crash report in {crashes:?}");
+        let text = fs::read_to_string(&saved[0].path).unwrap();
+
+        // Confirm the binary's own backtrace lost its symbols when stripped.
+        let (_, after_bt) = text
+            .split_once("\nbacktrace:\n")
+            .expect("backtrace section");
+        let (bt_section, offsets_section) = after_bt
+            .split_once("\noffsets:\n")
+            .expect("offsets section");
+        assert!(
+            bt_section.contains("<unknown>"),
+            "expected stripped backtrace to contain <unknown>: {bt_section}"
+        );
+
+        // Confirm build-id matches the split .debug file's GNU Build ID.
+        let build_id = text
+            .lines()
+            .find_map(|l| l.strip_prefix("build-id: "))
+            .expect("build-id line missing");
+        assert!(
+            build_id.len() >= 16 && build_id.bytes().all(|b| b.is_ascii_hexdigit()),
+            "invalid build-id: {build_id}"
+        );
+        let readelf = Command::new("readelf")
+            .args(["-n"])
+            .arg(&debug)
+            .output()
+            .expect("readelf must be available on Linux");
+        assert!(readelf.status.success());
+        let notes = String::from_utf8_lossy(&readelf.stdout);
+        assert!(
+            notes.contains(&format!("Build ID: {build_id}")),
+            "build-id {build_id} not found in readelf -n output:\n{notes}"
+        );
+
+        // Collect PIE-relative offsets belonging to this binary and symbolize them.
+        let offsets: Vec<&str> = offsets_section
+            .lines()
+            .filter_map(|line| {
+                let (_, entry) = line.split_once(": ")?;
+                entry.strip_prefix("chasm-core-test+")
+            })
+            .collect();
+        assert!(
+            !offsets.is_empty(),
+            "no chasm-core-test offsets found:\n{offsets_section}"
+        );
+
+        let sym = Command::new("addr2line")
+            .arg("-e")
+            .arg(&debug)
+            .args(["-f", "-C", "-i"])
+            .args(&offsets)
+            .output()
+            .expect("addr2line must be available on Linux");
+        assert!(sym.status.success());
+        let resolved = String::from_utf8_lossy(&sym.stdout);
+        assert!(
+            resolved.contains("test_panic") && resolved.contains("crash.rs:"),
+            "addr2line did not resolve test_panic / crash.rs:\n{resolved}"
+        );
     }
 }
