@@ -272,7 +272,8 @@ pub(super) fn steps(
                         Ok(made) => session = Some(made),
                         // Tried again once the worktree has its files.
                         Err(e) => {
-                            eprintln!("chasmd: no session in {} yet: {e}", plan.path.display())
+                            eprintln!("chasmd: no session in {} yet: {e}", plan.path.display());
+                            progress.update(shared, |row| row.lead = None);
                         }
                     }
                 } else {
@@ -1118,6 +1119,9 @@ pub(super) fn attach(
     }
     shared.publish(GlobalMsg::Workspace);
     shared.publish(GlobalMsg::Projects);
-    progress.update(shared, |row| row.session = Some(session));
+    progress.update(shared, |row| {
+        row.session = Some(session);
+        row.lead = None;
+    });
     Ok(session)
 }

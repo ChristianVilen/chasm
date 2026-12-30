@@ -554,6 +554,10 @@ impl Op {
             step_started_ms: self.started_ms,
             placed: self.placed,
             session: self.session,
+            lead: (self.request.from).filter(|_| {
+                let makes = self.kind == WorktreeOpKind::Create && self.request.agent;
+                makes && self.session.is_none()
+            }),
             moves: (self.request.moving.as_ref()).map(|m| m.row(self.moved)),
             can_continue,
             log: Vec::new(),

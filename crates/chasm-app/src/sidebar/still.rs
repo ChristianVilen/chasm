@@ -28,7 +28,8 @@ pub struct Still(Rc<RefCell<State>>);
 
 #[derive(Default)]
 struct State {
-    /// The row kept, and where its top is from that of the list.
+    /// The row kept, and where its top is from that of the list, under the
+    /// rows that leave over it.
     row: Option<(usize, Pixels)>,
     /// The list was at its top until it scrolled to keep a row still.
     from_top: bool,
@@ -44,6 +45,12 @@ impl Still {
         state.from_top |= at_top;
         state.back = None;
         state.row = Some((ix, top));
+    }
+
+    /// Where the top of row `ix` is kept.
+    pub fn top_of(&self, ix: usize) -> Option<Pixels> {
+        let row = self.0.borrow().row;
+        row.filter(|(kept, _)| *kept == ix).map(|(_, top)| top)
     }
 
     /// The rows are other ones, and none is kept.
@@ -77,12 +84,15 @@ impl Still {
     /// `child`, the list, scrolled to keep the row still before it draws;
     /// it is let go after that unless rows still make their room, as
     /// `eases` says. `inset` is what its padding takes from a row's width.
+    /// `draw` draws a row with those that leave over it, `leaving` only
+    /// these.
     pub fn keep(
         &self,
         list: ListState,
         inset: Rems,
         eases: bool,
         draw: DrawRow,
+        leaving: DrawRow,
         child: impl IntoElement,
     ) -> impl IntoElement {
         Keep {
@@ -91,6 +101,7 @@ impl Still {
             inset,
             eases,
             draw,
+            leaving,
             child: child.into_any_element(),
         }
     }
@@ -102,6 +113,7 @@ struct Keep {
     inset: Rems,
     eases: bool,
     draw: DrawRow,
+    leaving: DrawRow,
     child: AnyElement,
 }
 
@@ -110,16 +122,18 @@ impl Keep {
         let State { row, back, .. } = &mut *self.still.0.borrow_mut();
         let width = bounds.size.width - self.inset.to_pixels(window.rem_size());
         let space = size(AvailableSpace::Definite(width), AvailableSpace::MinContent);
-        let mut height = |ix| {
-            (self.draw)(ix, window, cx)
+        let mut measure = |draw: &DrawRow, ix| {
+            draw(ix, window, cx)
                 .layout_as_root(space, window, cx)
                 .height
         };
         let mut to = ListOffset::default();
         if let Some((ix, top)) = *row {
+            // The list has those that leave over it in the row.
+            let top = top - measure(&self.leaving, ix);
             let mut left = top;
             for above in (0..ix).rev() {
-                let takes = height(above);
+                let takes = measure(&self.draw, above);
                 if takes >= left {
                     to = ListOffset {
                         item_ix: above,
@@ -143,7 +157,7 @@ impl Keep {
             let t = through(at, GLIDE);
             let mut down = from * (1. - settle(t));
             for ix in 0..self.list.item_count() {
-                let takes = height(ix);
+                let takes = measure(&self.draw, ix);
                 if takes > down {
                     to = ListOffset {
                         item_ix: ix,

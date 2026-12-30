@@ -200,6 +200,8 @@ pub struct Creating {
     /// It waits for the user instead, who may leave it for long: its card
     /// goes by when it began.
     stopped: bool,
+    /// The agent that started the one it is about to make a session for.
+    lead: Option<SessionId>,
 }
 
 impl Creating {
@@ -207,6 +209,7 @@ impl Creating {
         (op.kind == WorktreeOpKind::Create).then(|| Self {
             since_ms: op.started_ms,
             stopped: op.stopped(),
+            lead: op.lead.filter(|_| !op.stopped()),
         })
     }
 }
@@ -1418,6 +1421,9 @@ impl<'a> FocusModel<'a> {
 /// shares another worktree or shares a split with another chat; every agent
 /// of a main checkout or a folder project; a worker's own workers; and
 /// parent cycles.
+///
+/// The card of a worktree whose session is about to come and go under a lead
+/// is left out until then: it would show by itself for a moment only.
 fn group_workers<'a>(cards: Vec<Card<'a>>, folds: Option<&Folds>) -> Vec<Card<'a>> {
     let linked = |c: &Card| !c.group.main && !c.group.folder;
     // The card of each potential lead on a linked worktree, by its session.
@@ -1465,9 +1471,18 @@ fn group_workers<'a>(cards: Vec<Card<'a>>, folds: Option<&Folds>) -> Vec<Card<'a
         let &(lead, own_worktree) = candidates.get(&id)?;
         (!candidates.contains_key(&lead)).then_some((lead, own_worktree))
     };
+    let comes_under_lead = |c: &Card| {
+        let lead = c.creating.and_then(|c| c.lead).filter(|_| linked(c));
+        c.lines.is_empty()
+            && !c.strays
+            && lead.is_some_and(|l| lead_card.contains_key(&l) && !candidates.contains_key(&l))
+    };
     let mut taken_cards: HashMap<SessionId, Vec<Card<'a>>> = HashMap::new();
     let mut kept = Vec::new();
     for card in cards {
+        if comes_under_lead(&card) {
+            continue;
+        }
         let take = (card.lines.len() == 1)
             .then(|| card.lines[0].agent().and_then(|a| accepted(a.id)))
             .flatten()
@@ -2787,6 +2802,44 @@ mod tests {
             .flat_map(|w| &w.rows)
             .map(|r| r.worktree.path.clone())
             .collect()
+    }
+
+    #[test]
+    fn a_worktree_made_for_a_worker_shows_once_it_can_go_under_its_lead() {
+        let made = |lead, state| {
+            let mut rows = audit();
+            rows.push(worktree("/w4", Some("cleanup-audit-docs"), false));
+            rows.push(Row::WorktreeOp(Box::new(WorktreeOpRow {
+                lead: Some(sid(lead)),
+                ..setup_row(ulid(900), "/w4", state)
+            })));
+            rows
+        };
+        let shows = |rows: &[Row]| {
+            let m = model(rows);
+            let busy: Vec<_> = m.setups.iter().map(WorktreeOpRow::worktree).collect();
+            let f = FocusModel::build(
+                &m,
+                None,
+                Presentation {
+                    busy: &busy,
+                    ..Presentation::default()
+                },
+            );
+            let own = paths(&f.projects[0]).iter().any(|p| p == "/w4");
+            (own, worker_paths(&f, "/lead").contains(&"/w4".to_owned()))
+        };
+        let running = || WorktreeOpState::Running {};
+        assert_eq!(shows(&made(2, running())), (false, false));
+        let mut rows = made(2, running());
+        rows.push(child(7, "/w4", 2));
+        assert_eq!(shows(&rows), (false, true));
+        // One that stopped short waits for the user, and one whose agent
+        // won't go under its starter keeps a card of its own.
+        let stopped = WorktreeOpState::Interrupted {};
+        assert_eq!(shows(&made(2, stopped)), (true, false));
+        assert_eq!(shows(&made(1, running())), (true, false));
+        assert_eq!(shows(&made(3, running())), (true, false));
     }
 
     #[test]

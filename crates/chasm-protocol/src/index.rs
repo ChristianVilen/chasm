@@ -991,6 +991,11 @@ pub struct WorktreeOpRow {
     /// there; its prompts wait while this row is there.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub session: Option<SessionId>,
+    /// The agent that started the session a create is about to make in the
+    /// worktree: its [`SessionSummary::parent`] to be. Absent once `session`
+    /// is there, or if it couldn't be made yet.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub lead: Option<SessionId>,
     /// `session` was there before and moves to the worktree
     /// ([`crate::Action::MoveSession`]).
     #[serde(default, skip_serializing_if = "Option::is_none")]

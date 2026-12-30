@@ -147,6 +147,7 @@ pub fn setup_row(
         state,
         attempt: op,
         session: None,
+        lead: None,
         moves: None,
         stage: Some(chasm_protocol::SetupStage::Hook {}),
         hook: None,

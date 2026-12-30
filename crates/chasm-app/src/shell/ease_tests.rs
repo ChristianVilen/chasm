@@ -323,13 +323,27 @@ fn a_worktree_comes_at_the_top_and_leaves_the_row_under_the_pointer_still(cx: &m
     assert_eq!(top(cx, 40), first);
     settle(&shell, cx);
     assert_eq!(top(cx, 40), first);
+    // As it does when the one above it goes, to be its worker.
+    let mut worker = agent(41, "/w41");
+    if let Row::Session(s) = &mut worker {
+        s.parent = Some(id(40));
+    }
+    hub.update(cx, |hub, cx| {
+        let index = hub.handle(&Topic::Index {}).unwrap();
+        hub.apply_events(index_events(index, false, 40, vec![worker]), cx);
+    });
+    cx.run_until_parked_with_frame();
+    assert!((top(cx, 40) - first).abs() < px(0.5), "as the other leaves");
+    settle(&shell, cx);
+    assert_eq!(top(cx, 40), first);
+    add(41, 41, cx);
     leave(cx);
     assert_eq!(top(cx, 41), first);
 
     // Not if the user scrolled it.
     let place = top(cx, 36);
     point_at(point(under.x, place + px(5.)), cx);
-    add(40, 42, cx);
+    add(42, 42, cx);
     settle(&shell, cx);
     assert_eq!(top(cx, 36), place);
     cx.simulate_event(ScrollEvent {

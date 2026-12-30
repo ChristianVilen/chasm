@@ -918,15 +918,18 @@ impl SidebarView {
         let (at, view) = (window.mouse_position(), self.list.viewport_bounds());
         let listed = self.listed.as_ref()?;
         let old = &listed.keys;
-        let (key, bounds) = (old.iter().enumerate())
+        let (was, key, bounds) = (old.iter().enumerate())
             .skip(self.list.logical_scroll_top().item_ix)
-            .map_while(|(ix, key)| Some((key, self.list.bounds_for_item(ix)?)))
-            .find(|(_, bounds)| bounds.top() <= at.y && at.y < bounds.bottom())
+            .map_while(|(ix, key)| Some((ix, key, self.list.bounds_for_item(ix)?)))
+            .find(|(.., bounds)| bounds.top() <= at.y && at.y < bounds.bottom())
             .filter(|_| view.contains(&at))?;
         let ix = keys.iter().position(|k| k == key)?;
         let margin = first_margin(&listed.items, old, key) - first_margin(items, keys, key);
         let margin = crate::style::r(margin).to_pixels(window.rem_size());
-        Some((ix, bounds.top() + margin - view.top()))
+        // One kept already stays there, whatever still leaves over it.
+        let top = self.still.top_of(was);
+        let top = top.unwrap_or_else(|| bounds.top() - view.top());
+        Some((ix, top + margin))
     }
 
     /// The rows in view that move past more than [`GLIDES_PAST`] others in
@@ -1641,7 +1644,11 @@ impl Render for SidebarView {
             self.list.clone(),
             sidebar::LIST_INSET,
             self.handover.is_some(),
-            Box::new(move |ix, window, _| measured.row(ix, window)),
+            Box::new({
+                let measured = measured.clone();
+                move |ix, window, _| measured.row(ix, window)
+            }),
+            Box::new(move |ix, window, _| measured.leaving(ix, window)),
             list,
         );
         let dismiss = self.dismiss_cards.clone();
@@ -1850,6 +1857,15 @@ impl Rows {
     }
 
     fn row(&self, ix: usize, window: &Window) -> AnyElement {
+        self.draw(ix, false, window)
+    }
+
+    /// The rows that leave over row `ix`, which [`Self::row`] draws with it.
+    fn leaving(&self, ix: usize, window: &Window) -> AnyElement {
+        self.draw(ix, true, window)
+    }
+
+    fn draw(&self, ix: usize, only_leaving: bool, window: &Window) -> AnyElement {
         #[cfg(test)]
         tests::ROWS.with(|n| n.set(n.get() + 1));
         let Some(&item) = self.items.get(ix) else {
@@ -1938,7 +1954,10 @@ impl Rows {
             _ => row,
         };
         let Some(handover) = &self.handover else {
-            return row;
+            return match only_leaving {
+                true => div().into_any_element(),
+                false => row,
+            };
         };
         let last = ix + 1 == self.items.len();
         // One that goes does so whole too, as it was.
@@ -1996,11 +2015,11 @@ impl Rows {
                 })
                 .collect::<Vec<_>>()
         };
-        div()
-            .w_full()
-            .flex()
-            .flex_col()
-            .children(left(ix))
+        let stack = div().w_full().flex().flex_col().children(left(ix));
+        if only_leaving {
+            return stack.into_any_element();
+        }
+        stack
             .child(match new {
                 true if !launch => {
                     // At an end of its project it has the margin there, which
