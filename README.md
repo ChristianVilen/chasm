@@ -75,7 +75,7 @@ Against official Linux x86-64 releases of Orca and T3 Code on the same machine (
 
 | | Chasm `0.1.14` | Orca `1.4.311` | T3 Code `0.1.16` |
 | --- | ---: | ---: | ---: |
-| **Installed size (extracted)** | 248 MiB | 771 MiB | 689 MiB |
+| **Installed size (extracted)** | 179 MiB | 771 MiB | 689 MiB |
 | **Cold startup (1 repo, median of 5)** | 188 ms | 1,249 ms | 1,275 ms |
 | **Idle RAM (40 worktrees, PSS / anon)** | 188 / 52 MiB | 391 / 318 MiB | 722 / 469 MiB |
 | **Idle CPU (40 worktrees, 20s avg)** | 0.25% | 0.97% | 2.89% |
@@ -122,7 +122,7 @@ Against official Linux x86-64 releases of Orca and T3 Code on the same machine (
 
 **Methodology & notes:**
 
-- **Builds**: Official Linux x86-64 releases (`chasm-0.1.14-linux-x86_64.tar.gz`, `orca-linux.AppImage`, `T3-Code-x86_64.AppImage`). Both AppImages were extracted to disk beforehand so cold startup pays no squashfs/FUSE overhead.
+- **Builds**: Official Linux x86-64 releases (`chasm-0.1.14-linux-x86_64.tar.gz`, `orca-linux.AppImage`, `T3-Code-x86_64.AppImage`; Chasm installed size from the stripped `main` release build). Both AppImages were extracted to disk beforehand so cold startup pays no squashfs/FUSE overhead.
 - **Environment**: Isolated GPU-accelerated virtual `kwin_wayland` (`1440×900`, NVIDIA RTX 4090, driver `620.70.06`) running outside each app's cgroup, with fresh isolated `HOME`/`XDG_*` profiles (onboarding dismissed prior to timing).
 - **Accounting**: Linux cgroup v2 (`systemd-run --user --scope` + `/proc/<pid>/smaps_rollup`), summing every systemd scope spawned by each app (including Orca's `orca-daemon-*` / `orca-terminal-host-*` scopes and T3 Code's `app-com.t3tools.T3Code-*` scope).
 - **PSS vs. anon**: On Linux with NVIDIA Vulkan, ~140 MiB of Chasm's PSS is shared read-only NVIDIA Vulkan driver libraries; `anon` (`memory.stat` `anon`) reflects true private heap/stack.
