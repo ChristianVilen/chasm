@@ -16,9 +16,8 @@ use std::path::{Path, PathBuf};
 use std::time::SystemTime;
 
 use chasm_run::session_dir::{OUT, OUT_PACKED, SessionLock};
-use chasm_shim_protocol::framing::{self, HEADER_LEN};
+use chasm_shim_protocol::framing::{self, HEADER_LEN, WireCbor};
 use chasm_shim_protocol::{Error, decode_msg};
-use serde::de::DeserializeOwned;
 
 use crate::packed::Packed;
 
@@ -42,7 +41,7 @@ pub struct LogEnd {
 /// With `lock`, the run's lock, a torn final record is truncated and the
 /// file synced, as [`chasm_run::session_dir::recover_log`] does; without it
 /// the file is never modified.
-pub fn visit_log<T: DeserializeOwned>(
+pub fn visit_log<T: WireCbor>(
     path: &Path,
     lock: Option<&SessionLock>,
     visit: impl FnMut(T),
@@ -53,7 +52,7 @@ pub fn visit_log<T: DeserializeOwned>(
 /// [`visit_log`] starting at `from`, the `valid_len` of an earlier read, so
 /// a log being appended to can be followed without reading it again from
 /// the start.
-pub fn visit_log_from<T: DeserializeOwned>(
+pub fn visit_log_from<T: WireCbor>(
     path: &Path,
     lock: Option<&SessionLock>,
     from: u64,
@@ -109,7 +108,7 @@ pub fn visit_log_from<T: DeserializeOwned>(
 /// `file_len` long, calling `visit` with each record. Returns where the
 /// batch ends and whether a torn record was encountered. `zeros_from`
 /// reads whether nothing but zeros follows an offset.
-fn frames<T: DeserializeOwned>(
+fn frames<T: WireCbor>(
     reader: &mut impl Read,
     from: u64,
     file_len: u64,
@@ -161,7 +160,7 @@ pub struct Follower {
 impl Follower {
     /// [`visit_log_from`] without a lock, of the log at `path`. The log is
     /// opened by the first read that finds it, and `path` only called then.
-    pub fn visit_from<T: DeserializeOwned>(
+    pub fn visit_from<T: WireCbor>(
         &mut self,
         path: impl FnOnce() -> PathBuf,
         from: u64,
@@ -172,7 +171,7 @@ impl Follower {
 
     /// Visits at most `limit` complete records. Resume at `valid_len`,
     /// including when a partial frame needs to be retried.
-    pub fn visit_batch<T: DeserializeOwned>(
+    pub fn visit_batch<T: WireCbor>(
         &mut self,
         path: impl FnOnce() -> PathBuf,
         from: u64,

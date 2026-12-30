@@ -41,6 +41,14 @@ impl<'de> Deserialize<'de> for Skipped {
     }
 }
 
+impl Envelope {
+    /// Decodes a verified frame's envelope without decoding its entry.
+    #[inline(never)]
+    pub fn decode(payload: &[u8]) -> Result<Self, framing::Error> {
+        framing::decode_cbor_generic(payload)
+    }
+}
+
 impl Record {
     pub fn new(seq: u64, t: u64, entry: Entry) -> Self {
         Self {
@@ -53,10 +61,11 @@ impl Record {
 
     /// Decodes a verified frame's payload. An entry this build doesn't know
     /// becomes [`Entry::Unknown`].
+    #[inline(never)]
     pub fn decode(payload: &[u8]) -> Result<Self, framing::Error> {
         framing::decode_msg(payload).or_else(|e| {
             let Envelope { seq, t, kind, .. } =
-                framing::decode_msg(payload).map_err(|_: framing::Error| e)?;
+                Envelope::decode(payload).map_err(|_: framing::Error| e)?;
             Ok(Self {
                 seq,
                 t,

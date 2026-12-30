@@ -422,7 +422,7 @@ impl ItemRow<'_> {
     pub fn decode(&self) -> Result<Item, String> {
         let value = self.row.get_ref(1).map_err(|e| e.to_string())?;
         let json = value.as_str().map_err(|e| e.to_string())?;
-        serde_json::from_str(json).map_err(|e| format!("item {}: {e}", self.seq.0))
+        chasm_protocol::wire::from_json_str(json).map_err(|e| format!("item {}: {e}", self.seq.0))
     }
 }
 
@@ -777,7 +777,7 @@ fn put(
         )
         .map_err(|e| e.to_string())?;
     for (seq, item) in rows {
-        let json = serde_json::to_string(item).map_err(|e| e.to_string())?;
+        let json = chasm_protocol::wire::to_json_string(item).map_err(|e| e.to_string())?;
         upsert
             .execute(params![
                 session,

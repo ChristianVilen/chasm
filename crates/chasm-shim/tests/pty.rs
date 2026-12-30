@@ -919,8 +919,13 @@ fn shim_negotiates_only_features_it_implements() {
         session_id: Some(SESSION_ID.into()),
         run_id: None,
     };
-    write_msg(&mut stream, &legacy).unwrap();
-    let ack: LegacyEvent = read_msg(&mut BufReader::new(&stream)).unwrap().unwrap();
+    stream
+        .write_all(&chasm_shim_protocol::framing::encode_cbor_generic(&legacy).unwrap())
+        .unwrap();
+    let payload = chasm_shim_protocol::framing::read_frame(&mut BufReader::new(&stream))
+        .unwrap()
+        .unwrap();
+    let ack: LegacyEvent = chasm_shim_protocol::framing::decode_cbor_generic(&payload).unwrap();
     let LegacyEvent::HelloAck { kind, child_pid } = ack;
     assert_eq!((kind, child_pid), (ShimKind::Pty, session.child().pid));
 

@@ -1273,7 +1273,7 @@ pub(crate) fn open_bases(db: &Connection, project: &ProjectId) -> Vec<(String, u
     });
     let mut bases: Vec<(String, u64)> = rows
         .iter()
-        .filter_map(|json| serde_json::from_str::<PullRequest>(json).ok())
+        .filter_map(|json| chasm_protocol::wire::from_json_str::<PullRequest>(json).ok())
         .filter(|pr| matches!(pr.state, PrState::Open | PrState::Draft))
         .filter_map(|pr| Some((pr.base?.branch, pr.number)))
         .collect();
@@ -1311,7 +1311,7 @@ fn stored(db: &Connection, key: &Key) -> Option<(Option<PullRequest>, Duration, 
         });
     let (pr, checked_at, oid) = row?;
     let pr = match pr {
-        Some(json) => Some(serde_json::from_str(&json).ok()?),
+        Some(json) => Some(chasm_protocol::wire::from_json_str(&json).ok()?),
         None => None,
     };
     let age = Duration::from_millis((crate::now_ms() - checked_at).max(0) as u64);
@@ -1325,7 +1325,8 @@ fn store(
     oid: Option<&str>,
 ) -> rusqlite::Result<()> {
     let (project, lookup) = key;
-    let json = pr.map(|pr| serde_json::to_string(pr).expect("a pull request serializes"));
+    let json =
+        pr.map(|pr| chasm_protocol::wire::to_json_string(pr).expect("a pull request serializes"));
     db.execute(
         "INSERT INTO pull_requests (project_id, head, branch, bases, pr, oid, checked_at) \
          VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7) \

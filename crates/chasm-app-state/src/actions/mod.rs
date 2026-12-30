@@ -1399,7 +1399,10 @@ impl Actions {
             .cloned();
         let acts = (self.hub.read(cx).pending().into_iter())
             .filter(|(_, action)| !matches!(action, Action::DiscardUntouched {}))
-            .filter_map(|(id, action)| Some((id, serde_json::to_value(action).ok()?)));
+            .filter_map(|(id, action)| {
+                let bytes = chasm_protocol::wire::to_json_vec(&action).ok()?;
+                Some((id, serde_json::from_slice(&bytes).ok()?))
+            });
         (drafts.collect(), acts.collect())
     }
 

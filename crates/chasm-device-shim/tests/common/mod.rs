@@ -16,7 +16,7 @@ use chasm_device_protocol::run::{self, BackendIntent, INTENT, Intent, Limits, SH
 use chasm_device_protocol::*;
 use chasm_device_shim::fake::{Effect, Rule, Script, What, When};
 use chasm_run::session_dir;
-use chasm_shim_protocol::write_msg;
+use chasm_shim_protocol::framing::encode_cbor_generic;
 use serde::Serialize;
 
 pub const TIMEOUT: Duration = Duration::from_secs(20);
@@ -446,7 +446,9 @@ impl Client {
     }
 
     pub fn send_raw(&mut self, message: &impl Serialize) {
-        write_msg(&mut self.stream, message).unwrap();
+        self.stream
+            .write_all(&encode_cbor_generic(message).unwrap())
+            .unwrap();
         self.stream.flush().unwrap();
     }
 

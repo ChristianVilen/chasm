@@ -40,7 +40,7 @@ fn older_peer_ignores_added_field() {
         run_id: Some("r1".into()),
         resume_token: Some("token".into()),
     };
-    write_msg(&mut stream, &newer).unwrap();
+    stream.extend_from_slice(&chasm_shim_protocol::framing::encode_cbor_generic(&newer).unwrap());
     let decoded: Request = read_msg(&mut stream.as_slice()).unwrap().unwrap();
     assert_eq!(
         decoded,
@@ -126,7 +126,7 @@ fn older_peer_ignores_added_field_nested_in_frame() {
     assert_ne!(value, before, "no cell map was found to extend");
 
     let mut stream = Vec::new();
-    write_msg(&mut stream, &value).unwrap();
+    stream.extend_from_slice(&chasm_shim_protocol::framing::encode_cbor_generic(&value).unwrap());
     let decoded: Event = read_msg(&mut stream.as_slice()).unwrap().unwrap();
     assert_eq!(decoded, frame);
 }
@@ -140,7 +140,10 @@ enum NewerEvent {
 #[test]
 fn unknown_variant_is_a_non_fatal_decode_error() {
     let mut stream = Vec::new();
-    write_msg(&mut stream, &NewerEvent::Resynced { stream_gen: 3 }).unwrap();
+    stream.extend_from_slice(
+        &chasm_shim_protocol::framing::encode_cbor_generic(&NewerEvent::Resynced { stream_gen: 3 })
+            .unwrap(),
+    );
     write_msg(&mut stream, &Event::Effect(Effect::Bell)).unwrap();
     let mut r = stream.as_slice();
     let err = read_msg::<Event>(&mut r).unwrap_err();
@@ -149,13 +152,12 @@ fn unknown_variant_is_a_non_fatal_decode_error() {
 }
 
 fn encode<T: Serialize>(msg: &T) -> Vec<u8> {
-    let mut stream = Vec::new();
-    write_msg(&mut stream, msg).unwrap();
-    stream
+    chasm_shim_protocol::framing::encode_cbor_generic(msg).unwrap()
 }
 
 fn decode<T: serde::de::DeserializeOwned>(stream: &[u8]) -> Result<T, Error> {
-    read_msg(&mut &*stream).map(|m| m.expect("a message"))
+    let payload = chasm_shim_protocol::framing::read_frame(&mut &*stream)?.expect("a message");
+    chasm_shim_protocol::framing::decode_cbor_generic(&payload)
 }
 
 /// `msg` as the other definition of it decodes it.
@@ -181,7 +183,7 @@ where
 /// needs none, a legacy peer decodes it only if it needs none.
 fn check_gate<New, Old>(msg: &New)
 where
-    New: Gated + Serialize + std::fmt::Debug,
+    New: Gated + Serialize + chasm_shim_protocol::framing::WireCbor + std::fmt::Debug,
     Old: serde::de::DeserializeOwned + std::fmt::Debug,
 {
     let required = msg.required_features();

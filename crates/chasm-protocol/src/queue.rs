@@ -66,7 +66,6 @@ use std::collections::{HashMap, VecDeque};
 use std::time::{Duration, Instant};
 
 use chasm_model::{ItemBody, ItemId, ItemStatus};
-use serde::Serialize;
 
 use crate::msg::{ResetReason, ServerMsg};
 use crate::topic::{Key, Op, PageCursor, Row, SubId, TimelineRow, TopicSnapshot};
@@ -726,7 +725,7 @@ fn op_len(op: &Op) -> usize {
 }
 
 /// The length of `value` as JSON.
-fn json_len<T: Serialize + ?Sized>(value: &T) -> usize {
+fn json_len<T: crate::wire::WireJsonLen + ?Sized>(value: &T) -> usize {
     // Protocol types always serialize.
     crate::wire::json_len(value).unwrap_or(0)
 }

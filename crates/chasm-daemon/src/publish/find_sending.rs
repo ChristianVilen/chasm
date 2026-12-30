@@ -138,7 +138,7 @@ fn newest_first(
         let json = row.get_ref(1).map_err(|e| e.to_string())?;
         let json = json.as_str().map_err(|e| e.to_string())?;
         let head = serde_json::from_str(json).map_err(|e| e.to_string())?;
-        let whole = || serde_json::from_str(json).map_err(|e| e.to_string());
+        let whole = || chasm_protocol::wire::from_json_str(json).map_err(|e| e.to_string());
         if !visit(seq, head, &whole)? {
             return Ok(());
         }

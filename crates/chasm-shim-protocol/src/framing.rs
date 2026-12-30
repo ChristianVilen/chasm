@@ -99,31 +99,71 @@ impl From<io::Error> for Error {
     }
 }
 
+/// A framed CBOR message whose `ciborium` encoding and decoding are compiled
+/// once in its defining protocol crate so consumer crates do not each
+/// re-monomorphize `ciborium`.
+pub trait WireCbor: Sized {
+    fn encode_cbor(&self) -> Result<Vec<u8>, Error>;
+    fn decode_cbor(payload: &[u8]) -> Result<Self, Error>;
+}
+
+macro_rules! impl_wire_cbor {
+    ($($ty:ty),* $(,)?) => {
+        $(
+            impl WireCbor for $ty {
+                #[inline(never)]
+                fn encode_cbor(&self) -> Result<Vec<u8>, Error> {
+                    encode_cbor_generic(self)
+                }
+
+                #[inline(never)]
+                fn decode_cbor(payload: &[u8]) -> Result<Self, Error> {
+                    decode_cbor_generic(payload)
+                }
+            }
+        )*
+    };
+}
+
+impl_wire_cbor!(crate::Request, crate::Event, crate::Frame);
+
 /// Encodes `msg` and writes it as one frame with a single `write_all`.
 /// Doesn't flush.
-pub fn write_msg<T: Serialize>(w: &mut impl Write, msg: &T) -> Result<(), Error> {
+pub fn write_msg<T: WireCbor>(w: &mut impl Write, msg: &T) -> Result<(), Error> {
     w.write_all(&encode_msg(msg)?)?;
     Ok(())
 }
 
 /// Reads and decodes one message. Returns `Ok(None)` when the stream ends
 /// cleanly between frames.
-pub fn read_msg<T: DeserializeOwned>(r: &mut impl Read) -> Result<Option<T>, Error> {
+pub fn read_msg<T: WireCbor>(r: &mut impl Read) -> Result<Option<T>, Error> {
     read_frame(r)?
         .map(|payload| decode_msg(&payload))
         .transpose()
 }
 
 /// Encodes `msg` as a complete frame, header included.
-pub fn encode_msg<T: Serialize>(msg: &T) -> Result<Vec<u8>, Error> {
+pub fn encode_msg<T: WireCbor>(msg: &T) -> Result<Vec<u8>, Error> {
+    msg.encode_cbor()
+}
+
+/// Decodes a message from a verified frame payload.
+pub fn decode_msg<T: WireCbor>(payload: &[u8]) -> Result<T, Error> {
+    T::decode_cbor(payload)
+}
+
+/// Generic CBOR frame encoder, for implementing [`WireCbor`] in protocol
+/// crates and for compatibility tests with synthetic wire types.
+pub fn encode_cbor_generic<T: Serialize>(msg: &T) -> Result<Vec<u8>, Error> {
     let mut buf = vec![0; HEADER_LEN];
     ciborium::into_writer(msg, &mut buf).map_err(|e| Error::Encode(e.to_string()))?;
     seal(&mut buf)?;
     Ok(buf)
 }
 
-/// Decodes a message from a verified frame payload.
-pub fn decode_msg<T: DeserializeOwned>(payload: &[u8]) -> Result<T, Error> {
+/// Generic CBOR frame decoder, for implementing [`WireCbor`] in protocol
+/// crates and for compatibility tests with synthetic wire types.
+pub fn decode_cbor_generic<T: DeserializeOwned>(payload: &[u8]) -> Result<T, Error> {
     let mut rest = payload;
     let msg = ciborium::from_reader(&mut rest).map_err(|e| Error::Decode(e.to_string()))?;
     if !rest.is_empty() {

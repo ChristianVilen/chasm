@@ -47,7 +47,7 @@ fn fit_page(
     let mut page = Vec::new();
     let mut bytes = 0;
     for (seq, item) in items {
-        let size = serde_json::to_vec(&item).map_or(0, |v| v.len());
+        let size = chasm_protocol::wire::json_len(&item).unwrap_or(0);
         if !page.is_empty() && bytes + size > budget {
             break;
         }

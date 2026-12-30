@@ -115,7 +115,7 @@ pub(crate) use worker::{Detached, stop_task};
 pub(crate) const RENAMED_MAX: usize = 200;
 
 pub(crate) fn hash(action: &Action) -> Vec<u8> {
-    let encoded = serde_json::to_vec(action).expect("an action encodes");
+    let encoded = chasm_protocol::wire::to_json_vec(action).expect("an action encodes");
     Sha256::digest(&encoded).to_vec()
 }
 
@@ -158,7 +158,8 @@ pub(crate) fn receipt(
         if stored != hash {
             return rejected(Rejection::PayloadMismatch {});
         }
-        serde_json::from_str(&result).unwrap_or_else(|e| internal(format!("bad receipt: {e}")))
+        chasm_protocol::wire::from_json_str(&result)
+            .unwrap_or_else(|e| internal(format!("bad receipt: {e}")))
     }))
 }
 
@@ -1034,7 +1035,7 @@ pub(crate) fn store_receipt(
         params![
             action_id.to_string(),
             hash,
-            serde_json::to_string(result).expect("a result encodes"),
+            chasm_protocol::wire::to_json_string(result).expect("a result encodes"),
             now_ms()
         ],
     )

@@ -918,8 +918,11 @@ pub fn fetch(paths: &ChannelPaths, what: FetchReq) -> Result<bool> {
     let answer = Chasmd::connect(paths)?.fetch(what)?;
     let ok = answer.is_ok();
     let line = match answer {
-        Ok(body) => serde_json::to_value(body)?,
-        Err(error) => serde_json::json!({ "error": error }),
+        Ok(body) => chasm_protocol::wire::to_json_string(&body)?,
+        Err(error) => format!(
+            r#"{{"error":{}}}"#,
+            chasm_protocol::wire::to_json_string(&error)?
+        ),
     };
     println!("{line}");
     Ok(ok)
@@ -931,7 +934,10 @@ pub fn session_info(paths: &ChannelPaths, session: SessionId, json: bool) -> Res
     let answer = Chasmd::connect(paths)?.fetch(FetchReq::SessionInfo { session })?;
     match answer {
         Ok(FetchBody::SessionInfo { info }) if json => {
-            println!("{}", serde_json::to_string_pretty(&info)?)
+            println!(
+                "{}",
+                chasm_protocol::wire::to_json_string_pretty(info.as_ref())?
+            )
         }
         Ok(FetchBody::SessionInfo { info }) => print!("{}", info.to_lines()),
         Ok(other) => bail!(crate::unexpected("answer", other)),
@@ -940,7 +946,10 @@ pub fn session_info(paths: &ChannelPaths, session: SessionId, json: bool) -> Res
             return Ok(false);
         }
         Err(error) => {
-            eprintln!("chasmd couldn't answer: {}", serde_json::to_string(&error)?);
+            eprintln!(
+                "chasmd couldn't answer: {}",
+                chasm_protocol::wire::to_json_string(&error)?
+            );
             return Ok(false);
         }
     }

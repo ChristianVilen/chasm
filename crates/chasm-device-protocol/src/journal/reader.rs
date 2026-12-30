@@ -70,7 +70,7 @@ impl Chunk {
         let mut records = Vec::new();
         while let Some(payload) = framing::read_frame(&mut rest)? {
             if outlined != Kinds(0) {
-                let Envelope { seq, t, kind, .. } = framing::decode_msg(&payload)?;
+                let Envelope { seq, t, kind, .. } = Envelope::decode(&payload)?;
                 if kind.intersects(outlined) {
                     let entry = Entry::Unknown;
                     records.push(Record {
@@ -105,7 +105,7 @@ struct Raw {
 
 impl Raw {
     fn new(payload: Vec<u8>) -> Option<Self> {
-        let Envelope { seq, t, kind, .. } = framing::decode_msg(&payload).ok()?;
+        let Envelope { seq, t, kind, .. } = Envelope::decode(&payload).ok()?;
         Some(Self {
             seq,
             t,

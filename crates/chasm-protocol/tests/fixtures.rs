@@ -59,10 +59,7 @@ fn frame(payload: &[u8]) -> Vec<u8> {
 
 /// Decodes `text` from a frame, re-encodes it, and checks the JSON is
 /// unchanged and decodes to the same value.
-fn round_trip<T: Serialize + DeserializeOwned + PartialEq + std::fmt::Debug>(
-    name: &str,
-    text: &str,
-) -> T {
+fn round_trip<T: wire::WireMsg + PartialEq + std::fmt::Debug>(name: &str, text: &str) -> T {
     let stream = frame(text.as_bytes());
     let mut r = stream.as_slice();
     let msg: T = wire::read(&mut r)
@@ -614,7 +611,7 @@ fn value(kind: &str, name: &str) -> Value {
     serde_json::from_str(&read(kind, name)).unwrap()
 }
 
-fn decode_value<T: DeserializeOwned>(v: &Value) -> Result<T, Error> {
+fn decode_value<T: wire::WireMsg>(v: &Value) -> Result<T, Error> {
     wire::read::<T>(&mut frame(&serde_json::to_vec(v).unwrap()).as_slice()).map(Option::unwrap)
 }
 
@@ -882,7 +879,7 @@ fn unknown_variants_fail_without_breaking_the_stream() {
     ];
     let event = [renamed("event", "usage", &[], "Usage")];
 
-    fn check<T: DeserializeOwned + std::fmt::Debug>(bad: &Value, next: &str) {
+    fn check<T: wire::WireMsg + std::fmt::Debug>(bad: &Value, next: &str) {
         let mut stream = frame(&serde_json::to_vec(bad).unwrap());
         stream.extend(frame(next.as_bytes()));
         let mut r = stream.as_slice();

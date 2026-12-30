@@ -232,7 +232,7 @@ fn read_proposal(file: &std::path::Path) -> Result<WatchProposal> {
     } else {
         std::fs::read_to_string(file).map_err(|e| anyhow!("cannot read {}: {e}", file.display()))?
     };
-    serde_json::from_str(&text).map_err(|e| anyhow!("not a watch proposal: {e}"))
+    chasm_protocol::wire::from_json_str(&text).map_err(|e| anyhow!("not a watch proposal: {e}"))
 }
 
 fn fetch_error(e: FetchError) -> String {

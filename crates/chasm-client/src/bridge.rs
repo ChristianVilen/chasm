@@ -492,12 +492,17 @@ pub fn hash_file_prefix(path: &Path, max_len: u64) -> io::Result<String> {
 /// Returns whether an inner daemon IPC payload decodes to
 /// [`chasm_protocol::ClientMsg::ShutdownForUpgrade`].
 pub fn is_shutdown_for_upgrade(payload: &[u8]) -> bool {
+    #[derive(Deserialize)]
+    enum ShutdownCheck {
+        ShutdownForUpgrade {
+            #[allow(dead_code)]
+            build_seq: u64,
+        },
+    }
+
     // Fast skip before JSON decode for normal traffic; also check escaped JSON.
     (payload.windows(18).any(|w| w == b"ShutdownForUpgrade") || payload.contains(&b'\\'))
-        && matches!(
-            chasm_protocol::wire::decode::<chasm_protocol::ClientMsg>(payload),
-            Ok(chasm_protocol::ClientMsg::ShutdownForUpgrade { .. })
-        )
+        && serde_json::from_slice::<ShutdownCheck>(payload).is_ok()
 }
 
 /// Capacity limits for a bridge [`Outbox`], with separate bounds so control

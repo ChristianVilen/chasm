@@ -10,7 +10,6 @@ use chasm_device_protocol::journal::segment::{self, SegmentReader, Step};
 use chasm_device_protocol::journal::{Cursor, Entry, Envelope, FORMAT, JournalReader, Kinds};
 use chasm_device_protocol::{Act, ActionResult, Delivered, Stop};
 use chasm_run::session_dir::SessionLock;
-use chasm_shim_protocol::decode_msg;
 
 use super::writer::Position;
 
@@ -141,7 +140,7 @@ fn repair_tail(dir: &Path) -> io::Result<(u64, u64)> {
         loop {
             match reader.step()? {
                 Step::Record(payload) => {
-                    if let Ok(Envelope { seq, t, .. }) = decode_msg(&payload) {
+                    if let Ok(Envelope { seq, t, .. }) = Envelope::decode(&payload) {
                         last = Some((seq + 1, t));
                     }
                 }

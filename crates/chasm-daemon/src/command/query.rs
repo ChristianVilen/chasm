@@ -203,7 +203,10 @@ fn setup_stopped(db: &Connection, session: &str) -> rusqlite::Result<Option<Setu
                 attempt: r.get(0)?,
                 at_ms: r.get(1)?,
                 message: failure
-                    .and_then(|f| serde_json::from_str::<chasm_protocol::WorktreeFailure>(&f).ok())
+                    .and_then(|f| {
+                        chasm_protocol::wire::from_json_str::<chasm_protocol::WorktreeFailure>(&f)
+                            .ok()
+                    })
                     .map(|f| f.message),
             })
         },

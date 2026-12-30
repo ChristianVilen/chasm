@@ -147,7 +147,10 @@ pub(super) fn find(
         }
         let json = row.get_ref(1).map_err(|e| e.to_string())?;
         let json = json.as_str().map_err(|e| e.to_string())?;
-        take(seq, &serde_json::from_str(json).map_err(|e| e.to_string())?);
+        take(
+            seq,
+            &chasm_protocol::wire::from_json_str(json).map_err(|e| e.to_string())?,
+        );
     }
     for (seq, item) in newer {
         take(seq, item);

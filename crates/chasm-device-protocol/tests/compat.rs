@@ -14,7 +14,7 @@ fn actor() -> Actor {
 }
 
 fn payload(message: &impl Serialize) -> Vec<u8> {
-    encode_msg(message).unwrap()[framing::HEADER_LEN..].to_vec()
+    framing::encode_cbor_generic(message).unwrap()[framing::HEADER_LEN..].to_vec()
 }
 
 fn hex(bytes: &[u8]) -> String {
@@ -194,7 +194,7 @@ fn a_record_from_a_newer_build_costs_only_itself() {
         kind: u64,
         entry: NewEntry,
     }
-    let mut frames = encode_msg(&NewRecord {
+    let mut frames = framing::encode_cbor_generic(&NewRecord {
         seq: 1,
         t: 10,
         kind: 1 << 40,

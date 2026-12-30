@@ -317,7 +317,10 @@ pub(crate) fn run(paths: &ChannelPaths, ctl: Ctl) -> Result<ExitCode> {
         Ctl::Jobs { fresh, json } => match request(paths, ctl::Request::Jobs { fresh })? {
             Response::Jobs(None) => bail!("chasmd hasn't sampled its jobs yet"),
             Response::Jobs(Some(snapshot)) if json => {
-                println!("{}", serde_json::to_string_pretty(&snapshot)?);
+                println!(
+                    "{}",
+                    chasm_protocol::wire::to_json_string_pretty(snapshot.as_ref())?
+                );
             }
             Response::Jobs(Some(snapshot)) => print!("{}", jobs_lines(&snapshot)),
             other => bail!(crate::unexpected("response", other)),
@@ -411,7 +414,12 @@ pub(crate) fn run(paths: &ChannelPaths, ctl: Ctl) -> Result<ExitCode> {
                     session_id: session,
                 },
             )? {
-                Response::Live(live) => println!("{}", serde_json::to_string_pretty(&live)?),
+                Response::Live(live) => {
+                    println!(
+                        "{}",
+                        chasm_protocol::wire::to_json_string_pretty(live.as_ref())?
+                    )
+                }
                 other => bail!(crate::unexpected("response", other)),
             }
         }
@@ -575,7 +583,7 @@ pub(crate) fn run(paths: &ChannelPaths, ctl: Ctl) -> Result<ExitCode> {
             }
         }
         Ctl::Fetch { request } => {
-            if !act::fetch(paths, serde_json::from_str(&request)?)? {
+            if !act::fetch(paths, chasm_protocol::wire::from_json_str(&request)?)? {
                 return Ok(ExitCode::FAILURE);
             }
         }

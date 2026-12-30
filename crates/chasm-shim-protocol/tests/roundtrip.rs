@@ -162,7 +162,7 @@ fn every_event_round_trips() {
 /// Writes all messages into one stream and reads them back in order.
 fn round_trip<T>(messages: Vec<T>)
 where
-    T: serde::Serialize + serde::de::DeserializeOwned + PartialEq + std::fmt::Debug,
+    T: framing::WireCbor + PartialEq + std::fmt::Debug,
 {
     let mut stream = Vec::new();
     for m in &messages {

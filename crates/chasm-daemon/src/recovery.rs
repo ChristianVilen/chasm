@@ -88,6 +88,18 @@ pub enum LifeRecord {
     },
 }
 
+impl chasm_shim_protocol::framing::WireCbor for LifeRecord {
+    #[inline(never)]
+    fn encode_cbor(&self) -> Result<Vec<u8>, chasm_shim_protocol::Error> {
+        chasm_shim_protocol::framing::encode_cbor_generic(self)
+    }
+
+    #[inline(never)]
+    fn decode_cbor(payload: &[u8]) -> Result<Self, chasm_shim_protocol::Error> {
+        chasm_shim_protocol::framing::decode_cbor_generic(payload)
+    }
+}
+
 impl LifeRecord {
     fn obs_seq(&self) -> u64 {
         match self {

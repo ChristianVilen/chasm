@@ -63,7 +63,7 @@ fn store(
         "INSERT OR REPLACE INTO merged_worktrees (session_id, removal) VALUES (?1, ?2)",
         params![
             from.to_string(),
-            serde_json::to_string(removal).expect("an action encodes")
+            chasm_protocol::wire::to_json_string(removal).expect("an action encodes")
         ],
     )
     .map_err(internal)?;
@@ -149,7 +149,7 @@ fn try_removal(shared: &Arc<Shared>, session: SessionId, pause: Duration) {
         Ok(None) => return,
         Err(e) => return eprintln!("chasmd: session {id}: cannot take its removal: {e}"),
     };
-    let removal = match serde_json::from_str::<Action>(&json) {
+    let removal = match chasm_protocol::wire::from_json_str::<Action>(&json) {
         Ok(removal) => removal,
         Err(e) => return eprintln!("chasmd: session {id}: cannot read its removal: {e}"),
     };

@@ -257,7 +257,7 @@ impl Gated for Event {
 /// [`write_msg`] for a connection that negotiated `features`. A message
 /// needing more is refused with [`Error::NotNegotiated`] and nothing is
 /// written. Before the handshake completes, pass [`Features::EMPTY`].
-pub fn write_gated<T: Gated + Serialize>(
+pub fn write_gated<T: Gated + crate::framing::WireCbor>(
     w: &mut impl Write,
     features: Features,
     msg: &T,

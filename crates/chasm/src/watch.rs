@@ -21,7 +21,7 @@ pub fn run(paths: &ChannelPaths, topic: &str, scope: &str, tail: u32) -> Result<
     while let Some(event) = events.recv() {
         crate::connection_event(&event)?;
         let line = match &event {
-            Event::Topic { msg, .. } => Some(serde_json::to_string(msg)?),
+            Event::Topic { msg, .. } => Some(chasm_protocol::wire::to_json_string(msg)?),
             Event::Welcome {
                 instance,
                 build_id,
@@ -45,43 +45,51 @@ pub fn run(paths: &ChannelPaths, topic: &str, scope: &str, tail: u32) -> Result<
                 session,
                 at_ms,
                 reason,
-            } => Some(serde_json::to_string(&ServerMsg::AttentionRaised {
-                cause_id: cause_id.clone(),
-                session: *session,
-                at_ms: *at_ms,
-                reason: reason.clone(),
-            })?),
+            } => Some(chasm_protocol::wire::to_json_string(
+                &ServerMsg::AttentionRaised {
+                    cause_id: cause_id.clone(),
+                    session: *session,
+                    at_ms: *at_ms,
+                    reason: reason.clone(),
+                },
+            )?),
             Event::AttentionCleared {
                 cause_id,
                 session,
                 at_ms,
-            } => Some(serde_json::to_string(&ServerMsg::AttentionCleared {
-                cause_id: cause_id.clone(),
-                session: *session,
-                at_ms: *at_ms,
-            })?),
+            } => Some(chasm_protocol::wire::to_json_string(
+                &ServerMsg::AttentionCleared {
+                    cause_id: cause_id.clone(),
+                    session: *session,
+                    at_ms: *at_ms,
+                },
+            )?),
             Event::TerminalNotice {
                 terminal,
                 title,
                 body,
-            } => Some(serde_json::to_string(&ServerMsg::TerminalNotice {
-                terminal: *terminal,
-                title: title.clone(),
-                body: body.clone(),
-            })?),
+            } => Some(chasm_protocol::wire::to_json_string(
+                &ServerMsg::TerminalNotice {
+                    terminal: *terminal,
+                    title: title.clone(),
+                    body: body.clone(),
+                },
+            )?),
             Event::WorktreeRemoved {
                 worktree,
                 branch,
                 pr,
                 pr_url,
                 snapshot,
-            } => Some(serde_json::to_string(&ServerMsg::WorktreeRemoved {
-                worktree: worktree.clone(),
-                branch: branch.clone(),
-                pr: *pr,
-                pr_url: pr_url.clone(),
-                snapshot: snapshot.clone(),
-            })?),
+            } => Some(chasm_protocol::wire::to_json_string(
+                &ServerMsg::WorktreeRemoved {
+                    worktree: worktree.clone(),
+                    branch: branch.clone(),
+                    pr: *pr,
+                    pr_url: pr_url.clone(),
+                    snapshot: snapshot.clone(),
+                },
+            )?),
             Event::DaemonReady => Some(r#"{"DaemonReady":{}}"#.to_owned()),
             Event::State(state) => {
                 eprintln!("chasm: {state:?}");

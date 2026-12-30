@@ -3,11 +3,45 @@
 use std::fmt;
 use std::io::{Read, Write};
 
-use chasm_shim_protocol::framing;
-use serde::Serialize;
-use serde::de::DeserializeOwned;
+use chasm_shim_protocol::framing::{self, WireCbor};
 
-use crate::{Features, Gated, MAX_MESSAGE};
+use crate::{Event, Features, Gated, MAX_MESSAGE, Request, journal};
+
+impl WireCbor for Request {
+    #[inline(never)]
+    fn encode_cbor(&self) -> Result<Vec<u8>, framing::Error> {
+        framing::encode_cbor_generic(self)
+    }
+
+    #[inline(never)]
+    fn decode_cbor(payload: &[u8]) -> Result<Self, framing::Error> {
+        framing::decode_cbor_generic(payload)
+    }
+}
+
+impl WireCbor for Event {
+    #[inline(never)]
+    fn encode_cbor(&self) -> Result<Vec<u8>, framing::Error> {
+        framing::encode_cbor_generic(self)
+    }
+
+    #[inline(never)]
+    fn decode_cbor(payload: &[u8]) -> Result<Self, framing::Error> {
+        framing::decode_cbor_generic(payload)
+    }
+}
+
+impl WireCbor for journal::Record {
+    #[inline(never)]
+    fn encode_cbor(&self) -> Result<Vec<u8>, framing::Error> {
+        framing::encode_cbor_generic(self)
+    }
+
+    #[inline(never)]
+    fn decode_cbor(payload: &[u8]) -> Result<Self, framing::Error> {
+        framing::decode_cbor_generic(payload)
+    }
+}
 
 #[derive(Debug)]
 pub enum Error {
@@ -56,7 +90,7 @@ impl From<framing::Error> for Error {
 
 /// Writes `msg` as one frame on a connection that negotiated `features`.
 /// Before the handshake completes, pass [`Features::EMPTY`].
-pub fn write_gated<T: Gated + Serialize>(
+pub fn write_gated<T: Gated + WireCbor>(
     w: &mut impl Write,
     features: Features,
     msg: &T,
@@ -77,6 +111,6 @@ pub fn write_gated<T: Gated + Serialize>(
 ///
 /// A larger message than [`MAX_MESSAGE`] is read up to the bound of the
 /// framing, which is above it, so that the limit can be raised.
-pub fn read_msg<T: DeserializeOwned>(r: &mut impl Read) -> Result<Option<T>, Error> {
+pub fn read_msg<T: WireCbor>(r: &mut impl Read) -> Result<Option<T>, Error> {
     Ok(framing::read_msg(r)?)
 }

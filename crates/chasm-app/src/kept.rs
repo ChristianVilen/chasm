@@ -153,7 +153,10 @@ pub fn init(data_dir: &Path, cx: &mut App) {
     });
     let left = read(data_dir);
     let acts: Vec<(ActionId, Action)> = (left.acts.iter())
-        .filter_map(|(id, action)| Some((*id, serde_json::from_value(action.clone()).ok()?)))
+        .filter_map(|(id, action)| {
+            let bytes = serde_json::to_vec(action).ok()?;
+            Some((*id, chasm_protocol::wire::from_json_slice(&bytes).ok()?))
+        })
         .collect();
     let actions = Actions::global(cx);
     let hub = SyncHub::global(cx);

@@ -251,6 +251,30 @@ impl InRecord {
     }
 }
 
+impl chasm_shim_protocol::framing::WireCbor for IdxRecord {
+    #[inline(never)]
+    fn encode_cbor(&self) -> Result<Vec<u8>, Error> {
+        chasm_shim_protocol::framing::encode_cbor_generic(self)
+    }
+
+    #[inline(never)]
+    fn decode_cbor(payload: &[u8]) -> Result<Self, Error> {
+        chasm_shim_protocol::framing::decode_cbor_generic(payload)
+    }
+}
+
+impl chasm_shim_protocol::framing::WireCbor for InRecord {
+    #[inline(never)]
+    fn encode_cbor(&self) -> Result<Vec<u8>, Error> {
+        chasm_shim_protocol::framing::encode_cbor_generic(self)
+    }
+
+    #[inline(never)]
+    fn decode_cbor(payload: &[u8]) -> Result<Self, Error> {
+        chasm_shim_protocol::framing::decode_cbor_generic(payload)
+    }
+}
+
 /// A new [`Intent::run_token`]: 128 random bits in hex.
 pub fn new_run_token() -> io::Result<String> {
     let mut bytes = [0u8; 16];
@@ -420,7 +444,7 @@ impl<T> LogScan<T> {
 /// torn write and is an `InvalidData` error, as is an intact record that
 /// doesn't decode. While a writer is appending, its record in progress reads
 /// as torn, so only [`recover_log`] may act on it.
-pub fn scan_log<T: DeserializeOwned>(path: &Path) -> io::Result<LogScan<T>> {
+pub fn scan_log<T: framing::WireCbor>(path: &Path) -> io::Result<LogScan<T>> {
     match fs::read(path) {
         Ok(bytes) => scan_bytes(&bytes),
         Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(LogScan {
@@ -436,7 +460,7 @@ pub fn scan_log<T: DeserializeOwned>(path: &Path) -> io::Result<LogScan<T>> {
 /// syncing the file. Only the holder of the session lock may do this; no
 /// one else appends to the log. The returned `file_len` is the length
 /// before truncation.
-pub fn recover_log<T: DeserializeOwned>(
+pub fn recover_log<T: framing::WireCbor>(
     path: &Path,
     _lock: &SessionLock,
 ) -> io::Result<LogScan<T>> {
@@ -455,7 +479,7 @@ pub fn recover_log<T: DeserializeOwned>(
     Ok(scan)
 }
 
-fn scan_bytes<T: DeserializeOwned>(bytes: &[u8]) -> io::Result<LogScan<T>> {
+fn scan_bytes<T: framing::WireCbor>(bytes: &[u8]) -> io::Result<LogScan<T>> {
     let file_len = bytes.len() as u64;
     let mut records = Vec::new();
     let mut rest = bytes;
