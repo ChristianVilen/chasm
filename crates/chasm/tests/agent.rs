@@ -1161,16 +1161,6 @@ fn a_merged_worktree_changed_since_stays() {
     }
 }
 
-/// Starts `sleep` working in the worktree at `path`, as a shell or an
-/// editor of the user's would be.
-fn work_in(path: &str) -> std::process::Child {
-    Command::new("sleep")
-        .arg("60")
-        .current_dir(path)
-        .spawn()
-        .unwrap()
-}
-
 /// Waits for chasmd's log to say `said`.
 fn wait_logged(chasm: &Chasm, said: &str) {
     let uid = std::os::unix::fs::MetadataExt::uid(&chasm.home.path().metadata().unwrap());
@@ -1185,11 +1175,9 @@ fn wait_logged(chasm: &Chasm, said: &str) {
     });
 }
 
-/// The removal outlives a restart of chasmd before the turn's end. A
-/// process working in the worktree as its agent gets done puts the removal
-/// off instead of calling it off, across a restart too.
+/// The removal outlives a restart of chasmd before the turn's end.
 #[test]
-fn a_merged_worktree_goes_once_no_process_works_in_it() {
+fn a_merged_worktree_removal_outlives_a_daemon_restart() {
     let after = "touch FAKE/merged; while [ ! -e FAKE/go ]; do sleep 0.05; done";
     let chasm = merging("merge-busy", after);
     let began = std::time::Instant::now();
@@ -1200,66 +1188,13 @@ fn a_merged_worktree_goes_once_no_process_works_in_it() {
     chasm.ok(&["ctl", "restart"]);
     std::thread::sleep(std::time::Duration::from_secs(1));
     assert!(kid_stays(&chasm), "removed under the turn");
-    let mut working = work_in(chasm.ok(&["worktree", "path", "kid"]).trim());
     std::fs::write(chasm.fake.path().join("go"), "").unwrap();
     let read = read_until(&chasm, "proj", FINISHED);
     assert!(read.contains("Done."), "{read}");
     assert!(!read.contains(MERGED), "{read}");
-    wait_logged(&chasm, "its merged worktree goes later");
-    chasm.ok(&["ctl", "restart"]);
-    let stayed = kid_stays(&chasm);
-    working.kill().unwrap();
-    working.wait().unwrap();
-    assert!(stayed, "removed under a process");
     wait_until_gone(&chasm);
     let kid = chasm.ok(&["agent", "read", &ids(&chasm)[1]]);
     assert!(kid.contains("Done."), "{kid}");
-}
-
-/// So does a process found only by the check after the worktree's hooks,
-/// when its agent is archived already.
-#[test]
-fn a_merged_worktree_goes_once_what_its_hook_started_ended() {
-    let chasm = Chasm::prepare("merge-hook", 2);
-    let ran = chasm.fake.path().join("ran");
-    let end = chasm.fake.path().join("end");
-    // Its first run leaves a process behind, in a session of its own, which
-    // stays until `end` is there, or a minute.
-    let hooks = format!(
-        "pre_remove:\n  - |\n    echo run >> '{ran}'\n    \
-         [ $(wc -l < '{ran}') -gt 1 ] || \
-         perl -MPOSIX -e 'exit if fork; setsid; exec \"sh\", \"-c\", \
-         q{{i=0; while [ ! -e \"{end}\" ] && [ $i -lt 600 ]; do sleep 0.1; i=$((i+1)); done}}' \
-         >/dev/null 2>&1\n",
-        ran = ran.display(),
-        end = end.display()
-    );
-    let config = chasm_worktree::workmux::convert(&hooks, None).unwrap();
-    std::fs::write(chasm.repo.join(".chasm.yaml"), config.project).unwrap();
-    let committed = Command::new("sh")
-        .args([
-            "-c",
-            "git add -A && git -c user.name=t -c user.email=t@t commit -q -m hooks",
-        ])
-        .current_dir(&chasm.repo)
-        .status()
-        .unwrap();
-    assert!(committed.success());
-    chasm.up();
-    let chasm = merging_in(chasm, "true");
-    // Listing the worktrees runs git in each, and a process there at the
-    // removal's last check puts it off, so that its hooks run once more.
-    let kid = chasm.repo.with_file_name("proj__worktrees").join("kid");
-    wait_for("the hook to run", || ran.exists());
-    wait_logged(&chasm, "its merged worktree goes later");
-    std::fs::write(end, "").unwrap();
-    let began = std::time::Instant::now();
-    while kid.exists() {
-        assert!(began.elapsed().as_secs() < 60, "the worktree stays");
-        std::thread::sleep(std::time::Duration::from_millis(100));
-    }
-    wait_until_gone(&chasm);
-    assert_eq!(std::fs::read_to_string(ran).unwrap(), "run\nrun\n");
 }
 
 /// Waits in `pre_merge` for the test's `verdict`, having told the fake

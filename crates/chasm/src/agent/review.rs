@@ -14,8 +14,6 @@ pub(super) struct Review {
     /// What it stops: agents mid-turn or waiting, their tasks, commands in
     /// terminals.
     pub(super) running: usize,
-    /// Processes chasm didn't start work there.
-    pub(super) outside: bool,
 }
 
 pub(super) fn review(
@@ -162,27 +160,10 @@ pub(super) fn review(
     if !idle.is_empty() {
         let _ = writeln!(text, "archives: {}", idle.join(", "));
     }
-    if !i.processes.is_empty() {
-        let _ = writeln!(
-            text,
-            "processes chasm didn't start, which removing it leaves running:"
-        );
-        for p in &i.processes {
-            let children = match p.children {
-                0 => String::new(),
-                n => format!(" +{}", plural(n as usize, "child", "children")),
-            };
-            let _ = writeln!(text, "  {} {}{children}  ({})", p.pid, p.name, p.cwd);
-        }
-    }
-    if i.processes_incomplete {
-        text.push_str("some processes couldn't be read\n");
-    }
     Review {
         text,
         confirm: impact.needs_confirmation(),
         running: impact.stops(),
-        outside: !i.processes.is_empty(),
     }
 }
 

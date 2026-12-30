@@ -42,9 +42,6 @@ pub(crate) struct Facts<'a> {
     pub merge: Option<&'a MergeEvidence>,
     pub agents: &'a [WorktreeAgent],
     pub terminals: &'a [WorktreeTerminal],
-    /// Processes chasm didn't start, and whether the scan was complete;
-    /// none from the light pass, which scans none.
-    pub processes: Option<(usize, bool)>,
     /// Every live terminal run's processes could be read.
     pub members_complete: bool,
     /// A worktree operation, rewind or undo holds it.
@@ -109,18 +106,7 @@ pub(crate) fn holds(facts: &Facts, disposable: &[String], now_ms: i64) -> Vec<Ho
     if !commands.is_empty() {
         holds.push(Hold::TerminalRunning { commands });
     }
-    if let Some((count, complete)) = facts.processes {
-        if count > 0 {
-            holds.push(Hold::Processes {
-                count: count as u32,
-            });
-        }
-        if !complete {
-            holds.push(Hold::ScanIncomplete {});
-        }
-    }
-    let scanned = facts.processes.is_none_or(|(_, complete)| complete);
-    if !facts.members_complete && scanned {
+    if !facts.members_complete {
         holds.push(Hold::ScanIncomplete {});
     }
     let kept: Vec<String> = (facts.ignored.iter())
@@ -539,7 +525,6 @@ fn light(
         merge: row.merge.as_ref(),
         agents: &chasm.agents,
         terminals: &chasm.terminals,
-        processes: None,
         members_complete: chasm.members_complete,
         operation: operation(shared, path, None),
         last_activity_ms: row.last_activity_ms,
@@ -654,7 +639,6 @@ mod tests {
             merge: None,
             agents: &[],
             terminals: &[],
-            processes: Some((0, true)),
             members_complete: true,
             operation: false,
             last_activity_ms: None,
@@ -787,7 +771,7 @@ mod tests {
     #[test]
     fn an_incomplete_scan_and_recent_activity_hold() {
         let f = Facts {
-            processes: Some((2, false)),
+            members_complete: false,
             last_activity_ms: Some(1_000),
             ..facts()
         };
@@ -795,12 +779,11 @@ mod tests {
         assert_eq!(
             found,
             [
-                Hold::Processes { count: 2 },
                 Hold::ScanIncomplete {},
                 Hold::RecentActivity { at_ms: 1_000 },
             ]
         );
-        assert!(found[0].is_hard() && found[1].is_hard() && !found[2].is_hard());
+        assert!(found[0].is_hard() && !found[1].is_hard());
     }
 
     #[test]

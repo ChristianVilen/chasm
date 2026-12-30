@@ -46,8 +46,7 @@ pub enum RemoveStep {
         index: usize,
         command: String,
     },
-    /// Check, just before deleting, that what is left is in the snapshot
-    /// and no process started in it.
+    /// Check, just before deleting, that what is left is in the snapshot.
     Recheck,
     /// `git worktree remove`.
     Checkout,
@@ -89,10 +88,6 @@ pub struct RemovePlan {
     pub main_branch: Option<String>,
     pub hook_shell: Vec<String>,
     pub steps: Vec<RemoveStep>,
-    /// Every process must be read: a scan that couldn't read one is a
-    /// change, as for a removal no one looks at.
-    #[serde(default)]
-    pub complete_scan: bool,
     /// Why it is removed, for its snapshot.
     #[serde(default)]
     pub why: snapshot::Provenance,
@@ -100,26 +95,6 @@ pub struct RemovePlan {
     /// of open pull requests; [`ANY_BRANCH`] for every branch.
     #[serde(default)]
     pub protected: Vec<(String, String)>,
-}
-
-/// What a scan that couldn't read every process is, as a change.
-pub const SCAN_INCOMPLETE: &str = "some processes couldn't be checked";
-
-/// What processes that aren't chasm's are, as a change.
-pub const OTHERS_RUN: &str = "processes chasm didn't start are running in it";
-
-/// What process `pid`, new since the worktree was shown, is as a change.
-pub fn process_started(pid: i32) -> String {
-    format!("process {pid} started in it")
-}
-
-/// Whether `change` is only of processes working in the worktree, which
-/// end by themselves, as [`process_started`] and [`OTHERS_RUN`] say it.
-pub fn of_processes(change: &str) -> bool {
-    change == OTHERS_RUN
-        || (change.strip_prefix("process "))
-            .and_then(|rest| rest.strip_suffix(" started in it"))
-            .is_some_and(|pid| pid.parse::<i32>().is_ok())
 }
 
 /// The branch's outcome.
@@ -209,7 +184,6 @@ pub fn plan(
         main_branch: create::main_branch(tools, &project.root, &config).ok(),
         hook_shell: config.hook_shell,
         steps,
-        complete_scan: false,
         why: snapshot::Provenance::default(),
         protected: Vec::new(),
     })
@@ -224,9 +198,11 @@ impl RemovePlan {
     }
 
     /// Runs the removal if the worktree still matches `token`, calling
-    /// `on_step` as each step starts. `found` is the worktree as just
-    /// inspected, if nothing of chasm's ran in it to be stopped since; it is
-    /// inspected without. What changes after is found by the last check.
+    /// `on_step` as each step starts and `before_checkout` once every check
+    /// and hook has passed, right before the directory is removed. `found`
+    /// is the worktree as just inspected, if nothing of chasm's ran in it
+    /// to be stopped since; it is inspected without. What changes after is
+    /// found by the last check.
     pub fn run(
         &self,
         token: &Token,
@@ -234,9 +210,10 @@ impl RemovePlan {
         now_ms: i64,
         ctx: &mut StepCtx<'_>,
         on_step: &mut dyn FnMut(usize),
+        before_checkout: &mut dyn FnMut(),
     ) -> Result<Removed, RemoveError> {
         let tools = ctx.tools;
-        match self.steps_run(token, found, now_ms, ctx, on_step) {
+        match self.steps_run(token, found, now_ms, ctx, on_step, before_checkout) {
             Err(RemoveError::Failed {
                 step,
                 error,
@@ -305,6 +282,7 @@ impl RemovePlan {
         now_ms: i64,
         ctx: &mut StepCtx<'_>,
         on_step: &mut dyn FnMut(usize),
+        before_checkout: &mut dyn FnMut(),
     ) -> Result<Removed, RemoveError> {
         let tools = ctx.tools;
         let project = self.project();
@@ -328,13 +306,10 @@ impl RemovePlan {
                         None => inspect::inspect(tools, &project, &self.path)
                             .map_err(|e| failed(StepError::failed(e), &None))?,
                     };
-                    let mut changes = match &now.token {
+                    let changes = match &now.token {
                         Some(now) => token.changes(now),
                         None => unkept(&now.submodules, &now.nested),
                     };
-                    if self.complete_scan && !now.processes_complete {
-                        changes.push(SCAN_INCOMPLETE.to_owned());
-                    }
                     if !changes.is_empty() {
                         return Err(RemoveError::Changed {
                             changes,
@@ -398,9 +373,6 @@ impl RemovePlan {
                         });
                     };
                     let mut changes = Vec::new();
-                    if self.complete_scan && !now.processes_complete {
-                        changes.push(SCAN_INCOMPLETE.to_owned());
-                    }
                     if now.locked.is_some() && !now.unlocks() {
                         changes.push("it was locked".to_owned());
                     }
@@ -409,11 +381,6 @@ impl RemovePlan {
                         || now.branch != inspection.as_ref().and_then(|i| i.branch.clone())
                     {
                         changes.push("HEAD moved since the snapshot".to_owned());
-                    }
-                    for process in &now_token.processes {
-                        if !token.processes.contains(process) {
-                            changes.push(process_started(process.0));
-                        }
                     }
                     // The snapshot keeps no ignored file: one a hook made
                     // would be lost unshown.
@@ -445,6 +412,7 @@ impl RemovePlan {
                     }
                 }
                 RemoveStep::Checkout => {
+                    before_checkout();
                     // Everything in it is in the snapshot. Set aside for
                     // deleting in the background, it is gone at once;
                     // where it can't be, as on another volume, git

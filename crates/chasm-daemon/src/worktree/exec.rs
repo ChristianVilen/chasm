@@ -477,9 +477,7 @@ pub(super) fn steps(
                     };
                 }
             };
-            let policy = op.request.policy.unwrap_or(Policy::Manual {
-                allow_processes: false,
-            });
+            let policy = op.request.policy.unwrap_or(Policy::Manual {});
             // Decided by what this attempt accepted, not stored with the op.
             let mut plan = plan.clone();
             plan.why = chasm_worktree::snapshot::Provenance {
@@ -559,17 +557,15 @@ pub(super) fn steps(
                 }
             };
             let mut on_step = |index: usize| on_step(index + 1);
-            // Processes the user saw were let stay only if allowed: one that
-            // left and came back is a change.
-            let mut git = token.git.clone();
-            if policy
-                != (Policy::Manual {
-                    allow_processes: true,
-                })
-            {
-                git.processes.clear();
-            }
-            match plan.run(&git, found, now_ms(), &mut ctx, &mut on_step) {
+            let mut stop_leftovers = || crate::removal::stop_leftovers(shared, &plan.path);
+            match plan.run(
+                &token.git,
+                found,
+                now_ms(),
+                &mut ctx,
+                &mut on_step,
+                &mut stop_leftovers,
+            ) {
                 Ok(removed) => {
                     if let Err(e) = shared.db().execute(
                         "INSERT INTO checkout_history(project_id,path,branch,removed) VALUES (?1,?2,?3,1)

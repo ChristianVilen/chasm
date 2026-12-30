@@ -331,7 +331,7 @@ impl Sandbox {
             on_progress: &mut |_| {},
             on_spawn: &mut |_| {},
         };
-        plan.run(token, None, NOW, &mut ctx, &mut |_| {})
+        plan.run(token, None, NOW, &mut ctx, &mut |_| {}, &mut || {})
     }
 }
 
@@ -887,67 +887,6 @@ fn links_and_workmux_prompts_are_not_lost() {
 }
 
 #[test]
-fn a_process_working_inside_is_found_and_changes_the_token() {
-    let sb = Sandbox::new("");
-    let wt = sb.created("busy");
-    let project = sb.project();
-    let before = inspect::inspect(&sb.tools, &project, &wt).unwrap();
-    let out = Command::new("sh")
-        .current_dir(&wt)
-        .args(["-c", "sleep 30 >/dev/null 2>&1 & echo $!"])
-        .output()
-        .unwrap();
-    let pid: i32 = String::from_utf8_lossy(&out.stdout).trim().parse().unwrap();
-    // The forked shell execs sleep a moment later.
-    let mut after = inspect::inspect(&sb.tools, &project, &wt).unwrap();
-    for _ in 0..100 {
-        if after
-            .processes
-            .iter()
-            .any(|p| p.pid == pid && p.name == "sleep")
-        {
-            break;
-        }
-        std::thread::sleep(Duration::from_millis(20));
-        after = inspect::inspect(&sb.tools, &project, &wt).unwrap();
-    }
-    // SAFETY: the sleep this test started.
-    unsafe { libc_kill(pid) };
-    assert!(
-        after
-            .processes
-            .iter()
-            .any(|p| p.pid == pid && p.name == "sleep")
-    );
-    assert_eq!(
-        before
-            .token
-            .as_ref()
-            .unwrap()
-            .changes(after.token.as_ref().unwrap()),
-        [format!("process {pid} started in it")]
-    );
-    assert!(
-        after
-            .token
-            .as_ref()
-            .unwrap()
-            .changes(before.token.as_ref().unwrap())
-            .is_empty(),
-        "one that went is no change"
-    );
-}
-
-unsafe extern "C" {
-    fn kill(pid: i32, sig: i32) -> i32;
-}
-
-unsafe fn libc_kill(pid: i32) {
-    // SAFETY: the caller names its own child.
-    unsafe { kill(pid, 9) };
-}
-
-#[test]
 fn restores_a_removed_gasm_checkout_without_expiring_its_ref() {
     let sb = Sandbox::new("");
     let branch = "review-issue-12-e5zrfa";
@@ -1389,31 +1328,6 @@ fn a_locked_worktree_is_refused_before_its_hooks_run() {
     }
     assert!(!sb.record().contains("cmd=echo ran"));
     assert!(snapshot::list(&sb.tools, &sb.root).unwrap().is_empty());
-}
-
-#[test]
-fn a_process_started_during_pre_remove_stops_the_removal() {
-    let sb = Sandbox::new("pre_remove:\n  - sleep 30 >/dev/null 2>&1 & echo $! > ../daemon.pid\n");
-    let wt = sb.created("spawner");
-    let shown = inspect::inspect(&sb.tools, &sb.project(), &wt).unwrap();
-    let result = sb.remove(&wt, shown.token.as_ref().unwrap(), false);
-    let pid: i32 = fs::read_to_string(wt.parent().unwrap().join("daemon.pid"))
-        .unwrap()
-        .trim()
-        .parse()
-        .unwrap();
-    // SAFETY: the sleep the hook started.
-    unsafe { libc_kill(pid) };
-    match result {
-        Err(RemoveError::Changed {
-            changes, snapshot, ..
-        }) => {
-            assert_eq!(changes, [format!("process {pid} started in it")]);
-            assert!(snapshot.is_some());
-        }
-        other => panic!("{other:?}"),
-    }
-    assert!(wt.exists());
 }
 
 #[test]

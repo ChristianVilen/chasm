@@ -289,8 +289,8 @@ enum Command {
         /// Delete its branch too
         #[arg(long)]
         delete_branch: bool,
-        /// Leave processes chasm didn't start running in it
-        #[arg(long, conflicts_with = "cleanup")]
+        /// Accepted for compatibility; does nothing
+        #[arg(long, hide = true, conflicts_with = "cleanup")]
         allow_processes: bool,
         /// Refuse it if anything holds it, as cleanup does
         #[arg(long)]
@@ -858,7 +858,7 @@ fn action(paths: &ChannelPaths, command: Command) -> Result<Action> {
             worktree: args,
             token,
             delete_branch,
-            allow_processes,
+            allow_processes: _,
             cleanup,
         } => Action::RemoveWorktree {
             worktree: worktree(paths, args)?,
@@ -866,7 +866,7 @@ fn action(paths: &ChannelPaths, command: Command) -> Result<Action> {
             delete_branch,
             policy: match cleanup {
                 true => chasm_protocol::RemovalPolicy::Cleanup {},
-                false => chasm_protocol::RemovalPolicy::Manual { allow_processes },
+                false => chasm_protocol::RemovalPolicy::Manual {},
             },
         },
         Command::RestoreWorktree { project, snapshot } => Action::RestoreWorktree {

@@ -719,9 +719,7 @@ fn removing_a_worktree_ends_its_stopped_setup_and_sends_nothing() {
         worktree: fx.worktree("fail-a"),
         token: shown.token.unwrap(),
         delete_branch: false,
-        policy: RemovalPolicy::Manual {
-            allow_processes: false,
-        },
+        policy: RemovalPolicy::Manual {},
     }));
     assert!(!fx.path("fail-a").exists(), "the worktree is gone");
     assert_eq!(op_row(&app, index, id), None, "and its setup with it");
@@ -975,9 +973,7 @@ fn a_restart_mid_removal_forgets_it_so_it_is_inspected_again() {
             worktree: worktree.clone(),
             token: shown.token.unwrap(),
             delete_branch: false,
-            policy: RemovalPolicy::Manual {
-                allow_processes: false,
-            },
+            policy: RemovalPolicy::Manual {},
         };
         app.client.act_with_id(id, action.clone());
         let pid = wait_for_pid("the pre_remove hook to start", &fx.dir.join("remove.pid"));
@@ -1017,9 +1013,7 @@ fn a_restart_mid_removal_forgets_it_so_it_is_inspected_again() {
         worktree,
         token: shown.token.unwrap(),
         delete_branch: false,
-        policy: RemovalPolicy::Manual {
-            allow_processes: false,
-        },
+        policy: RemovalPolicy::Manual {},
     });
     assert!(
         matches!(
@@ -1060,9 +1054,7 @@ fn removal_checks_the_inspection_snapshots_and_restores() {
         worktree: fx.worktree("topic"),
         token,
         delete_branch: true,
-        policy: RemovalPolicy::Manual {
-            allow_processes: false,
-        },
+        policy: RemovalPolicy::Manual {},
     };
     // The stale removal answers with a new inspection to confirm instead.
     let shown = match app.act(remove(shown.token.clone().unwrap())) {
@@ -1137,9 +1129,7 @@ fn removal_checks_the_inspection_snapshots_and_restores() {
         worktree: fx.worktree("plain"),
         token: shown.token.unwrap(),
         delete_branch: true,
-        policy: RemovalPolicy::Manual {
-            allow_processes: false,
-        },
+        policy: RemovalPolicy::Manual {},
     });
     match app.fetch(FetchReq::RemovedWorktrees {
         project: fx.project.clone(),
@@ -1204,9 +1194,7 @@ fn disposable_ignored_files_are_left_out_and_later_ones_still_noticed() {
         worktree: fx.worktree("topic"),
         token,
         delete_branch: true,
-        policy: RemovalPolicy::Manual {
-            allow_processes: false,
-        },
+        policy: RemovalPolicy::Manual {},
     };
     fs::create_dir(wt.join("data")).unwrap();
     fs::write(wt.join("data/app.db"), "mine\n").unwrap();
@@ -1237,9 +1225,7 @@ fn a_removed_worktree_whose_branch_is_gone_restores_where_its_sessions_go_on() {
         worktree: worktree.clone(),
         token: shown.token.unwrap(),
         delete_branch: true,
-        policy: RemovalPolicy::Manual {
-            allow_processes: false,
-        },
+        policy: RemovalPolicy::Manual {},
     });
     let ActResult::Done {
         created: Some(Created::Removed { snapshot, .. }),
@@ -2024,8 +2010,6 @@ fn removal_archives_its_agents_closes_its_terminals_and_fences_new_starts() {
     assert_eq!(shown.agents.len(), 1);
     assert_eq!(shown.agents[0].session, session);
     assert!(shown.terminals.is_empty());
-    // The agent and its sleep are its own, not left running.
-    assert_eq!(shown.processes, [], "{shown:?}");
     assert_eq!(shown.changed, ["README"]);
 
     let queue = |app: &mut App, text: &str| {
@@ -2057,9 +2041,7 @@ fn removal_archives_its_agents_closes_its_terminals_and_fences_new_starts() {
         worktree: worktree.clone(),
         token: shown.token.unwrap(),
         delete_branch: false,
-        policy: RemovalPolicy::Manual {
-            allow_processes: false,
-        },
+        policy: RemovalPolicy::Manual {},
     }));
     assert_eq!(changes, ["a prompt was queued for an agent"]);
     assert_eq!(asked.agents[0].queued, 1);
@@ -2082,20 +2064,13 @@ fn removal_archives_its_agents_closes_its_terminals_and_fences_new_starts() {
         worktree: worktree.clone(),
         token,
         delete_branch: false,
-        policy: RemovalPolicy::Manual {
-            allow_processes: false,
-        },
+        policy: RemovalPolicy::Manual {},
     };
     let (changes, shown) = changed(app.act(remove(shown.token.unwrap())));
     assert_eq!(changes, ["a terminal opened in it"]);
     assert!(!archived(&fx, session), "nothing was stopped");
     assert_eq!(shown.terminals.len(), 1);
     assert_eq!(shown.terminals[0].terminal, terminal);
-    assert_eq!(
-        shown.processes,
-        [],
-        "the shell is the terminal's: {shown:?}"
-    );
 
     let id = chasm_client::new_action_id();
     app.client.act_with_id(id, remove(shown.token.unwrap()));
@@ -2250,47 +2225,104 @@ fn removal_archives_its_agents_closes_its_terminals_and_fences_new_starts() {
 }
 
 #[test]
-fn processes_chasm_did_not_start_are_left_running_only_when_allowed() {
+fn leftover_stopped_only_on_removal_while_terminal_process_stays() {
+    use std::os::unix::process::CommandExt;
+
     let fx = Fixture::new(30_000);
     let mut app = App::new(&fx.live);
     created(&app.act(fx.create("outside", false)));
     let wt = fx.path("outside");
-    // Not chasmd's child: the shell's is handed to launchd.
-    let out = Command::new("sh")
-        .current_dir(&wt)
-        .args(["-c", "sleep 60 >/dev/null 2>&1 & echo $!"])
-        .output()
-        .unwrap();
-    let pid: i32 = String::from_utf8_lossy(&out.stdout).trim().parse().unwrap();
-    let worktree = fx.worktree("outside");
-    let mut shown = inspect(&mut app, worktree.clone());
-    let deadline = Instant::now() + Duration::from_secs(10);
-    while !shown
-        .processes
-        .iter()
-        .any(|p| p.pid == pid && p.name == "sleep")
-    {
-        assert!(
-            Instant::now() < deadline,
-            "the sleep isn't found: {shown:?}"
-        );
-        std::thread::sleep(Duration::from_millis(50));
-        shown = inspect(&mut app, worktree.clone());
+
+    // 1. Background leftover: detached session, no controlling terminal.
+    let mut leftover = Command::new("sleep");
+    leftover.arg("60").current_dir(&wt);
+    // SAFETY: `setsid` is async-signal-safe.
+    unsafe {
+        leftover.pre_exec(|| {
+            if libc::setsid() < 0 {
+                return Err(std::io::Error::last_os_error());
+            }
+            Ok(())
+        });
     }
-    let remove = |token: String, allow_processes| Action::RemoveWorktree {
+    let mut leftover = leftover.spawn().unwrap();
+    let leftover_pid = leftover.id() as i32;
+
+    // 2. Process attached to a controlling terminal (a pty).
+    let (mut master, mut slave) = (-1, -1);
+    // SAFETY: valid pointers for openpty.
+    assert_eq!(
+        unsafe {
+            libc::openpty(
+                &raw mut master,
+                &raw mut slave,
+                std::ptr::null_mut(),
+                std::ptr::null_mut(),
+                std::ptr::null_mut(),
+            )
+        },
+        0
+    );
+    let mut in_tty = Command::new("sleep");
+    in_tty.arg("60").current_dir(&wt);
+    // SAFETY: async-signal-safe calls to attach the child to the pty.
+    unsafe {
+        in_tty.pre_exec(move || {
+            libc::close(master);
+            if libc::setsid() < 0 {
+                return Err(std::io::Error::last_os_error());
+            }
+            if libc::ioctl(slave, libc::TIOCSCTTY as _, 0) < 0 {
+                return Err(std::io::Error::last_os_error());
+            }
+            libc::close(slave);
+            Ok(())
+        });
+    }
+    let mut in_tty = in_tty.spawn().unwrap();
+    // SAFETY: `slave` is an open fd in the parent.
+    unsafe { libc::close(slave) };
+    let tty_pid = in_tty.id() as i32;
+
+    // Wait until both processes are visible in the process table with their
+    // final tpgid.
+    wait_until("tty process attached", || {
+        chasm_run::sample::proc(tty_pid).is_some_and(|p| p.tpgid > 0)
+            && chasm_run::sample::proc(leftover_pid).is_some_and(|p| p.tpgid <= 0)
+    });
+
+    let worktree = fx.worktree("outside");
+    let shown = inspect(&mut app, worktree.clone());
+    // Refused removal (a new untracked file) must leave the leftover alive.
+    fs::write(wt.join("new.txt"), "hi\n").unwrap();
+    let (_, asked) = changed(app.act(Action::RemoveWorktree {
         worktree: worktree.clone(),
-        token,
+        token: shown.token.unwrap(),
         delete_branch: false,
-        policy: RemovalPolicy::Manual { allow_processes },
-    };
-    let (changes, shown) = changed(app.act(remove(shown.token.unwrap(), false)));
-    assert_eq!(changes, ["processes chasm didn't start are running in it"]);
+        policy: RemovalPolicy::Manual {},
+    }));
     assert!(wt.exists());
-    removed(&app.act(remove(shown.token.unwrap(), true)));
+    assert!(alive(leftover_pid), "leftover kept when removal refused");
+    assert!(alive(tty_pid), "terminal process kept when removal refused");
+
+    // Once the removal goes ahead, the leftover is stopped and the terminal
+    // process is left alone.
+    removed(&app.act(Action::RemoveWorktree {
+        worktree,
+        token: asked.token.unwrap(),
+        delete_branch: false,
+        policy: RemovalPolicy::Manual {},
+    }));
     assert!(!wt.exists());
-    assert!(alive(pid), "left running");
-    // SAFETY: the sleep this test started.
-    unsafe { libc::kill(pid, libc::SIGKILL) };
+    // Reap so it doesn't stay a zombie; `stop_trees` already waited for it.
+    let _ = leftover.wait();
+    assert!(!alive(leftover_pid), "background leftover was stopped");
+    assert!(alive(tty_pid), "process attached to a terminal stays alive");
+
+    let _ = in_tty.kill();
+    let _ = in_tty.wait();
+    // SAFETY: `master` is an open fd.
+    unsafe { libc::close(master) };
 }
 
 /// A worktree with `agents` idle agents that answer prompts.
@@ -2378,9 +2410,7 @@ fn asked_by(
         worktree,
         token: token.to_string(),
         delete_branch: false,
-        policy: RemovalPolicy::Manual {
-            allow_processes: false,
-        },
+        policy: RemovalPolicy::Manual {},
     }
 }
 
@@ -2504,14 +2534,11 @@ fn a_shell_waiting_at_its_prompt_runs_nothing_but_one_running_a_command_does() {
         std::thread::sleep(Duration::from_millis(50));
     }
     let shown = inspect(&mut app, fx.worktree("away"));
-    assert_eq!(shown.processes, [], "{shown:?}");
     removed(&app.act(Action::RemoveWorktree {
         worktree: fx.worktree("away"),
         token: shown.token.unwrap(),
         delete_branch: false,
-        policy: RemovalPolicy::Manual {
-            allow_processes: false,
-        },
+        policy: RemovalPolicy::Manual {},
     }));
     assert!(!fx.path("away").exists());
 
@@ -2576,9 +2603,7 @@ fn a_dirty_submodule_stops_the_removal_before_its_terminals_are_closed() {
         worktree,
         token: clean.token.unwrap(),
         delete_branch: false,
-        policy: RemovalPolicy::Manual {
-            allow_processes: true,
-        },
+        policy: RemovalPolicy::Manual {},
     }));
     assert_eq!(
         changes,
@@ -2625,9 +2650,7 @@ fn a_dirty_submodule_stops_the_removal_before_its_terminals_are_closed() {
             worktree: fx.worktree("conflict"),
             token: before.token.unwrap(),
             delete_branch: false,
-            policy: RemovalPolicy::Manual {
-                allow_processes: false,
-            },
+            policy: RemovalPolicy::Manual {},
         }));
         assert_eq!(changes, ["it has merge conflicts"]);
         assert_eq!(now.conflicted, ["README"]);
@@ -2664,9 +2687,7 @@ fn a_dirty_submodule_stops_the_removal_before_its_terminals_are_closed() {
             worktree,
             token: shown.token.unwrap(),
             delete_branch: false,
-            policy: RemovalPolicy::Manual {
-                allow_processes: false,
-            },
+            policy: RemovalPolicy::Manual {},
         }));
         assert_eq!(failed.stage, WorktreeStage::Check, "{failed:?}");
         assert!(failed.message.contains("locked"), "{failed:?}");
@@ -2823,9 +2844,7 @@ fn removal_waits_for_a_rewind_putting_files_back() {
         worktree: fx.worktree("rewound"),
         token,
         delete_branch: false,
-        policy: RemovalPolicy::Manual {
-            allow_processes: false,
-        },
+        policy: RemovalPolicy::Manual {},
     };
     assert_eq!(
         app.act(remove(shown.token.unwrap())),
@@ -3854,9 +3873,7 @@ fn remove_with_branch(worktree: WorktreeRef, token: String) -> Action {
         worktree,
         token,
         delete_branch: true,
-        policy: RemovalPolicy::Manual {
-            allow_processes: false,
-        },
+        policy: RemovalPolicy::Manual {},
     }
 }
 
@@ -4043,9 +4060,7 @@ fn remove(app: &mut App, worktree: WorktreeRef) -> String {
         worktree,
         token: shown.token.unwrap(),
         delete_branch: true,
-        policy: RemovalPolicy::Manual {
-            allow_processes: false,
-        },
+        policy: RemovalPolicy::Manual {},
     });
     match result {
         ActResult::Done {

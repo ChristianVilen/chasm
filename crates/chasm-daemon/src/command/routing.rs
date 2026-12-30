@@ -92,7 +92,6 @@ pub(super) fn target(action: &Action) -> ActionTarget {
         | Action::OpenProject { .. }
         | Action::CreateProject { .. }
         | Action::DismissRunaway { .. }
-        | Action::StopProcesses { .. }
         | Action::StopJob { .. }
         | Action::AddAutomation { .. }
         | Action::ChangeAutomation { .. }
@@ -166,7 +165,6 @@ pub(super) enum Route<'a> {
         pid: i32,
         start_us: u64,
     },
-    StopProcesses,
     /// Work that waits, so it runs through [`act_detached`].
     Detached(DetachedWork),
     /// Decided in one database transaction by [`execute`].
@@ -205,7 +203,6 @@ pub(super) fn route(action: &Action) -> Route<'_> {
             pid: *pid,
             start_us: *start_us,
         },
-        Action::StopProcesses { .. } => Route::StopProcesses,
         Action::AddAutomation { .. }
         | Action::ChangeAutomation { .. }
         | Action::PauseAutomation { .. }

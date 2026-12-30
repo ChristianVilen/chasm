@@ -69,23 +69,6 @@
                 "terminal": "01JEB6Q9X1Y2Z3A4B5C6D7E8FE"
               }
             ],
-            "processes": [
-              {
-                "pid": 4242,
-                "start_us": 1796731320000000,
-                "name": "node",
-                "cwd": "/Users/me/code/chasm__worktrees/fix-sidebar",
-                "children": 2
-              },
-              {
-                "pid": 5151,
-                "start_us": 1796731320500000,
-                "name": "chasmd",
-                "cwd": "/Users/me/code/chasm__worktrees/fix-sidebar/web",
-                "kept": true
-              }
-            ],
-            "processes_incomplete": true,
             "token": "eyJoZWFkIjoiMjMwM2IxYjAifQ",
             "holds": [
               {

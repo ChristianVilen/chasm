@@ -17,9 +17,8 @@ pub struct RemoveOpts {
     /// Keep its branch
     #[arg(long)]
     pub keep_branch: bool,
-    /// Remove it although processes chasm didn't start run there, leaving
-    /// them running
-    #[arg(long)]
+    /// Accepted for compatibility; does nothing
+    #[arg(long, hide = true)]
     pub allow_processes: bool,
 }
 
@@ -27,14 +26,13 @@ pub struct RemoveOpts {
 /// inspection and its token, with chasmd archiving the agents and closing
 /// the terminals there first. Stops, printing what it found, where the
 /// sheet would wait for the user: when work exists only there or
-/// something runs there, unless `force`; when processes chasm didn't start
-/// run there, unless `allow_processes`; and when the worktree changed
+/// something runs there, unless `force`; and when the worktree changed
 /// since the inspection. `false` if it stopped.
 pub(super) fn run(ctx: &mut Ctx<'_>, worktree: WorktreeRef, opts: RemoveOpts) -> Result<bool> {
     let RemoveOpts {
         force,
         keep_branch,
-        allow_processes,
+        allow_processes: _,
     } = opts;
     let delete_branch = !keep_branch;
     let name = address::handle(&worktree.path)
@@ -73,12 +71,6 @@ pub(super) fn run(ctx: &mut Ctx<'_>, worktree: WorktreeRef, opts: RemoveOpts) ->
     println!("worktree {name} ({}); {branch}", worktree.path);
     let found = review::review(&ctx.agents, &inspection, delete_branch);
     print!("{}", found.text);
-    if found.outside && !allow_processes {
-        println!(
-            "not removed: --allow-processes removes it with the processes chasm didn't start left running"
-        );
-        return Ok(false);
-    }
     if found.confirm && !force {
         let what = match found.running {
             0 => "remove it anyway".to_owned(),
@@ -94,7 +86,7 @@ pub(super) fn run(ctx: &mut Ctx<'_>, worktree: WorktreeRef, opts: RemoveOpts) ->
         worktree,
         token,
         delete_branch,
-        policy: chasm_protocol::RemovalPolicy::Manual { allow_processes },
+        policy: chasm_protocol::RemovalPolicy::Manual {},
     };
     match ctx
         .chasmd

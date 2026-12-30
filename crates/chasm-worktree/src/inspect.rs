@@ -15,7 +15,6 @@ use chasm_catalog::{Project, Tools};
 use serde::{Deserialize, Serialize};
 
 use crate::git;
-use crate::procs::{self, Process};
 
 /// Commits listed by name; the rest are only counted.
 const LISTED_COMMITS: usize = 20;
@@ -64,10 +63,6 @@ pub struct Inspection {
     #[serde(default)]
     pub snapshotted: u64,
     pub upstream: Upstream,
-    /// Processes working inside it, other than chasmd and its children.
-    pub processes: Vec<Process>,
-    /// Whether every process could be read.
-    pub processes_complete: bool,
     /// What to remove it by; none while it has merge conflicts or dirty
     /// submodules, which a snapshot can't keep.
     pub token: Option<Token>,
@@ -106,8 +101,6 @@ pub struct Token {
     /// Every file git doesn't ignore, as a tree.
     pub work_tree: String,
     pub ignored: Vec<String>,
-    /// `(pid, start_us)` of each process working inside it.
-    pub processes: Vec<(i32, u64)>,
     /// How many commits on HEAD no other branch, tag or remote has.
     #[serde(default)]
     pub unpushed_count: u64,
@@ -127,8 +120,7 @@ impl Token {
     }
 
     /// What changed in `now` since `self` was shown, in words; nothing if
-    /// the removal may go ahead. Processes and ignored paths that went
-    /// away are no change.
+    /// the removal may go ahead. Ignored paths that went away are no change.
     pub fn changes(&self, now: &Token) -> Vec<String> {
         let mut changes = Vec::new();
         if self.path != now.path {
@@ -156,11 +148,6 @@ impl Token {
         // commits: its snapshot has them now.
         if now.unpushed_count.saturating_sub(now.snapshotted) > self.unpushed_count {
             changes.push("a commit is no longer on another branch, a tag or a remote".into());
-        }
-        for process in &now.processes {
-            if !self.processes.contains(process) {
-                changes.push(crate::remove::process_started(process.0));
-            }
         }
         changes
     }
@@ -206,8 +193,6 @@ pub fn inspect(tools: &Tools, project: &Project, path: &Path) -> Result<Inspecti
         Some(branch) => upstream(tools, &path, branch)?,
         None => Upstream::Detached,
     };
-    // Hashed before the process scan, so a process that starts working
-    // in it meanwhile is found.
     let trees = match status.conflicted.is_empty() && status.submodules.is_empty() {
         true if interrupted => {
             let scratch = crate::checkpoint::Scratch::new(tools, &path)?;
@@ -224,7 +209,6 @@ pub fn inspect(tools: &Tools, project: &Project, path: &Path) -> Result<Inspecti
         None => Vec::new(),
     };
     let trees = trees.filter(|_| nested.is_empty());
-    let (processes, processes_complete) = procs::working_in(&path);
     let token = trees.map(|(index_tree, work_tree)| Token {
         path: path.clone(),
         head: head.clone(),
@@ -232,7 +216,6 @@ pub fn inspect(tools: &Tools, project: &Project, path: &Path) -> Result<Inspecti
         index_tree,
         work_tree,
         ignored: status.ignored.clone(),
-        processes: processes.iter().map(|p| (p.pid, p.start_us)).collect(),
         unpushed_count,
         snapshotted,
     });
@@ -257,8 +240,6 @@ pub fn inspect(tools: &Tools, project: &Project, path: &Path) -> Result<Inspecti
         unpushed_count,
         snapshotted,
         upstream,
-        processes,
-        processes_complete,
         token,
     })
 }
@@ -614,14 +595,18 @@ fn interrupted(
 }
 
 /// Whether the ignored `entry` of the worktree at `root` holds nothing
-/// removing it loses: a symbolic link, whose target stays, workmux's own
-/// directory of agent prompts, or what a tool's disposable cache holds.
+/// removing it loses: a symbolic link, whose target stays, an empty
+/// directory tree, workmux's own directory of agent prompts, or what a
+/// tool's disposable cache holds.
 fn leaves_nothing(root: &Path, entry: &str) -> bool {
     let at = root.join(entry.trim_end_matches('/'));
     if fs::symlink_metadata(&at).is_ok_and(|m| m.file_type().is_symlink()) {
         return true;
     }
     if in_cache_dir(root, entry) {
+        return true;
+    }
+    if entry.ends_with('/') && has_no_files(&at) {
         return true;
     }
     if let Some(name) = entry.strip_prefix(".workmux/")
@@ -642,6 +627,31 @@ fn leaves_nothing(root: &Path, entry: &str) -> bool {
                 })
             })
         })
+}
+
+/// Whether `dir` holds no files at any depth (only empty directories). Any
+/// unreadable directory or non-directory entry (file, symlink, etc.) counts
+/// as holding something.
+fn has_no_files(dir: &Path) -> bool {
+    let mut stack = vec![dir.to_path_buf()];
+    while let Some(dir) = stack.pop() {
+        let Ok(entries) = fs::read_dir(&dir) else {
+            return false;
+        };
+        for entry in entries {
+            let Ok(entry) = entry else {
+                return false;
+            };
+            let Ok(kind) = entry.file_type() else {
+                return false;
+            };
+            if !kind.is_dir() {
+                return false;
+            }
+            stack.push(entry.path());
+        }
+    }
+    true
 }
 
 /// Whether the ignored `entry` is, or lies in, a directory of `root` that
@@ -916,5 +926,17 @@ mod tests {
         assert!(!leaves_nothing(root, ".env"));
         // The cache check stays inside the worktree.
         assert!(!leaves_nothing(root, "data/"));
+    }
+
+    #[test]
+    fn empty_ignored_folders_leave_nothing_but_a_deep_file_counts() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        fs::create_dir_all(root.join(".aven")).unwrap();
+        fs::create_dir_all(root.join("ios/.swiftpm/xcode")).unwrap();
+        write(root, "deep/a/b/c/file.txt", "keep");
+        assert!(leaves_nothing(root, ".aven/"));
+        assert!(leaves_nothing(root, "ios/.swiftpm/"));
+        assert!(!leaves_nothing(root, "deep/"));
     }
 }

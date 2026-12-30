@@ -13,20 +13,18 @@
 //! before the row (and its agent or terminal is one the removal finds) or
 //! is refused.
 //!
-//! An inspection's processes are split by run identity
-//! ([`chasm_run::procs::run_members`]): those of the current runs of the
-//! worktree's agents and terminals are theirs, shown with them and
-//! stopped with them; the rest are left running and listed apart. A
-//! terminal's commands are every member of its run but its shells waiting
-//! at a prompt (its own, one started in it and their prompts' workers),
-//! wherever they work, short of prompt helpers ([`prompt_helper`]) and the
-//! command asking ([`asking`]). An agent's tasks leave out that command
-//! likewise ([`asking_task`]): Claude lists even a foreground one as a task
-//! once it has run about 3 s. The
-//! token a client passes back is [`RemoveToken`]: the git token with only
-//! those other processes, and the agents and terminals shown. So a
-//! process of chasm's left after they are stopped is new to the check
-//! that follows, and stops the removal.
+//! A worktree's agents and terminals are inspected and stopped with it;
+//! processes outside chasm aren't listed or checked for changes. Right
+//! before the checkout is removed, background leftovers (no controlling
+//! terminal, not an open desktop app or [`kept`]) working in it are
+//! stopped; anything attached to a terminal, an open app, or [`kept`] is
+//! left alone. A terminal's commands are every member of its run but its
+//! shells waiting at a prompt (its own, one started in it and their prompts'
+//! workers), wherever they work, short of prompt helpers ([`prompt_helper`])
+//! and the command asking ([`asking`]). An agent's tasks leave out that
+//! command likewise ([`asking_task`]): Claude lists even a foreground one as
+//! a task once it has run about 3 s. The token a client passes back is
+//! [`RemoveToken`]: the git token and the agents and terminals shown.
 //!
 //! Before stopping anything, the removal compares the worktree's agents
 //! and terminals with the token: one that appeared, an agent that got
@@ -45,8 +43,7 @@ use chasm_model::{
 };
 use chasm_protocol::{
     Action, Hold, JobOwner, MergeEvidence, PrHead, PrState, ProjectId, SessionRole, UnpushedCommit,
-    WorktreeAgent, WorktreeAgentState, WorktreeInspection, WorktreeProcess, WorktreeTerminal,
-    WorktreeUpstream,
+    WorktreeAgent, WorktreeAgentState, WorktreeInspection, WorktreeTerminal, WorktreeUpstream,
 };
 use chasm_run::session_dir::{self, CHILD, ChildInfo};
 use chasm_run::{procs, run_dir, sample};
@@ -159,8 +156,6 @@ pub(crate) fn starts_in(
 /// What a client passes back to remove a worktree: what it was shown.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub(crate) struct RemoveToken {
-    /// With only the processes that aren't the worktree's agents' or
-    /// terminals'.
     pub git: Token,
     /// The agents shown, as each was.
     pub agents: Vec<ShownAgent>,
@@ -468,7 +463,6 @@ pub(crate) struct Chasm {
     pub(crate) terminals: Vec<WorktreeTerminal>,
     /// What each terminal runs besides its shell.
     commands: HashMap<TerminalId, Vec<(i32, u64)>>,
-    owners: HashMap<i32, Owner>,
     /// Every live terminal run's processes could be read.
     pub(crate) members_complete: bool,
 }
@@ -689,7 +683,6 @@ pub(crate) fn chasm_in(
         queues,
         terminals,
         commands,
-        owners,
         members_complete,
     })
 }
@@ -714,15 +707,9 @@ pub(crate) fn inspection(
         queues,
         terminals,
         mut commands,
-        owners,
         members_complete,
     } = chasm_in(shared, &found.path, caller)?;
-    let others: Vec<_> = (found.processes.iter())
-        .filter(|p| !owners.contains_key(&p.pid))
-        .cloned()
-        .collect();
-    let token = found.token.clone().map(|mut git| {
-        git.processes = others.iter().map(|p| (p.pid, p.start_us)).collect();
+    let token = found.token.clone().map(|git| {
         RemoveToken {
             git,
             agents: agents
@@ -743,7 +730,6 @@ pub(crate) fn inspection(
         }
         .encode()
     });
-    let processes = processes(shared, &others);
     let committed = (found.head.as_ref()).and_then(|_| {
         chasm_worktree::inspect::head_committed_ms(
             &crate::worktree::tools(shared).ok()?,
@@ -769,7 +755,6 @@ pub(crate) fn inspection(
         merge: merge.as_ref(),
         agents: &agents,
         terminals: &terminals,
-        processes: Some((processes.len(), found.processes_complete)),
         members_complete,
         operation: crate::cleanup::operation(shared, &found.path, except),
         last_activity_ms,
@@ -820,53 +805,13 @@ pub(crate) fn inspection(
         },
         agents,
         terminals,
-        processes,
-        processes_incomplete: !found.processes_complete,
         token,
         holds,
         last_activity_ms,
     })
 }
 
-/// `others` as the dialog lists them: a process tree is one row, as an
-/// agent's tool servers go with it, but never below a process that is
-/// [`kept`], so a tmux pane's shell gets its own row.
-fn processes(shared: &Shared, others: &[chasm_worktree::procs::Process]) -> Vec<WorktreeProcess> {
-    let kept: HashMap<i32, bool> = others
-        .iter()
-        .map(|p| (p.pid, kept(shared, p.pid)))
-        .collect();
-    let is_kept = |pid| kept.get(&pid).copied().unwrap_or(false);
-    let parent = |pid| match is_kept(pid) {
-        true => None,
-        false => chasm_worktree::procs::parent(pid).filter(|up| !is_kept(*up)),
-    };
-    let mut panes = TmuxPanes::default();
-    chasm_worktree::procs::trees(others, parent)
-        .into_iter()
-        .map(|(p, children)| {
-            let name = match tmux(p.pid) {
-                Some(server) => match server {
-                    true => "tmux server".to_owned(),
-                    false => "tmux".to_owned(),
-                },
-                None => panes
-                    .window(p.pid)
-                    .map_or_else(|| p.name.clone(), |w| format!("tmux window {w}")),
-            };
-            WorktreeProcess {
-                pid: p.pid,
-                start_us: p.start_us,
-                name,
-                cwd: p.cwd.to_string_lossy().into_owned(),
-                children: children as u32,
-                kept: is_kept(p.pid),
-            }
-        })
-        .collect()
-}
-
-/// Whether process `pid` isn't to be stopped from the dialog: it is this
+/// Whether process `pid` isn't to be stopped automatically: it is this
 /// channel's, or tmux, whose server holds sessions that work elsewhere.
 pub(crate) fn kept(shared: &Shared, pid: i32) -> bool {
     is_tmux(pid) || procs::of_channel(&shared.paths, pid)
@@ -875,212 +820,107 @@ pub(crate) fn kept(shared: &Shared, pid: i32) -> bool {
 /// Whether process `pid` runs tmux, whose server holds sessions that work
 /// elsewhere.
 pub(crate) fn is_tmux(pid: i32) -> bool {
-    tmux(pid).is_some()
+    procs::exe_path(pid).is_some_and(|exe| exe.file_name() == Some("tmux".as_ref()))
 }
 
-/// Whether process `pid` runs tmux, and if so whether it is the server.
-fn tmux(pid: i32) -> Option<bool> {
-    procs::exe_path(pid)
-        .filter(|exe| exe.file_name() == Some("tmux".as_ref()))
-        .map(|_| {
-            sample::proc(pid).is_some_and(|p| {
-                // A Linux subreaper can adopt a detached tmux server.
-                #[cfg(target_os = "linux")]
-                {
-                    match p.name.as_str() {
-                        "tmux: server" => true,
-                        "tmux: client" => false,
-                        _ => p.ppid == 1,
-                    }
-                }
-                #[cfg(not(target_os = "linux"))]
-                {
-                    p.ppid == 1
-                }
+/// Whether `exe` is a macOS application bundle's executable
+/// (`*.app/Contents/MacOS/<exe>`). Helpers elsewhere in a bundle, such as
+/// `Xcode.app/Contents/SharedFrameworks/.../DTServiceHub`, return `false`.
+#[allow(dead_code)]
+fn is_macos_app_exe(exe: &Path) -> bool {
+    let Some(macos) = exe.parent() else {
+        return false;
+    };
+    if macos.file_name() != Some("MacOS".as_ref()) {
+        return false;
+    }
+    let Some(contents) = macos.parent() else {
+        return false;
+    };
+    if contents.file_name() != Some("Contents".as_ref()) {
+        return false;
+    }
+    let Some(bundle) = contents.parent() else {
+        return false;
+    };
+    bundle.extension() == Some("app".as_ref())
+}
+
+/// Whether Linux `/proc/<pid>/maps` maps a Wayland or X11 client library,
+/// marking an open desktop GUI application without a list of process names.
+#[allow(dead_code)]
+fn is_linux_gui_maps(maps: &str) -> bool {
+    maps.lines().any(|line| {
+        let Some((_, name)) = line.rsplit_once('/') else {
+            return false;
+        };
+        let name = name.strip_suffix(" (deleted)").unwrap_or(name);
+        ["libwayland-client.so", "libX11.so", "libxcb.so"]
+            .iter()
+            .any(|lib| {
+                name.strip_prefix(lib)
+                    .is_some_and(|rest| rest.is_empty() || rest.starts_with('.'))
             })
-        })
+    })
 }
 
-/// How long a tmux server gets to list its panes.
+/// Whether process `pid` is an open desktop application (such as an editor
+/// started from the worktree), recognised without a list of process names.
 #[cfg(unix)]
-const TMUX_WAIT: Duration = Duration::from_secs(1);
-
-/// The windows of the panes of tmux servers, asked once per server.
-#[derive(Default)]
-struct TmuxPanes {
-    /// By server pid: its panes' shells' pids and their windows' names.
-    #[cfg(unix)]
-    servers: HashMap<i32, Vec<(i32, String)>>,
-}
-
-impl TmuxPanes {
-    /// The name of the window whose pane process `pid` is the shell of,
-    /// if a tmux server of this user started it.
-    #[cfg(windows)]
-    fn window(&mut self, _: i32) -> Option<String> {
-        None
+fn is_open_app(pid: i32) -> bool {
+    #[cfg(target_os = "macos")]
+    {
+        procs::exe_path(pid).is_some_and(|exe| is_macos_app_exe(&exe))
     }
-    #[cfg(unix)]
-    fn window(&mut self, pid: i32) -> Option<String> {
-        // SAFETY: no preconditions.
-        let uid = unsafe { libc::geteuid() };
-        let tmpdir = std::env::var_os("TMUX_TMPDIR")
-            .filter(|d| !d.is_empty())
-            .unwrap_or_else(|| "/tmp".into());
-        self.window_in(pid, &[Path::new(&tmpdir).join(format!("tmux-{uid}"))])
+    #[cfg(target_os = "linux")]
+    {
+        std::fs::read_to_string(format!("/proc/{pid}/maps"))
+            .is_ok_and(|maps| is_linux_gui_maps(&maps))
     }
-
-    /// [`Self::window`], with the server's socket named by the pane's
-    /// environment or else found in `dirs`: macOS withholds the
-    /// environment of its own shells.
-    #[cfg(unix)]
-    fn window_in(&mut self, pid: i32, dirs: &[PathBuf]) -> Option<String> {
-        // SAFETY: no preconditions.
-        let uid = unsafe { libc::geteuid() };
-        let server = sample::proc(pid)?.ppid;
-        if tmux(server) != Some(true) || sample::proc(server)?.uid != uid {
-            return None;
-        }
-        let panes = self.servers.entry(server).or_insert_with(|| {
-            // TMUX is `socket,server pid,session`.
-            let named = procs::env_var(pid, "TMUX")
-                .and_then(|v| v.split(',').next().map(PathBuf::from))
-                .into_iter();
-            let found = dirs
-                .iter()
-                .flat_map(std::fs::read_dir)
-                .flatten()
-                .flatten()
-                .map(|e| e.path());
-            named
-                .chain(found)
-                .find_map(|socket| tmux_panes(server, &socket))
-                .unwrap_or_default()
-        });
-        panes
-            .iter()
-            .find(|(pane, _)| *pane == pid)
-            .map(|(_, window)| window.clone())
-            .filter(|w| !w.is_empty())
+    #[cfg(not(any(target_os = "macos", target_os = "linux")))]
+    {
+        let _ = pid;
+        false
     }
 }
 
-/// The panes of the tmux server `server` listening on `socket`, by their
-/// shells' pids, with their windows' names; `None` if another server or
-/// none answers there within [`TMUX_WAIT`].
+/// Whether an outside process `p` is left alone when removing a worktree:
+/// what [`kept`] protects, anything attached to a controlling terminal, or
+/// an open desktop app.
 #[cfg(unix)]
-fn tmux_panes(server: i32, socket: &Path) -> Option<Vec<(i32, String)>> {
-    use std::io::Read as _;
-    let mut cmd = std::process::Command::new(procs::exe_path(server)?);
-    cmd.env_remove("TMUX")
-        .arg("-S")
-        .arg(socket)
-        .args([
-            "list-panes",
-            "-a",
-            "-F",
-            "#{pid} #{pane_pid} #{window_name}",
-        ])
-        .stdin(std::process::Stdio::null())
-        .stdout(std::process::Stdio::piped())
-        .stderr(std::process::Stdio::null());
-    let mut child = chasm_core::spawn::spawn(&mut cmd).ok()?;
-    let mut stdout = child.stdout.take()?;
-    let reader = thread::spawn(move || {
-        let mut out = String::new();
-        stdout.read_to_string(&mut out).map(|_| out)
-    });
-    let deadline = Instant::now() + TMUX_WAIT;
-    let status = loop {
-        match child.try_wait() {
-            Ok(Some(status)) => break Some(status),
-            Ok(None) if Instant::now() < deadline => thread::sleep(Duration::from_millis(10)),
-            _ => {
-                let _ = child.kill();
-                let _ = child.wait();
-                break None;
-            }
-        }
-    };
-    let out = reader.join().ok()?.ok()?;
-    if !status?.success() {
-        return None;
-    }
-    let mut panes = Vec::new();
-    for line in out.lines() {
-        let mut fields = line.splitn(3, ' ');
-        if fields.next()? != server.to_string() {
-            return None;
-        }
-        let pane = fields.next()?.parse().ok()?;
-        panes.push((pane, fields.next().unwrap_or_default().to_owned()));
-    }
-    Some(panes)
+fn spare_outside(shared: &Shared, p: &sample::Proc) -> bool {
+    kept(shared, p.pid) || p.tpgid > 0 || is_open_app(p.pid)
 }
 
-/// Answers `StopProcesses`, on its own thread, as stopping waits up to
-/// [`procs::STOP_GRACE`] and the connection's other actions shouldn't.
-pub(crate) fn stop_processes(
-    shared: &Arc<Shared>,
-    conn: &Arc<crate::publish::out::Conn>,
-    action_id: chasm_model::ActionId,
-    action: &Action,
-) {
-    crate::command::act_detached(shared, conn, action_id, action, |shared, _, action| {
-        stop(shared, action).map(|()| None)
-    });
-}
-
-/// Stops what `StopProcesses` names, as it says.
-fn stop(shared: &Shared, action: &Action) -> Result<(), chasm_protocol::Rejection> {
-    use chasm_protocol::Rejection;
-    let Action::StopProcesses {
-        worktree,
-        processes,
-    } = action
-    else {
-        unreachable!("only StopProcesses comes here");
-    };
-    let internal = |message: String| Rejection::Internal { message };
-    let catalog = crate::worktree::catalog_of(shared, &worktree.project, None)
-        .map_err(internal)?
-        .ok_or(Rejection::NotFound {})?;
-    let dir = chasm_core::os::canonicalize(&worktree.path).map_err(|_| Rejection::NotFound {})?;
-    if !catalog.worktrees.iter().any(|w| w.path == dir) {
-        return Err(Rejection::NotFound {});
-    }
-    // Only what an inspection would list: working inside it, not chasm's.
-    let (inside, _complete) = chasm_worktree::procs::working_in(&dir);
-    #[cfg(windows)]
-    if !_complete && inside.is_empty() && !processes.is_empty() {
-        return Err(Rejection::Unsupported {});
-    }
-    let mut roots = Vec::new();
-    for target in processes {
-        if !inside
-            .iter()
-            .any(|p| p.pid == target.pid && p.start_us == target.start_us)
-        {
-            continue;
+/// Stops background leftover processes (no controlling terminal, not
+/// [`kept`] and not an open desktop app) working inside `path`, with their
+/// descendants. Called only once every check and hook has passed, right
+/// before the checkout is removed; a leftover that won't stop doesn't fail
+/// the removal.
+pub(crate) fn stop_leftovers(shared: &Shared, path: &Path) {
+    #[cfg(unix)]
+    {
+        let (inside, _) = chasm_worktree::procs::working_in(path);
+        let roots: Vec<procs::Stop> = inside
+            .into_iter()
+            .filter(|p| {
+                sample::proc(p.pid).is_some_and(|info| {
+                    !info.zombie && info.start_us == p.start_us && !spare_outside(shared, &info)
+                })
+            })
+            .map(|p| procs::Stop {
+                pid: p.pid,
+                start_us: p.start_us,
+                ask: chasm_core::os::Signal::Terminate.raw(),
+            })
+            .collect();
+        if roots.is_empty() {
+            return;
         }
-        if kept(shared, target.pid) {
-            return Err(Rejection::Unsupported {});
-        }
-        let pane = TmuxPanes::default().window(target.pid).is_some();
-        roots.push(procs::Stop {
-            pid: target.pid,
-            start_us: target.start_us,
-            ask: if pane {
-                chasm_core::os::Signal::Hangup.raw()
-            } else {
-                chasm_core::os::Signal::Terminate.raw()
-            },
-        });
+        let _ = procs::stop_trees(&roots, |p| spare_outside(shared, p), procs::STOP_GRACE);
     }
-    let spare = |p: &sample::Proc| kept(shared, p.pid);
-    let (_, left) = procs::stop_trees(&roots, spare, procs::STOP_GRACE)
-        .map_err(|e| internal(format!("cannot list processes: {e}")))?;
-    all_gone(&left)
+    #[cfg(not(unix))]
+    let _ = (shared, path);
 }
 
 /// Refuses while processes `left` run on after [`procs::stop_trees`].
@@ -1099,23 +939,16 @@ fn busy(state: WorktreeAgentState) -> bool {
 
 /// What changed in `now` since `shown`, before anything is stopped: a
 /// hard hold if `policy` is cleanup's, a new agent, task, terminal or
-/// command, an agent that got busy, a new process that isn't theirs, or
-/// processes that aren't theirs unless `policy` allows them. With nothing
-/// of chasm's at work there, files are compared too, as nothing that is
-/// stopped could still be writing them. An error if git would refuse to
-/// remove it, so nothing is stopped for a removal that can't happen.
+/// command, or an agent that got busy. With nothing of chasm's at work
+/// there, files are compared too, as nothing that is stopped could still
+/// be writing them. An error if git would refuse to remove it, so nothing
+/// is stopped for a removal that can't happen.
 pub(crate) fn changes_before_stop(
     shown: &RemoveToken,
     now: &WorktreeInspection,
     policy: crate::worktree::Policy,
 ) -> Result<Vec<String>, String> {
     use crate::worktree::Policy;
-    let allow_processes = matches!(
-        policy,
-        Policy::Manual {
-            allow_processes: true
-        }
-    );
     if let Some(reason) = now.locked.as_ref().filter(|_| !now.unlocks()) {
         let why = if reason.is_empty() {
             String::new()
@@ -1144,10 +977,7 @@ pub(crate) fn changes_before_stop(
             .iter()
             .any(|(_, commands)| !commands.is_empty());
     if !at_work {
-        // Processes are compared below, as chasm's are told apart there.
-        let mut git = now_token.git.clone();
-        git.processes = shown.git.processes.clone();
-        changes.extend(shown.git.changes(&git));
+        changes.extend(shown.git.changes(&now_token.git));
     }
     for agent in &now_token.agents {
         match shown.agents.iter().find(|s| s.session == agent.session) {
@@ -1175,14 +1005,6 @@ pub(crate) fn changes_before_stop(
                 }
             }
         }
-    }
-    for process in &now_token.git.processes {
-        if !shown.git.processes.contains(process) {
-            changes.push(chasm_worktree::remove::process_started(process.0));
-        }
-    }
-    if changes.is_empty() && !allow_processes && !now.processes.is_empty() {
-        changes.push(chasm_worktree::remove::OTHERS_RUN.to_owned());
     }
     Ok(changes)
 }
@@ -1477,89 +1299,32 @@ mod tests {
     }
 
     #[test]
-    fn a_tmux_panes_shell_is_named_by_its_window() {
-        let Ok(exe) = which_tmux() else {
-            return;
-        };
-        let dir = tempfile::tempdir().unwrap();
-        let sockets = dir.path().join("sockets");
-        std::fs::create_dir(&sockets).unwrap();
-        let socket = sockets.join("private");
-        let run = |args: &[&str]| {
-            std::process::Command::new(&exe)
-                .env_remove("TMUX")
-                .env_remove("TMUX_PANE")
-                .arg("-S")
-                .arg(&socket)
-                .args(["-f", "/dev/null"])
-                .args(args)
-                .output()
-                .unwrap()
-        };
-        let made = run(&[
-            "new-session",
-            "-d",
-            "-s",
-            "t",
-            "-n",
-            "builds",
-            "/bin/sh -c 'sleep 60'",
-        ]);
-        assert!(made.status.success(), "{made:?}");
-        // The server goes with the test, passed or not.
-        struct Server<F: Fn(&[&str]) -> std::process::Output>(F);
-        impl<F: Fn(&[&str]) -> std::process::Output> Drop for Server<F> {
-            fn drop(&mut self) {
-                (self.0)(&["kill-server"]);
-            }
-        }
-        let server_guard = Server(run);
-        let run = &server_guard.0;
-        let field = |format: &str| -> i32 {
-            let out = run(&["display-message", "-p", "-t", "t", format]);
-            String::from_utf8_lossy(&out.stdout)
-                .trim()
-                .parse()
-                .unwrap_or(0)
-        };
-        let (pane, server) = (field("#{pane_pid}"), field("#{pid}"));
-        // Until the pane's process runs its command it is tmux's, whose
-        // environment names the socket; macOS withholds the shell's.
-        // The command's `sh` and `sleep` are in /bin, which may be a link
-        // (as to /usr/bin, where tmux may be too).
-        let tmux_exe = chasm_core::os::canonicalize(&exe).unwrap();
-        let bin = chasm_core::os::canonicalize("/bin").unwrap();
-        let deadline = Instant::now() + Duration::from_secs(30);
-        while !procs::exe_path(pane)
-            .is_some_and(|running| running.starts_with(&bin) && running != tmux_exe)
-        {
-            assert!(Instant::now() < deadline, "the pane's command never ran");
-            thread::sleep(Duration::from_millis(10));
-        }
-        let named = TmuxPanes::default().window_in(pane, std::slice::from_ref(&sockets));
-        let elsewhere = TmuxPanes::default().window_in(pane, &[dir.path().join("none")]);
-        let (as_server, as_pane) = (tmux(server), tmux(pane));
-        drop(server_guard);
-        assert_eq!(named.as_deref(), Some("builds"));
-        // Only the pane's environment can name the socket then, and macOS
-        // withholds it.
-        let named_by_env = cfg!(not(target_os = "macos")).then(|| "builds".to_owned());
-        assert_eq!(elsewhere, named_by_env, "no socket of its server to ask");
-        assert_eq!((as_server, as_pane), (Some(true), None));
-        let me = std::process::id() as i32;
-        assert_eq!(TmuxPanes::default().window_in(me, &[sockets]), None);
+    fn macos_app_bundle_executables_are_distinguished_from_helpers() {
+        assert!(is_macos_app_exe(Path::new(
+            "/Applications/Zed.app/Contents/MacOS/zed"
+        )));
+        assert!(is_macos_app_exe(Path::new(
+            "/Applications/Visual Studio Code.app/Contents/Frameworks/Code Helper (Renderer).app/Contents/MacOS/Code Helper (Renderer)"
+        )));
+        assert!(!is_macos_app_exe(Path::new(
+            "/Applications/Xcode.app/Contents/SharedFrameworks/DVTInstrumentsFoundation.framework/Versions/A/Resources/DTServiceHub"
+        )));
+        assert!(!is_macos_app_exe(Path::new(
+            "/Applications/Xcode.app/Contents/Developer/usr/bin/xcodebuild"
+        )));
+        assert!(!is_macos_app_exe(Path::new("/usr/bin/sleep")));
     }
 
-    fn which_tmux() -> Result<PathBuf, ()> {
-        [
-            "/opt/homebrew/bin/tmux",
-            "/usr/local/bin/tmux",
-            "/usr/bin/tmux",
-        ]
-        .into_iter()
-        .map(PathBuf::from)
-        .find(|p| p.exists())
-        .ok_or(())
+    #[test]
+    fn linux_gui_maps_distinguish_gui_apps_from_background_helpers() {
+        let wayland = "7f8a1c000000-7f8a1c020000 r-xp 00000000 08:01 123 /usr/lib/libwayland-client.so.0.23.0\n";
+        let x11 = "7f8a1c000000-7f8a1c020000 r-xp 00000000 08:01 123 /usr/lib/x86_64-linux-gnu/libX11.so.6.4.0\n";
+        let deleted = "7f8a1c000000-7f8a1c020000 r-xp 00000000 08:01 123 /usr/lib/libxcb.so.1.1.0 (deleted)\n";
+        let cli = "7f8a1c000000-7f8a1c020000 r-xp 00000000 08:01 123 /usr/lib/libc.so.6\n";
+        assert!(is_linux_gui_maps(wayland));
+        assert!(is_linux_gui_maps(x11));
+        assert!(is_linux_gui_maps(deleted));
+        assert!(!is_linux_gui_maps(cli));
     }
 
     #[test]

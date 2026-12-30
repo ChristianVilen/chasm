@@ -252,9 +252,7 @@ impl Trees {
                 worktree: worktree.clone(),
                 token: shown.token.unwrap(),
                 delete_branch,
-                policy: RemovalPolicy::Manual {
-                    allow_processes: true,
-                },
+                policy: RemovalPolicy::Manual {},
             });
             match result {
                 ActResult::Done { .. } => return,

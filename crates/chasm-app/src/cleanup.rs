@@ -18,7 +18,7 @@ use std::time::{Duration, Instant};
 use chasm_protocol::{
     ActResult, Action, CleanupCandidate, CleanupReason, Created, FetchBody, FetchId, FetchReq,
     Hold, ProjectId, Rejection, RemovalPolicy, RemovedBranch, Topic, WorktreeFailure,
-    WorktreeInspection, WorktreeOpRow, WorktreeProcess, WorktreeRef, WorktreeSize, WorktreeStage,
+    WorktreeInspection, WorktreeOpRow, WorktreeRef, WorktreeSize, WorktreeStage,
 };
 use gpui::{
     App, Context, Div, Entity, EventEmitter, FocusHandle, Focusable, FontWeight, KeyBinding,
@@ -213,14 +213,12 @@ impl Row {
     }
 
     /// What its removal may remove: held, what its row showed the user who
-    /// selected it. The processes listed there were shown to keep running;
-    /// one that starts after is a change chasmd refuses the removal over.
+    /// selected it.
     fn policy(&self) -> RemovalPolicy {
-        match self.inspection.ready() {
-            Some(i) if self.held() => RemovalPolicy::Manual {
-                allow_processes: !i.processes.is_empty(),
-            },
-            _ => RemovalPolicy::Cleanup {},
+        if self.inspection.ready().is_some() && self.held() {
+            RemovalPolicy::Manual {}
+        } else {
+            RemovalPolicy::Cleanup {}
         }
     }
 
@@ -272,7 +270,6 @@ fn refused(hold: &Hold) -> bool {
         | Hold::AgentBusy { .. }
         | Hold::Queued { .. }
         | Hold::TerminalRunning { .. }
-        | Hold::Processes { .. }
         | Hold::ScanIncomplete {}
         | Hold::IgnoredFiles { .. }
         | Hold::RecentActivity { .. }
@@ -1727,10 +1724,6 @@ fn note_text(r: &Row) -> Option<(String, Option<gpui::Rgba>, String)> {
             Hold::TerminalRunning { commands } => {
                 format!("stops {} in a terminal", commands.join(", "))
             }
-            Hold::Processes { count } => leaves_running(
-                check.map(|i| i.processes.as_slice()).unwrap_or_default(),
-                *count as usize,
-            ),
             Hold::ScanIncomplete {} => format!("{} and may keep running", hold.label()),
             Hold::IgnoredFiles { paths } => {
                 let shown: Vec<&str> = paths.iter().take(2).map(String::as_str).collect();
@@ -1765,22 +1758,6 @@ fn note_text(r: &Row) -> Option<(String, Option<gpui::Rgba>, String)> {
         color,
         capitalised(&rest.join(", ")),
     ))
-}
-
-/// That the `count` processes chasm didn't start, `processes`, outlive the
-/// worktree they work in: "leaves vite and 2 more running in a deleted
-/// folder".
-fn leaves_running(processes: &[WorktreeProcess], count: usize) -> String {
-    let what = match processes {
-        [] => format!(
-            "{} chasm didn't start",
-            plural(count, "process", "processes")
-        ),
-        [one] => one.name.clone(),
-        [one, two] => format!("{} and {}", one.name, two.name),
-        [one, rest @ ..] => format!("{} and {} more", one.name, rest.len()),
-    };
-    format!("leaves {what} running in a deleted folder")
 }
 
 /// What goes with the held worktrees `rows` selected for removal, and that
@@ -3019,10 +2996,6 @@ mod tests {
         held(project, path, vec![changes()], files)
     }
 
-    fn process(name: &str) -> serde_json::Value {
-        serde_json::json!({"pid": 7, "start_us": 1, "name": name, "cwd": "/w"})
-    }
-
     /// The path and policy of each removal sent, in order.
     fn policies(cx: &mut VisualTestContext) -> Vec<(String, RemovalPolicy)> {
         cx.update(|_, cx| {
@@ -3054,7 +3027,6 @@ mod tests {
                 "state": {state: {}},
             }]})
         };
-        let vite = serde_json::json!({"processes": [process("vite")]});
         let set_aside = serde_json::json!({"set_aside": ["a.rs", "b.rs"]});
         for (hold, more, says) in [
             (changes(), none(), "1 changed file, 1 untracked file"),
@@ -3080,11 +3052,6 @@ mod tests {
                 },
                 none(),
                 "Stops make in a terminal",
-            ),
-            (
-                Hold::Processes { count: 1 },
-                vite,
-                "Leaves vite running in a deleted folder",
             ),
             (
                 Hold::ScanIncomplete {},
@@ -3155,8 +3122,8 @@ mod tests {
         let busy = held(
             "c",
             "/w/c1",
-            vec![Hold::Processes { count: 1 }],
-            serde_json::json!({"processes": [process("vite")]}),
+            vec![Hold::AgentBusy { agents: 1 }],
+            serde_json::json!({}),
         );
         let rows = vec![
             row("a", "/w/a1", false),
@@ -3192,13 +3159,12 @@ mod tests {
         };
         ack(first[1], changed, cx);
         ack(ids(cx)[2], done(), cx);
-        let manual = |allow_processes| RemovalPolicy::Manual { allow_processes };
         assert_eq!(
             policies(cx),
             [
                 ("/w/a1".to_owned(), RemovalPolicy::Cleanup {}),
-                ("/w/b1".to_owned(), manual(false)),
-                ("/w/c1".to_owned(), manual(true)),
+                ("/w/b1".to_owned(), RemovalPolicy::Manual {}),
+                ("/w/c1".to_owned(), RemovalPolicy::Manual {}),
             ]
         );
         assert_eq!(

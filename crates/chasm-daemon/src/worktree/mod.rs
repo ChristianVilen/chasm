@@ -387,9 +387,7 @@ impl Request {
 /// removal on merge.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub(crate) enum Policy {
-    Manual {
-        allow_processes: bool,
-    },
+    Manual {},
     Cleanup {},
     /// When the pull request of the merge-removal intent `intent` merged:
     /// any hold refuses it, as do an open terminal and an app showing the
@@ -422,7 +420,7 @@ impl Policy {
 impl From<RemovalPolicy> for Policy {
     fn from(policy: RemovalPolicy) -> Self {
         match policy {
-            RemovalPolicy::Manual { allow_processes } => Policy::Manual { allow_processes },
+            RemovalPolicy::Manual {} => Policy::Manual {},
             RemovalPolicy::Cleanup {} => Policy::Cleanup {},
         }
     }

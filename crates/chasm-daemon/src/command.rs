@@ -109,7 +109,7 @@ use routing::{
 };
 pub use worker::Worker;
 use worker::create_project;
-pub(crate) use worker::{Detached, act_detached, stop_task};
+pub(crate) use worker::{Detached, stop_task};
 
 /// The longest name [`Action::RenameSession`] or [`Action::RenameProject`] keeps, in characters.
 pub(crate) const RENAMED_MAX: usize = 200;
@@ -1640,7 +1640,6 @@ fn decide(
         | Action::OpenProject { .. }
         | Action::CreateProject { .. }
         | Action::DismissRunaway { .. }
-        | Action::StopProcesses { .. }
         | Action::StopJob { .. }
         | Action::AddAutomation { .. }
         | Action::ChangeAutomation { .. }

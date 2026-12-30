@@ -1274,15 +1274,6 @@ pub struct WorktreeInspection {
     /// chasm's open terminals of it, which removing it closes.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub terminals: Vec<WorktreeTerminal>,
-    /// Processes of this user working inside it that aren't of its agents
-    /// or terminals, which removing it leaves running: a removal with any
-    /// needs `allow_processes`. One per tree: a process whose ancestor is
-    /// listed counts in that ancestor's `children`.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub processes: Vec<WorktreeProcess>,
-    /// Some process couldn't be read.
-    #[serde(default, skip_serializing_if = "is_default")]
-    pub processes_incomplete: bool,
     /// Opaque; passed back in `RemoveWorktree`. None while it has merge
     /// conflicts or dirty submodules.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -1332,10 +1323,6 @@ pub enum Hold {
     /// chasm terminals running something besides their shell.
     TerminalRunning {
         commands: Vec<String>,
-    },
-    /// Processes chasm didn't start working in it.
-    Processes {
-        count: u32,
     },
     /// Some process couldn't be read.
     ScanIncomplete {},
@@ -1413,9 +1400,6 @@ impl Hold {
                 [one] => format!("{one} runs in a terminal"),
                 _ => format!("{} run in its terminals", commands.join(", ")),
             },
-            Hold::Processes { count } => {
-                n(*count as u64, "process", "processes") + " chasm didn't start"
-            }
             Hold::ScanIncomplete {} => "some processes couldn't be checked".into(),
             Hold::Operation {} => "an operation is running on it".into(),
             Hold::IgnoredFiles { paths } => {
@@ -1915,26 +1899,6 @@ pub enum WorktreeUpstream {
         ahead: u64,
         behind: u64,
     },
-}
-
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct WorktreeProcess {
-    pub pid: i32,
-    /// Microseconds since the epoch; with `pid`, what `StopProcesses`
-    /// takes.
-    pub start_us: u64,
-    /// The name it was run by, or for a tmux pane's shell `tmux window
-    /// NAME`.
-    pub name: String,
-    pub cwd: String,
-    /// How many of the processes working inside it descend from it.
-    #[serde(default, skip_serializing_if = "is_default")]
-    pub children: u32,
-    /// Not to be stopped from here, as `StopProcesses` refuses: one of
-    /// this channel's own, such as its chasmd or a shim, or tmux, whose
-    /// server holds sessions working elsewhere too.
-    #[serde(default, skip_serializing_if = "is_default")]
-    pub kept: bool,
 }
 
 /// A chasm agent whose directory is in a worktree being inspected.

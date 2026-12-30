@@ -346,12 +346,9 @@ pub(super) fn plan(
             policy,
         } => {
             let token = RemoveToken::decode(token).map_err(fail)?;
-            let mut plan =
-                remove::plan(&tools, &project, Path::new(&worktree.path), *delete_branch)
-                    .map_err(fail)?;
+            let plan = remove::plan(&tools, &project, Path::new(&worktree.path), *delete_branch)
+                .map_err(fail)?;
             let policy = own.unwrap_or_else(|| Policy::from(*policy));
-            // No one looks at it again before it goes.
-            plan.complete_scan = !matches!(policy, Policy::Manual { .. });
             if plan.path != token.git.path {
                 return Err(fail(format!(
                     "the token is of {}, not {}",

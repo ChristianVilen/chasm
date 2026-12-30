@@ -48,9 +48,6 @@ fn act(shared: &Arc<Shared>, conn: &Arc<Conn>, action_id: ActionId, action: &Act
         Route::DismissRunaway { pid, start_us } => {
             return dismiss_runaway(shared, conn, action_id, pid, start_us);
         }
-        Route::StopProcesses => {
-            return crate::removal::stop_processes(shared, conn, action_id, action);
-        }
         Route::Detached(work) => return act_detached(shared, conn, action_id, action, work),
         Route::Transactional => {}
     }

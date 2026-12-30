@@ -41,8 +41,8 @@ pub enum Worktree {
         /// Remove it without stopping to show what it would lose
         #[arg(long)]
         yes: bool,
-        /// Leave processes chasm didn't start running in it
-        #[arg(long)]
+        /// Accepted for compatibility; does nothing
+        #[arg(long, hide = true)]
         allow_processes: bool,
     },
 }
@@ -111,9 +111,8 @@ pub enum UserWorktree {
         /// Keep the branch when the worktree is removed
         #[arg(long, conflicts_with = "keep")]
         keep_branch: bool,
-        /// Leave processes chasm didn't start running in the worktree when it
-        /// is removed
-        #[arg(long, conflicts_with = "keep")]
+        /// Accepted for compatibility; does nothing
+        #[arg(long, hide = true, conflicts_with = "keep")]
         allow_processes: bool,
         /// Any path in the project's repository; the current directory by
         /// default
@@ -270,7 +269,7 @@ pub fn run_user(paths: &ChannelPaths, command: UserWorktree) -> Result<bool> {
             keep,
             force,
             keep_branch,
-            allow_processes,
+            allow_processes: _,
             project,
         } => {
             let request = MergeArgs {
@@ -285,11 +284,7 @@ pub fn run_user(paths: &ChannelPaths, command: UserWorktree) -> Result<bool> {
                 rebase_busy: force,
                 project,
             };
-            return merge(
-                paths,
-                request,
-                (!keep).then_some((!keep_branch, allow_processes)),
-            );
+            return merge(paths, request, (!keep).then_some(!keep_branch));
         }
         UserWorktree::Rebase {
             worktree,
@@ -607,7 +602,7 @@ fn list(paths: &ChannelPaths, project: &std::path::Path, json: bool) -> Result<b
 /// `chasm worktree merge`; `remove` is whether to delete the branch and
 /// whether to allow processes, if the worktree goes. `false` if it
 /// stopped.
-fn merge(paths: &ChannelPaths, args: MergeArgs, remove: Option<(bool, bool)>) -> Result<bool> {
+fn merge(paths: &ChannelPaths, args: MergeArgs, remove: Option<bool>) -> Result<bool> {
     let (catalog, worktree) = worktree_ref(paths, args.worktree.as_deref(), &args.project)?;
     // Named, the target may be checked out nowhere: its ref moves alone.
     let into = args.into.or_else(|| {
@@ -673,12 +668,12 @@ fn merge(paths: &ChannelPaths, args: MergeArgs, remove: Option<(bool, bool)>) ->
             return Ok(false);
         }
     }
-    let Some((delete_branch, allow_processes)) = remove else {
+    let Some(delete_branch) = remove else {
         return Ok(true);
     };
     // This process would otherwise be found working in the worktree.
     std::env::set_current_dir(&catalog.project.root)?;
-    remove_merged(&mut chasmd, worktree, from, delete_branch, allow_processes)
+    remove_merged(&mut chasmd, worktree, from, delete_branch)
 }
 
 /// Removes the merged `worktree` as `chasm worktree remove -f` does, or has
@@ -690,7 +685,6 @@ fn remove_merged(
     worktree: WorktreeRef,
     from: Option<SessionId>,
     delete_branch: bool,
-    allow_processes: bool,
 ) -> Result<bool> {
     let inspection = match fetch(
         chasmd,
@@ -712,7 +706,7 @@ fn remove_merged(
         eprintln!("chasm: merged, but not removed; resolve its merge conflicts first");
         return Ok(false);
     };
-    let policy = chasm_protocol::RemovalPolicy::Manual { allow_processes };
+    let policy = chasm_protocol::RemovalPolicy::Manual {};
     let action = match from {
         Some(from) => Action::RemoveMergedWorktree {
             worktree,
@@ -754,12 +748,6 @@ fn remove_merged(
                 other => format!("{other:?}"),
             };
             eprintln!("chasm: merged, but not removed: {why}");
-            if why.contains("processes") && !allow_processes {
-                eprintln!(
-                    "chasm: leave them running with --allow-processes, or remove the \
-                     worktree again from outside it"
-                );
-            }
             Ok(false)
         }
     }
@@ -1034,7 +1022,7 @@ pub fn run(paths: &ChannelPaths, command: Worktree) -> Result<bool> {
             worktree,
             delete_branch,
             yes,
-            allow_processes,
+            allow_processes: _,
         } => {
             let worktree = act::worktree(paths, worktree)?;
             let mut chasmd = Chasmd::connect(paths)?;
@@ -1068,7 +1056,7 @@ pub fn run(paths: &ChannelPaths, command: Worktree) -> Result<bool> {
                 worktree,
                 token,
                 delete_branch,
-                policy: chasm_protocol::RemovalPolicy::Manual { allow_processes },
+                policy: chasm_protocol::RemovalPolicy::Manual {},
             };
             return chasmd.send(chasm_client::new_action_id(), action);
         }

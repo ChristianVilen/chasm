@@ -673,9 +673,6 @@ fn refusals(shared: &Shared, intent: &Intent, now: &WorktreeInspection, at_ms: i
         holds.push("active lately".into());
         until = Some(at + quiet());
     }
-    if now.processes_incomplete {
-        holds.push("its processes couldn't all be seen".into());
-    }
     if !now.terminals.is_empty() {
         holds.push("a terminal is open in it".into());
     }

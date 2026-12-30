@@ -200,9 +200,7 @@ fn a_removed_worktree_lets_its_device_go() {
         worktree,
         token,
         delete_branch: true,
-        policy: RemovalPolicy::Manual {
-            allow_processes: false,
-        },
+        policy: RemovalPolicy::Manual {},
         from: SessionId(ulid::Ulid::generate()),
     }));
     assert!(!fx.path("merged").exists());

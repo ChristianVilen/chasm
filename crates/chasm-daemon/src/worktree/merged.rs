@@ -1,15 +1,12 @@
 //! Removing the worktree an agent merged and works in, once it is done
 //! (`Action::RemoveMergedWorktree`). The removal is stored until then, with
 //! the token of an inspection right after the merge, so what changes there
-//! since keeps the worktree. A process working there at that moment, even a
-//! `git status` of a shell's prompt, or another operation on it only puts
-//! the removal off until it has ended.
+//! since keeps the worktree. Another operation on it puts the removal off
+//! until it has ended.
 
 use std::sync::Weak;
 
 use chasm_model::TurnState;
-use chasm_protocol::WorktreeProcess;
-use chasm_worktree::{procs, remove};
 
 use super::*;
 
@@ -165,9 +162,7 @@ fn try_removal(shared: &Arc<Shared>, session: SessionId, pause: Duration) {
             return;
         };
         let why = crate::report::refusal(&reason);
-        let (Some(processes), Action::RemoveWorktree { worktree, .. }) =
-            (passing(&reason), &removal)
-        else {
+        let (true, Action::RemoveWorktree { worktree, .. }) = (passing(&reason), &removal) else {
             return eprintln!("chasmd: session {id}: its merged worktree stays: {why}");
         };
         // One stored since is of a later merge.
@@ -183,51 +178,27 @@ fn try_removal(shared: &Arc<Shared>, session: SessionId, pause: Duration) {
         let weak = Arc::downgrade(&shared);
         drop(shared);
         thread::sleep(pause);
-        if let Some(shared) = wait_until_free(&weak, &path, &processes) {
+        if let Some(shared) = wait_until_free(&weak, &path) {
             try_removal(&shared, session, (pause * 2).min(PAUSE_MAX));
         }
     });
 }
 
-/// The processes to wait for if `reason` refused a removal only for what
-/// ends by itself: processes working in the worktree, or another operation
-/// on it, for which there are none.
-fn passing(reason: &Rejection) -> Option<Vec<WorktreeProcess>> {
-    match reason {
-        Rejection::WorktreeBusy {} => Some(Vec::new()),
-        Rejection::WorktreeChanged {
-            changes,
-            inspection,
-            ..
-        } if changes.iter().all(|c| remove::of_processes(c)) => Some(
-            (inspection.as_ref())
-                .map(|i| i.processes.clone())
-                .unwrap_or_default(),
-        ),
-        _ => None,
-    }
+/// Whether `reason` refused a removal only for another operation on it,
+/// which ends by itself.
+fn passing(reason: &Rejection) -> bool {
+    matches!(reason, Rejection::WorktreeBusy {})
 }
 
-/// Waits until none of `processes` works in the worktree at `path` and no
-/// operation runs on it; `None` once chasmd stops.
-fn wait_until_free(
-    shared: &Weak<Shared>,
-    path: &Path,
-    processes: &[WorktreeProcess],
-) -> Option<Arc<Shared>> {
-    let there = |p: &WorktreeProcess| {
-        procs::read(p.pid).is_some_and(|now| {
-            // A directory that can't be read may be this one.
-            now.start_us == p.start_us
-                && (now.cwd.as_os_str().is_empty() || now.cwd.starts_with(path))
-        })
-    };
+/// Waits until no operation runs on the worktree at `path`; `None` once
+/// chasmd stops.
+fn wait_until_free(shared: &Weak<Shared>, path: &Path) -> Option<Arc<Shared>> {
     loop {
         let shared = shared.upgrade()?;
         let running = shared.worktree_ops.runs.lock().unwrap();
         let free = !busy(&shared, &running, path);
         drop(running);
-        if free && !processes.iter().any(there) {
+        if free {
             return Some(shared);
         }
         drop(shared);

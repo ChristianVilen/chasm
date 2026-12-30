@@ -134,10 +134,8 @@ pub enum SendMode {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum RemovalPolicy {
     /// The user decided on this worktree itself, reviewed alone or chosen
-    /// in a list that shows what holds it: what they saw is what goes, and
-    /// processes chasm didn't start are left running only with
-    /// `allow_processes`.
-    Manual { allow_processes: bool },
+    /// in a list that shows what holds it: what they saw is what goes.
+    Manual {},
     /// Cleanup of many, none decided on by itself: a hard [`Hold`](crate::Hold) refuses it.
     Cleanup {},
 }
@@ -450,16 +448,6 @@ pub enum Action {
     /// `start_us` as running away, until that process ends. Kept until
     /// chasmd exits; succeeds even if there is no such job.
     DismissRunaway { pid: i32, start_us: u64 },
-    /// Stops each of `processes` working inside `worktree` that is still
-    /// the process that started then, with its descendants: SIGTERM, or
-    /// SIGHUP to a tmux pane's shell, then SIGKILL to what is left after a
-    /// few seconds. Done once it is over, also for those already gone;
-    /// `Unsupported` if one is listed as `kept` by an inspection;
-    /// `Internal` naming those still running after it all.
-    StopProcesses {
-        worktree: WorktreeRef,
-        processes: Vec<ProcessStart>,
-    },
     /// Stops the job the process `pid` that started at `start_us` is in,
     /// as found in the process table then, through what started it: a
     /// Claude background task by asking Claude to stop it, a terminal's
@@ -709,11 +697,13 @@ pub enum Action {
     /// to end; then it snapshots what removing it would lose, runs
     /// `pre_remove`, and removes the checkout and, with `delete_branch`,
     /// its branch. Runs as a worktree operation, as `CreateWorktree` does.
-    /// Processes in it that aren't chasm's are left running, as `policy`
-    /// allows. A change since the inspection (a new agent, terminal or
-    /// process, an agent that got busy, a file), or a hold `policy`
-    /// refuses, is rejected as [`Rejection::WorktreeChanged`] before
-    /// anything is archived. Done with [`Created::Removed`].
+    /// Background leftover processes (no controlling terminal, not an open
+    /// app or kept) working in it are stopped right before the checkout is
+    /// removed; other processes outside chasm are left alone. A change since
+    /// the inspection (a new agent or terminal, an agent that got busy, a
+    /// file), or a hold `policy` refuses, is rejected as
+    /// [`Rejection::WorktreeChanged`] before anything is archived. Done with
+    /// [`Created::Removed`].
     RemoveWorktree {
         worktree: WorktreeRef,
         token: String,
@@ -1606,15 +1596,6 @@ pub enum Created {
     Transfer {
         result: Box<crate::TransferCreated>,
     },
-}
-
-/// A process by its pid and when it started, which together name it even
-/// after the pid is reused.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct ProcessStart {
-    pub pid: i32,
-    /// Microseconds since the epoch.
-    pub start_us: u64,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]

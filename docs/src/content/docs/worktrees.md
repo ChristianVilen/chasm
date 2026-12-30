@@ -278,17 +278,18 @@ From a shell, use `chasm worktree merge --keep`, and add `-f` to agree to a reba
 Before removing a worktree, Chasm inspects it for uncommitted changes, unpushed commits, and running processes:
 
 - **Clean worktrees** with nothing running are removed immediately.
-- **Worktrees with changes, active processes or ignored files worth a look** open a confirmation sheet showing exactly what exists only in that worktree and what is still running there, letting you stop processes, keep or delete the local branch, or cancel.
+- **Worktrees with changes, active Chasm agents or terminal commands, or ignored files worth a look** open a confirmation sheet showing exactly what exists only in that worktree and what is still running there, letting you keep or delete the local branch, or cancel.
 
 Snapshots leave out files that git ignores, so Chasm asks before deleting ones it can't tell are replaceable, such as `.env` or a data folder. It doesn't ask about:
 
 - common build output, dependencies and caches, such as `target`, `node_modules` and `.venv`
 - folders their tool marks as a cache, with a `CACHEDIR.TAG` file or a `.gitignore` containing only `*`
+- ignored folders with no files in them
 - names you list under `worktree.cleanup.disposable` in your [user configuration](/configuration/#worktree-defaults)
 
-A terminal waiting at its prompt doesn't count as running anything, nor does the `gitstatusd` helper that Powerlevel10k keeps in the background. Commands you put in the background do.
+A terminal waiting at its prompt doesn't count as running anything, nor does the `gitstatusd` helper that Powerlevel10k keeps in the background. Commands you put in the background in a Chasm terminal do. Background leftover processes that Chasm didn't start (with no controlling terminal, and not an open desktop app or tmux) are stopped automatically when a removal goes ahead; processes in other terminals or open apps are left alone.
 
-From a shell, `chasm worktree remove [<worktree>]` makes the same checks. If work or ignored files worth a look exist only there, or something is running, it lists what it found and stops. Pass `-f` (`--force`) to remove the worktree anyway. Processes Chasm didn't start need `--allow-processes` too, which leaves them running. Removing the worktree your shell is in closes that shell; `chasm worktree removed`, run from the project, lists the snapshot to restore.
+From a shell, `chasm worktree remove [<worktree>]` makes the same checks. If work or ignored files worth a look exist only there, or a Chasm agent or terminal command is running, it lists what it found and stops. Pass `-f` (`--force`) to remove the worktree anyway. Removing the worktree your shell is in closes that shell; `chasm worktree removed`, run from the project, lists the snapshot to restore.
 
 If a worktree contains large ignored directories like `target` or `node_modules`, Chasm moves the directory into an internal trash folder so the removal feels instant, then deletes the files in the background at low disk priority.
 
@@ -308,10 +309,9 @@ A worktree with uncommitted changes, unpushed commits or something still running
 
 - Uncommitted and untracked files are kept in its [snapshot](#30-day-snapshots); ignored files aren't.
 - Agents at work and commands in Chasm's terminals are stopped, and queued prompts are dropped.
-- Processes Chasm didn't start keep running, in a folder that no longer exists.
 - Its branch stays unless you check **Delete branch** too.
 
-If something changes in the worktree after you open the list, Chasm keeps the worktree and says what changed, though an agent at work there may already have been stopped. A group's checkbox skips held worktrees, so you tick those one at a time. **Review…** opens a held worktree on its own, to see its files or stop its processes.
+If something changes in the worktree after you open the list, Chasm keeps the worktree and says what changed, though an agent at work there may already have been stopped. A group's checkbox skips held worktrees, so you tick those one at a time. **Review…** opens a held worktree on its own, to see its files.
 
 Some worktrees can't be ticked until you deal with what their row names: a lock, a merge conflict, changes inside a submodule, an untracked repository inside the worktree, a branch without commits, or another operation still running.
 
