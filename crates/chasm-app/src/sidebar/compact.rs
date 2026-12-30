@@ -169,13 +169,12 @@ pub(super) fn row(card: &Card, l: &Line, a: &AgentLine, cx: &Ctx) -> Div {
             let (carded, id) = (cx.props.peek.worker_carded.clone(), a.id);
             Rc::new(move |cx| carded(id, cx))
         };
+        let room = room - stats_beside(op, cx).filter(|_| landed.is_none())?;
         let room = stats::Room {
             numbers: room,
             mark: room,
         };
-        stats::view(group, worktree, room, carded, cx)
-            .filter(|_| op.is_none() && landed.is_none())
-            .map(IntoElement::into_any_element)
+        stats::view(group, worktree, room, carded, cx).map(IntoElement::into_any_element)
     };
     let device = device_mark(group, worktree, cx).map(quiets);
 

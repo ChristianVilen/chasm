@@ -2178,9 +2178,10 @@ fn card_heading(card: &Card, cx: &Ctx) -> AnyElement {
         })
         .flatten();
     let stats_width = stats_width - behind.as_ref().map_or(0., |(_, takes)| *takes);
-    let room = stats::Room::heading(group, stats_width);
-    let diff =
-        stats::view(group, worktree, room, carded, cx).filter(|_| op.is_none() && landed.is_none());
+    let diff = (stats_beside(op, cx).filter(|_| landed.is_none())).and_then(|taken| {
+        let room = stats::Room::heading(group, stats_width - taken);
+        stats::view(group, worktree, room, carded, cx)
+    });
     let group_name = SharedString::from(format!("wth-{}", group.path));
     let header_id = SharedString::from(format!("worktree-{}", group.path));
     let on_select = cx.on_event.clone();
@@ -2498,6 +2499,22 @@ pub(crate) fn op_text(op: &WorktreeOp, now_ms: i64) -> (String, Rgba) {
             (text.to_owned(), color)
         }
     }
+}
+
+/// The room `op`'s tag takes from the diff stats beside it, in design px.
+/// `None` if there are to be none: only a merge that hasn't landed leaves
+/// the diff something to tell.
+fn stats_beside(op: Option<&WorktreeOp>, cx: &Ctx) -> Option<f32> {
+    let Some(op) = op else { return Some(0.) };
+    let merge = op.merge.as_ref()?;
+    let landed = matches!(merge.row.state, chasm_protocol::MergeState::Landed { .. });
+    (!landed).then(|| op_width(op, cx) + 7.)
+}
+
+/// About how wide `op`'s tag is, in design px.
+fn op_width(op: &WorktreeOp, cx: &Ctx) -> f32 {
+    let (text, _) = op_text(op, cx.props.as_of.at(cx.now_ms));
+    text.chars().count() as f32 * END_CHAR
 }
 
 /// What a worktree's merge, setup or removal is at: a click opens the sheet

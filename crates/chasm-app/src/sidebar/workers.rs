@@ -25,7 +25,7 @@ const ROW_CHROME: f32 = 145.;
 const LEAST_KEPT: usize = 7;
 
 /// A caption character's width in a time or a tag, on average.
-const END_CHAR: f32 = 6.5;
+pub(super) const END_CHAR: f32 = 6.5;
 
 /// The room a folded lead's badge takes from its worktree's line.
 pub(super) const BADGE_ROOM: f32 = 84.;
@@ -494,6 +494,10 @@ fn compact_row(w: &Worker, tight: bool, cx: &Ctx) -> AnyElement {
             Some(pr) => icon(Icon::Pr, style::icon::I13).text_color(cx.props.tone.of(pr_color(pr))),
             None => icon(Icon::Branch, style::icon::I13).text_color(style::muted()),
         }));
+    let carded: stats::Carded = {
+        let (carded, id) = (cx.props.peek.worker_carded.clone(), a.id);
+        Rc::new(move |cx| carded(id, cx))
+    };
     let l1 = match op {
         Some(op) => {
             let tag = op_tag(op, &w.worktree, cx);
@@ -504,10 +508,16 @@ fn compact_row(w: &Worker, tight: bool, cx: &Ctx) -> AnyElement {
             };
             // The buttons have room of their own, as far as the name has
             // some left; where it hasn't, they cover its end.
-            let text = op_text(op, cx.now_ms).0.chars().count() as f32 * END_CHAR;
+            let text = op_width(op, cx);
             let left = width - ROW_CHROME - armed_room - text;
             let room = (left - name_kept(w).1 as f32 * stats::CHAR).clamp(0., strip);
+            // Not in the room of the buttons.
+            let stats = stats_beside(Some(op), cx).and_then(|taken| {
+                let room = stats_room(w, width - armed_room, taken + strip);
+                stats::view(w.group, &w.worktree, room, carded, cx)
+            });
             l1.child(branch.flex_initial().min_w_0())
+                .children(stats)
                 .children(armed)
                 .child(
                     div()
@@ -523,10 +533,6 @@ fn compact_row(w: &Worker, tight: bool, cx: &Ctx) -> AnyElement {
         None => {
             let text = (time.as_ref()).map_or(0., |(t, _)| t.chars().count() as f32 * END_CHAR);
             let room = stats_room(w, width - armed_room, strip.max(text));
-            let carded: stats::Carded = {
-                let (carded, id) = (cx.props.peek.worker_carded.clone(), a.id);
-                Rc::new(move |cx| carded(id, cx))
-            };
             let time = time.map(|(text, color)| {
                 let base = style::ty::CAPTION.mono();
                 or_archiving(time_label(text, color, base), a, base, cx)
